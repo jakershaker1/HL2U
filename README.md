@@ -4,16 +4,35 @@ This repository is a workspace scaffold to port Half-Life 2 to the WiiU using th
 
 Structure:
 - `engine_port/` — engine adaptation layer, platform bindings, build.
-- `third_party/nilusr/` — Nilusr engine integration (submodule / vendor code).
+- `third_party/nilusr/` — canonical Nilusr upstream as a Git submodule.
+- `engine_port/nilusr/` — vendored mirror used by the engine_port CMake target.
 - `third_party/sysroot/` — unused with the current toolchain (see below); only
   relevant if this project later targets Nintendo's proprietary, NDA-restricted
   Cafe SDK, which is not something set up here.
 - `assets/` — game assets (not included here).
 
 Next steps:
-1. Integrate Nilusr engine sources in `third_party/nilusr`.
+1. Incrementally replace `engine_port` stubs with real Nilusr-backed systems.
 2. Implement WiiU platform bindings in `engine_port/platform/wiiu`.
 3. Add HL2 game logic and assets following legal constraints.
+
+## Nilusr Integration Layout
+
+`third_party/nilusr` tracks upstream history as a submodule:
+
+```bash
+git submodule update --init --recursive
+```
+
+`engine_port/nilusr` is a vendored mirror (no nested `.git`) for direct integration work.
+To resync it from the submodule:
+
+```powershell
+./tools/sync_nilusr_vendor.ps1
+```
+
+`engine_port/CMakeLists.txt` now auto-detects `engine_port/nilusr`, adds
+`engine_port/nilusr/public` to include paths, and defines `HL2U_HAS_NILUSR_VENDOR=1`.
 
 ## Toolchain
 
