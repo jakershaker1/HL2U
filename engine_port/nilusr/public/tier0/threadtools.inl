@@ -340,6 +340,12 @@ INLINE_ON_PS3 int CThread::GetPriority() const
 	return GetThreadPriority(m_hThread);
 #elif defined( _PS3 )
 	return ThreadGetPriority( (ThreadHandle_t) m_threadId );
+#elif defined(__DEVKITPPC__)
+	// devkitPPC implements most of pthreads in libsysbase, but not the
+	// scheduling-parameter calls; newlib also gates their declarations
+	// behind _POSIX_THREAD_PRIORITY_SCHEDULING, which it never defines.
+	// Cafe OS thread priorities would go through OSGetThreadPriority.
+	return 0;
 #elif defined(POSIX)
 	struct sched_param thread_param;
 	int policy;

@@ -25,6 +25,8 @@
 
 #if defined (__arm__) || defined(__aarch64__)
 #include "sse2neon.h"
+#elif defined(__powerpc__) || defined(__ppc__) || defined(__PPC__)
+#include "sse2c.h"
 #endif
 
 // forward declarations

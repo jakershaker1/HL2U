@@ -91,6 +91,17 @@ int64 CReliableTimer::GetPerformanceCountNow()
 	struct timespec ts;
 	clock_gettime(CLOCK_REALTIME, &ts);
 	return ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+#elif defined( __PPC__ ) || defined( __powerpc__ ) || defined( __ppc__ )
+	// PowerPC has no rdtsc; read the time-base register instead. Same
+	// hi/lo/hi retry as Plat_Rdtsc to avoid tearing across a rollover.
+	uint32 tbu0, tbl, tbu1;
+	do
+	{
+		__asm__ __volatile__ ( "mftbu %0" : "=r" (tbu0) );
+		__asm__ __volatile__ ( "mftb %0"  : "=r" (tbl)  );
+		__asm__ __volatile__ ( "mftbu %0" : "=r" (tbu1) );
+	} while ( tbu0 != tbu1 );
+	return (int64)( ( ( (uint64)tbu0 ) << 32 ) | tbl );
 #else
 	uint64 un64;
 	 __asm__ __volatile__ (

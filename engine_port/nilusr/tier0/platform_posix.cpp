@@ -370,7 +370,13 @@ struct tm *Plat_gmtime( const time_t *timep, struct tm *result )
 
 time_t Plat_timegm( struct tm *timeptr )
 {
+#ifdef __DEVKITPPC__
+	// newlib has no timegm. Cafe OS runs UTC with no timezone database,
+	// so mktime is already the UTC interpretation we want here.
+	return mktime( timeptr );
+#else
 	return timegm( timeptr );
+#endif
 }
 
 // Wraps the thread-safe versions of localtime

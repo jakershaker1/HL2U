@@ -565,7 +565,7 @@ typedef void * HINSTANCE;
 //-----------------------------------------------------------------------------
 #if defined( GNUC )
 	#define stackalloc( _size )		alloca( ALIGN_VALUE( _size, 16 ) )
-#if defined(_LINUX) || defined(PLATFORM_BSD)
+#if defined(_LINUX) || defined(PLATFORM_BSD) || defined(__DEVKITPPC__)
 	#define mallocsize( _p )	( malloc_usable_size( _p ) )
 #elif defined(OSX)
 	#define mallocsize( _p )	( malloc_size( _p ) )
@@ -1258,6 +1258,17 @@ inline uint64 Plat_Rdtsc()
 	uint32 lo, hi;
 	__asm__ __volatile__ ( "rdtsc" : "=a" (lo), "=d" (hi));
 	return ( ( ( uint64 )hi ) << 32 ) | lo;
+#elif defined( __PPC__ ) || defined( __powerpc__ ) || defined( __ppc__ )
+	// PowerPC time-base register: read hi/lo/hi and retry on a hi rollover
+	// to avoid tearing, the standard pattern for the 64-bit TBR pair.
+	uint32 tbu0, tbl, tbu1;
+	do
+	{
+		__asm__ __volatile__ ( "mftbu %0" : "=r" (tbu0) );
+		__asm__ __volatile__ ( "mftb %0" : "=r" (tbl) );
+		__asm__ __volatile__ ( "mftbu %0" : "=r" (tbu1) );
+	} while ( tbu0 != tbu1 );
+	return ( ( (uint64)tbu0 ) << 32 ) | tbl;
 #else
 	#error
 #endif

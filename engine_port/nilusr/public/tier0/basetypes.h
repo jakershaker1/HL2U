@@ -39,7 +39,11 @@
 #endif
 
 
-#if !defined(PLATFORM_GLIBC) && defined(LINUX) // fuck musl
+// Workaround for musl, which this codebase's LINUX builds may run against.
+// Skipped on devkitPPC/newlib: real nullptr works there, and clobbering it
+// makes std::nullptr_t (decltype(nullptr)) collapse to int, colliding with
+// libstdc++'s own std::hash<int> specialization.
+#if !defined(PLATFORM_GLIBC) && defined(LINUX) && !defined(__DEVKITPPC__) // fuck musl
 #ifdef nullptr
 #undef nullptr
 #endif

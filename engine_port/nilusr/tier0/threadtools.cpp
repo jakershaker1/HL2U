@@ -43,6 +43,13 @@
 # define OS_TO_PTHREAD(x) (pthread_t)(x)
 #endif
 
+// newlib's pthread_t is a pointer, not an integer as on glibc, so the
+// identity mapping above won't convert from ThreadId_t.
+#ifdef __DEVKITPPC__
+# undef OS_TO_PTHREAD
+# define OS_TO_PTHREAD(x) (pthread_t)(uintp)(x)
+#endif
+
 #endif
 
 #ifndef _PS3

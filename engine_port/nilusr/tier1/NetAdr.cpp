@@ -21,6 +21,9 @@ typedef int socklen_t;
 #include <netinet/in.h> // ntohs()
 #include <netdb.h>		// gethostbyname()
 #include <sys/socket.h>	// getsockname()
+#ifdef __DEVKITPPC__
+#include <arpa/inet.h>	// wut declares ntohs/ntohl here, not in netinet/in.h
+#endif
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!

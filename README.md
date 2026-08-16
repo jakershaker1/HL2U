@@ -11,10 +11,37 @@ Structure:
   Cafe SDK, which is not something set up here.
 - `assets/` — game assets (not included here).
 
+## Port status
+
+Building and linking into `hl2u.rpx` today:
+
+| Layer | State |
+| --- | --- |
+| `mathlib` | Vector/VMatrix/angles etc. SSE intrinsics routed through `common/sse2c.h`, a scalar stand-in for PowerPC. `polyhedron.cpp` still excluded. |
+| `tier0` | Platform layer, spew/assert, `g_pMemAlloc`, command line, threading. |
+| `tier1` | UtlVector/UtlBuffer, KeyValues, strings, convars, interface registry. |
+| `vstdlib` | KeyValuesSystem, cvar registry, RNG. |
+| Rendering | GX2 via `WHBGfx` — per-frame clear on TV + GamePad. No shaders yet. |
+
+Not started: `filesystem`, `materialsystem`/`shaderapi` (needs a full GX2
+backend — the single largest remaining piece), `vgui2`, `gameui`, engine.
+
+Porting notes:
+- devkitPPC's GCC 16 defaults to C++20; upstream Nilusr is C++11 era, so the
+  vendored targets build with `-std=c++11 -fpermissive` to match its wscript.
+- `libpthread.a` is an empty stub, but the real pthread implementation ships
+  in `libsysbase.a`, so tier0's POSIX threading works as-is. Scheduling-
+  parameter calls (`pthread_getschedparam`) are the exception.
+- Wii U is a single static RPX, so `dlopen` module loading does not apply;
+  `platform/wiiu/compat/dlfcn.h` stands in and interfaces resolve through
+  Source's static `InterfaceReg` list.
+
 Next steps:
-1. Incrementally replace `engine_port` stubs with real Nilusr-backed systems.
-2. Implement WiiU platform bindings in `engine_port/platform/wiiu`.
-3. Add HL2 game logic and assets following legal constraints.
+1. Bring up `filesystem` so the engine can mount VPKs off the SD card.
+2. Build a GX2 backend for `materialsystem`/`shaderapi`. Latte has no runtime
+   shader compiler, so shaders must be precompiled to GFD/GSH offline.
+3. `vgui2` + `gameui` on top of that, which is what actually draws the menu.
+4. Add HL2 game logic and assets following legal constraints.
 
 ## Nilusr Integration Layout
 

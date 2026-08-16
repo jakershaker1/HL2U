@@ -7,7 +7,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/types.h>
-#ifdef LINUX
+#if defined(__DEVKITPPC__)
+// newlib has no <linux/sysctl.h> or <sys/sysctl.h>; the Wii U branch of
+// CalculateCPUFreq below needs neither.
+#elif defined(LINUX)
 #include <linux/sysctl.h>
 #else
 #include <sys/sysctl.h>
@@ -101,7 +104,12 @@ uint64 GetCPUFreqFromPROC()
 
 uint64 CalculateCPUFreq()
 {
-#if defined(__APPLE__) || defined(PLATFORM_BSD)
+#if defined(__DEVKITPPC__)
+	// Wii U Espresso runs at a fixed 1.243125 GHz. There is no cpufreq
+	// sysfs node to read, and the rdtsc timing-loop fallback below is
+	// both x86-only and a multi-second startup spin.
+	return 1243125000ull;
+#elif defined(__APPLE__) || defined(PLATFORM_BSD)
 	return GetCPUFreqFromPROC();
 #else
 	// Try to open cpuinfo_max_freq. If the kernel was built with cpu scaling support disabled, this will fail.
