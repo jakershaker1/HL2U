@@ -79,6 +79,65 @@ inline void _mm_store_ss(float *p, __m128 a)
 	*p = a.m[0];
 }
 
+// Non-temporal store. There is no cache-bypassing equivalent here, and a
+// plain store is always a correct (if less cache-friendly) substitute.
+inline void _mm_stream_ps(float *p, __m128 a)
+{
+	_mm_store_ps(p, a);
+}
+
+// Scalar (…_ss) forms: operate on lane 0 and pass lanes 1-3 through from a.
+inline __m128 _mm_load_ss(const float *p)
+{
+	__m128 r = { { *p, 0.0f, 0.0f, 0.0f } };
+	return r;
+}
+
+inline __m128 _mm_add_ss(__m128 a, __m128 b)
+{
+	__m128 r = a; r.m[0] = a.m[0] + b.m[0]; return r;
+}
+
+inline __m128 _mm_sub_ss(__m128 a, __m128 b)
+{
+	__m128 r = a; r.m[0] = a.m[0] - b.m[0]; return r;
+}
+
+inline __m128 _mm_mul_ss(__m128 a, __m128 b)
+{
+	__m128 r = a; r.m[0] = a.m[0] * b.m[0]; return r;
+}
+
+inline __m128 _mm_div_ss(__m128 a, __m128 b)
+{
+	__m128 r = a; r.m[0] = a.m[0] / b.m[0]; return r;
+}
+
+inline __m128 _mm_sqrt_ss(__m128 a)
+{
+	__m128 r = a; r.m[0] = sqrtf(a.m[0]); return r;
+}
+
+inline __m128 _mm_rsqrt_ss(__m128 a)
+{
+	__m128 r = a; r.m[0] = 1.0f / sqrtf(a.m[0]); return r;
+}
+
+inline __m128 _mm_rcp_ss(__m128 a)
+{
+	__m128 r = a; r.m[0] = 1.0f / a.m[0]; return r;
+}
+
+inline __m128 _mm_min_ss(__m128 a, __m128 b)
+{
+	__m128 r = a; r.m[0] = a.m[0] < b.m[0] ? a.m[0] : b.m[0]; return r;
+}
+
+inline __m128 _mm_max_ss(__m128 a, __m128 b)
+{
+	__m128 r = a; r.m[0] = a.m[0] > b.m[0] ? a.m[0] : b.m[0]; return r;
+}
+
 inline __m128 _mm_add_ps(__m128 a, __m128 b)
 {
 	__m128 r; for (int i = 0; i < 4; ++i) r.m[i] = a.m[i] + b.m[i]; return r;

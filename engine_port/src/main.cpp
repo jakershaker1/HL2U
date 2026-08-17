@@ -7,8 +7,25 @@
 #include <tier0/icommandline.h>
 #include <tier0/memalloc.h>
 #include <tier1/KeyValues.h>
+#include <tier1/interface.h>
 #include <tier1/utlbuffer.h>
 #include <tier1/utlvector.h>
+#include <filesystem.h>
+#include <materialsystem/imaterial.h>
+#include <materialsystem/imaterialsystem.h>
+#include <materialsystem/materialsystem_config.h>
+#include <tier3/tier3.h>
+#include <vgui/IVGui.h>
+#include <vgui/ISurface.h>
+#include <vgui/IPanel.h>
+#include <vgui/IScheme.h>
+#include <vgui/ILocalize.h>
+#include <vgui/ISystem.h>
+#include <vgui/IInput.h>
+#include <vgui_controls/Panel.h>
+#include <vgui_controls/Controls.h>
+
+#include <whb/sdcard.h>
 
 #include <cmath>
 #include <cstdint>
@@ -20,6 +37,202 @@ namespace {
 SpewRetval_t HL2USpewOutput(SpewType_t type, const tchar* pMsg) {
     WHBLogPrintf("%s", pMsg);
     return type == SPEW_ASSERT ? SPEW_DEBUGGER : SPEW_CONTINUE;
+}
+
+// Mount the SD card and stand up Source's filesystem on top of it.
+// Resolving it through CreateInterface also exercises the static
+// InterfaceReg registry that stands in for dlopen on this platform.
+// Returns null if the filesystem could not be brought up.
+IFileSystem* BringUpFileSystem() {
+    if (!WHBMountSdCard()) {
+        Warning("HL2U: failed to mount SD card; skipping filesystem bring-up\n");
+        return nullptr;
+    }
+
+    const char* pszMount = WHBGetSdCardMountPath();
+    Msg("HL2U: SD card mounted at %s\n", pszMount);
+
+    CreateInterfaceFn factory = Sys_GetFactoryThis();
+    IFileSystem* pFS = static_cast<IFileSystem*>(
+        factory(FILESYSTEM_INTERFACE_VERSION, nullptr));
+    if (!pFS) {
+        Warning("HL2U: CreateInterface(%s) returned null\n",
+                FILESYSTEM_INTERFACE_VERSION);
+        return nullptr;
+    }
+
+    pFS->Connect(factory);
+    pFS->Init();
+
+    char szGameDir[512];
+    V_snprintf(szGameDir, sizeof(szGameDir), "%s/wiiu/hl2u", pszMount);
+    pFS->AddSearchPath(szGameDir, "GAME");
+    pFS->AddSearchPath(szGameDir, "MOD");
+    pFS->AddSearchPath(szGameDir, "EXECUTABLE_PATH");
+    Msg("HL2U: filesystem search path -> %s\n", szGameDir);
+
+    // Round-trip a file to confirm real reads and writes work.
+    const char* pszProbe = "hl2u_fs_probe.txt";
+    FileHandle_t hWrite = pFS->Open(pszProbe, "wb", "GAME");
+    if (hWrite == FILESYSTEM_INVALID_HANDLE) {
+        Warning("HL2U: filesystem write open FAILED (is %s present?)\n",
+                szGameDir);
+        return pFS;
+    }
+
+    const char szPayload[] = "hl2u filesystem online";
+    pFS->Write(szPayload, sizeof(szPayload) - 1, hWrite);
+    pFS->Close(hWrite);
+
+    char szRead[64] = {};
+    FileHandle_t hRead = pFS->Open(pszProbe, "rb", "GAME");
+    if (hRead == FILESYSTEM_INVALID_HANDLE) {
+        Warning("HL2U: filesystem read-back FAILED\n");
+        return pFS;
+    }
+
+    const int nSize = pFS->Size(hRead);
+    pFS->Read(szRead, MIN(nSize, (int)sizeof(szRead) - 1), hRead);
+    pFS->Close(hRead);
+    Msg("HL2U: filesystem round-trip ok, %d bytes: \"%s\"\n", nSize, szRead);
+    return pFS;
+}
+
+// Stand up the material system on the GX2 shader API.
+//
+// shaderapiwiiu implements IShaderAPI/IShaderDevice with GX2 rendering for
+// Wii U. This brings up the material system with real rendering capabilities.
+//
+// The "shaderapiwiiu" name is not a file to load: Sys_LoadModule is
+// static on this platform and hands back this image's own factory, which
+// already has shaderapiwiiu's interfaces registered.
+//
+// Init() alone is not enough to get a usable device. It connects the
+// interfaces and runs ShaderSystem/TextureManager init, but never calls
+// IShaderAPI::SetMode — which is where the GX2 backend allocates its
+// framebuffer, texture and shader managers. Without the full
+// Init -> ModInit -> UpdateConfig -> SetMode sequence below, every GX2
+// resource stays null and the backend silently no-ops every draw.
+IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
+    CreateInterfaceFn factory = Sys_GetFactoryThis();
+    IMaterialSystem* pMaterials = static_cast<IMaterialSystem*>(
+        factory(MATERIAL_SYSTEM_INTERFACE_VERSION, nullptr));
+    if (!pMaterials) {
+        Warning("HL2U: CreateInterface(%s) returned null\n",
+                MATERIAL_SYSTEM_INTERFACE_VERSION);
+        return nullptr;
+    }
+
+    if (!pMaterials->Init("shaderapiwiiu", nullptr, factory)) {
+        Warning("HL2U: IMaterialSystem::Init FAILED\n");
+        return nullptr;
+    }
+    Msg("HL2U: materialsystem connected on shaderapiwiiu (GX2 backend)\n");
+
+    pMaterials->ModInit();
+
+    // Keep the material system synchronous for bring-up. Once the GX2 device
+    // reports itself ready (CanDownloadTextures), queued rendering becomes
+    // eligible and the material system would start driving the backend from a
+    // second thread — which none of the GX2 layer is ready for yet.
+    pMaterials->AllowThreading(false, -1);
+
+    // Generates g_config and, importantly, sets m_bGeneratedConfig — SetMode
+    // asserts on it.
+    if (!pMaterials->UpdateConfig(true)) {
+        Warning("HL2U: UpdateConfig reported no change; continuing\n");
+    }
+
+    MaterialSystem_Config_t config = pMaterials->GetCurrentConfigForVideoCard();
+    config.m_VideoMode.m_Width = 1280;
+    config.m_VideoMode.m_Height = 720;
+    config.m_VideoMode.m_Format = IMAGE_FORMAT_RGBA8888;
+    config.m_VideoMode.m_RefreshRate = 60;
+    config.SetFlag(MATSYS_VIDCFG_FLAGS_WINDOWED, false);
+
+    // hwnd is meaningless on CafeOS; the GX2 backend ignores it and takes its
+    // surfaces from WHBGfx.
+    if (!pMaterials->SetMode(nullptr, config)) {
+        Warning("HL2U: IMaterialSystem::SetMode FAILED - no GX2 device\n");
+        return nullptr;
+    }
+    Msg("HL2U: GX2 device up at %dx%d\n",
+        config.m_VideoMode.m_Width, config.m_VideoMode.m_Height);
+
+    // Ask for a material that will not resolve, to confirm the material
+    // dictionary and VMT lookup path run and fall back cleanly rather
+    // than crashing when content is absent.
+    IMaterial* pMaterial = pMaterials->FindMaterial(
+        "debug/debugempty", TEXTURE_GROUP_OTHER, false);
+    Msg("HL2U: FindMaterial -> %s (error material: %s)\n",
+        pMaterial ? pMaterial->GetName() : "null",
+        pMaterial && pMaterial->IsErrorMaterial() ? "yes" : "no");
+
+    return pMaterials;
+}
+
+// Stand up VGUI on top of the material system.
+//
+// This is the stack the main menu is built from: vgui2 owns panels and
+// schemes, vguimatsurface implements ISurface against the material system,
+// and vgui_controls supplies the widgets. Everything resolves through the
+// same static factory as the rest of the port.
+//
+// Ordering matters and is not obvious:
+//   - ConnectTier3Libraries() populates g_pVGuiPanel / g_pVGuiSurface / etc.
+//     CMatSystemSurface::Connect() hard-fails without g_pVGuiPanel, so tier3
+//     has to be connected before the surface is.
+//   - The surface needs an embedded (root) panel before it can lay anything
+//     out; vgui's own IVGui::Start() does not create one.
+//
+// Returns the root panel, or 0 if the stack did not come up.
+vgui::VPANEL BringUpVGui() {
+    CreateInterfaceFn factory = Sys_GetFactoryThis();
+
+    // One factory serves every subsystem in this image.
+    CreateInterfaceFn factories[1] = { factory };
+    ConnectTier3Libraries(factories, 1);
+
+    if (!g_pVGui || !g_pVGuiPanel || !g_pVGuiSurface || !g_pVGuiSchemeManager) {
+        Warning("HL2U: VGUI interfaces missing (ivgui=%p panel=%p surface=%p scheme=%p)\n",
+                (void*)g_pVGui, (void*)g_pVGuiPanel,
+                (void*)g_pVGuiSurface, (void*)g_pVGuiSchemeManager);
+        return 0;
+    }
+
+    if (!g_pVGuiSurface->Connect(factory)) {
+        Warning("HL2U: ISurface::Connect FAILED\n");
+        return 0;
+    }
+    if (g_pVGuiSurface->Init() != INIT_OK) {
+        Warning("HL2U: ISurface::Init FAILED\n");
+        return 0;
+    }
+
+    // Root panel. Everything the menu draws hangs off this. VPANELs are
+    // created by constructing a vgui::Panel (vgui_controls), not through
+    // IPanel - IPanel is the accessor interface onto an existing one.
+    int nWidth = 0, nHeight = 0;
+    g_pVGuiSurface->GetScreenSize(nWidth, nHeight);
+
+    vgui::Panel* pRoot = new vgui::Panel(NULL, "HL2URoot");
+    pRoot->SetBounds(0, 0, nWidth, nHeight);
+    pRoot->SetPaintBackgroundEnabled(false);
+    pRoot->SetVisible(true);
+    g_pVGuiSurface->SetEmbeddedPanel(pRoot->GetVPanel());
+
+    Msg("HL2U: vgui up, root panel %dx%d\n", nWidth, nHeight);
+
+    // Scheme drives fonts and colours. SourceScheme.res lives in the game
+    // content, so this is expected to fail until content is mounted - report
+    // it rather than treating it as fatal.
+    vgui::HScheme scheme = g_pVGuiSchemeManager->LoadSchemeFromFile(
+        "resource/SourceScheme.res", "SourceScheme");
+    Msg("HL2U: LoadSchemeFromFile(resource/SourceScheme.res) -> %s\n",
+        scheme ? "ok" : "FAILED (content not mounted?)");
+
+    g_pVGui->Start();
+    return pRoot->GetVPanel();
 }
 
 }
@@ -73,6 +286,18 @@ int main(int argc, char** argv) {
         Msg("HL2U: tier1 CUtlVector count=%d last=%d\n", vec.Count(), vec.Tail());
     }
 
+    IFileSystem* pFileSystem = BringUpFileSystem();
+    IMaterialSystem* pMaterialSystem = nullptr;
+    vgui::VPANEL vguiRoot = 0;
+    if (pFileSystem) {
+        // Null unless the device actually came up, so the render loop below
+        // falls back to the platform clear rather than driving a dead device.
+        pMaterialSystem = BringUpMaterialSystem(pFileSystem);
+        if (pMaterialSystem) {
+            vguiRoot = BringUpVGui();
+        }
+    }
+
     // Engine initialization and Nilusr integration will go here. For now,
     // spin a Vector through real compiled Nilusr mathlib (AngleMatrix +
     // VectorRotate, from mathlib_base.cpp) each frame and use it as the
@@ -90,10 +315,58 @@ int main(int argc, char** argv) {
         const Vector color = (rotated + Vector(1.0f, 1.0f, 1.0f)) * 0.5f;
 
         wiiu::beginFrame();
-        wiiu::clearScreens(color.x, color.y, color.z, 1.0f);
+
+        // Drive the frame through the material system when the device came
+        // up, and fall back to the platform layer only when it did not.
+        // Doing both would mean the raw clearScreens() overwrote whatever the
+        // material system just rendered.
+        bool bRenderedViaMaterialSystem = false;
+        if (pMaterialSystem)
+        {
+            // BeginFrame/EndFrame are what reach IShaderAPI::BeginFrame on the
+            // GX2 backend; without them the backend never sees frame
+            // boundaries at all.
+            pMaterialSystem->BeginFrame(0.0f);
+
+            IMatRenderContext* pRC = pMaterialSystem->GetRenderContext();
+            if (pRC)
+            {
+                // Clear color has to be set *before* the clear that consumes
+                // it; the other order leaves the first frame black and every
+                // later frame one frame stale.
+                pRC->ClearColor4ub(
+                    (unsigned char)(color.x * 255.0f),
+                    (unsigned char)(color.y * 255.0f),
+                    (unsigned char)(color.z * 255.0f),
+                    255
+                );
+                pRC->ClearBuffers(true, true, false);
+                bRenderedViaMaterialSystem = true;
+
+                // Pump vgui: RunFrame dispatches ticks/messages, then the
+                // surface paints the panel tree. PaintTraverse walks from the
+                // embedded panel down, so this draws the whole UI.
+                if (vguiRoot) {
+                    g_pVGui->RunFrame();
+                    g_pVGuiSurface->PaintTraverseEx(vguiRoot, true);
+                }
+            }
+
+            pMaterialSystem->EndFrame();
+        }
+
+        if (!bRenderedViaMaterialSystem)
+        {
+            wiiu::clearScreens(color.x, color.y, color.z, 1.0f);
+        }
+
         wiiu::endFrame();
 
         ++frame;
+    }
+
+    if (pFileSystem) {
+        pFileSystem->Shutdown();
     }
 
     wiiu::shutdown();

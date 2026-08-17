@@ -612,8 +612,9 @@ bool CZipPackFile::Prepare( int64 fileLen, int64 nFileOfs )
 		return false;
 	}
 
-	// Pack files are always little-endian
-	m_swap.ActivateByteSwapping( IsX360() );
+	// Pack files are always little-endian, so any big-endian host has to
+	// swap — not just the 360.
+	m_swap.ActivateByteSwapping( IsByteswappedAssetPlatform() );
 
 	m_FileLength = fileLen;
 	m_nBaseOffset = nFileOfs;
@@ -693,7 +694,7 @@ bool CZipPackFile::Prepare( int64 fileLen, int64 nFileOfs )
 	// read central directory into memory and parse
 	CUtlBuffer zipDirBuff( 0, rec.centralDirectorySize, 0 );
 	zipDirBuff.EnsureCapacity( rec.centralDirectorySize );
-	zipDirBuff.ActivateByteSwapping( IsX360() );
+	zipDirBuff.ActivateByteSwapping( IsByteswappedAssetPlatform() );
 	ReadFromPack( -1, zipDirBuff.Base(), -1, rec.centralDirectorySize, rec.startOfCentralDirOffset );
 	zipDirBuff.SeekPut( CUtlBuffer::SEEK_HEAD, rec.centralDirectorySize );
 

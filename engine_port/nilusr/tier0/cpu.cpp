@@ -9,6 +9,9 @@
 #if defined(_WIN32) && !defined(_X360)
 #define WINDOWS_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(__DEVKITPPC__)
+#include <stdlib.h>
+#include <coreinit/core.h>	// OSGetCoreCount
 #elif defined(_LINUX)
 #include <stdlib.h>
 #elif defined(OSX) || defined(PLATFORM_BSD)
@@ -529,6 +532,14 @@ const CPUInformation* GetCPUInformation()
 #elif defined( _X360 )
 	pi.m_nPhysicalProcessors = 3;
 	pi.m_nLogicalProcessors  = 6;
+#elif defined( __DEVKITPPC__ )
+	// Ask Cafe OS directly. The _LINUX path below reads /proc/cpuinfo,
+	// which does not exist here, so it would fall through to reporting a
+	// single processor and the thread pool would size itself to one
+	// thread on a three-core machine. Espresso has no SMT, so logical
+	// and physical counts are the same.
+	pi.m_nPhysicalProcessors = (unsigned char)OSGetCoreCount();
+	pi.m_nLogicalProcessors  = pi.m_nPhysicalProcessors;
 #elif defined(_LINUX)
 	// TODO: poll /dev/cpuinfo when we have some benefits from multithreading
 	FILE *fpCpuInfo = fopen( "/proc/cpuinfo", "r" );

@@ -1,0 +1,153 @@
+//=============================================================================
+// GX2 vertex and index buffer management.
+//
+// Purpose:
+//   Manages vertex and index buffers for the GX2 backend, providing the
+//   IMesh interface expected by the material system.
+//
+// Vertex layout:
+//   Lock() hands CMeshBuilder a pointer for every field it might touch. The
+//   builder writes through m_pNormal, m_pColor, m_pTexCoord[], m_pTangentS,
+//   and friends based on the *material's* vertex format, not the mesh's, so
+//   leaving any of them uninitialised is an immediate wild write. This
+//   implementation allocates a fixed superset layout covering every field and
+//   points the whole VertexDesc_t at real memory. It trades memory for not
+//   having to get format decoding exactly right during bring-up.
+//=============================================================================
+
+#pragma once
+
+#include "materialsystem/imesh.h"
+#include <stdint.h>
+
+namespace gx2
+{
+    //------------------------------------------------------------------------
+    // Byte offsets of each field within one vertex of the superset layout.
+    //------------------------------------------------------------------------
+    enum VertexLayout_t
+    {
+        VTX_OFFSET_POSITION         = 0,                                  // float3
+        VTX_OFFSET_NORMAL           = VTX_OFFSET_POSITION + 12,           // float3
+        VTX_OFFSET_COLOR            = VTX_OFFSET_NORMAL + 12,             // ubyte4
+        VTX_OFFSET_SPECULAR         = VTX_OFFSET_COLOR + 4,               // ubyte4
+        VTX_OFFSET_TEXCOORD         = VTX_OFFSET_SPECULAR + 4,            // 8 x float2
+        VTX_OFFSET_TANGENT_S        = VTX_OFFSET_TEXCOORD + (8 * 8),      // float4
+        VTX_OFFSET_TANGENT_T        = VTX_OFFSET_TANGENT_S + 16,          // float4
+        VTX_OFFSET_BONE_WEIGHT      = VTX_OFFSET_TANGENT_T + 16,          // float2
+        VTX_OFFSET_BONE_INDEX       = VTX_OFFSET_BONE_WEIGHT + 8,         // ubyte4
+        VTX_OFFSET_WRINKLE          = VTX_OFFSET_BONE_INDEX + 4,          // float
+        VTX_OFFSET_USER_DATA        = VTX_OFFSET_WRINKLE + 4,             // float4
+
+        // GX2 wants vertex attribute streams 32-byte aligned.
+        GX2_VERTEX_STRIDE           = ((VTX_OFFSET_USER_DATA + 16) + 31) & ~31,
+    };
+
+    //------------------------------------------------------------------------
+    // Simple vertex buffer wrapper.
+    //------------------------------------------------------------------------
+    class CGX2VertexBuffer
+    {
+    public:
+        CGX2VertexBuffer(uint32_t nVertexCount, VertexFormat_t format);
+        ~CGX2VertexBuffer();
+
+        uint32_t VertexCount() const { return m_nVertexCount; }
+        VertexFormat_t Format() const { return m_Format; }
+        void* GetBuffer() { return m_pData; }
+        bool IsValid() const { return m_pData != NULL; }
+
+    private:
+        uint32_t m_nVertexCount;
+        VertexFormat_t m_Format;
+        void* m_pData;
+    };
+
+    //------------------------------------------------------------------------
+    // Simple index buffer wrapper.
+    //------------------------------------------------------------------------
+    class CGX2IndexBuffer
+    {
+    public:
+        explicit CGX2IndexBuffer(uint32_t nIndexCount);
+        ~CGX2IndexBuffer();
+
+        uint32_t IndexCount() const { return m_nIndexCount; }
+        void* GetBuffer() { return m_pData; }
+        bool IsValid() const { return m_pData != NULL; }
+
+    private:
+        uint32_t m_nIndexCount;
+        void* m_pData;
+    };
+
+    //------------------------------------------------------------------------
+    // Minimal IMesh implementation for GX2.
+    //------------------------------------------------------------------------
+    class CGX2Mesh : public IMesh
+    {
+    public:
+        CGX2Mesh(bool bIsDynamic, uint32_t nVertexCount = 4096, uint32_t nIndexCount = 16384);
+        virtual ~CGX2Mesh();
+
+        // --- IVertexBuffer ---
+        virtual int VertexCount() const override;
+        virtual VertexFormat_t GetVertexFormat() const override { return m_Format; }
+        virtual bool IsDynamic() const override { return m_bIsDynamic; }
+        virtual void BeginCastBuffer(VertexFormat_t format) override { m_Format = format; }
+        virtual void EndCastBuffer() override {}
+        virtual int GetRoomRemaining() const override;
+        virtual bool Lock(int nVertexCount, bool bAppend, VertexDesc_t& desc) override;
+        virtual void Unlock(int nVertexCount, VertexDesc_t& desc) override;
+        virtual void Spew(int nVertexCount, const VertexDesc_t& desc) override {}
+        virtual void ValidateData(int nVertexCount, const VertexDesc_t& desc) override {}
+
+        // --- IIndexBuffer ---
+        virtual int IndexCount() const override;
+        virtual MaterialIndexFormat_t IndexFormat() const override { return MATERIAL_INDEX_FORMAT_16BIT; }
+        virtual void BeginCastBuffer(MaterialIndexFormat_t format) override {}
+        virtual bool Lock(int nMaxIndexCount, bool bAppend, IndexDesc_t& desc) override;
+        virtual void Unlock(int nWrittenIndexCount, IndexDesc_t& desc) override;
+        virtual void ModifyBegin(bool bReadOnly, int nFirstIndex, int nIndexCount, IndexDesc_t& desc) override;
+        virtual void ModifyEnd(IndexDesc_t& desc) override {}
+        virtual void Spew(int nIndexCount, const IndexDesc_t& desc) override {}
+        virtual void ValidateData(int nIndexCount, const IndexDesc_t& desc) override {}
+
+        // --- IMesh ---
+        virtual void SetPrimitiveType(MaterialPrimitiveType_t type) override { m_PrimitiveType = type; }
+        virtual void Draw(int nFirstIndex = -1, int nIndexCount = 0) override;
+        virtual void Draw(CPrimList* pLists, int nLists) override;
+        virtual void SetColorMesh(IMesh* pColorMesh, int nVertexOffset) override {}
+        virtual void CopyToMeshBuilder(int iStartVert, int nVerts, int iStartIndex, int nIndices, int indexOffset, CMeshBuilder& builder) override {}
+        virtual void Spew(int nVertexCount, int nIndexCount, const MeshDesc_t& desc) override {}
+        virtual void ValidateData(int nVertexCount, int nIndexCount, const MeshDesc_t& desc) override {}
+        virtual void LockMesh(int nVertexCount, int nIndexCount, MeshDesc_t& desc) override;
+        virtual void ModifyBegin(int nFirstVertex, int nVertexCount, int nFirstIndex, int nIndexCount, MeshDesc_t& desc) override;
+        virtual void ModifyEnd(MeshDesc_t& desc) override {}
+        virtual void UnlockMesh(int nVertexCount, int nIndexCount, MeshDesc_t& desc) override;
+        virtual void ModifyBeginEx(bool bReadOnly, int nFirstVertex, int nVertexCount, int nFirstIndex, int nIndexCount, MeshDesc_t& desc) override;
+        virtual void SetFlexMesh(IMesh* pMesh, int nVertexOffset) override {}
+        virtual void DisableFlexMesh() override {}
+        virtual void MarkAsDrawn() override {}
+        virtual unsigned ComputeMemoryUsed() override;
+
+    private:
+        // Fills every pointer and stride in desc. Points at real buffer memory
+        // when the request fits, and at the shared scratch vertex when it does
+        // not, so an oversized lock degrades to discarded writes instead of
+        // heap corruption.
+        void BuildVertexDesc(VertexDesc_t& desc, bool bValid);
+        void BuildIndexDesc(IndexDesc_t& desc, bool bValid);
+
+        bool m_bIsDynamic;
+        VertexFormat_t m_Format;
+        MaterialPrimitiveType_t m_PrimitiveType;
+        CGX2VertexBuffer* m_pVertexBuffer;
+        CGX2IndexBuffer* m_pIndexBuffer;
+
+        // Highwater marks from the most recent successful lock.
+        int m_nLockedVertexCount;
+        int m_nLockedIndexCount;
+    };
+
+}  // namespace gx2

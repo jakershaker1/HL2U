@@ -47,7 +47,15 @@ static SDL_Cursor *s_hCurrentlySetCursor = NULL;
 static HICON s_pDefaultCursor[ dc_last ];
 static HICON s_hCurrentCursor = NULL;
 #endif
-static bool s_bCursorLocked = false; 
+#if defined( __WIIU__ )
+// CafeOS has no OS pointer to query, and IInputSystem only exposes
+// SetCursorPosition. Keep the position vgui last set so CursorGetPos and
+// CursorSetPos stay consistent with each other; once GamePad touch / Wii
+// Remote IR is wired up this becomes the place that reads it.
+static int s_nWiiUCursorX = 0;
+static int s_nWiiUCursorY = 0;
+#endif
+static bool s_bCursorLocked = false;
 static bool s_bCursorVisible = true;
 static int s_nForceCursorVisibleCount = 0;
 static bool s_bSoftwareCursorActive = false;
@@ -394,6 +402,50 @@ void CursorSelect(HCursor hCursor)
 
 	ActivateCurrentCursor();
 
+#elif defined( __WIIU__ )
+
+	// CafeOS has no OS-drawn pointer to hand a cursor shape to, so only the
+	// platform-neutral state is tracked here: visibility, plus the software
+	// cursor texture vgui draws itself. s_pDefaultCursor / s_hCurrentCursor
+	// are declared only in the WIN32 and SDL branches and deliberately not
+	// referenced.
+	switch ( hCursor )
+	{
+	case dc_user:
+	case dc_none:
+	case dc_blank:
+		s_bCursorVisible = false;
+		break;
+
+	default:
+		// No custom cursors; fall through to the arrow.
+		hCursor = dc_arrow;
+		// fallthrough
+	case dc_arrow:
+	case dc_waitarrow:
+	case dc_ibeam:
+	case dc_hourglass:
+	case dc_crosshair:
+	case dc_up:
+	case dc_sizenwse:
+	case dc_sizenesw:
+	case dc_sizewe:
+	case dc_sizens:
+	case dc_sizeall:
+	case dc_no:
+	case dc_hand:
+		s_bCursorVisible = true;
+		if ( s_bSoftwareCursorActive )
+		{
+			s_nSoftwareCursorTexture = s_rnSoftwareCursorID[ hCursor ];
+			s_fSoftwareCursorOffsetX = s_rfSoftwareCursorOffset[ hCursor ][0];
+			s_fSoftwareCursorOffsetY = s_rfSoftwareCursorOffset[ hCursor ][1];
+		}
+		break;
+	}
+
+	ActivateCurrentCursor();
+
 #else
 #error
 #endif
@@ -415,6 +467,8 @@ void HideHardwareCursor()
 		g_pLauncherMgr->SetMouseCursor( s_hCurrentlySetCursor );
 		g_pLauncherMgr->SetMouseVisible( false );
 	}
+#elif defined( __WIIU__ )
+	// No hardware cursor to hide.
 #else
 #error
 #endif
@@ -443,6 +497,9 @@ void ActivateCurrentCursor()
 			g_pLauncherMgr->SetMouseCursor( s_hCurrentlySetCursor );
 			g_pLauncherMgr->SetMouseVisible( true );
 		}
+#elif defined( __WIIU__ )
+		// Nothing to activate; vgui draws the software cursor itself when
+		// s_bSoftwareCursorActive is set.
 #else
 #error
 #endif
@@ -478,6 +535,10 @@ bool IsCursorLocked()
 //-----------------------------------------------------------------------------
 void CursorSetPos( void *hwnd, int x, int y )
 {
+#if defined( __WIIU__ )
+	s_nWiiUCursorX = x;
+	s_nWiiUCursorY = y;
+#endif
 #if defined( USE_SDL )
 	if ( s_bCursorVisible )
 #endif
@@ -518,6 +579,12 @@ void CursorGetPos(void *hwnd, int &x, int &y)
 		y = ry + height/2;
 		//printf( "Mouse(inv) x:%d y:%d %d %d\n", x, y, width, height );
 	}
+#elif defined( __WIIU__ )
+	// No OS cursor to query and no IInputSystem getter; hand back whatever
+	// CursorSetPos last recorded.
+	(void)hwnd;
+	x = s_nWiiUCursorX;
+	y = s_nWiiUCursorY;
 #else
 	POINT pt;
 

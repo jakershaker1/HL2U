@@ -118,7 +118,21 @@ static void *GetHardwareConfig()
 	// and we end up in an infinite recursion
 	return NULL;
 }
+#ifdef __DEVKITPPC__
+// Upstream this re-export exists so a separate shader DLL can reach the
+// material system's hardware config. On Wii U both live in one image and
+// share a single InterfaceReg list, so registering it here would put two
+// entries under MATERIALSYSTEM_HARDWARECONFIG_INTERFACE_VERSION. Registration
+// prepends and CreateInterface returns the first match, making the winner
+// depend on static-initialiser order across translation units.
+//
+// If this forwarder won, Connect() below would resolve the version string to
+// GetHardwareConfig() and get NULL back — g_pHWConfig is still being assigned
+// at that point — and bail out with "material system requires..." for no
+// visible reason. shaderapiwiiu registers the real implementation; defer to it.
+#else
 EXPOSE_INTERFACE_FN( GetHardwareConfig, IMaterialSystemHardwareConfig, MATERIALSYSTEM_HARDWARECONFIG_INTERFACE_VERSION );
+#endif
 
 
 //-----------------------------------------------------------------------------
@@ -128,7 +142,21 @@ static void *GetICVar()
 {
 	return g_pCVar;
 }
+#ifdef __DEVKITPPC__
+// Same single-image problem as GetHardwareConfig above. vstdlib's CCvar is the
+// real implementation and registers under the same version string; this
+// forwarder would be a second entry in the one shared InterfaceReg list.
+//
+// It is actively harmful here: ConnectTier1Libraries() populates g_pCVar by
+// asking the factory for CVAR_INTERFACE_VERSION, so if this forwarder answered
+// it would hand back the g_pCVar it is in the middle of initialising — NULL —
+// and pin it there for the life of the process. WasConVarSpecifiedOnCommandLine()
+// below dereferences g_pCVar unguarded, so that becomes a startup crash.
+// nilusr_vstdlib is whole-archived (see engine_port/CMakeLists.txt) so CCvar's
+// registration survives the link; defer to it.
+#else
 EXPOSE_INTERFACE_FN( GetICVar, ICVar, CVAR_INTERFACE_VERSION );
+#endif
 
 //-----------------------------------------------------------------------------
 // Accessor to get at the material system

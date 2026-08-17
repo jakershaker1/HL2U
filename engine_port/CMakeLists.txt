@@ -10,6 +10,9 @@ set(ENGINE_PORT_SOURCES
         src/main.cpp
         platform/wiiu/platform_wiiu.cpp
         platform/wiiu/dlfcn_wiiu.cpp
+        platform/wiiu/atomic64_wiiu.cpp
+        platform/wiiu/pthread_compat_wiiu.cpp
+        platform/wiiu/tls_wiiu.cpp
 )
 
 add_executable(hl2u ${ENGINE_PORT_SOURCES})
@@ -51,23 +54,44 @@ if(HL2U_USE_VENDORED_NILUSR)
             GNUC
             NO_HOOK_MALLOC
             NO_MEMOVERRIDE_NEW_DELETE
+            # Espresso is big-endian. platform.h only sets VALVE_LITTLE_ENDIAN
+            # for x86/ARM and VALVE_BIG_ENDIAN for _SGI_SOURCE/_X360, so
+            # PowerPC would otherwise get NEITHER. The Little*/Big* macros
+            # still work via a runtime-detection fallback, which hides the
+            # real problem: VALVE_BIG_ENDIAN also controls struct field
+            # ORDER. tier0/tslist.h packs Depth+Sequence into one uint32 and
+            # updates them atomically (+0x10001 push, -1 pop, &0xffff0000
+            # detach), which requires Depth in the low halfword. Get it
+            # wrong and pop decrements the ABA sequence counter instead of
+            # the depth — silent lock-free list corruption in the thread
+            # pool, filesystem and texture manager.
+            VALVE_BIG_ENDIAN=1
         )
         target_compile_options(nilusr_build_settings INTERFACE
             $<$<COMPILE_LANGUAGE:CXX>:-std=c++11>
             $<$<COMPILE_LANGUAGE:CXX>:-fpermissive>
+            # Source assumes x86's signed char; PowerPC (like ARM) defaults
+            # to unsigned, so sentinel checks such as `c == -1` and `c < 0`
+            # silently never fire. Upstream's wscript does the same for
+            # arm/aarch64 for exactly this reason.
+            -fsigned-char
         )
 
         # First real slice of the engine build: mathlib (Vector/VMatrix/etc),
         # the most self-contained, least OS-coupled library in the tree.
-        # Excludes the alternate x86 SIMD backend files (sse.cpp, 3dnow.cpp,
-        # powsse.cpp, randsse.cpp, ssenoise.cpp, simdvectormatrix.cpp) —
-        # ssemath.h itself routes through common/sse2c.h, a portable scalar
-        # stand-in for the handful of SSE intrinsics it needs on PowerPC.
+        # ssemath.h routes through common/sse2c.h, a portable scalar
+        # stand-in for the SSE intrinsics it needs on PowerPC. sse.cpp
+        # reuses the portable paths its ARM port already added (its x86
+        # branches are raw inline asm). Still excluded: 3dnow.cpp (x86-only
+        # ISA) and randsse/ssenoise/simdvectormatrix, which nothing built
+        # so far references.
         set(HL2U_NILUSR_MATHLIB_SOURCES
             nilusr/mathlib/color_conversion.cpp
             nilusr/mathlib/halton.cpp
             nilusr/mathlib/lightdesc.cpp
             nilusr/mathlib/mathlib_base.cpp
+            nilusr/mathlib/sse.cpp
+            nilusr/mathlib/powsse.cpp
             nilusr/mathlib/sseconst.cpp
             nilusr/mathlib/sparse_convolution_noise.cpp
             nilusr/mathlib/anorms.cpp
@@ -100,6 +124,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         # mutex, cond, TLS) ships in libsysbase.a and is linked by
         # default, so tier0's POSIX threading paths work as-is.
         set(HL2U_NILUSR_TIER0_SOURCES
+            nilusr/tier0/assert_dialog.cpp
             nilusr/tier0/commandline.cpp
             nilusr/tier0/cpu.cpp
             nilusr/tier0/cpu_posix.cpp
@@ -111,6 +136,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/tier0/platform_posix.cpp
             nilusr/tier0/threadtools.cpp
             nilusr/tier0/tier0_strtools.cpp
+            nilusr/tier0/vcrmode_posix.cpp
         )
         add_library(nilusr_tier0 STATIC ${HL2U_NILUSR_TIER0_SOURCES})
         target_include_directories(nilusr_tier0 PUBLIC
@@ -123,6 +149,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         # include path for the same reason.
         target_include_directories(nilusr_tier0 PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/tier0"
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/wiiu/compat"
         )
         target_link_libraries(nilusr_tier0 PUBLIC nilusr_build_settings)
         # tier0/dbg.cpp logs the build flags it was compiled with; upstream
@@ -201,6 +228,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         # build does not hook global new/delete (NO_MEMOVERRIDE_NEW_DELETE).
         set(HL2U_NILUSR_VSTDLIB_SOURCES
             nilusr/vstdlib/cvar.cpp
+            nilusr/vstdlib/jobthread.cpp
             nilusr/vstdlib/KeyValuesSystem.cpp
             nilusr/vstdlib/random.cpp
             nilusr/vstdlib/vcover.cpp
@@ -251,9 +279,353 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_link_libraries(nilusr_tier2 PUBLIC
             nilusr_tier1 nilusr_mathlib nilusr_build_settings)
 
+        # Sixth slice: vpklib + filesystem — VPK archive reading and the
+        # filesystem_stdio implementation the engine mounts content
+        # through. Source lists mirror upstream vpklib/ and filesystem/
+        # wscript; memoverride.cpp is excluded as elsewhere.
+        add_library(nilusr_vpklib STATIC nilusr/vpklib/packedstore.cpp)
+        target_link_libraries(nilusr_vpklib PUBLIC
+            nilusr_tier1 nilusr_mathlib nilusr_build_settings)
+
+        set(HL2U_NILUSR_FILESYSTEM_SOURCES
+            nilusr/filesystem/basefilesystem.cpp
+            nilusr/filesystem/packfile.cpp
+            nilusr/filesystem/filetracker.cpp
+            nilusr/filesystem/filesystem_async.cpp
+            nilusr/filesystem/filesystem_stdio.cpp
+            nilusr/filesystem/linux_support.cpp
+            nilusr/filesystem/QueuedLoader.cpp
+            nilusr/public/kevvaluescompiler.cpp
+            nilusr/public/zip_utils.cpp
+        )
+        add_library(nilusr_filesystem STATIC ${HL2U_NILUSR_FILESYSTEM_SOURCES})
+        target_include_directories(nilusr_filesystem PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/filesystem"
+        )
+        target_compile_definitions(nilusr_filesystem PRIVATE
+            FILESYSTEM_STDIO_EXPORTS=1
+            DONT_PROTECT_FILEIO_FUNCTIONS=1
+            SUPPORT_PACKED_STORE=1
+        )
+        target_link_libraries(nilusr_filesystem PUBLIC
+            nilusr_vpklib nilusr_tier2 nilusr_vstdlib nilusr_build_settings)
+
         target_link_libraries(nilusr_mathlib PUBLIC nilusr_tier0)
+
+        # Seventh slice: bitmap + vtf — image format conversion and VTF
+        # texture loading, both prerequisites of materialsystem.
+        set(HL2U_NILUSR_BITMAP_SOURCES
+            nilusr/bitmap/ImageByteSwap.cpp
+            nilusr/bitmap/colorconversion.cpp
+            nilusr/bitmap/float_bm.cpp
+            nilusr/bitmap/float_bm2.cpp
+            nilusr/bitmap/float_bm3.cpp
+            nilusr/bitmap/float_bm_bilateral_filter.cpp
+            nilusr/bitmap/float_cube.cpp
+            nilusr/bitmap/imageformat.cpp
+            nilusr/bitmap/psd.cpp
+            nilusr/bitmap/resample.cpp
+            nilusr/bitmap/tgaloader.cpp
+            nilusr/bitmap/tgawriter.cpp
+            nilusr/bitmap/bitmap.cpp
+            nilusr/bitmap/float_bm4.cpp
+        )
+        add_library(nilusr_bitmap STATIC ${HL2U_NILUSR_BITMAP_SOURCES})
+        target_include_directories(nilusr_bitmap PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/thirdparty/stb"
+        )
+        target_link_libraries(nilusr_bitmap PUBLIC
+            nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
+        set(HL2U_NILUSR_VTF_SOURCES
+            nilusr/vtf/convert_x360.cpp
+            nilusr/vtf/vtf.cpp
+            nilusr/vtf/s3tc_decode.cpp
+        )
+        add_library(nilusr_vtf STATIC ${HL2U_NILUSR_VTF_SOURCES})
+        target_link_libraries(nilusr_vtf PUBLIC
+            nilusr_bitmap nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
+        # Eighth slice: materialsystem.
+        #
+        # The repo currently boots the material system on the empty backend,
+        # and we are now scaffolding the Wii U-specific backend beside it.
+        # The empty implementation remains the fallback compatibility layer
+        # while the new GX2 target is brought up. The long-term plan is to
+        # replace this shim with a real GX2-backed IShaderAPI/IShaderDevice.
+        set(HL2U_NILUSR_SHADERLIB_SOURCES
+            nilusr/materialsystem/shaderlib/BaseShader.cpp
+            nilusr/materialsystem/shaderlib/ShaderDLL.cpp
+            nilusr/materialsystem/shaderlib/shaderlib_cvar.cpp
+        )
+        add_library(nilusr_shaderlib STATIC ${HL2U_NILUSR_SHADERLIB_SOURCES})
+        target_include_directories(nilusr_shaderlib PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
+        )
+        target_link_libraries(nilusr_shaderlib PUBLIC
+            nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
+        # The active shader backend: a real GX2 IShaderAPI / IShaderDevice /
+        # IShaderShadow / IHardwareConfigInternal implementation. The bulk of
+        # those interfaces is defaulted in shaderapiwiiu_stubs.h (generated
+        # from the preprocessed headers); the .cpp overrides what actually
+        # does something.
+        add_library(nilusr_shaderapiwiiu STATIC
+            nilusr/materialsystem/shaderapiwiiu/shaderapiwiiu.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_format.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_framebuffer.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_texture.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_mesh.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_shader.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_renderstate.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_draw.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_meshrender.cpp
+        )
+        target_include_directories(nilusr_shaderapiwiiu PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
+            "${HL2U_VENDORED_NILUSR_DIR}"
+        )
+        # nilusr_bitmap for ImageLoader::GetMemRequired/ImageFormatInfo, which
+        # gx2_format.cpp uses to size uploads from the source format rather
+        # than assuming 4 bytes per texel.
+        target_link_libraries(nilusr_shaderapiwiiu PUBLIC
+            nilusr_bitmap nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
+        # Built as a compile-only reference, and deliberately NOT linked into
+        # hl2u. It registers the same interface version strings as
+        # shaderapiwiiu (SHADERAPI/SHADER_DEVICE/SHADER_DEVICE_MGR/
+        # HARDWARECONFIG/DEBUG_TEXTURE_INFO/SHADERSHADOW). InterfaceReg
+        # prepends to a global list and CreateInterface returns the first
+        # match, so linking both would make the choice of backend depend on
+        # static initialiser order — and the whole-archive flags below would
+        # guarantee both sets registered. Keep it out of
+        # HL2U_WHOLE_ARCHIVE_LIBS and out of the hl2u link line.
+        add_library(nilusr_shaderapiempty STATIC
+            nilusr/materialsystem/shaderapiempty/shaderapiempty.cpp)
+        target_include_directories(nilusr_shaderapiempty PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
+        )
+        target_link_libraries(nilusr_shaderapiempty PUBLIC
+            nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
+        set(HL2U_NILUSR_MATERIALSYSTEM_SOURCES
+            nilusr/materialsystem/CColorCorrection.cpp
+            nilusr/materialsystem/cmaterial.cpp
+            nilusr/materialsystem/cmaterial_queuefriendly.cpp
+            nilusr/materialsystem/CMaterialSubRect.cpp
+            nilusr/materialsystem/cmaterialvar.cpp
+            nilusr/materialsystem/cmatnullrendercontext.cpp
+            nilusr/materialsystem/colorspace.cpp
+            nilusr/materialsystem/ctexture.cpp
+            nilusr/public/filesystem_helpers.cpp
+            nilusr/materialsystem/imagepacker.cpp
+            nilusr/materialsystem/mat_stub.cpp
+            nilusr/materialsystem/materialsystem_global.cpp
+            nilusr/materialsystem/morph.cpp
+            nilusr/materialsystem/occlusionquerymgr.cpp
+            nilusr/materialsystem/shadersystem.cpp
+            nilusr/materialsystem/texturemanager.cpp
+            nilusr/materialsystem/pch_materialsystem.cpp
+            nilusr/materialsystem/cmaterialdict.cpp
+            nilusr/materialsystem/cmaterialsystem.cpp
+            nilusr/materialsystem/cmatlightmaps.cpp
+            nilusr/materialsystem/cmatrendercontext.cpp
+            nilusr/materialsystem/cmatqueuedrendercontext.cpp
+            nilusr/materialsystem/ctexturecompositor.cpp
+        )
+        add_library(nilusr_materialsystem STATIC
+            ${HL2U_NILUSR_MATERIALSYSTEM_SOURCES})
+        target_include_directories(nilusr_materialsystem PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
+            "${HL2U_VENDORED_NILUSR_DIR}"
+        )
+        target_link_libraries(nilusr_materialsystem PUBLIC
+            nilusr_shaderlib nilusr_vtf nilusr_bitmap nilusr_tier2
+            nilusr_vstdlib nilusr_mathlib nilusr_build_settings)
+
+        # tier3: the appsystem glue layer VGUI sits on. vgui2's CVGui derives
+        # from CTier3AppSystem, so Connect/Disconnect pull in
+        # ConnectTier3Libraries and the g_pVGui* globals from here.
+        set(HL2U_NILUSR_TIER3_SOURCES
+            nilusr/tier3/tier3.cpp
+            nilusr/tier3/mdlutils.cpp
+            nilusr/tier3/choreoutils.cpp
+            nilusr/tier3/scenetokenprocessor.cpp
+            nilusr/tier3/studiohdrstub.cpp
+        )
+        add_library(nilusr_tier3 STATIC ${HL2U_NILUSR_TIER3_SOURCES})
+        target_include_directories(nilusr_tier3 PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/public/tier3"
+        )
+        target_link_libraries(nilusr_tier3 PUBLIC
+            nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
+        # ------------------------------------------------------------------
+        # Ninth slice: VGUI.
+        #
+        # This is the stack the main menu is actually built out of:
+        #   vgui_surfacelib  - font rasterisation (freetype on non-Windows)
+        #   vgui2            - the panel/scheme/localisation core
+        #   vgui_controls    - the widgets themselves
+        #   vguimatsurface   - ISurface implemented on top of materialsystem
+        #
+        # Source-list shape follows upstream's wscripts, with two deliberate
+        # differences noted at each target: Windows-only files are dropped,
+        # and shared helpers that another target already compiles are not
+        # repeated (they would be duplicate symbols once whole-archived).
+        # ------------------------------------------------------------------
+        set(HL2U_NILUSR_VGUI_SURFACELIB_SOURCES
+            nilusr/vgui2/vgui_surfacelib/BitmapFont.cpp
+            nilusr/vgui2/vgui_surfacelib/FontAmalgam.cpp
+            nilusr/vgui2/vgui_surfacelib/FontEffects.cpp
+            nilusr/vgui2/vgui_surfacelib/FontManager.cpp
+            # linuxfont.cpp is the freetype backend; Win32Font/osxfont are the
+            # GDI and CoreText ones and do not apply.
+            nilusr/vgui2/vgui_surfacelib/linuxfont.cpp
+        )
+        # linuxfont.cpp rasterises through freetype. wiiu-cmake already puts
+        # portlibs/ppc on CMAKE_FIND_ROOT_PATH, so the stock FindFreetype
+        # module resolves the cross-compiled copy. Link the static deps
+        # pkg-config reports (bz2/png/z/brotli) explicitly — there is no
+        # shared-library loader to pull them in implicitly.
+        find_package(Freetype REQUIRED)
+        foreach(_dep bz2 png16 z brotlidec brotlicommon)
+            find_library(HL2U_FT_${_dep} ${_dep} REQUIRED)
+            list(APPEND HL2U_FREETYPE_DEPS "${HL2U_FT_${_dep}}")
+        endforeach()
+
+        add_library(nilusr_vgui_surfacelib STATIC
+            ${HL2U_NILUSR_VGUI_SURFACELIB_SOURCES})
+        target_include_directories(nilusr_vgui_surfacelib PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/vgui2"
+        )
+        target_link_libraries(nilusr_vgui_surfacelib PUBLIC
+            nilusr_tier3 nilusr_tier2 nilusr_mathlib nilusr_build_settings
+            Freetype::Freetype ${HL2U_FREETYPE_DEPS})
+
+        set(HL2U_NILUSR_VGUI2_SOURCES
+            nilusr/vgui2/src/Bitmap.cpp
+            nilusr/vgui2/src/Border.cpp
+            nilusr/vgui2/src/ScalableImageBorder.cpp
+            nilusr/vgui2/src/ImageBorder.cpp
+            nilusr/vgui2/src/fileimage.cpp
+            nilusr/public/filesystem_init.cpp
+            nilusr/public/UnicodeFileHelpers.cpp
+            # Despite the name, upstream builds InputWin32.cpp on every
+            # platform - it is the generic vgui input core, not a Win32 shim.
+            nilusr/vgui2/src/InputWin32.cpp
+            nilusr/vgui2/src/LocalizedStringTable.cpp
+            nilusr/vgui2/src/MemoryBitmap.cpp
+            nilusr/vgui2/src/MessageListener.cpp
+            nilusr/vgui2/src/Scheme.cpp
+            nilusr/vgui2/src/vgui.cpp
+            nilusr/vgui2/src/vgui_internal.cpp
+            nilusr/vgui2/src/vgui_key_translation.cpp
+            nilusr/vgui2/src/VPanel.cpp
+            nilusr/vgui2/src/VPanelWrapper.cpp
+            nilusr/vgui2/src/keyrepeat.cpp
+            # POSIX branch. Surface.cpp/System.cpp are the Win32 ones, and
+            # Surface.cpp would also register a second ISurface under
+            # VGUI_SURFACE_INTERFACE_VERSION alongside vguimatsurface's.
+            nilusr/vgui2/src/system_posix.cpp
+        )
+        add_library(nilusr_vgui2 STATIC ${HL2U_NILUSR_VGUI2_SOURCES})
+        target_include_directories(nilusr_vgui2 PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/vgui2/src"
+        )
+        target_compile_definitions(nilusr_vgui2 PRIVATE
+            DONT_PROTECT_FILEIO_FUNCTIONS=1)
+        target_link_libraries(nilusr_vgui2 PUBLIC
+            nilusr_vgui_surfacelib nilusr_tier3 nilusr_tier2 nilusr_mathlib
+            nilusr_build_settings)
+
+        file(GLOB HL2U_NILUSR_VGUI_CONTROLS_SOURCES
+            "${HL2U_VENDORED_NILUSR_DIR}/vgui2/vgui_controls/*.cpp")
+        add_library(nilusr_vgui_controls STATIC
+            ${HL2U_NILUSR_VGUI_CONTROLS_SOURCES}
+            nilusr/public/vgui_controls/vgui_controls.cpp)
+        target_link_libraries(nilusr_vgui_controls PUBLIC
+            nilusr_vgui2 nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
+        set(HL2U_NILUSR_VGUIMATSURFACE_SOURCES
+            nilusr/vguimatsurface/Clip2D.cpp
+            nilusr/vguimatsurface/Cursor.cpp
+            nilusr/vguimatsurface/FontTextureCache.cpp
+            nilusr/vguimatsurface/Input.cpp
+            nilusr/vguimatsurface/MatSystemSurface.cpp
+            nilusr/vguimatsurface/TextureDictionary.cpp
+            # Upstream also lists vgui_key_translation.cpp,
+            # filesystem_helpers.cpp and vgui_controls.cpp here. Each is
+            # already compiled into nilusr_vgui2 / nilusr_materialsystem /
+            # nilusr_vgui_controls; repeating them here would be a duplicate
+            # symbol once these archives are linked whole.
+            # memorybitmap.cpp is Windows-only.
+            #
+            # asanstubs.cpp is excluded deliberately. It defines every
+            # vgui::VPanel method as an empty body so that upstream's
+            # standalone vguimatsurface DLL links without pulling in vgui2's
+            # VPanel.cpp. Here both end up in one image: the linker reports
+            # them as duplicate definitions, and had it instead picked the
+            # stubs, every panel would silently lay out at position 0 with
+            # zero size. nilusr_vgui2 supplies the real implementation.
+        )
+        add_library(nilusr_vguimatsurface STATIC
+            ${HL2U_NILUSR_VGUIMATSURFACE_SOURCES})
+        target_include_directories(nilusr_vguimatsurface PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/vguimatsurface"
+        )
+        target_compile_definitions(nilusr_vguimatsurface PRIVATE
+            VGUIMATSURFACE_DLL_EXPORT=1
+            GAMEUI_EXPORTS=1
+            DONT_PROTECT_FILEIO_FUNCTIONS=1)
+        target_link_libraries(nilusr_vguimatsurface PUBLIC
+            nilusr_vgui_controls nilusr_vgui2 nilusr_vgui_surfacelib
+            nilusr_materialsystem nilusr_tier2 nilusr_mathlib
+            nilusr_build_settings)
+
+        # Every library here publishes itself through
+        # EXPOSE_SINGLE_INTERFACE_GLOBALVAR, registering into the
+        # InterfaceReg list from a static initializer. Callers reach those
+        # interfaces by version *string* via CreateInterface, so nothing
+        # references the objects by symbol and a normal static link drops
+        # them outright — CreateInterface then finds nothing at runtime
+        # while the build still reports success. Any future module that
+        # exposes an interface this way belongs in this list.
+        #
+        # Raw ld flags rather than $<LINK_LIBRARY:WHOLE_ARCHIVE,...>: the
+        # CafeOS platform module does not define that link feature, and
+        # the generator expression silently expands to nothing, dropping
+        # the library from the link line entirely.
+        set(HL2U_WHOLE_ARCHIVE_LIBS
+            nilusr_filesystem
+            nilusr_materialsystem
+            nilusr_shaderapiwiiu
+            # vstdlib/cvar.cpp registers CCvar under CVAR_INTERFACE_VERSION
+            # purely from a static initializer, so a normal link drops it.
+            # ConnectTier1Libraries() then resolves that version string to
+            # cmaterialsystem's GetICVar() forwarder, which returns the
+            # still-null g_pCVar and assigns it straight back — leaving
+            # g_pCVar permanently NULL. WasConVarSpecifiedOnCommandLine()
+            # dereferences it without a guard on the OverrideConfig path, so
+            # this is a null deref during material system startup, not just
+            # "console variables do not work".
+            nilusr_vstdlib
+            # vgui2 registers IVGui/ISchemeManager/ILocalize/ISystem/IPanel/
+            # IInput, and vguimatsurface registers ISurface — all from static
+            # initializers, all resolved by version string.
+            nilusr_vgui2
+            nilusr_vguimatsurface
+        )
         target_link_libraries(hl2u PRIVATE
-            nilusr_tier2 nilusr_mathlib nilusr_vstdlib nilusr_tier1 nilusr_tier0)
+            -Wl,--whole-archive
+            ${HL2U_WHOLE_ARCHIVE_LIBS}
+            -Wl,--no-whole-archive
+            nilusr_vgui_controls
+            nilusr_vgui_surfacelib
+            nilusr_shaderlib
+            nilusr_vtf nilusr_bitmap
+            nilusr_vpklib nilusr_tier3 nilusr_tier2 nilusr_mathlib
+            nilusr_tier1 nilusr_tier0)
     else()
         message(WARNING "HL2U_USE_VENDORED_NILUSR is ON but engine_port/nilusr is missing")
     endif()

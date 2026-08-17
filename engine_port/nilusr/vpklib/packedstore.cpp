@@ -138,6 +138,75 @@ static int SkipFile( char const * &pData )					// returns highest file index
 	return nHighestChunkIndex;
 }
 
+#ifdef VALVE_BIG_ENDIAN
+//-----------------------------------------------------------------------------
+// VPK files are always little-endian on disk, whatever the host. The
+// directory block is not deserialized field by field — it is read as one
+// blob and the structs below are overlaid on it in place — so there is no
+// read path to byteswap. Instead we walk the blob once after loading and
+// swap every multi-byte field where it sits.
+//
+// The traversal has to mirror BuildHashTables/SkipAllFilesInDir/SkipFile
+// exactly, and has to swap each field before using it to advance
+// (m_nMetaDataSize in particular). The 0xffff part-descriptor terminator
+// is byte-symmetric, so testing for it works either way.
+//
+// This assumes read-only use, which is all the console build does. The
+// swap is in place, so the in-memory directory is now host-endian; a VPK
+// written back out from it would need the inverse swap on the way down.
+//-----------------------------------------------------------------------------
+static void ByteswapDirectoryFromLittleEndian( uint8 *pDirectoryBase )
+{
+	char *pData = reinterpret_cast<char *>( pDirectoryBase );
+
+	while( *pData )											// for each extension
+	{
+		pData += 1 + V_strlen( pData );						// skip extension name
+
+		while( *pData )										// for each directory
+		{
+			pData += 1 + V_strlen( pData );					// skip directory name
+
+			while( *pData )									// for each file
+			{
+				pData += 1 + V_strlen( pData );				// skip file base name
+
+				// CFileHeaderFixedData: uint32 CRC then uint16 metadata size.
+				// memcpy because the block is packed to byte alignment.
+				uint32 nFileCRC;
+				Q_memcpy( &nFileCRC, pData, sizeof( nFileCRC ) );
+				nFileCRC = LittleDWord( nFileCRC );
+				Q_memcpy( pData, &nFileCRC, sizeof( nFileCRC ) );
+				pData += sizeof( uint32 );
+
+				uint16 nMetaDataSize;
+				Q_memcpy( &nMetaDataSize, pData, sizeof( nMetaDataSize ) );
+				nMetaDataSize = LittleWord( nMetaDataSize );
+				Q_memcpy( pData, &nMetaDataSize, sizeof( nMetaDataSize ) );
+				pData += sizeof( uint16 );
+
+				// Variable-length run of part descriptors, 0xffff terminated
+				while( Q_memcmp( pData, &packedfileindex_end, sizeof( packedfileindex_end ) ) != 0 )
+				{
+					CFilePartDescr part;
+					Q_memcpy( &part, pData, sizeof( part ) );
+					part.m_nFileNumber     = LittleWord( part.m_nFileNumber );
+					part.m_nFileDataOffset = LittleDWord( part.m_nFileDataOffset );
+					part.m_nFileDataSize   = LittleDWord( part.m_nFileDataSize );
+					Q_memcpy( pData, &part, sizeof( part ) );
+					pData += sizeof( CFilePartDescr );
+				}
+
+				pData += sizeof( PackFileIndex_t );			// terminator
+				pData += nMetaDataSize;						// opaque metadata blob
+			}
+			pData++;										// end of files in this directory
+		}
+		pData++;											// end of directories for this extension
+	}
+}
+#endif // VALVE_BIG_ENDIAN
+
 static inline int SkipAllFilesInDir( char const * & pData )
 {
 	int nHighestChunkIndex = -1;
@@ -308,9 +377,24 @@ CPackedStore::CPackedStore( char const *pFileBasename, char *pszFName, IBaseFile
 			// first, check if it is the new versioned variant
 			VPKDirHeader_t dirHeader;
 			// try to read the header.
-			if ( 
-				( dirFile.Read( &dirHeader, sizeof( dirHeader ) ) == sizeof( dirHeader ) ) &&
-				( dirHeader.m_nHeaderMarker == VPK_HEADER_MARKER ) )
+			bool bReadDirHeader = ( dirFile.Read( &dirHeader, sizeof( dirHeader ) ) == sizeof( dirHeader ) );
+#ifdef VALVE_BIG_ENDIAN
+			// The header is little-endian on disk. Swap before the marker
+			// test, or it never matches on a big-endian host and we fall
+			// through to the pre-versioned format path with a garbage
+			// directory size.
+			if ( bReadDirHeader )
+			{
+				dirHeader.m_nHeaderMarker     = LittleDWord( dirHeader.m_nHeaderMarker );
+				dirHeader.m_nVersion          = LittleDWord( dirHeader.m_nVersion );
+				dirHeader.m_nDirectorySize    = LittleDWord( dirHeader.m_nDirectorySize );
+				dirHeader.m_nEmbeddedChunkSize = LittleDWord( dirHeader.m_nEmbeddedChunkSize );
+				dirHeader.m_nChunkHashesSize  = LittleDWord( dirHeader.m_nChunkHashesSize );
+				dirHeader.m_nSelfHashesSize   = LittleDWord( dirHeader.m_nSelfHashesSize );
+				dirHeader.m_nSignatureSize    = LittleDWord( dirHeader.m_nSignatureSize );
+			}
+#endif
+			if ( bReadDirHeader && ( dirHeader.m_nHeaderMarker == VPK_HEADER_MARKER ) )
 			{
 				if ( dirHeader.m_nVersion == VPK_PREVIOUS_VERSION ) 
 				{
@@ -343,6 +427,11 @@ CPackedStore::CPackedStore( char const *pFileBasename, char *pszFName, IBaseFile
 			m_nDirectoryDataSize = dirHeader.m_nDirectorySize;
 			m_DirectoryData.SetCount( nSize );
 			dirFile.MustRead( DirectoryData(), nSize );
+#ifdef VALVE_BIG_ENDIAN
+			// Swap the directory tree in place before anything indexes it;
+			// BuildHashTables() below walks this same block.
+			ByteswapDirectoryFromLittleEndian( DirectoryData() );
+#endif
 			// now, if we are opening for write, read the entire contents of the embedded data chunk in the dir into ram
 			if ( bOpenForWrite && bNewFileFormat )
 			{
@@ -375,6 +464,17 @@ CPackedStore::CPackedStore( char const *pFileBasename, char *pszFName, IBaseFile
 			int ctHashes = cbVecHashes/sizeof(m_vecChunkHashFraction[0]);
 			m_vecChunkHashFraction.EnsureCount( ctHashes );
 			dirFile.MustRead( m_vecChunkHashFraction.Base(), cbVecHashes );
+#ifdef VALVE_BIG_ENDIAN
+			// Three little-endian ints per entry; the trailing MD5 is a
+			// byte array and must be left alone.
+			FOR_EACH_VEC( m_vecChunkHashFraction, iSwap )
+			{
+				ChunkHashFraction_t &entry = m_vecChunkHashFraction[iSwap];
+				entry.m_nPackFileNumber = LittleDWord( entry.m_nPackFileNumber );
+				entry.m_nFileFraction   = LittleDWord( entry.m_nFileFraction );
+				entry.m_cbChunkLen      = LittleDWord( entry.m_cbChunkLen );
+			}
+#endif
 			FOR_EACH_VEC( m_vecChunkHashFraction, i )
 			{
 				int idxFound = m_vecChunkHashFraction.Find( m_vecChunkHashFraction[i] );
@@ -413,12 +513,14 @@ CPackedStore::CPackedStore( char const *pFileBasename, char *pszFName, IBaseFile
 				// Read the public key
 				uint32 cubPublicKey = 0;
 				dirFile.MustRead( &cubPublicKey, sizeof(cubPublicKey) );
+				cubPublicKey = LittleDWord( cubPublicKey );
 				m_SignaturePublicKey.SetCount( cubPublicKey );
 				dirFile.MustRead( m_SignaturePublicKey.Base(), cubPublicKey );
 
 				// Read the private key
 				uint32 cubSignature = 0;
 				dirFile.MustRead( &cubSignature, sizeof(cubSignature) );
+				cubSignature = LittleDWord( cubSignature );
 				m_Signature.SetCount( cubSignature );
 				dirFile.MustRead( m_Signature.Base(), cubSignature );
 			}

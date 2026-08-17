@@ -283,6 +283,14 @@ void CSystem::ShellExecute(const char *command, const char *file)
 		return;
 	}
 
+#if defined( __DEVKITPPC__ )
+	// CafeOS has no fork/exec and no shell to hand a URL to - an application
+	// is the whole process. Callers (the "visit our website" style buttons in
+	// the menu) treat this as best-effort, so log and move on.
+	Msg( "ShellExecute(open, %s): unsupported on Wii U\n", file ? file : "" );
+	return;
+#else
+
 #ifdef OSX
 	const char *szCommand = "open";
 #else
@@ -315,6 +323,7 @@ void CSystem::ShellExecute(const char *command, const char *file)
 		execlp( szCommand, szCommand, file, (char *)0 );
 		Assert( !"execlp failed" );
 	}
+#endif // __DEVKITPPC__
 }
 
 void CSystem::ShellExecuteEx( const char *command, const char *file, const char *pParams )

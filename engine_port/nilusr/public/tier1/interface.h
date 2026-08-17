@@ -152,6 +152,14 @@ public:
 // load/unload components
 class CSysModule;
 
+#ifdef __DEVKITPPC__
+// Sentinel handle for the statically-linked Wii U build: there are no
+// loadable modules, so Sys_LoadModule hands this back for any request and
+// Sys_GetFactory maps it to this image's own factory. Deliberately not
+// null, since callers treat null as "load failed".
+#define SYS_STATIC_SELF_MODULE reinterpret_cast<CSysModule *>( -1 )
+#endif
+
 // interface return status
 enum 
 {

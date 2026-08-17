@@ -316,6 +316,15 @@ bool foundLibraryWithPrefix( char *pModuleAbsolutePath, size_t AbsolutePathSize,
 //-----------------------------------------------------------------------------
 CSysModule *Sys_LoadModule( const char *pModuleName, Sys_Flags flags /* = SYS_NOFLAGS (0) */ )
 {
+#ifdef __DEVKITPPC__
+	// The Wii U build is a single statically-linked RPX: every module
+	// Source would otherwise dlopen (shaderapi, client, server, ...) is
+	// already in this image, having self-registered into the InterfaceReg
+	// list at static-init time. Hand back a sentinel that Sys_GetFactory
+	// resolves to this image's own factory, so callers written against
+	// dynamic loading keep working unmodified.
+	return SYS_STATIC_SELF_MODULE;
+#else
 	// If using the Steam filesystem, either the DLL must be a minimum footprint
 	// file in the depot (MFP) or a filesystem GetLocalCopy() call must be made
 	// prior to the call to this routine.
@@ -464,6 +473,7 @@ CSysModule *Sys_LoadModule( const char *pModuleName, Sys_Flags flags /* = SYS_NO
 #endif
 
 	return reinterpret_cast<CSysModule *>(hDLL);
+#endif // __DEVKITPPC__
 }
 
 //-----------------------------------------------------------------------------
@@ -499,6 +509,12 @@ void Sys_UnloadModule( CSysModule *pModule )
 	if ( !pModule )
 		return;
 
+#ifdef __DEVKITPPC__
+	// Nothing was ever loaded; unloading this image would be nonsense.
+	if ( pModule == SYS_STATIC_SELF_MODULE )
+		return;
+#endif
+
 	HMODULE	hDLL = reinterpret_cast<HMODULE>(pModule);
 
 #ifdef _WIN32
@@ -518,6 +534,13 @@ CreateInterfaceFn Sys_GetFactory( CSysModule *pModule )
 {
 	if ( !pModule )
 		return NULL;
+
+#ifdef __DEVKITPPC__
+	// See Sys_LoadModule: on the statically-linked Wii U build every
+	// module resolves to this image's own factory.
+	if ( pModule == SYS_STATIC_SELF_MODULE )
+		return Sys_GetFactoryThis();
+#endif
 
 	HMODULE	hDLL = reinterpret_cast<HMODULE>(pModule);
 #ifdef _WIN32

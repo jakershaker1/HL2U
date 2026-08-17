@@ -1406,6 +1406,96 @@ bool Q_AggressiveStripPrecedingAndTrailingWhitespace( char *pch )
 	return bStrippedWhitespace;
 }
 
+#if defined( __DEVKITPPC__ )
+//-----------------------------------------------------------------------------
+// CafeOS has no iconv. devkitPPC ships <iconv.h>, but newlib is built without
+// the encoding tables, so iconv_open/iconv/iconv_close do not link. Source
+// only ever asks iconv for UCS-2 <-> UTF-8 <-> UTF-32, which are mechanical
+// conversions, so they are done directly below.
+//
+// Byte order: the iconv calls in this file name "UCS-2LE" and "UTF-32LE"
+// explicitly, which would byte-swap every character on a big-endian target.
+// These operate on in-memory strings and therefore stay in native order -
+// the same thing the _WIN32 branches (and hence the big-endian x360 build)
+// do by just widening or copying.
+//
+// UCS-2 is BMP-only by definition, so anything above U+FFFF is replaced with
+// U+FFFD rather than encoded as a surrogate pair.
+//-----------------------------------------------------------------------------
+namespace
+{
+	const uint32 kReplacementChar = 0xFFFDu;
+
+	// Encodes one code point as UTF-8. Returns bytes written, or 0 if the
+	// output has no room (the caller then stops).
+	int HL2U_EncodeUTF8( uint32 uCodePoint, char *pOut, int nAvail )
+	{
+		if ( uCodePoint < 0x80u )
+		{
+			if ( nAvail < 1 )
+				return 0;
+			pOut[0] = (char)uCodePoint;
+			return 1;
+		}
+		if ( uCodePoint < 0x800u )
+		{
+			if ( nAvail < 2 )
+				return 0;
+			pOut[0] = (char)( 0xC0u | ( uCodePoint >> 6 ) );
+			pOut[1] = (char)( 0x80u | ( uCodePoint & 0x3Fu ) );
+			return 2;
+		}
+		if ( nAvail < 3 )
+			return 0;
+		pOut[0] = (char)( 0xE0u | ( uCodePoint >> 12 ) );
+		pOut[1] = (char)( 0x80u | ( ( uCodePoint >> 6 ) & 0x3Fu ) );
+		pOut[2] = (char)( 0x80u | ( uCodePoint & 0x3Fu ) );
+		return 3;
+	}
+
+	// Decodes one UTF-8 sequence and advances *ppIn. A malformed or truncated
+	// sequence yields U+FFFD and consumes exactly one byte, so callers always
+	// make forward progress and cannot spin.
+	uint32 HL2U_DecodeUTF8( const char **ppIn, const char *pEnd )
+	{
+		const unsigned char *p = (const unsigned char *)*ppIn;
+		const unsigned char c = p[0];
+
+		uint32 uCP;
+		int nExtra;
+		if ( c < 0x80u )                 { uCP = c;           nExtra = 0; }
+		else if ( ( c & 0xE0u ) == 0xC0u ) { uCP = c & 0x1Fu; nExtra = 1; }
+		else if ( ( c & 0xF0u ) == 0xE0u ) { uCP = c & 0x0Fu; nExtra = 2; }
+		else if ( ( c & 0xF8u ) == 0xF0u ) { uCP = c & 0x07u; nExtra = 3; }
+		else
+		{
+			*ppIn += 1;
+			return kReplacementChar;
+		}
+
+		// Need bytes p[0..nExtra] to all be in range.
+		if ( (const char *)( p + nExtra ) >= pEnd )
+		{
+			*ppIn += 1;
+			return kReplacementChar;
+		}
+
+		for ( int i = 1; i <= nExtra; ++i )
+		{
+			if ( ( p[i] & 0xC0u ) != 0x80u )
+			{
+				*ppIn += 1;
+				return kReplacementChar;
+			}
+			uCP = ( uCP << 6 ) | ( p[i] & 0x3Fu );
+		}
+
+		*ppIn += nExtra + 1;
+		return uCP;
+	}
+}
+#endif // __DEVKITPPC__
+
 //-----------------------------------------------------------------------------
 // Purpose: Converts a ucs2 string to a unicode (wchar_t) one, no-op on win32
 //-----------------------------------------------------------------------------
@@ -1419,6 +1509,16 @@ int _V_UCS2ToUnicode( const ucs2 *pUCS2, wchar_t *pUnicode, int cubDestSizeInByt
 #ifdef _WIN32
 	int cchResult = V_wcslen( pUCS2 );
 	V_memcpy( pUnicode, pUCS2, cubDestSizeInBytes );
+#elif defined( __DEVKITPPC__ )
+	// Widen UCS-2 to the 4-byte wchar_t, native order.
+	const int nMaxChars = cubDestSizeInBytes / (int)sizeof( wchar_t );
+	int cchResult = 0;
+	while ( cchResult < nMaxChars - 1 && pUCS2[cchResult] )
+	{
+		pUnicode[cchResult] = (wchar_t)pUCS2[cchResult];
+		++cchResult;
+	}
+	pUnicode[cchResult] = 0;
 #else
 	iconv_t conv_t = iconv_open( "UCS-4LE", "UCS-2LE" );
 	int cchResult = -1;
@@ -1459,6 +1559,23 @@ int _V_UnicodeToUCS2( const wchar_t *pUnicode, int cubSrcInBytes, char *pUCS2, i
 	wcsncpy( pDest, pUnicode, cchResult );
 	// Make sure we NULL-terminate.
 	pDest[ cchResult - 1 ] = 0;
+#elif defined( __DEVKITPPC__ )
+	// Narrow 4-byte wchar_t down to UCS-2, native order. Anything outside the
+	// BMP has no UCS-2 representation, so it becomes U+FFFD.
+	ucs2 *pDestUCS2 = (ucs2 *)pUCS2;
+	const int nSrcChars = cubSrcInBytes / (int)sizeof( wchar_t );
+	const int nMaxUCS2Chars = cubDestSizeInBytes / (int)sizeof( ucs2 );
+	int cchResult = 0;
+	while ( cchResult < nSrcChars && cchResult < nMaxUCS2Chars - 1 && pUnicode[cchResult] )
+	{
+		const uint32 uCP = (uint32)pUnicode[cchResult];
+		pDestUCS2[cchResult] = (ucs2)( uCP <= 0xFFFFu ? uCP : kReplacementChar );
+		++cchResult;
+	}
+	if ( nMaxUCS2Chars > 0 )
+	{
+		pDestUCS2[cchResult] = 0;
+	}
 #elif defined (POSIX)
 	iconv_t conv_t = iconv_open( "UCS-2LE", "UTF-32LE" );
 	size_t cchResult = -1;
@@ -1494,6 +1611,20 @@ int _V_UCS2ToUTF8( const ucs2 *pUCS2, char *pUTF8, int cubDestSizeInBytes )
 #ifdef _WIN32
 	// under win32 wchar_t == ucs2, sigh
 	int cchResult = WideCharToMultiByte( CP_UTF8, 0, pUCS2, -1, pUTF8, cubDestSizeInBytes, NULL, NULL );
+#elif defined( __DEVKITPPC__ )
+	// UCS-2 -> UTF-8. Returns bytes written including the terminator, matching
+	// WideCharToMultiByte above.
+	int nOut = 0;
+	const int nRoom = cubDestSizeInBytes - 1;   // leave space for the null
+	for ( int i = 0; pUCS2[i]; ++i )
+	{
+		const int nWritten = HL2U_EncodeUTF8( (uint32)pUCS2[i], pUTF8 + nOut, nRoom - nOut );
+		if ( nWritten == 0 )
+			break;   // no room for this character; stop cleanly
+		nOut += nWritten;
+	}
+	pUTF8[nOut] = 0;
+	int cchResult = nOut + 1;
 #elif defined(POSIX)
 	iconv_t conv_t = iconv_open( "UTF-8", "UCS-2LE" );
 	size_t cchResult = -1;
@@ -1552,6 +1683,26 @@ int _V_UTF8ToUCS2( const char *pUTF8, int cubSrcInBytes, ucs2 *pUCS2, int cubDes
 #elif defined( _PS3 ) // bugbug JLB
 	int cchResult = 0;
 	Assert( 0 );
+#elif defined( __DEVKITPPC__ )
+	// UTF-8 -> UCS-2. Returns characters written including the terminator,
+	// matching MultiByteToWideChar above.
+	int cchResult = 0;
+	{
+		const char *pIn = pUTF8;
+		const char *pInEnd = pUTF8 + cubSrcInBytes;
+		const int nMaxChars = cubDestSizeInBytes / (int)sizeof( ucs2 );
+		int nOut = 0;
+		while ( pIn < pInEnd && *pIn && nOut < nMaxChars - 1 )
+		{
+			const uint32 uCP = HL2U_DecodeUTF8( &pIn, pInEnd );
+			pUCS2[nOut++] = (ucs2)( uCP <= 0xFFFFu ? uCP : kReplacementChar );
+		}
+		if ( nMaxChars > 0 )
+		{
+			pUCS2[nOut] = 0;
+		}
+		cchResult = nOut + 1;
+	}
 #elif defined(POSIX)
 	iconv_t conv_t = iconv_open( "UCS-2LE", "UTF-8" );
 	size_t cchResult = -1;

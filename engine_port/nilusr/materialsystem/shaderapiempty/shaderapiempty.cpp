@@ -1270,7 +1270,16 @@ EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CShaderAPIEmpty, IDebugTextureInfo,
 //-----------------------------------------------------------------------------
 // The main GL Shader util interface
 //-----------------------------------------------------------------------------
+#ifdef __DEVKITPPC__
+// materialsystem and the shader API are one image on Wii U rather than two
+// DLLs, so they cannot each own a g_pShaderUtil. Defer to materialsystem's
+// definition (cmaterialsystem.cpp), which already points at the material
+// system itself — the same object Connect() below resolves through the
+// factory, so sharing one variable keeps the assignment idempotent.
+extern IShaderUtil* g_pShaderUtil;
+#else
 IShaderUtil* g_pShaderUtil;
+#endif
 
 
 //-----------------------------------------------------------------------------

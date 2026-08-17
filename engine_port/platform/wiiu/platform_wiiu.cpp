@@ -5,6 +5,20 @@
 #include <whb/log_cafe.h>
 #include <whb/proc.h>
 
+#include <stdlib.h>
+
+// The C++ ABI's handler for calling a pure virtual function. devkitPPC leaves
+// it weak-undefined, which resolves to address 0 — so this shows up as a DSI
+// exception at PC=0 with no indication of what happened. The engine's
+// interfaces are wide (IShaderAPI alone is ~260 methods) and the backend fills
+// most of them from generated stub bases, so a missed override is a realistic
+// failure. Log before dying so the crash names itself.
+extern "C" void __cxa_pure_virtual() {
+    WHBLogPrintf("HL2U: FATAL - pure virtual function called. A class was "
+                 "instantiated with an unimplemented interface method.");
+    abort();
+}
+
 namespace wiiu {
 
 bool init() {

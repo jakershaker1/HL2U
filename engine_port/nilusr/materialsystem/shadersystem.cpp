@@ -313,6 +313,19 @@ void CShaderSystem::LoadAllShaderDLLs( )
 	// Add the shaders to the dictionary of shaders...
 	SetupShaderDictionary( i );
 
+#ifdef __DEVKITPPC__
+	// Everything below this point loads shader DLLs by filename. There are no
+	// loadable modules on Wii U: Sys_LoadModule returns SYS_STATIC_SELF_MODULE
+	// for *any* name, and Sys_GetFactory maps that back to this image's own
+	// factory. So each of these "loads" would succeed, hand back the same
+	// GetShaderDLLInternal() object already registered above, fail to match on
+	// filename in FindShaderDLL, and append a duplicate ShaderDLLInfo_t whose
+	// dictionary is identical to entry 0 - one per name tried, plus a matching
+	// duplicate Disconnect() at shutdown.
+	//
+	// The statically linked shaders are already in the dictionary, so there is
+	// nothing further to load.
+#else
 	// 360 has the the debug shaders in its dx9 dll
 	if ( IsPC() || !IsX360() )
 	{
@@ -354,6 +367,7 @@ void CShaderSystem::LoadAllShaderDLLs( )
 		LoadShaderDLL( "shader_test" DLL_EXT_STRING );
 	}
 #endif
+#endif // __DEVKITPPC__
 }
 
 const char *COM_GetModDirectory()

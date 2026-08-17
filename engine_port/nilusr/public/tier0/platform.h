@@ -1077,6 +1077,24 @@ inline T QWordSwapC( T dw )
 #define	VALVE_BIG_ENDIAN 1
 #endif
 
+//-----------------------------------------------------------------------------
+// True when this host must byteswap Source's on-disk asset formats (VTF,
+// BSP, MDL, ...) as it loads them, because those formats are always
+// little-endian regardless of target.
+//
+// Deliberately distinct from IsX360(). Loaders historically used IsX360()
+// as a stand-in for "big-endian", but that predicate also selects 360
+// asset *variants* — pre-tiled textures, culled mip chains, baked formats
+// — which were produced by an offline conversion step. A big-endian host
+// reading stock PC assets needs the byteswapping without any of that, so
+// only the endianness-related gates should use this.
+//-----------------------------------------------------------------------------
+#if defined( VALVE_BIG_ENDIAN )
+#define IsByteswappedAssetPlatform()	true
+#else
+#define IsByteswappedAssetPlatform()	false
+#endif
+
 // If a swapped float passes through the fpu, the bytes may get changed.
 // Prevent this by swapping floats as DWORDs.
 #define SafeSwapFloat( pOut, pIn )	(*((uint*)pOut) = DWordSwap( *((uint*)pIn) ))
