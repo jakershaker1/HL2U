@@ -190,7 +190,47 @@ public:
         // Deliberately allocates nothing here. This object is a file-scope
         // static, so the constructor runs during static init - before
         // wiiu::init() calls WHBGfxInit() and before tier0's allocator is
-        // stood up. All allocation happens in SetMode().
+        // stood up. Allocation happens in EnsureManagers()/SetMode().
+    }
+
+    //--------------------------------------------------------------------------
+    // Brings up everything that needs only GX2, without needing a video mode.
+    //
+    // The material system creates and downloads textures during its own Init()
+    // and ModInit() - well before anyone calls SetMode(). If the texture
+    // manager does not exist by then, CanDownloadTextures() is false, every
+    // standard texture (error/white/black/grey/...) is created but never
+    // realised, and they all sit at refcount 0. The first config update then
+    // reaches CTextureManager::RemoveUnusedTextures(), which destroys and
+    // removes *all* of them in a single pass while iterating - and
+    // ITextureInternal::Destroy mutates the same map, invalidating the
+    // precomputed iNext. The loop then walks off the end of the map.
+    //
+    // Only the framebuffer genuinely needs a mode set: it borrows WHBGfx's TV
+    // colour/depth buffers. The texture, shader and render-state managers just
+    // need GX2 itself, which wiiu::init() already brought up via WHBGfxInit()
+    // before main() touches the material system. So create those on demand.
+    //--------------------------------------------------------------------------
+    void EnsureManagers()
+    {
+        if (!m_pTextureManager)
+        {
+            m_pTextureManager = new gx2::CGX2TextureManager();
+            m_pTextureManager->Initialize();
+        }
+        if (!m_pShaderManager)
+        {
+            m_pShaderManager = new gx2::CGX2ShaderManager();
+            m_pShaderManager->Initialize();
+        }
+        if (!m_pRenderState)
+        {
+            m_pRenderState = new gx2::CGX2RenderState();
+        }
+        if (!m_pDynamicMesh)
+        {
+            m_pDynamicMesh = new gx2::CGX2Mesh(true);
+        }
     }
 
     virtual ~CWiiUShaderAPI()
@@ -336,34 +376,26 @@ public:
         (void)nAdapter;
         (void)info;
 
-        // First point in the boot sequence where GX2 and the allocator are
-        // both known good, so this is where the backend actually builds
-        // itself. Safe to call more than once.
-        Teardown();
+        // The texture/shader/render-state managers may already exist -
+        // EnsureManagers() builds them the first time the material system
+        // asks for a texture, which happens well before this point. Only the
+        // framebuffer is genuinely mode-dependent, so only it is rebuilt here.
+        EnsureManagers();
+
+        if (m_pFramebuffer)
+        {
+            m_pFramebuffer->Shutdown();
+            delete m_pFramebuffer;
+            m_pFramebuffer = NULL;
+        }
 
         m_pFramebuffer = new gx2::CGX2Framebuffer();
         if (!m_pFramebuffer->Initialize())
         {
-            Teardown();
+            delete m_pFramebuffer;
+            m_pFramebuffer = NULL;
             return false;
         }
-
-        m_pTextureManager = new gx2::CGX2TextureManager();
-        if (!m_pTextureManager->Initialize())
-        {
-            Teardown();
-            return false;
-        }
-
-        m_pShaderManager = new gx2::CGX2ShaderManager();
-        if (!m_pShaderManager->Initialize())
-        {
-            Teardown();
-            return false;
-        }
-
-        m_pRenderState = new gx2::CGX2RenderState();
-        m_pDynamicMesh = new gx2::CGX2Mesh(true);
 
         return true;
     }
@@ -536,6 +568,7 @@ public:
         (void)numCopies;
         (void)pTextureGroupName;
 
+        EnsureManagers();
         if (!m_pTextureManager)
         {
             return INVALID_SHADERAPI_TEXTURE_HANDLE;
@@ -634,6 +667,7 @@ public:
     // system single-threaded during bring-up rather than relying on this.
     virtual bool CanDownloadTextures() const override
     {
+        const_cast<CWiiUShaderAPI*>(this)->EnsureManagers();
         return m_pTextureManager != NULL;
     }
 

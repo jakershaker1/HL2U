@@ -100,6 +100,11 @@ namespace gx2
         int m_nCurrentRenderTarget;
         bool m_bInitialized;
 
+        // Guards the WHBGfxBeginRenderTV/FinishRenderTV pair. The material
+        // system can call BeginFrame/EndFrame unevenly during startup and
+        // teardown, and an unmatched pair wedges GX2.
+        bool m_bInFrame;
+
         // Borrowed from WHBGfx - not owned, never freed here.
         GX2ColorBuffer* m_pColorBuffer;
         GX2DepthBuffer* m_pDepthBuffer;

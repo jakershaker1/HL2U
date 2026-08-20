@@ -13,7 +13,24 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include <tier0/memdbgon.h>
 
-static CFontManager s_FontManager;
+// NOTE: deliberately NOT a file-scope static. CFontManager's constructor
+// allocates (m_FontAmalgams.EnsureCapacity, and FT_Init_FreeType below), and a
+// file-scope static runs during global construction - before main(), and so
+// before tier0's allocator object has been constructed.
+//
+// g_pMemAlloc is initialised statically to &s_StdMemAlloc, so the pointer is
+// valid immediately, but the object's vtable is not filled in until its own
+// constructor runs. Calling a virtual on it beforehand jumps through a null
+// vtable to address 0. On Wii U that crashed before a single line of output,
+// with a PPC stack full of "ReturnAddr 00000000".
+//
+// tier0 marks its allocator CONSTRUCT_EARLY (init_priority(101)) precisely to
+// avoid this, but that did not save us here: this constructor still ran 15th
+// of 92 global constructors. Rather than depend on init ordering across static
+// libraries, construct on first use - FontManager() is not called until well
+// after main() is running.
+//
+// See the accessor below.
 
 #ifdef WIN32
 extern bool s_bSupportsUnicode;
@@ -30,6 +47,8 @@ extern bool s_bSupportsUnicode;
 //-----------------------------------------------------------------------------
 CFontManager &FontManager()
 {
+	// Construct-on-first-use; see the comment at the top of this file.
+	static CFontManager s_FontManager;
 	return s_FontManager;
 }
 

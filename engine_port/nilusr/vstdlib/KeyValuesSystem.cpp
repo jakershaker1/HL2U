@@ -97,11 +97,22 @@ private:
 
 //-----------------------------------------------------------------------------
 // Instance singleton and expose interface to rest of code
+//
+// Constructed on first use rather than as a file-scope static. Other
+// translation units call KeyValuesSystem() *from their own global
+// constructors* - vgui's CSystem does `new KeyValues("registry")` in its
+// constructor, which routes through KeyValues::operator new to
+// AllocKeyValuesMemory() here. Global construction order across static
+// libraries is link-order dependent, and on the Wii U build the consumer ran
+// 58th while this singleton ran 66th, so the allocator pool was still
+// unconstructed and the process died before main().
+//
+// A function-local static makes the dependency order itself: whoever calls
+// KeyValuesSystem() first constructs it. See docs/TESTING.md.
 //-----------------------------------------------------------------------------
-static CKeyValuesSystem g_KeyValuesSystem;
-
 IKeyValuesSystem *KeyValuesSystem()
 {
+	static CKeyValuesSystem g_KeyValuesSystem;
 	return &g_KeyValuesSystem;
 }
 

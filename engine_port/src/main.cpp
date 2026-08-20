@@ -24,6 +24,7 @@
 #include <vgui/IInput.h>
 #include <vgui_controls/Panel.h>
 #include <vgui_controls/Controls.h>
+#include <inputsystem/iinputsystem.h>
 
 #include <whb/sdcard.h>
 
@@ -129,21 +130,29 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
     }
     Msg("HL2U: materialsystem connected on shaderapiwiiu (GX2 backend)\n");
 
-    pMaterials->ModInit();
-
     // Keep the material system synchronous for bring-up. Once the GX2 device
     // reports itself ready (CanDownloadTextures), queued rendering becomes
     // eligible and the material system would start driving the backend from a
     // second thread — which none of the GX2 layer is ready for yet.
     pMaterials->AllowThreading(false, -1);
 
-    // Generates g_config and, importantly, sets m_bGeneratedConfig — SetMode
-    // asserts on it.
-    if (!pMaterials->UpdateConfig(true)) {
-        Warning("HL2U: UpdateConfig reported no change; continuing\n");
-    }
-
-    MaterialSystem_Config_t config = pMaterials->GetCurrentConfigForVideoCard();
+    // NOT calling ModInit()/UpdateConfig() here, deliberately.
+    //
+    // Both funnel into ReadConfigFromConVars() -> ReloadMaterials(), which
+    // uncaches and rebuilds every material and texture. That is a response to
+    // a config change *at runtime*; at first boot there is nothing to reload -
+    // no material has ever been loaded. Running it walks the texture manager's
+    // bookkeeping in a state upstream never sees (zero content mounted, so
+    // every standard texture is unreferenced the moment it is created), and it
+    // crashed six different ways in a row, each fix moving the fault a few
+    // instructions further along the same call chain.
+    //
+    // SetMode() below is what actually brings the device up, and it does not
+    // need any of that. The MaterialSystem_Config_t constructor already
+    // supplies sane defaults, so build one directly rather than asking for the
+    // generated config. The m_bGeneratedConfig asserts this skips are all
+    // compiled out in release.
+    MaterialSystem_Config_t config;
     config.m_VideoMode.m_Width = 1280;
     config.m_VideoMode.m_Height = 720;
     config.m_VideoMode.m_Format = IMAGE_FORMAT_RGBA8888;
@@ -200,14 +209,40 @@ vgui::VPANEL BringUpVGui() {
         return 0;
     }
 
+    // CVGui::Connect() is what calls VGui_InternalLoadInterfaces(), which
+    // populates vgui2's *internal* g_pSurface and g_pIPanel. Those are
+    // separate from tier3's g_pVGuiSurface/g_pVGuiPanel, and nothing else
+    // sets them. Skip this and the first panel constructed dereferences a
+    // null g_pSurface in CVGui::PanelCreated().
+    //
+    // Only IVGui and ISurface are app systems here; the scheme manager,
+    // system and input implementations are plain interfaces with no
+    // Connect/Init of their own.
+    if (!g_pVGui->Connect(factory)) {
+        Warning("HL2U: IVGui::Connect FAILED\n");
+        return 0;
+    }
     if (!g_pVGuiSurface->Connect(factory)) {
         Warning("HL2U: ISurface::Connect FAILED\n");
+        return 0;
+    }
+
+    if (g_pVGui->Init() != INIT_OK) {
+        Warning("HL2U: IVGui::Init FAILED\n");
         return 0;
     }
     if (g_pVGuiSurface->Init() != INIT_OK) {
         Warning("HL2U: ISurface::Init FAILED\n");
         return 0;
     }
+
+    // Validates that every interface vgui_controls needs resolved, and sets
+    // the C locale bits iswprint() depends on.
+    if (!vgui::VGui_InitInterfacesList("HL2U", &factory, 1)) {
+        Warning("HL2U: VGui_InitInterfacesList FAILED\n");
+        return 0;
+    }
+    Msg("HL2U: vgui interfaces connected\n");
 
     // Root panel. Everything the menu draws hangs off this. VPANELs are
     // created by constructing a vgui::Panel (vgui_controls), not through
@@ -347,6 +382,12 @@ int main(int argc, char** argv) {
                 // surface paints the panel tree. PaintTraverse walks from the
                 // embedded panel down, so this draws the whole UI.
                 if (vguiRoot) {
+                    // CMatSystemSurface::RunFrame() early-returns unless the
+                    // input system's poll count has advanced, so pump it or
+                    // vgui never ticks.
+                    if (g_pInputSystem) {
+                        g_pInputSystem->PollInputState();
+                    }
                     g_pVGui->RunFrame();
                     g_pVGuiSurface->PaintTraverseEx(vguiRoot, true);
                 }

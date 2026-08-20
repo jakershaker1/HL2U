@@ -3,6 +3,7 @@
 #include <whb/gfx.h>
 #include <whb/log.h>
 #include <whb/log_cafe.h>
+#include <whb/log_udp.h>
 #include <whb/proc.h>
 
 #include <stdlib.h>
@@ -22,8 +23,15 @@ extern "C" void __cxa_pure_virtual() {
 namespace wiiu {
 
 bool init() {
-    // OSReport-backed logging: shows up in Cemu's log window.
+    // Two log sinks, because they cover different test environments and
+    // WHBLog fans out to every registered one:
+    //   Cafe  - OSReport; visible in Cemu's log window, invisible on hardware
+    //           without a debugger.
+    //   UDP   - broadcasts on port 4405; on real hardware this is the only way
+    //           to see any of this output. Watch it with devkitPro's
+    //           udplogserver (see docs/TESTING.md).
     WHBLogCafeInit();
+    WHBLogUdpInit();
     WHBProcInit();
 
     if (!WHBGfxInit()) {
@@ -39,6 +47,7 @@ void shutdown() {
     WHBLogPrintf("HL2U: WiiU platform layer shutting down.");
     WHBGfxShutdown();
     WHBProcShutdown();
+    WHBLogUdpDeinit();
     WHBLogCafeDeinit();
 }
 

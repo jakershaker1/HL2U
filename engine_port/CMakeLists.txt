@@ -13,6 +13,9 @@ set(ENGINE_PORT_SOURCES
         platform/wiiu/atomic64_wiiu.cpp
         platform/wiiu/pthread_compat_wiiu.cpp
         platform/wiiu/tls_wiiu.cpp
+        # Minimal IInputSystem. vguimatsurface dereferences g_pInputSystem
+        # unconditionally every frame; Source's real one is SDL-based.
+        platform/wiiu/inputsystem_wiiu.cpp
 )
 
 add_executable(hl2u ${ENGINE_PORT_SOURCES})

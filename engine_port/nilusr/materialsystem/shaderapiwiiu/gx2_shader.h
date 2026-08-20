@@ -25,28 +25,57 @@ namespace gx2
     };
 
     //------------------------------------------------------------------------
-    // Minimal header for an offline Wii U shader binary.
+    // GFD ("Gfx2") file header - the real container GX2 shaders ship in, and
+    // what tools/latte-assembler emits. All fields are big-endian on disk,
+    // which is native order here, so the header can be read in place.
     //
-    // This is intentionally a small "GFD-like" structure that lets the backend
-    // validate and carry shader bytecode without depending on Nintendo's closed
-    // toolchain. The eventual real path will swap in the actual encoded binary
-    // produced by the Wii U offline shader compiler.
+    // This replaced an invented 'HL2G' header: there is now an actual offline
+    // toolchain (see tools/latte-assembler/README.md), so the backend should
+    // accept the format that toolchain produces rather than a private one.
     //------------------------------------------------------------------------
-    struct ShaderBinaryHeader
+    struct GFDFileHeader
     {
-        uint32_t m_nMagic;        // GX2_SHADER_MAGIC
-        uint16_t m_nVersion;      // 1
-        uint16_t m_nStage;        // ShaderType_t
-        uint32_t m_nCodeSize;     // size of the binary payload
-        uint32_t m_nMetaSize;     // metadata size, if any
+        uint32_t m_nMagic;          // GFD_FILE_MAGIC
+        uint32_t m_nHeaderSize;     // 0x20
+        uint32_t m_nMajorVersion;   // 7
+        uint32_t m_nMinorVersion;   // 1
+        uint32_t m_nGpuVersion;     // 2
+        uint32_t m_nAlignMode;
+        uint32_t m_nUnk1;
+        uint32_t m_nUnk2;
     };
 
-    // Espresso is big-endian, so a uint32 written as 0x484C3247 reads back as
-    // the bytes 'H','L','2','G' in file order. Keep this in sync with whatever
-    // the offline shader compiler emits - getting the byte order wrong here
-    // makes every shader fail validation and silently fall back to a
-    // placeholder, which looks like "shaders do nothing" rather than an error.
-    static const uint32_t GX2_SHADER_MAGIC = 0x484C3247u; // 'HL2G' big-endian
+    // 'Gfx2'. Written big-endian by the assembler; Espresso reads it natively.
+    static const uint32_t GFD_FILE_MAGIC = 0x47667832u;
+    static const uint32_t GFD_FILE_HEADER_SIZE = 0x20u;
+    static const uint32_t GFD_FILE_MAJOR_VERSION = 7u;
+
+    // 'BLK{' - each shader/texture payload is one of these.
+    static const uint32_t GFD_BLOCK_MAGIC = 0x424C4B7Bu;
+
+    struct GFDBlockHeader
+    {
+        uint32_t m_nMagic;          // GFD_BLOCK_MAGIC
+        uint32_t m_nHeaderSize;     // 0x20
+        uint32_t m_nMajorVersion;
+        uint32_t m_nMinorVersion;
+        uint32_t m_nType;           // GFDBlockType_t
+        uint32_t m_nDataSize;
+        uint32_t m_nID;
+        uint32_t m_nIndex;
+    };
+
+    enum GFDBlockType_t
+    {
+        GFD_BLOCK_END_OF_FILE            = 1,
+        GFD_BLOCK_PADDING                = 2,
+        GFD_BLOCK_VERTEX_SHADER_HEADER   = 3,
+        GFD_BLOCK_VERTEX_SHADER_PROGRAM  = 5,
+        GFD_BLOCK_PIXEL_SHADER_HEADER    = 6,
+        GFD_BLOCK_PIXEL_SHADER_PROGRAM   = 7,
+        GFD_BLOCK_GEOMETRY_SHADER_HEADER = 8,
+        GFD_BLOCK_GEOMETRY_SHADER_PROGRAM = 9,
+    };
 
     //------------------------------------------------------------------------
     // Compiled shader handle.
@@ -87,19 +116,24 @@ namespace gx2
         // Shut down and free all shaders.
         void Shutdown();
 
-        // Compile a vertex shader from GFD-like binary data.
+        // Take ownership of a GFD (.gsh) blob produced by
+        // tools/latte-assembler. Named "Compile" to match the IShaderAPI
+        // vocabulary, but no compilation happens here - the blob is validated
+        // and copied.
         ShaderHandle CompileVertexShader(const void* pGFDData, uint32_t nDataSize);
-
-        // Compile a pixel shader from GFD-like binary data.
         ShaderHandle CompilePixelShader(const void* pGFDData, uint32_t nDataSize);
 
-        // Convenience entry-points used by the rest of the backend to build a
-        // shader blob from source text before the real offline compiler is added.
-        ShaderHandle CompileVertexShaderFromSource(const char* pSource, uint32_t nSourceLen, const char* pDebugName = NULL);
-        ShaderHandle CompilePixelShaderFromSource(const char* pSource, uint32_t nSourceLen, const char* pDebugName = NULL);
+        // NOTE: there is deliberately no "compile from source" entry point.
+        // Latte has no runtime shader compiler; shaders are assembled offline
+        // into GFD (.gsh) files by tools/latte-assembler and loaded as blobs.
 
-        // Validate a raw shader binary before it is accepted.
+        // Validate a raw GFD shader binary before it is accepted.
         bool IsKnownShaderBinary(const void* pData, uint32_t nDataSize) const;
+
+        // Walk a GFD file's block list looking for nBlockType. Returns the
+        // payload and its size, or NULL. Bounds-checked against nDataSize.
+        static const void* FindGFDBlock(const void* pData, uint32_t nDataSize,
+                                        uint32_t nBlockType, uint32_t* pnBlockSizeOut);
 
         // Free a compiled shader.
         void FreeShader(ShaderHandle& handle);

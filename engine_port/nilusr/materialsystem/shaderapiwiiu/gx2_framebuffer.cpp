@@ -18,6 +18,7 @@ namespace gx2
           m_nBackBufferFormat(GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8),
           m_nCurrentRenderTarget(0),
           m_bInitialized(false),
+          m_bInFrame(false),
           m_pColorBuffer(NULL),
           m_pDepthBuffer(NULL),
           m_flClearDepth(1.0f),
@@ -76,6 +77,9 @@ namespace gx2
         {
             return;
         }
+
+        // Close an open TV pass rather than leaving GX2 mid-render.
+        EndFrame();
 
         // Borrowed pointers - WHBGfxShutdown() owns the surfaces.
         m_pColorBuffer = NULL;
@@ -198,16 +202,44 @@ namespace gx2
         m_ClearColor[3] = a;
     }
 
+    //--------------------------------------------------------------------------
+    // Frame structure, and who owns which half of it:
+    //
+    //   wiiu::beginFrame()        WHBGfxBeginRender()      <- platform layer
+    //     CGX2Framebuffer::BeginFrame()  WHBGfxBeginRenderTV()
+    //       ... clears and draws ...
+    //     CGX2Framebuffer::EndFrame()    WHBGfxFinishRenderTV()
+    //   wiiu::endFrame()          WHBGfxFinishRender()     <- platform layer
+    //
+    // The TV pass matters: WHBGfxBeginRenderTV binds the colour/depth buffers
+    // and context state, and WHBGfxFinishRenderTV resolves the render target
+    // into the scan buffer. Clearing without that pair updates the colour
+    // buffer but never presents it, so the screen keeps whatever it had.
+    //
+    // These are reached from IMaterialSystem::BeginFrame/EndFrame, which
+    // delegate through CMatRenderContext straight to IShaderAPI (see
+    // cmatrendercontext.h - DELEGATE_TO_OBJECT_0V(BeginFrame, g_pShaderAPI)).
+    //--------------------------------------------------------------------------
     void CGX2Framebuffer::BeginFrame()
     {
-        // The platform layer's wiiu::beginFrame() owns WHBGfxBeginRender().
-        // Deliberately does not drive the frame from here: doing both would
-        // open two GX2 render passes per frame.
+        if (!m_bInitialized || m_bInFrame)
+        {
+            return;
+        }
+
+        WHBGfxBeginRenderTV();
+        m_bInFrame = true;
     }
 
     void CGX2Framebuffer::EndFrame()
     {
-        // The platform layer's wiiu::endFrame() owns WHBGfxFinishRender().
+        if (!m_bInFrame)
+        {
+            return;
+        }
+
+        WHBGfxFinishRenderTV();
+        m_bInFrame = false;
     }
 
     int CGX2Framebuffer::GetBackBufferFormat() const

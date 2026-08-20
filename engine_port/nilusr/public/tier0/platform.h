@@ -581,7 +581,34 @@ typedef void * HINSTANCE;
 
 // Linux had a few areas where it didn't construct objects in the same order that Windows does.
 // So when CVProfile::CVProfile() would access g_pMemAlloc, it would crash because the allocator wasn't initalized yet.
-#ifdef POSIX
+#if defined( __DEVKITPPC__ )
+	// init_priority is actively HARMFUL on this toolchain - it inverts the
+	// very ordering it is supposed to guarantee.
+	//
+	// devkitPPC emits global constructors into .ctors (there is no
+	// __libc_init_array in the image; only crtstuff's __do_global_ctors_aux),
+	// and that runner walks .ctors BACKWARD from __CTOR_END__ to the sentinel.
+	// wut.ld lays the output section out as:
+	//
+	//     KEEP (*(SORT_BY_INIT_PRIORITY(.init_array.*) SORT_BY_INIT_PRIORITY(.ctors.*)))
+	//     KEEP (*(.init_array EXCLUDE_FILE (...) .ctors))
+	//
+	// i.e. prioritised constructors are placed FIRST. That is right for
+	// .init_array, which is walked forward, and exactly backwards for .ctors.
+	// Measured on this build before this change: the allocator's
+	// CONSTRUCT_EARLY constructor ran 92nd of 93, while an ordinary
+	// file-scope CUtlVector in vgui ran 15th - and promptly crashed calling
+	// g_pMemAlloc->Alloc() through a vtable pointer that was still null.
+	//
+	// With no priority, these land in plain .ctors, which the linker
+	// concatenates in link order. tier0 is last on hl2u's link line, so its
+	// constructors sit at the highest addresses and therefore run FIRST under
+	// the backward walk - which is what CONSTRUCT_EARLY was asking for.
+	//
+	// If the link order in engine_port/CMakeLists.txt ever changes so that
+	// nilusr_tier0 is no longer last, re-check this: see docs/TESTING.md.
+	#define CONSTRUCT_EARLY
+#elif defined( POSIX )
 	#define CONSTRUCT_EARLY __attribute__((init_priority(101)))
 #else
 	#define CONSTRUCT_EARLY

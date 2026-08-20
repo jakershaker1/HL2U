@@ -1782,8 +1782,23 @@ void CTextureManager::ReleaseTextures( void )
 
 	for ( int i = m_TextureList.First(); i != m_TextureList.InvalidIndex(); i = m_TextureList.Next( i ) )
 	{
+		ITextureInternal *pTexture = m_TextureList[i];
+
+		// DIAGNOSTIC: the Wii U port hits a NULL element here during the
+		// material system's first config update. Every Insert() site in this
+		// file guards against null, and this walk is a plain traversal with no
+		// mutation, so the entry is being corrupted or inserted from somewhere
+		// not yet identified. Report the key rather than faulting on it - the
+		// name says which texture it was and therefore where it came from.
+		if ( !pTexture )
+		{
+			Warning( "HL2U: ReleaseTextures: NULL entry at index %d, key '%s' (dict count %d)\n",
+			         i, m_TextureList.GetElementName( i ), m_TextureList.Count() );
+			continue;
+		}
+
 		// Release the texture...
-		m_TextureList[i]->ReleaseMemory();
+		pTexture->ReleaseMemory();
 	}
 }
 
@@ -1857,6 +1872,10 @@ void CTextureManager::RestoreNonRenderTargetTextures( )
 
 	for ( int i = m_TextureList.First(); i != m_TextureList.InvalidIndex(); i = m_TextureList.Next( i ) )
 	{
+		// See the NULL-entry diagnostic in ReleaseTextures().
+		if ( !m_TextureList[i] )
+			continue;
+
 		if ( !m_TextureList[i]->IsRenderTarget() )
 		{
 			RestoreTexture( m_TextureList[i] );
@@ -1874,6 +1893,10 @@ void CTextureManager::RestoreRenderTargets()
 
 	for ( int i = m_TextureList.First(); i != m_TextureList.InvalidIndex(); i = m_TextureList.Next( i ) )
 	{
+		// See the NULL-entry diagnostic in ReleaseTextures().
+		if ( !m_TextureList[i] )
+			continue;
+
 		if ( m_TextureList[i]->IsRenderTarget() )
 		{
 			RestoreTexture( m_TextureList[i] );
@@ -1896,6 +1919,10 @@ void CTextureManager::ReloadTextures()
 {
 	for ( int i = m_TextureList.First(); i != m_TextureList.InvalidIndex(); i = m_TextureList.Next( i ) )
 	{
+		// See the NULL-entry diagnostic in ReleaseTextures().
+		if ( !m_TextureList[i] )
+			continue;
+
 		// Put the texture back onto the board
 		m_TextureList[i]->Download();
 	}
@@ -2337,22 +2364,59 @@ void CTextureManager::RemoveUnusedTextures( void )
 	// First, need to flush all of our textures that are pending cleanup.
 	CleanupPossiblyUnreferencedTextures();
 
-	int iNext;
-	for ( int i = m_TextureList.First(); i != m_TextureList.InvalidIndex(); i = iNext )
+	// Two passes, deliberately.
+	//
+	// This used to walk the dictionary while destroying entries, precomputing
+	// iNext before each removal. That is only safe if a removal disturbs
+	// exactly one node, and ITextureInternal::Destroy() makes no such promise
+	// - it can take other textures out of m_TextureList as a side effect.
+	// CUtlDict recycles removed nodes onto a free list, so the precomputed
+	// iNext could name a node that had already been freed and reused; the walk
+	// then reads a stale element or leaves the dictionary entirely.
+	//
+	// Upstream gets away with it because by the time this runs, textures are
+	// referenced by loaded materials and few (if any) are removed in one pass.
+	// With no game content mounted every texture sits at refcount 0, so the
+	// whole dictionary is destroyed in a single walk and the hazard is hit
+	// every time - it crashed reliably on Wii U during the material system's
+	// first config update, dereferencing element index 0xffff (InvalidIndex).
+	// See docs/TESTING.md.
+	//
+	// Collect first, then mutate.
+	CUtlVector< ITextureInternal * > unusedTextures;
+	for ( int i = m_TextureList.First(); i != m_TextureList.InvalidIndex(); i = m_TextureList.Next( i ) )
 	{
-		iNext = m_TextureList.Next( i );
+		ITextureInternal *pTexture = m_TextureList[i];
+		if ( !pTexture )
+			continue;
 
 #ifdef _DEBUG
-		if ( m_TextureList[i]->GetReferenceCount() < 0 )
+		if ( pTexture->GetReferenceCount() < 0 )
 		{
-			Warning( "RemoveUnusedTextures: pTexture->m_referenceCount < 0 for %s\n", m_TextureList[i]->GetName() );
+			Warning( "RemoveUnusedTextures: pTexture->m_referenceCount < 0 for %s\n", pTexture->GetName() );
 		}
 #endif
-		if ( m_TextureList[i]->GetReferenceCount() <= 0 )
+		if ( pTexture->GetReferenceCount() <= 0 )
 		{
-			ITextureInternal::Destroy( m_TextureList[i] );
-			m_TextureList.RemoveAt( i );
+			unusedTextures.AddToTail( pTexture );
 		}
+	}
+
+	for ( int j = 0; j < unusedTextures.Count(); ++j )
+	{
+		ITextureInternal *pTexture = unusedTextures[j];
+
+		// Unhook before destroying: GetName() is only valid while the texture
+		// is alive, and Destroy() may re-enter the texture manager. Re-find
+		// each time rather than caching an index, since the previous
+		// iteration's Destroy() may have reshuffled the dictionary.
+		int iEntry = m_TextureList.Find( pTexture->GetName() );
+		if ( iEntry != m_TextureList.InvalidIndex() && m_TextureList[iEntry] == pTexture )
+		{
+			m_TextureList.RemoveAt( iEntry );
+		}
+
+		ITextureInternal::Destroy( pTexture );
 	}
 }
 

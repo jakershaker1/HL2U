@@ -11,45 +11,6 @@ namespace gx2
 {
     namespace
     {
-        struct CompiledShaderBlob
-        {
-            ShaderBinaryHeader m_Header;
-            uint8_t m_Data[1];
-        };
-
-        // Wraps raw source/bytecode in a ShaderBinaryHeader. Caller owns the
-        // result and frees it with free().
-        void* AllocateShaderBlob(ShaderType_t eType, const void* pSourceData, size_t nSourceLen,
-                                 size_t* pnBlobSizeOut)
-        {
-            if (!pSourceData || nSourceLen == 0)
-            {
-                return NULL;
-            }
-
-            const size_t nBlobSize = sizeof(CompiledShaderBlob) + nSourceLen;
-            void* pBlob = malloc(nBlobSize);
-            if (!pBlob)
-            {
-                return NULL;
-            }
-
-            memset(pBlob, 0, nBlobSize);
-            CompiledShaderBlob* pCompiled = static_cast<CompiledShaderBlob*>(pBlob);
-            pCompiled->m_Header.m_nMagic = GX2_SHADER_MAGIC;
-            pCompiled->m_Header.m_nVersion = 1;
-            pCompiled->m_Header.m_nStage = static_cast<uint16_t>(eType);
-            pCompiled->m_Header.m_nCodeSize = static_cast<uint32_t>(nSourceLen);
-            pCompiled->m_Header.m_nMetaSize = 0;
-            memcpy(pCompiled->m_Data, pSourceData, nSourceLen);
-
-            if (pnBlobSizeOut)
-            {
-                *pnBlobSizeOut = nBlobSize;
-            }
-            return pBlob;
-        }
-
         const char* ShaderTypeName(ShaderType_t eType)
         {
             switch (eType)
@@ -83,31 +44,80 @@ namespace gx2
 
     bool CGX2ShaderManager::IsKnownShaderBinary(const void* pData, uint32_t nDataSize) const
     {
-        if (!pData || nDataSize < sizeof(ShaderBinaryHeader))
+        if (!pData || nDataSize < sizeof(GFDFileHeader))
         {
             return false;
         }
 
-        const ShaderBinaryHeader* pHeader = static_cast<const ShaderBinaryHeader*>(pData);
-        if (pHeader->m_nMagic != GX2_SHADER_MAGIC || pHeader->m_nVersion != 1)
+        const GFDFileHeader* pHeader = static_cast<const GFDFileHeader*>(pData);
+        return pHeader->m_nMagic == GFD_FILE_MAGIC &&
+               pHeader->m_nHeaderSize == GFD_FILE_HEADER_SIZE &&
+               pHeader->m_nMajorVersion == GFD_FILE_MAJOR_VERSION;
+    }
+
+    const void* CGX2ShaderManager::FindGFDBlock(const void* pData, uint32_t nDataSize,
+                                                uint32_t nBlockType, uint32_t* pnBlockSizeOut)
+    {
+        if (pnBlockSizeOut)
         {
-            return false;
+            *pnBlockSizeOut = 0;
         }
 
-        // Bound the payload against the buffer without ever adding two
-        // attacker/corruption-controlled uint32s together - codeSize +
-        // metaSize can wrap and sail past a naive <= check.
-        const uint32_t nAvailable = nDataSize - (uint32_t)sizeof(ShaderBinaryHeader);
-        if (pHeader->m_nCodeSize > nAvailable)
+        if (!pData || nDataSize < sizeof(GFDFileHeader))
         {
-            return false;
-        }
-        if (pHeader->m_nMetaSize > nAvailable - pHeader->m_nCodeSize)
-        {
-            return false;
+            return NULL;
         }
 
-        return true;
+        const uint8_t* pBytes = static_cast<const uint8_t*>(pData);
+        const GFDFileHeader* pFile = reinterpret_cast<const GFDFileHeader*>(pBytes);
+        uint32_t nOffset = pFile->m_nHeaderSize;
+
+        while (nOffset + sizeof(GFDBlockHeader) <= nDataSize)
+        {
+            const GFDBlockHeader* pBlock =
+                reinterpret_cast<const GFDBlockHeader*>(pBytes + nOffset);
+
+            if (pBlock->m_nMagic != GFD_BLOCK_MAGIC)
+            {
+                return NULL;   // corrupt chain; stop rather than guess
+            }
+
+            // Every arithmetic step is bounds-checked against nDataSize, and
+            // never by adding two file-controlled values together - a crafted
+            // headerSize+dataSize pair could wrap and appear to fit.
+            if (pBlock->m_nHeaderSize > nDataSize - nOffset)
+            {
+                return NULL;
+            }
+            const uint32_t nPayload = nOffset + pBlock->m_nHeaderSize;
+            if (pBlock->m_nDataSize > nDataSize - nPayload)
+            {
+                return NULL;
+            }
+
+            if (pBlock->m_nType == nBlockType && pBlock->m_nDataSize > 0)
+            {
+                if (pnBlockSizeOut)
+                {
+                    *pnBlockSizeOut = pBlock->m_nDataSize;
+                }
+                return pBytes + nPayload;
+            }
+
+            if (pBlock->m_nType == GFD_BLOCK_END_OF_FILE)
+            {
+                return NULL;
+            }
+
+            const uint32_t nNext = nPayload + pBlock->m_nDataSize;
+            if (nNext <= nOffset)
+            {
+                return NULL;   // no forward progress; refuse to spin
+            }
+            nOffset = nNext;
+        }
+
+        return NULL;
     }
 
     void CGX2ShaderManager::Shutdown()
@@ -208,53 +218,6 @@ namespace gx2
     ShaderHandle CGX2ShaderManager::CompilePixelShader(const void* pGFDData, uint32_t nDataSize)
     {
         return CompileShader(SHADER_TYPE_PIXEL, pGFDData, nDataSize);
-    }
-
-    ShaderHandle CGX2ShaderManager::CompileVertexShaderFromSource(const char* pSource, uint32_t nSourceLen, const char* pDebugName)
-    {
-        (void)pDebugName;
-        if (!pSource || nSourceLen == 0)
-        {
-            WHBLogPrintf("HL2U: CompileVertexShaderFromSource called with null/empty source");
-            return AllocateSlot(SHADER_TYPE_VERTEX, NULL, true);
-        }
-
-        size_t nBlobSize = 0;
-        void* pBlob = AllocateShaderBlob(SHADER_TYPE_VERTEX, pSource, nSourceLen, &nBlobSize);
-        if (!pBlob)
-        {
-            WHBLogPrintf("HL2U: Failed to allocate vertex shader blob");
-            return AllocateSlot(SHADER_TYPE_VERTEX, NULL, true);
-        }
-
-        // CompileShader copies, so this temporary is always ours to free -
-        // including on the pool-exhausted path, where the returned handle is
-        // invalid rather than a shared placeholder.
-        ShaderHandle result = CompileShader(SHADER_TYPE_VERTEX, pBlob, (uint32_t)nBlobSize);
-        free(pBlob);
-        return result;
-    }
-
-    ShaderHandle CGX2ShaderManager::CompilePixelShaderFromSource(const char* pSource, uint32_t nSourceLen, const char* pDebugName)
-    {
-        (void)pDebugName;
-        if (!pSource || nSourceLen == 0)
-        {
-            WHBLogPrintf("HL2U: CompilePixelShaderFromSource called with null/empty source");
-            return AllocateSlot(SHADER_TYPE_PIXEL, NULL, true);
-        }
-
-        size_t nBlobSize = 0;
-        void* pBlob = AllocateShaderBlob(SHADER_TYPE_PIXEL, pSource, nSourceLen, &nBlobSize);
-        if (!pBlob)
-        {
-            WHBLogPrintf("HL2U: Failed to allocate pixel shader blob");
-            return AllocateSlot(SHADER_TYPE_PIXEL, NULL, true);
-        }
-
-        ShaderHandle result = CompileShader(SHADER_TYPE_PIXEL, pBlob, (uint32_t)nBlobSize);
-        free(pBlob);
-        return result;
     }
 
     const ShaderHandle* CGX2ShaderManager::FindShader(uint32_t nID) const
