@@ -30,7 +30,12 @@ add_custom_command(
             -DIN=${LA}/resources/grammar.txt
             -DOUT=${GRAMMAR_HEADER}
             -P "${CMAKE_CURRENT_SOURCE_DIR}/gen_grammar.cmake"
+    # gen_grammar.cmake is a dependency too, not just the tool that runs:
+    # it rewrites the Comment rule on the way through (see the note in it),
+    # so editing it has to force a regenerate. Without this the stale
+    # grammar.h survives and the change appears to do nothing.
     DEPENDS "${LA}/resources/grammar.txt"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gen_grammar.cmake"
     COMMENT "Generating grammar.h")
 
 set(LA_SOURCES

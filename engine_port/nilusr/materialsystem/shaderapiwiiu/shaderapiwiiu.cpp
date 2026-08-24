@@ -24,12 +24,28 @@
 #include "tier1/interface.h"
 #include "tier1/strtools.h"
 #include "shaderapiwiiu_stubs.h"
+#include "gx2_builtinshaders.h"
 #include "gx2_format.h"
 #include "gx2_framebuffer.h"
-#include "gx2_texture.h"
+#include "gx2_internal.h"
 #include "gx2_mesh.h"
-#include "gx2_shader.h"
+#include "gx2_program.h"
 #include "gx2_renderstate.h"
+#include "gx2_sampler.h"
+#include "gx2_shader.h"
+#include "gx2_shadowstate.h"
+#include "gx2_texture.h"
+#include "imaterialinternal.h"
+#include "materialsystem/ishadersystem_declarations.h"   // VERTEX_SHADER_MODELVIEWPROJ
+#include "materialsystem_global.h"                       // ShaderUtil()
+#include "shaderapi/ishaderutil.h"
+#include "mathlib/vmatrix.h"
+
+#include <gx2/draw.h>
+#include <gx2/registers.h>
+#include <gx2/shaders.h>
+#include <gx2/utils.h>
+#include <stddef.h>
 
 #include <whb/log.h>
 #include <stdlib.h>
@@ -172,6 +188,17 @@ private:
 };
 
 //------------------------------------------------------------------------------
+// Shadow state shared by IShaderShadow and IShaderAPI.
+//
+// The two interfaces are separate objects but describe one pipeline: the
+// shadow side fills in a pass's static state, TakeSnapshot() on the API side
+// freezes it. Both are file-scope singletons here, as everything else in this
+// file is, so they simply share these.
+//------------------------------------------------------------------------------
+static gx2::CShadowStateBuilder g_ShadowBuilder;
+static gx2::CGX2SnapshotTable   g_Snapshots;
+
+//------------------------------------------------------------------------------
 // GX2 shader API.
 //------------------------------------------------------------------------------
 class CWiiUShaderAPI : public CShaderAPIWiiUStubs,
@@ -213,6 +240,19 @@ public:
     //--------------------------------------------------------------------------
     void EnsureManagers()
     {
+        // VMatrix's default constructor leaves its storage uninitialised, so
+        // until every mode has been loaded at least once, CommitViewProjection
+        // would multiply garbage. The material system does not necessarily
+        // touch all three: a screen-space draw may only set projection.
+        if (!m_bMatricesInitialised)
+        {
+            for (int i = 0; i < NUM_MATRIX_MODES; ++i)
+            {
+                MatrixSetIdentity(m_Matrices[i]);
+            }
+            m_bMatricesInitialised = true;
+        }
+
         if (!m_pTextureManager)
         {
             m_pTextureManager = new gx2::CGX2TextureManager();
@@ -229,7 +269,12 @@ public:
         }
         if (!m_pDynamicMesh)
         {
-            m_pDynamicMesh = new gx2::CGX2Mesh(true);
+            // Sized per frame, not per draw: with bump allocation every draw
+            // in a frame takes its own slice of this. VGUI is the demanding
+            // caller - each glyph and each panel edge is its own small quad -
+            // so this is generous rather than tight, and a lock past the end
+            // is refused loudly rather than wrapping onto live geometry.
+            m_pDynamicMesh = new gx2::CGX2Mesh(true, 8192, 32768);
         }
     }
 
@@ -519,8 +564,286 @@ public:
 
     virtual bool IsDepthWriteEnabled(StateSnapshot_t id) const override
     {
-        (void)id;
-        return m_State.State().m_bDepthWrite;
+        const gx2::ShadowState_t* pState = g_Snapshots.Get((int)id);
+        return pState ? (pState->m_bDepthWrite != 0)
+                      : m_State.State().m_bDepthWrite;
+    }
+
+    //--------------------------------------------------------------------------
+    // Snapshots and passes
+    //
+    // The shape of this is set by the material system, not by us: it binds a
+    // material, hands us a mesh, and the material calls back once per pass.
+    // See docs/RENDERER.md section 1 for the whole chain.
+    //--------------------------------------------------------------------------
+    virtual StateSnapshot_t TakeSnapshot() override
+    {
+        gx2::ShadowState_t state;
+        g_ShadowBuilder.Build(state);
+        const int nIndex = g_Snapshots.Add(state);
+
+        // Budgeted for the common shaders, unbudgeted for the one under
+        // investigation: the last run spent its whole allowance on VGUI's
+        // materials initialising and never reached the shader in question.
+        static int s_nLogged = 0;
+        if (s_nLogged < 6 || g_ShadowBuilder.IsVertexShader("wiiu_world3d_vs"))
+        {
+            ++s_nLogged;
+            char szWhy[32];
+            V_snprintf(szWhy, sizeof(szWhy), "take -> %d", nIndex);
+            g_ShadowBuilder.LogState(szWhy);
+        }
+
+        return (StateSnapshot_t)nIndex;
+    }
+
+    virtual void Bind(IMaterial* pMaterial) override
+    {
+        // IMaterialInternal is what actually knows how to run passes; the
+        // material system only ever hands us its own materials.
+        m_pMaterial = static_cast<IMaterialInternal*>(pMaterial);
+    }
+
+    virtual void BeginPass(StateSnapshot_t snapshot) override
+    {
+        m_nCurrentSnapshot = (int)snapshot;
+    }
+
+    virtual void RenderPass(int nPass, int nPassCount) override
+    {
+        (void)nPass;
+        (void)nPassCount;
+
+        if (!m_pRenderMesh)
+        {
+            return;
+        }
+
+        // Log each distinct snapshot once, with the registers it will apply.
+        // Reasoning about depth and culling from a screenshot has been wrong
+        // twice; the state that is actually in force is not guessable from the
+        // picture, and this is the only place that knows it.
+        {
+            static uint32_t s_nLoggedSnapshots = 0;
+            const int nSnap = m_nCurrentSnapshot;
+            if (nSnap >= 0 && nSnap < 32 &&
+                (s_nLoggedSnapshots & (1u << nSnap)) == 0)
+            {
+                s_nLoggedSnapshots |= (1u << nSnap);
+                const gx2::ShadowState_t* pLog = g_Snapshots.Get(nSnap);
+                if (pLog)
+                {
+                    WHBLogPrintf("HL2U: [snapshot %d] db_depth_control=0x%08x "
+                                 "pa_su_sc_mode_cntl=0x%08x samplers=0x%x "
+                                 "depthWrite=%u",
+                                 nSnap,
+                                 pLog->m_DepthStencil.db_depth_control,
+                                 pLog->m_PolyControl.pa_su_sc_mode_cntl,
+                                 pLog->m_nSamplerEnableMask,
+                                 pLog->m_bDepthWrite);
+                }
+            }
+        }
+
+        const gx2::ShadowState_t* pState = g_Snapshots.Get(m_nCurrentSnapshot);
+        if (pState)
+        {
+            pState->Apply();
+        }
+
+        // Which program a pass wants is, for now, decided by whether it
+        // enabled any sampler - the shader names in the snapshot are recorded
+        // but not yet resolved (docs/RENDERER.md section 5.4).
+        const bool bTextured = pState && pState->m_nSamplerEnableMask != 0;
+
+        const gx2::CGX2Program* pProgram = MaterialProgram(bTextured);
+        if (!pProgram && bTextured)
+        {
+            // A textured pass with no textured program still draws, untextured,
+            // rather than vanishing.
+            pProgram = MaterialProgram(false);
+        }
+        if (!pProgram)
+        {
+            return;
+        }
+        pProgram->Apply();
+
+        CommitTextures(pState);
+
+        // Constants are uploaded after the shaders are bound: GX2 records them
+        // against the current shader state.
+        CommitViewProjection();
+        FlushConstants();
+
+        static bool s_bLoggedFirstSubmit = false;
+        if (!s_bLoggedFirstSubmit)
+        {
+            s_bLoggedFirstSubmit = true;
+            WHBLogPrintf("HL2U: [draw] first geometry submit");
+        }
+
+        m_pRenderMesh->RenderPass();
+    }
+
+    // Called by CGX2Mesh::Draw. Not part of IShaderAPI - see gx2_internal.h.
+    void DrawMeshInternal(gx2::CGX2Mesh* pMesh)
+    {
+        if (!pMesh)
+        {
+            return;
+        }
+
+        // Breadcrumbs, once each. The material draw path runs code that has
+        // never executed in this port before, across the material system, the
+        // shader system and this backend; when it faults, which stage was
+        // reached last is most of the diagnosis. See docs/TESTING.md section 6.
+        static bool s_bLoggedFirstDraw = false;
+        if (!s_bLoggedFirstDraw)
+        {
+            s_bLoggedFirstDraw = true;
+            WHBLogPrintf("HL2U: [draw] first DrawMeshInternal, material=%s",
+                         m_pMaterial ? m_pMaterial->GetName() : "(none)");
+        }
+
+        if (!m_pMaterial)
+        {
+            // Without a bound material there are no passes to run, so the
+            // geometry would be submitted with whatever state happened to be
+            // set. Refuse rather than draw something arbitrary.
+            WHBLogPrintf("HL2U: mesh drawn with no material bound - dropped");
+            return;
+        }
+
+        m_pRenderMesh = pMesh;
+        m_pMaterial->DrawMesh(VERTEX_COMPRESSION_NONE);
+        m_pRenderMesh = NULL;
+    }
+
+    //--------------------------------------------------------------------------
+    // Shader constants
+    //--------------------------------------------------------------------------
+    virtual void SetVertexShaderConstant(int var, float const* pVec, int numConst,
+                                         bool bForce) override
+    {
+        (void)bForce;
+        if (!pVec || var < 0 || numConst <= 0 || var + numConst > MAX_SHADER_CONSTANTS)
+        {
+            return;
+        }
+
+        memcpy(&m_VertexShaderConstants[var][0], pVec, numConst * 4 * sizeof(float));
+
+        if (var < m_nVSConstDirtyMin)
+        {
+            m_nVSConstDirtyMin = var;
+        }
+        if (var + numConst - 1 > m_nVSConstDirtyMax)
+        {
+            m_nVSConstDirtyMax = var + numConst - 1;
+        }
+    }
+
+    virtual void SetPixelShaderConstant(int var, float const* pVec, int numConst,
+                                        bool bForce) override
+    {
+        (void)bForce;
+        if (!pVec || var < 0 || numConst <= 0 || var + numConst > MAX_SHADER_CONSTANTS)
+        {
+            return;
+        }
+
+        memcpy(&m_PixelShaderConstants[var][0], pVec, numConst * 4 * sizeof(float));
+
+        if (var < m_nPSConstDirtyMin)
+        {
+            m_nPSConstDirtyMin = var;
+        }
+        if (var + numConst - 1 > m_nPSConstDirtyMax)
+        {
+            m_nPSConstDirtyMax = var + numConst - 1;
+        }
+    }
+
+    //--------------------------------------------------------------------------
+    // Matrix stacks
+    //
+    // Matrices arrive already transposed (CMatRenderContext::LoadMatrix), and
+    // are kept that way; CommitViewProjection does the combining.
+    //--------------------------------------------------------------------------
+    virtual void MatrixMode(MaterialMatrixMode_t matrixMode) override
+    {
+        if (matrixMode >= 0 && matrixMode < NUM_MATRIX_MODES)
+        {
+            m_MatrixMode = matrixMode;
+        }
+    }
+
+    virtual void LoadIdentity() override
+    {
+        MatrixSetIdentity(m_Matrices[m_MatrixMode]);
+    }
+
+    virtual void LoadMatrix(float* m) override
+    {
+        if (m)
+        {
+            memcpy(m_Matrices[m_MatrixMode].Base(), m, 16 * sizeof(float));
+        }
+    }
+
+    virtual void MultMatrix(float* m) override
+    {
+        if (!m)
+        {
+            return;
+        }
+        VMatrix rhs, result;
+        memcpy(rhs.Base(), m, 16 * sizeof(float));
+        MatrixMultiply(m_Matrices[m_MatrixMode], rhs, result);
+        m_Matrices[m_MatrixMode] = result;
+    }
+
+    virtual void MultMatrixLocal(float* m) override
+    {
+        if (!m)
+        {
+            return;
+        }
+        VMatrix lhs, result;
+        memcpy(lhs.Base(), m, 16 * sizeof(float));
+        MatrixMultiply(lhs, m_Matrices[m_MatrixMode], result);
+        m_Matrices[m_MatrixMode] = result;
+    }
+
+    virtual void GetMatrix(MaterialMatrixMode_t matrixMode, float* dst) override
+    {
+        if (dst && matrixMode >= 0 && matrixMode < NUM_MATRIX_MODES)
+        {
+            memcpy(dst, m_Matrices[matrixMode].Base(), 16 * sizeof(float));
+        }
+    }
+
+    virtual void PushMatrix() override
+    {
+        int& nDepth = m_nMatrixStackDepth[m_MatrixMode];
+        if (nDepth >= MATRIX_STACK_DEPTH)
+        {
+            WHBLogPrintf("HL2U: matrix stack overflow in mode %d", (int)m_MatrixMode);
+            return;
+        }
+        m_MatrixStack[m_MatrixMode][nDepth++] = m_Matrices[m_MatrixMode];
+    }
+
+    virtual void PopMatrix() override
+    {
+        int& nDepth = m_nMatrixStackDepth[m_MatrixMode];
+        if (nDepth <= 0)
+        {
+            WHBLogPrintf("HL2U: matrix stack underflow in mode %d", (int)m_MatrixMode);
+            return;
+        }
+        m_Matrices[m_MatrixMode] = m_MatrixStack[m_MatrixMode][--nDepth];
     }
 
     virtual VertexFormat_t ComputeVertexFormat(int numSnapshots, StateSnapshot_t* pIds) const override
@@ -637,13 +960,154 @@ public:
         m_pTextureManager->UploadTextureData((uint32_t)m_hModifyTexture, imageData, nSize);
     }
 
+    //--------------------------------------------------------------------------
+    // Textures
+    //
+    // Binding is recorded here and applied in RenderPass, rather than issued
+    // immediately. Source binds textures during the shader's dynamic-state
+    // pass, before the program is bound; deferring means the sampler that goes
+    // with each texture can be chosen once, next to the snapshot that says
+    // which sampler units the pass actually enabled.
+    //--------------------------------------------------------------------------
     virtual void BindTexture(Sampler_t sampler, ShaderAPITextureHandle_t textureHandle) override
     {
-        if (m_pTextureManager && textureHandle != INVALID_SHADERAPI_TEXTURE_HANDLE)
+        const int nSampler = (int)sampler;
+        if (nSampler < 0 || nSampler >= MAX_SAMPLERS)
         {
-            m_pTextureManager->BindTexture((uint32_t)textureHandle, (uint32_t)sampler);
+            return;
+        }
+        m_hBoundTexture[nSampler] = textureHandle;
+
+        // First few binds only. Whether this is reached at all, and with what,
+        // separates "the material never bound a texture" from "it bound one
+        // this backend cannot find".
+        static int s_nLogged = 0;
+        if (s_nLogged < 8)
+        {
+            ++s_nLogged;
+            const gx2::TextureHandle* pFound =
+                (m_pTextureManager && textureHandle != INVALID_SHADERAPI_TEXTURE_HANDLE)
+                    ? m_pTextureManager->FindTexture((uint32_t)textureHandle)
+                    : NULL;
+            WHBLogPrintf("HL2U: [tex] BindTexture(sampler %d, handle %d) -> %s",
+                         nSampler, (int)textureHandle,
+                         pFound ? (pFound->IsValid() ? "found" : "invalid")
+                                : "NOT FOUND");
         }
     }
+
+    virtual void BindStandardTexture(Sampler_t sampler, StandardTextureId_t id) override
+    {
+        // The standard textures (white, black, grey, the normalisation
+        // cubemaps) are procedural and owned by the material system's texture
+        // manager, not by this backend, so the request goes back to it and
+        // returns as an ordinary BindTexture. Without this, every solid fill
+        // in VGUI samples whatever was last bound.
+        ShaderUtil()->BindStandardTexture(sampler, id);
+    }
+
+private:
+    //--------------------------------------------------------------------------
+    // Binds the textures and samplers a pass asked for.
+    //
+    // Driven by the snapshot's enable mask rather than by whatever happens to
+    // be recorded: a texture left bound from an earlier material would
+    // otherwise be sampled by a pass that never asked for one.
+    //--------------------------------------------------------------------------
+    //--------------------------------------------------------------------------
+    // A 1x1 white texture this backend owns.
+    //
+    // Separate from the material system's white texture on purpose: this one
+    // is the answer to "a sampler was enabled and nothing was bound", which is
+    // a state the material system by definition cannot fix.
+    //--------------------------------------------------------------------------
+    const gx2::TextureHandle* WhiteFallbackTexture()
+    {
+        if (m_WhiteFallback.IsValid())
+        {
+            return &m_WhiteFallback;
+        }
+        if (!m_pTextureManager || m_bWhiteFallbackTried)
+        {
+            return NULL;
+        }
+        m_bWhiteFallbackTried = true;
+
+        m_WhiteFallback = m_pTextureManager->AllocateTexture(
+            1, 1, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8);
+        if (!m_WhiteFallback.IsValid())
+        {
+            return NULL;
+        }
+
+        const uint8_t kWhite[4] = { 255, 255, 255, 255 };
+        m_pTextureManager->UploadTextureData(m_WhiteFallback.m_nID, kWhite,
+                                             sizeof(kWhite));
+        return &m_WhiteFallback;
+    }
+
+    void CommitTextures(const gx2::ShadowState_t* pState)
+    {
+        if (!pState || !m_pTextureManager)
+        {
+            return;
+        }
+
+        uint32_t nMask = pState->m_nSamplerEnableMask;
+        for (int nSampler = 0; nMask != 0 && nSampler < MAX_SAMPLERS; ++nSampler, nMask >>= 1)
+        {
+            if ((nMask & 1) == 0)
+            {
+                continue;
+            }
+
+            const ShaderAPITextureHandle_t hTexture = m_hBoundTexture[nSampler];
+            const gx2::TextureHandle* pHandle =
+                (hTexture != INVALID_SHADERAPI_TEXTURE_HANDLE)
+                    ? m_pTextureManager->FindTexture((uint32_t)hTexture)
+                    : NULL;
+
+            if (!pHandle || !pHandle->IsValid())
+            {
+                // A pass that enabled a sampler but bound nothing to it is a
+                // bug somewhere upstream. Leaving the unit alone is the worst
+                // possible response: GX2 keeps the last texture bound to it,
+                // so the draw silently samples some unrelated image and the
+                // result looks like a shading problem rather than a missing
+                // bind. Substitute white, which is what an unbound sampler is
+                // meant to behave like, and say so once.
+                static bool s_bLoggedUnbound = false;
+                if (!s_bLoggedUnbound)
+                {
+                    s_bLoggedUnbound = true;
+                    WHBLogPrintf("HL2U: sampler %d enabled with no texture bound "
+                                 "- substituting white", nSampler);
+                }
+
+                pHandle = WhiteFallbackTexture();
+                if (!pHandle)
+                {
+                    continue;
+                }
+            }
+
+            // Texture and sampler are independent objects in GX2 - the same
+            // texture is sampled wrapped by one material and clamped by
+            // another. Filtering still comes from the default sampler; wiring
+            // Source's per-texture filter state (TexMinFilter and friends,
+            // still stubs) is what turns that into real per-material state.
+            const GX2Sampler* pSampler = m_SamplerCache.GetDefault();
+            if (!pSampler)
+            {
+                continue;
+            }
+
+            GX2SetPixelTexture(pHandle->m_pTexture, (uint32_t)nSampler);
+            GX2SetPixelSampler(pSampler, (uint32_t)nSampler);
+        }
+    }
+
+public:
 
     virtual void SetRenderTarget(ShaderAPITextureHandle_t colorTextureHandle,
                                  ShaderAPITextureHandle_t depthTextureHandle) override
@@ -679,6 +1143,14 @@ public:
         if (m_pFramebuffer)
         {
             m_pFramebuffer->BeginFrame();
+        }
+
+        // Rotate the dynamic mesh onto the next slice. This is what keeps a
+        // frame's geometry alive while the GPU works through it - see
+        // CGX2Mesh::BeginFrame.
+        if (m_pDynamicMesh)
+        {
+            m_pDynamicMesh->BeginFrame();
         }
     }
 
@@ -738,6 +1210,152 @@ public:
     }
 
 private:
+    //--------------------------------------------------------------------------
+    // Uploads the constants dirtied since the last draw.
+    //
+    // One GX2SetVertexUniformReg per contiguous dirty run, not per register:
+    // a skinned model touches 160 consecutive registers, and 160 calls would
+    // be 160 PM4 packets for one upload.
+    //--------------------------------------------------------------------------
+    void FlushConstants()
+    {
+        if (m_nVSConstDirtyMin <= m_nVSConstDirtyMax)
+        {
+            const int nCount = m_nVSConstDirtyMax - m_nVSConstDirtyMin + 1;
+            GX2SetVertexUniformReg(gx2::UniformRegOffset(m_nVSConstDirtyMin),
+                                   gx2::UniformRegCount(nCount),
+                                   &m_VertexShaderConstants[m_nVSConstDirtyMin][0]);
+            m_nVSConstDirtyMin = MAX_SHADER_CONSTANTS;
+            m_nVSConstDirtyMax = -1;
+        }
+
+        if (m_nPSConstDirtyMin <= m_nPSConstDirtyMax)
+        {
+            const int nCount = m_nPSConstDirtyMax - m_nPSConstDirtyMin + 1;
+            GX2SetPixelUniformReg(gx2::UniformRegOffset(m_nPSConstDirtyMin),
+                                  gx2::UniformRegCount(nCount),
+                                  &m_PixelShaderConstants[m_nPSConstDirtyMin][0]);
+            m_nPSConstDirtyMin = MAX_SHADER_CONSTANTS;
+            m_nPSConstDirtyMax = -1;
+        }
+    }
+
+    //--------------------------------------------------------------------------
+    // Rebuilds cModelViewProj (c4) from the matrix stacks.
+    //
+    // The matrices arriving through LoadMatrix are already transposed - see
+    // CMatRenderContext::LoadMatrix - so this mirrors what shaderapidx9 does
+    // with them exactly: multiply model x view x projection in that order,
+    // transpose the result, upload four registers. Deviating from that recipe
+    // is the classic "everything is set up correctly and nothing appears".
+    //--------------------------------------------------------------------------
+    void CommitViewProjection()
+    {
+        VMatrix modelView, modelViewProj, transposed;
+        MatrixMultiply(m_Matrices[MATERIAL_MODEL], m_Matrices[MATERIAL_VIEW], modelView);
+        MatrixMultiply(modelView, m_Matrices[MATERIAL_PROJECTION], modelViewProj);
+        MatrixTranspose(modelViewProj, transposed);
+
+        // Explicit final argument: the override does not inherit the
+        // interface's default parameters.
+        SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ, transposed.Base(), 4, false);
+    }
+
+    // Resolves the program for the pass being rendered. Every material gets
+    // the same built-in program until real shaders land (docs/RENDERER.md
+    // section 5.4); the vertex layout is CGX2Mesh's fixed superset, so one
+    // attribute table serves them all.
+    const gx2::CGX2Program* MaterialProgram(bool bTextured)
+    {
+        if (bTextured)
+        {
+            return MaterialTexturedProgram();
+        }
+
+        if (m_bMaterialProgramTried)
+        {
+            return m_MaterialProgram.IsValid() ? &m_MaterialProgram : NULL;
+        }
+        m_bMaterialProgramTried = true;
+
+        const gx2::ProgramAttrib_t attribs[] =
+        {
+            {
+                "aPosition", 0, gx2::VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                // CMeshBuilder packs colours as an int, which lands in memory
+                // as ARGB on this big-endian target; .yzwx puts it back to
+                // rgba. See docs/RENDERER.md section 6.3.
+                "aColour", 0, gx2::VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
+        if (!gx2::LoadBuiltinProgram(m_MaterialProgram, gx2::BUILTIN_SHADER_TRANSFORM,
+                                     attribs, 2))
+        {
+            WHBLogPrintf("HL2U: no material program - nothing will draw through "
+                         "the material system");
+            return NULL;
+        }
+        return &m_MaterialProgram;
+    }
+
+    // The textured variant. Reads texcoord 0 out of CGX2Mesh's superset
+    // layout, so a mesh built by CMeshBuilder feeds it unchanged.
+    const gx2::CGX2Program* MaterialTexturedProgram()
+    {
+        if (m_bMaterialTexturedProgramTried)
+        {
+            return m_MaterialTexturedProgram.IsValid() ? &m_MaterialTexturedProgram
+                                                       : NULL;
+        }
+        m_bMaterialTexturedProgramTried = true;
+
+        const gx2::ProgramAttrib_t attribs[] =
+        {
+            {
+                "aPosition", 0, gx2::VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                // Texcoord 0 of the eight the superset layout reserves.
+                "aTexCoord", 0, gx2::VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                // ARGB in memory on this target - see docs/RENDERER.md 6.3.
+                "aColour", 0, gx2::VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
+        // Modulated by the vertex colour, because that is where VGUI puts a
+        // fill's colour. Sampling the texture alone drew every panel and every
+        // glyph in whatever shade the bound texture happened to average to.
+        if (!gx2::LoadBuiltinProgram(m_MaterialTexturedProgram,
+                                     gx2::BUILTIN_SHADER_TEX_VERTEXCOLOR,
+                                     attribs, 3))
+        {
+            WHBLogPrintf("HL2U: no textured material program - textured passes "
+                         "will fall back to vertex colour");
+            return NULL;
+        }
+        return &m_MaterialTexturedProgram;
+    }
+
     CWiiURenderState m_State;
     gx2::CGX2Framebuffer* m_pFramebuffer;
     gx2::CGX2TextureManager* m_pTextureManager;
@@ -750,6 +1368,63 @@ private:
 
     // GetDisplayDeviceName returns char*, so it cannot hand back a literal.
     char m_szDisplayName[16] = "Wii U GX2";
+
+    //--------------------------------------------------------------------------
+    // Draw state
+    //--------------------------------------------------------------------------
+    IMaterialInternal* m_pMaterial = NULL;
+    gx2::CGX2Mesh* m_pRenderMesh = NULL;
+    int m_nCurrentSnapshot = -1;
+
+    gx2::CGX2Program m_MaterialProgram;
+    bool m_bMaterialProgramTried = false;
+
+    // The textured variant. A separate program because its vertex shader
+    // consumes a UV where the other consumes a colour, so the attribute table
+    // - and therefore the fetch shader - differs.
+    gx2::CGX2Program m_MaterialTexturedProgram;
+    bool m_bMaterialTexturedProgramTried = false;
+
+    gx2::CGX2SamplerCache m_SamplerCache;
+
+    gx2::TextureHandle m_WhiteFallback;
+    bool m_bWhiteFallbackTried = false;
+
+    // Latte offers 16 texture units per stage; Source's Sampler_t never
+    // exceeds that.
+    static const int MAX_SAMPLERS = 16;
+    ShaderAPITextureHandle_t m_hBoundTexture[MAX_SAMPLERS] =
+    {
+        INVALID_SHADERAPI_TEXTURE_HANDLE, INVALID_SHADERAPI_TEXTURE_HANDLE,
+        INVALID_SHADERAPI_TEXTURE_HANDLE, INVALID_SHADERAPI_TEXTURE_HANDLE,
+        INVALID_SHADERAPI_TEXTURE_HANDLE, INVALID_SHADERAPI_TEXTURE_HANDLE,
+        INVALID_SHADERAPI_TEXTURE_HANDLE, INVALID_SHADERAPI_TEXTURE_HANDLE,
+        INVALID_SHADERAPI_TEXTURE_HANDLE, INVALID_SHADERAPI_TEXTURE_HANDLE,
+        INVALID_SHADERAPI_TEXTURE_HANDLE, INVALID_SHADERAPI_TEXTURE_HANDLE,
+        INVALID_SHADERAPI_TEXTURE_HANDLE, INVALID_SHADERAPI_TEXTURE_HANDLE,
+        INVALID_SHADERAPI_TEXTURE_HANDLE, INVALID_SHADERAPI_TEXTURE_HANDLE,
+    };
+
+    // Latte's uniform register file is 256 vec4 per stage, which is exactly
+    // Source's c0..c255. See docs/RENDERER.md section 5.5 for the map.
+    static const int MAX_SHADER_CONSTANTS = 256;
+
+    float m_VertexShaderConstants[MAX_SHADER_CONSTANTS][4] = {};
+    float m_PixelShaderConstants[MAX_SHADER_CONSTANTS][4] = {};
+    int m_nVSConstDirtyMin = MAX_SHADER_CONSTANTS;
+    int m_nVSConstDirtyMax = -1;
+    int m_nPSConstDirtyMin = MAX_SHADER_CONSTANTS;
+    int m_nPSConstDirtyMax = -1;
+
+    MaterialMatrixMode_t m_MatrixMode = MATERIAL_MODEL;
+    bool m_bMatricesInitialised = false;
+    VMatrix m_Matrices[NUM_MATRIX_MODES];
+
+    // One level of push/pop per mode is all the material system uses at this
+    // stage; deeper nesting logs rather than corrupting the stack silently.
+    static const int MATRIX_STACK_DEPTH = 8;
+    VMatrix m_MatrixStack[NUM_MATRIX_MODES][MATRIX_STACK_DEPTH];
+    int m_nMatrixStackDepth[NUM_MATRIX_MODES] = {};
 };
 
 // Declared ahead of the device manager, which drives its SetMode().
@@ -829,8 +1504,107 @@ public:
 // would come down to static initialiser order. nilusr_shaderapiempty is
 // deliberately absent from hl2u's link line for exactly this reason.
 //------------------------------------------------------------------------------
+//------------------------------------------------------------------------------
+// IShaderShadow: the static half of a pass.
+//
+// Everything here just records into g_ShadowBuilder; nothing touches GX2. The
+// state is not applied when it is set, it is applied when a pass using the
+// resulting snapshot renders, possibly many frames later and many times.
+//
+// The base class is the generated stub, so anything not overridden is inert -
+// which is the right default for the fixed-function leftovers (TexGen,
+// OverbrightValue, CustomTextureStages) that nothing at dx9 level calls.
+//------------------------------------------------------------------------------
+class CWiiUShaderShadow : public CShaderShadowWiiU
+{
+public:
+    virtual void SetDefaultState() override
+    {
+        g_ShadowBuilder.Reset();
+    }
+
+    virtual void DepthFunc(ShaderDepthFunc_t depthFunc) override
+    {
+        g_ShadowBuilder.DepthFunc(depthFunc);
+    }
+    virtual void EnableDepthWrites(bool bEnable) override
+    {
+        g_ShadowBuilder.EnableDepthWrites(bEnable);
+    }
+    virtual void EnableDepthTest(bool bEnable) override
+    {
+        g_ShadowBuilder.EnableDepthTest(bEnable);
+    }
+
+    virtual void EnableColorWrites(bool bEnable) override
+    {
+        g_ShadowBuilder.EnableColorWrites(bEnable);
+    }
+    virtual void EnableAlphaWrites(bool bEnable) override
+    {
+        g_ShadowBuilder.EnableAlphaWrites(bEnable);
+    }
+
+    virtual void EnableBlending(bool bEnable) override
+    {
+        g_ShadowBuilder.EnableBlending(bEnable);
+    }
+    virtual void BlendFunc(ShaderBlendFactor_t srcFactor,
+                           ShaderBlendFactor_t dstFactor) override
+    {
+        g_ShadowBuilder.BlendFunc(srcFactor, dstFactor);
+    }
+
+    virtual void EnableAlphaTest(bool bEnable) override
+    {
+        g_ShadowBuilder.EnableAlphaTest(bEnable);
+    }
+    virtual void AlphaFunc(ShaderAlphaFunc_t alphaFunc, float alphaRef) override
+    {
+        g_ShadowBuilder.AlphaFunc(alphaFunc, alphaRef);
+    }
+
+    virtual void EnableCulling(bool bEnable) override
+    {
+        g_ShadowBuilder.EnableCulling(bEnable);
+    }
+    virtual void PolyMode(ShaderPolyModeFace_t face, ShaderPolyMode_t polyMode) override
+    {
+        // Latte sets front and back polygon modes together here; Source only
+        // ever asks for both faces at once in practice.
+        (void)face;
+        g_ShadowBuilder.PolyMode(polyMode);
+    }
+
+    virtual void EnableTexture(Sampler_t sampler, bool bEnable) override
+    {
+        g_ShadowBuilder.EnableTexture((int)sampler, bEnable);
+    }
+
+    virtual void SetVertexShader(const char* pFileName, int nStaticVshIndex) override
+    {
+        g_ShadowBuilder.SetVertexShader(pFileName, nStaticVshIndex);
+    }
+    virtual void SetPixelShader(const char* pFileName, int nStaticPshIndex) override
+    {
+        g_ShadowBuilder.SetPixelShader(pFileName, nStaticPshIndex);
+    }
+};
+
 static CShaderDeviceMgrWiiU g_ShaderDeviceMgrWiiU;
-static CShaderShadowWiiU g_ShaderShadowWiiU;
+static CWiiUShaderShadow g_ShaderShadowWiiU;
+
+//------------------------------------------------------------------------------
+// The mesh -> shader API direction of the draw. Declared in gx2_internal.h;
+// defined here because CWiiUShaderAPI is file-local.
+//------------------------------------------------------------------------------
+namespace gx2
+{
+    void ShaderAPIDrawMesh(CGX2Mesh* pMesh)
+    {
+        g_ShaderAPIWiiU.DrawMeshInternal(pMesh);
+    }
+}
 
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CWiiUShaderAPI, IShaderAPI,
                                   SHADERAPI_INTERFACE_VERSION, g_ShaderAPIWiiU)
@@ -851,5 +1625,5 @@ EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CWiiUShaderAPI, IDebugTextureInfo,
 
 // Without this the material system's Connect() bails before the device is
 // ever created - it hard-requires IShaderShadow to resolve.
-EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CShaderShadowWiiU, IShaderShadow,
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CWiiUShaderShadow, IShaderShadow,
                                   SHADERSHADOW_INTERFACE_VERSION, g_ShaderShadowWiiU)

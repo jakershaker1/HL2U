@@ -8,3 +8,6 @@ build_tools/
 *.lib
 *.pdb
 /.vscode/
+
+# Python bytecode from tools/*.py
+__pycache__/

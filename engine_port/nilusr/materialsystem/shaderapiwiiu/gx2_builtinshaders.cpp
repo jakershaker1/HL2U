@@ -1,0 +1,75 @@
+//=============================================================================
+// Built-in shader blobs.
+//=============================================================================
+
+#include "gx2_builtinshaders.h"
+
+// Generated at build time from shaders/latte/*.{vsh,psh} by
+// tools/latte-assembler. Each defines <symbol> and <symbol>Size; when the
+// assembler is not installed the array is empty and the size is 0, which
+// callers are expected to check rather than the build failing.
+#include "shaders/debug_pos_col_gsh.h"
+#include "shaders/debug_transform_gsh.h"
+#include "shaders/debug_textured_gsh.h"
+#include "shaders/tex_vertexcolor_gsh.h"
+
+#include <whb/log.h>
+
+namespace gx2
+{
+    namespace
+    {
+        struct BuiltinShaderBlob_t
+        {
+            const char*    m_pszName;
+            const uint8_t* m_pData;
+            uint32_t       m_nSize;
+        };
+
+        const BuiltinShaderBlob_t s_Blobs[BUILTIN_SHADER_COUNT] =
+        {
+            { "debug_pos_col",   g_DebugPosColShader,   g_DebugPosColShaderSize   },
+            { "debug_transform", g_DebugTransformShader, g_DebugTransformShaderSize },
+            { "debug_textured",  g_DebugTexturedShader,  g_DebugTexturedShaderSize  },
+            { "tex_vertexcolor", g_TexVertexColorShader, g_TexVertexColorShaderSize },
+        };
+    }
+
+    bool IsBuiltinShaderAvailable(BuiltinShader_t which)
+    {
+        if (which < 0 || which >= BUILTIN_SHADER_COUNT)
+        {
+            return false;
+        }
+        return s_Blobs[which].m_nSize != 0;
+    }
+
+    bool LoadBuiltinProgram(CGX2Program& program, BuiltinShader_t which,
+                            const ProgramAttrib_t* pAttribs, int nAttribCount)
+    {
+        if (which < 0 || which >= BUILTIN_SHADER_COUNT)
+        {
+            WHBLogPrintf("HL2U: unknown built-in shader %d", (int)which);
+            return false;
+        }
+
+        const BuiltinShaderBlob_t& blob = s_Blobs[which];
+        if (blob.m_nSize == 0)
+        {
+            WHBLogPrintf("HL2U: built-in shader '%s' was not compiled in - build "
+                         "with tools/latte-assembler installed (see docs/BUILD.md)",
+                         blob.m_pszName);
+            return false;
+        }
+
+        if (!program.Load(blob.m_pData, blob.m_nSize, pAttribs, nAttribCount))
+        {
+            WHBLogPrintf("HL2U: built-in shader '%s' failed to load", blob.m_pszName);
+            return false;
+        }
+
+        WHBLogPrintf("HL2U: built-in shader '%s' ready", blob.m_pszName);
+        return true;
+    }
+
+}  // namespace gx2

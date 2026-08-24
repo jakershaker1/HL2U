@@ -131,6 +131,22 @@ namespace gx2
         virtual void MarkAsDrawn() override {}
         virtual unsigned ComputeMemoryUsed() override;
 
+        // --- Backend-internal ---
+
+        // Submits the geometry recorded by the most recent Draw() with
+        // whatever state is currently bound. Called once per material pass
+        // from IShaderAPI::RenderPass, never directly - a multipass material
+        // needs this run once per pass, with different state each time.
+        void RenderPass();
+
+        // Rotates to the next per-frame slice and resets the bump allocator.
+        // Dynamic meshes only; a no-op on a static one. Called once per frame
+        // from IShaderAPI::BeginFrame.
+        void BeginFrame();
+
+        void* VertexData() const;
+        void* IndexData() const;
+
     private:
         // Fills every pointer and stride in desc. Points at real buffer memory
         // when the request fits, and at the shared scratch vertex when it does
@@ -148,6 +164,48 @@ namespace gx2
         // Highwater marks from the most recent successful lock.
         int m_nLockedVertexCount;
         int m_nLockedIndexCount;
+
+        // What Unlock actually committed, and what the pending Draw() asked
+        // for. Kept apart from the lock counts because a pass renders after
+        // the lock is long finished.
+        int m_nWrittenVertexCount;
+        int m_nWrittenIndexCount;
+        int m_nDrawFirstIndex;
+        int m_nDrawIndexCount;
+
+        //--------------------------------------------------------------------
+        // Dynamic allocation.
+        //
+        // One shared buffer per dynamic mesh is not enough once more than one
+        // draw happens per frame: the GPU reads vertices out of RAM
+        // asynchronously, so the next CMeshBuilder would overwrite geometry a
+        // submitted-but-not-yet-executed draw still needs. VGUI issues dozens
+        // of small draws a frame, so this is the normal case, not a corner.
+        //
+        // So a dynamic mesh owns SLICES frames' worth of buffer, bump
+        // allocates within the current slice, and rotates slices each frame.
+        // A region is therefore not reused until SLICES frames later, by which
+        // time the GPU is long past it. Static meshes are written once and
+        // always sit at offset 0.
+        //--------------------------------------------------------------------
+        static const int DYNAMIC_FRAME_SLICES = 3;
+
+        // Per-slice capacity, which is what a caller may lock at once.
+        uint32_t m_nFrameVertexCapacity;
+        uint32_t m_nFrameIndexCapacity;
+
+        int m_nFrameSlice;
+        uint32_t m_nVertexBump;      // vertices consumed in the current slice
+        uint32_t m_nIndexBump;       // indices consumed in the current slice
+
+        // Where the lock in progress starts, absolute within the whole buffer.
+        uint32_t m_nLockVertexBase;
+        uint32_t m_nLockIndexBase;
+
+        // Where the geometry a pending Draw() refers to starts. Latched at
+        // Draw() time because the next lock moves the bump on.
+        uint32_t m_nDrawVertexBase;
+        uint32_t m_nDrawIndexBase;
     };
 
 }  // namespace gx2

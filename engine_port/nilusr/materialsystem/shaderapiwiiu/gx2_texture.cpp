@@ -142,7 +142,22 @@ namespace gx2
         pTexture->surface.format = (GX2SurfaceFormat)format;
         pTexture->surface.aa = GX2_AA_MODE1X;
         pTexture->surface.use = GX2_SURFACE_USE_TEXTURE;
-        pTexture->surface.tileMode = GX2_TILE_MODE_DEFAULT;
+
+        // LINEAR_ALIGNED, not DEFAULT.
+        //
+        // GX2_TILE_MODE_DEFAULT picks a *tiled* layout, in which texels are
+        // reordered into GPU-friendly blocks. Uploading untiled source data
+        // into one - which is what every Source asset is - scrambles the
+        // image, and does so quietly: the texture samples, it just looks like
+        // noise. A linear surface is sampled directly, so an untiled copy is
+        // correct as written.
+        //
+        // The cost is sampling throughput, not correctness. Retiling on
+        // upload (a linear staging surface plus GX2CopySurface) is the
+        // performance answer and belongs with the rest of the M6 work; see
+        // docs/RENDERER.md section 7.1. Lightmap pages want to stay linear
+        // even then, because they take partial sub-rect updates every frame.
+        pTexture->surface.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
         pTexture->surface.swizzle = 0;
         pTexture->viewNumMips = nMipLevels;
         pTexture->viewNumSlices = nSlices;
@@ -152,7 +167,6 @@ namespace gx2
         // the alignment the GPU requires. Both have to come from here rather
         // than from width*height*bpp.
         GX2CalcSurfaceSizeAndAlignment(&pTexture->surface);
-        GX2InitTextureRegs(pTexture);
 
         if (pTexture->surface.imageSize == 0)
         {
@@ -189,6 +203,25 @@ namespace gx2
             }
             memset(pTexture->surface.mipmaps, 0, pTexture->surface.mipmapSize);
         }
+
+        // Only now, with the image and mip pointers in place.
+        //
+        // GX2InitTextureRegs builds the descriptor the texture unit reads, and
+        // it builds it from the surface as it finds it. Calling it before the
+        // image was allocated - which is what this used to do - hands it a
+        // surface whose base address is still null. Whether that matters
+        // depends on the GX2 implementation: decaf re-reads the address when
+        // the texture is bound, so it would look fine there, while an
+        // implementation that bakes the address into the descriptor here would
+        // sample from nothing. Initialising registers from a half-built
+        // surface is wrong either way.
+        GX2InitTextureRegs(pTexture);
+
+        WHBLogPrintf("HL2U: texture %ux%u fmt=0x%x pitch=%u imageSize=%u align=%u "
+                     "tile=%u mips=%u",
+                     width, height, format, pTexture->surface.pitch,
+                     pTexture->surface.imageSize, pTexture->surface.alignment,
+                     (uint32_t)pTexture->surface.tileMode, nMipLevels);
 
         result.m_nID = m_nNextTextureID++;
         result.m_pTexture = pTexture;
@@ -264,18 +297,52 @@ namespace gx2
             return;
         }
 
-        // Never copy more than the surface actually holds - the caller's data
-        // is sized from the VTF, which may not match GX2's tiled/padded size.
-        const uint32_t nCopy = nDataSize < pTexture->surface.imageSize
-                                   ? nDataSize
-                                   : pTexture->surface.imageSize;
-        if (nCopy < nDataSize)
+        // GX2 pads a surface's pitch independently of its width, so the rows
+        // of the image are not necessarily contiguous the way the source data
+        // is. Copying the whole block in one go is only correct when they
+        // happen to agree; otherwise every row after the first lands short of
+        // where the texture unit will look for it, which reads as a picture
+        // sheared progressively further across.
+        const uint32_t nHeight = pTexture->surface.height;
+        const uint32_t nImageSize = pTexture->surface.imageSize;
+
+        bool bCopied = false;
+
+        if (nHeight > 0 && (nImageSize % nHeight) == 0 && (nDataSize % nHeight) == 0)
         {
-            WHBLogPrintf("HL2U: texture ID %u upload truncated (%u -> %u bytes)",
-                         nID, nDataSize, nCopy);
+            const uint32_t nDstRow = nImageSize / nHeight;
+            const uint32_t nSrcRow = nDataSize / nHeight;
+
+            if (nDstRow != nSrcRow)
+            {
+                const uint32_t nRow = nSrcRow < nDstRow ? nSrcRow : nDstRow;
+                const uint8_t* pSrc = static_cast<const uint8_t*>(pData);
+                uint8_t* pDst = static_cast<uint8_t*>(pTexture->surface.image);
+
+                for (uint32_t y = 0; y < nHeight; ++y)
+                {
+                    memcpy(pDst + y * nDstRow, pSrc + y * nSrcRow, nRow);
+                }
+
+                WHBLogPrintf("HL2U: texture ID %u uploaded row-wise "
+                             "(src row %u, dst row %u, %u rows)",
+                             nID, nSrcRow, nDstRow, nHeight);
+                bCopied = true;
+            }
         }
 
-        memcpy(pTexture->surface.image, pData, nCopy);
+        if (!bCopied)
+        {
+            // Rows agree, or the sizes do not divide evenly enough to say -
+            // fall back to a flat copy, clamped to what the surface holds.
+            const uint32_t nCopy = nDataSize < nImageSize ? nDataSize : nImageSize;
+            if (nCopy < nDataSize)
+            {
+                WHBLogPrintf("HL2U: texture ID %u upload truncated (%u -> %u bytes)",
+                             nID, nDataSize, nCopy);
+            }
+            memcpy(pTexture->surface.image, pData, nCopy);
+        }
 
         // The GPU does not see the CPU's cache. Without this the texture reads
         // back as whatever was in GPU-visible memory before.

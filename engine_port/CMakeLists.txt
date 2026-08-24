@@ -368,6 +368,119 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_link_libraries(nilusr_shaderlib PUBLIC
             nilusr_tier2 nilusr_mathlib nilusr_build_settings)
 
+        # -------------------------------------------------------------
+        # Offline shader pipeline.
+        #
+        # Latte has no runtime shader compiler, so every shader is assembled
+        # on the host by tools/latte-assembler and the result — a GFD (.gsh)
+        # container — is embedded in the RPX as a byte array. Loading them off
+        # the SD card comes later, with the shader pack described in
+        # docs/RENDERER.md section 5.3; a bring-up shader that needs files
+        # copied to an SD card before it can fail would be testing deployment,
+        # not the GPU.
+        #
+        # The assembler is not part of devkitPro and is gitignored here (it is
+        # built by tools/latte-assembler/build.sh), so a tree without it must
+        # still build: bin2c.cmake emits an empty array, and the runtime
+        # reports the absence in one log line.
+        # -------------------------------------------------------------
+        set(HL2U_SHADER_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/latte")
+        set(HL2U_SHADER_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/shaders")
+        set(HL2U_BIN2C "${CMAKE_CURRENT_SOURCE_DIR}/../tools/bin2c.cmake")
+
+        find_program(HL2U_LATTE_ASSEMBLER
+            NAMES latte-assembler
+            PATHS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/bin"
+            NO_DEFAULT_PATH)
+
+        if(NOT HL2U_LATTE_ASSEMBLER)
+            message(WARNING
+                "latte-assembler not found in tools/bin - shaders will not be "
+                "built and the GX2 backend will have nothing to draw with. "
+                "Run tools/latte-assembler/build.sh from the devkitPro MSYS2 shell.")
+        endif()
+
+        # Assembles shaders/latte/<name>.{vsh,psh} into a .gsh and wraps it in
+        # a header defining <symbol> / <symbol>Size.
+        #
+        # An optional third argument names a different pixel shader to pair
+        # with, for the common case of several vertex shaders feeding one
+        # trivial fragment program. Copying the .psh instead would leave two
+        # files to keep in sync for no benefit.
+        function(hl2u_add_latte_shader name symbol)
+            set(_vsh "${HL2U_SHADER_SRC_DIR}/${name}.vsh")
+            if(ARGC GREATER 2)
+                set(_psh "${HL2U_SHADER_SRC_DIR}/${ARGV2}.psh")
+            else()
+                set(_psh "${HL2U_SHADER_SRC_DIR}/${name}.psh")
+            endif()
+            set(_gsh "${HL2U_SHADER_GEN_DIR}/${name}.gsh")
+            set(_hdr "${HL2U_SHADER_GEN_DIR}/${name}_gsh.h")
+
+            if(HL2U_LATTE_ASSEMBLER)
+                add_custom_command(
+                    OUTPUT "${_gsh}"
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "${HL2U_SHADER_GEN_DIR}"
+                    COMMAND "${HL2U_LATTE_ASSEMBLER}" assemble --align
+                            --vsh "${_vsh}" --psh "${_psh}" "${_gsh}"
+                    # The assembler itself is a dependency: it is built out of
+                    # tree and rebuilding it changes its output (it has had at
+                    # least one bug that silently dropped shader metadata), so
+                    # a newer binary has to force a reassemble.
+                    DEPENDS "${_vsh}" "${_psh}" "${HL2U_LATTE_ASSEMBLER}"
+                    COMMENT "Assembling Latte shader ${name}"
+                    VERBATIM)
+
+                add_custom_command(
+                    OUTPUT "${_hdr}"
+                    COMMAND ${CMAKE_COMMAND} "-DINPUT=${_gsh}" "-DOUTPUT=${_hdr}"
+                            "-DSYMBOL=${symbol}" -P "${HL2U_BIN2C}"
+                    DEPENDS "${_gsh}" "${HL2U_BIN2C}"
+                    COMMENT "Embedding ${name}.gsh"
+                    VERBATIM)
+
+                add_custom_target(hl2u_shader_${name} DEPENDS "${_hdr}")
+                add_dependencies(nilusr_shaderapiwiiu hl2u_shader_${name})
+            else()
+                # No assembler. Generate the header now, at configure time, so
+                # the #include still resolves.
+                #
+                # If a .gsh from an earlier build is still in the build tree it
+                # gets re-embedded rather than discarded - losing the host tool
+                # should not silently break a renderer that was working. But
+                # nothing will ever regenerate that file, so an edit to the
+                # .vsh would be ignored without a word. Say which case this is.
+                if(EXISTS "${_gsh}")
+                    message(STATUS
+                        "  ${name}: re-embedding the previously assembled .gsh. "
+                        "Edits to shaders/latte/${name}.* will NOT take effect.")
+                else()
+                    message(STATUS "  ${name}: not built, embedding an empty blob.")
+                endif()
+
+                execute_process(COMMAND ${CMAKE_COMMAND}
+                    "-DINPUT=${_gsh}" "-DOUTPUT=${_hdr}" "-DSYMBOL=${symbol}"
+                    -P "${HL2U_BIN2C}")
+            endif()
+        endfunction()
+
+        # The port's own Source shaders. Separate from the vendored
+        # stdshaders tree because these are ours, not Valve's - and because
+        # stdshaders is 745 files that do not compile without the DX shader
+        # binaries they were written against.
+        #
+        # Must be whole-archived: every shader registers itself from a static
+        # initializer that nothing references by symbol.
+        add_library(nilusr_shaderwiiu STATIC
+            nilusr/materialsystem/shaderwiiu/wiiu_vertexcolor.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_textured.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_world3d.cpp)
+        target_include_directories(nilusr_shaderwiiu PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
+        )
+        target_link_libraries(nilusr_shaderwiiu PUBLIC
+            nilusr_shaderlib nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
         # The active shader backend: a real GX2 IShaderAPI / IShaderDevice /
         # IShaderShadow / IHardwareConfigInternal implementation. The bulk of
         # those interfaces is defaulted in shaderapiwiiu_stubs.h (generated
@@ -383,11 +496,30 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderapiwiiu/gx2_renderstate.cpp
             nilusr/materialsystem/shaderapiwiiu/gx2_draw.cpp
             nilusr/materialsystem/shaderapiwiiu/gx2_meshrender.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_program.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_builtinshaders.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_shadowstate.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_sampler.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_debugdraw.cpp
         )
         target_include_directories(nilusr_shaderapiwiiu PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
             "${HL2U_VENDORED_NILUSR_DIR}"
+            # generated/shaders/*.gsh.h, included as "shaders/<name>_gsh.h"
+            "${CMAKE_CURRENT_BINARY_DIR}/generated"
         )
+        # PUBLIC so main.cpp can reach gx2_debugdraw.h. Everything else in
+        # here stays private to the backend.
+        target_include_directories(nilusr_shaderapiwiiu PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/materialsystem/shaderapiwiiu"
+        )
+
+        hl2u_add_latte_shader(debug_pos_col g_DebugPosColShader)
+        # Shares debug_pos_col's pixel shader - it only passes the interpolated
+        # colour through, which is all either vertex shader needs.
+        hl2u_add_latte_shader(debug_transform g_DebugTransformShader debug_pos_col)
+        hl2u_add_latte_shader(debug_textured g_DebugTexturedShader)
+        hl2u_add_latte_shader(tex_vertexcolor g_TexVertexColorShader)
         # nilusr_bitmap for ImageLoader::GetMemRequired/ImageFormatInfo, which
         # gx2_format.cpp uses to size uploads from the source format rather
         # than assuming 4 bytes per texel.
@@ -603,6 +735,9 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_filesystem
             nilusr_materialsystem
             nilusr_shaderapiwiiu
+            # Source shaders register from static initializers too - see the
+            # note on nilusr_shaderwiiu above.
+            nilusr_shaderwiiu
             # vstdlib/cvar.cpp registers CCvar under CVAR_INTERFACE_VERSION
             # purely from a static initializer, so a normal link drops it.
             # ConnectTier1Libraries() then resolves that version string to

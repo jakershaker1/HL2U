@@ -42,7 +42,7 @@ namespace gx2
         return true;
     }
 
-    bool CGX2ShaderManager::IsKnownShaderBinary(const void* pData, uint32_t nDataSize) const
+    bool CGX2ShaderManager::IsKnownShaderBinary(const void* pData, uint32_t nDataSize)
     {
         if (!pData || nDataSize < sizeof(GFDFileHeader))
         {

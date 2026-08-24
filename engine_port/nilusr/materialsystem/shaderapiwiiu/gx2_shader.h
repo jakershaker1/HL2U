@@ -127,8 +127,10 @@ namespace gx2
         // Latte has no runtime shader compiler; shaders are assembled offline
         // into GFD (.gsh) files by tools/latte-assembler and loaded as blobs.
 
-        // Validate a raw GFD shader binary before it is accepted.
-        bool IsKnownShaderBinary(const void* pData, uint32_t nDataSize) const;
+        // Validate a raw GFD shader binary before it is accepted. Static so
+        // callers outside the manager (CGX2Program) can screen a blob without
+        // constructing one - the manager carries a 1024-slot table.
+        static bool IsKnownShaderBinary(const void* pData, uint32_t nDataSize);
 
         // Walk a GFD file's block list looking for nBlockType. Returns the
         // payload and its size, or NULL. Bounds-checked against nDataSize.

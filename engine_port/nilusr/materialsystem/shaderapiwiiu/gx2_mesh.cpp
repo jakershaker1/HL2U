@@ -3,7 +3,13 @@
 //=============================================================================
 
 #include "gx2_mesh.h"
+#include "gx2_internal.h"
 #include "gx2_trace.h"
+#include "materialsystem_global.h"      // ShaderUtil()
+#include "shaderapi/ishaderutil.h"      // IShaderUtil::OnDrawMesh
+#include <gx2/draw.h>
+#include <gx2/enum.h>
+#include <gx2/mem.h>
 #include <whb/log.h>
 #include <malloc.h>   // memalign - newlib puts it here, not in stdlib.h
 #include <stdlib.h>
@@ -21,17 +27,33 @@ namespace gx2
         //--------------------------------------------------------------------
         static float s_ScratchVertex[16];
 
-        // GX2 vertex/index buffers must be 32-byte aligned for the GPU to
-        // fetch them; plain malloc only guarantees 8.
-        const size_t kGX2BufferAlignment = 32;
+        // GX2 fetches these out of RAM directly, so they carry hardware
+        // alignment requirements: GX2_VERTEX_BUFFER_ALIGNMENT (0x40) and
+        // GX2_INDEX_BUFFER_ALIGNMENT (0x20). Plain malloc only guarantees 8.
+        // Use the wut constants rather than a local number - an under-aligned
+        // buffer does not fail, it just fetches wrong.
+        // A sub-buffer handed to GX2SetAttribBuffer has to satisfy the same
+        // pointer alignment as the buffer itself, so the bump allocator can
+        // only stop on vertex counts whose byte offset is still aligned.
+        // GX2_VERTEX_STRIDE is a multiple of 32 by construction, so four
+        // vertices is always a multiple of the 64-byte requirement.
+        const uint32_t kVertexBumpAlign = 4;
 
-        void* AllocAligned(size_t nSize)
+        // Likewise for indices: 32-byte alignment over 2-byte indices.
+        const uint32_t kIndexBumpAlign = 16;
+
+        uint32_t AlignUp(uint32_t n, uint32_t a)
+        {
+            return (n + a - 1) & ~(a - 1);
+        }
+
+        void* AllocAligned(size_t nSize, size_t nAlignment)
         {
             if (nSize == 0)
             {
                 return NULL;
             }
-            return memalign(kGX2BufferAlignment, (nSize + kGX2BufferAlignment - 1) & ~(kGX2BufferAlignment - 1));
+            return memalign(nAlignment, (nSize + nAlignment - 1) & ~(nAlignment - 1));
         }
     }
 
@@ -39,7 +61,7 @@ namespace gx2
         : m_nVertexCount(nVertexCount), m_Format(format), m_pData(NULL)
     {
         const size_t nSize = (size_t)nVertexCount * GX2_VERTEX_STRIDE;
-        m_pData = AllocAligned(nSize);
+        m_pData = AllocAligned(nSize, GX2_VERTEX_BUFFER_ALIGNMENT);
         if (m_pData)
         {
             memset(m_pData, 0, nSize);
@@ -65,7 +87,7 @@ namespace gx2
         : m_nIndexCount(nIndexCount), m_pData(NULL)
     {
         const size_t nSize = (size_t)nIndexCount * sizeof(uint16_t);
-        m_pData = AllocAligned(nSize);
+        m_pData = AllocAligned(nSize, GX2_INDEX_BUFFER_ALIGNMENT);
         if (m_pData)
         {
             memset(m_pData, 0, nSize);
@@ -93,10 +115,27 @@ namespace gx2
           m_pVertexBuffer(NULL),
           m_pIndexBuffer(NULL),
           m_nLockedVertexCount(0),
-          m_nLockedIndexCount(0)
+          m_nLockedIndexCount(0),
+          m_nWrittenVertexCount(0),
+          m_nWrittenIndexCount(0),
+          m_nDrawFirstIndex(0),
+          m_nDrawIndexCount(0),
+          m_nFrameVertexCapacity(nVertexCount),
+          m_nFrameIndexCapacity(nIndexCount),
+          m_nFrameSlice(0),
+          m_nVertexBump(0),
+          m_nIndexBump(0),
+          m_nLockVertexBase(0),
+          m_nLockIndexBase(0),
+          m_nDrawVertexBase(0),
+          m_nDrawIndexBase(0)
     {
-        m_pVertexBuffer = new CGX2VertexBuffer(nVertexCount, VERTEX_POSITION);
-        m_pIndexBuffer = new CGX2IndexBuffer(nIndexCount);
+        // A dynamic mesh owns several frames' worth so slices can rotate; a
+        // static one is written once and read until it is destroyed.
+        const uint32_t nSlices = bIsDynamic ? (uint32_t)DYNAMIC_FRAME_SLICES : 1u;
+
+        m_pVertexBuffer = new CGX2VertexBuffer(nVertexCount * nSlices, VERTEX_POSITION);
+        m_pIndexBuffer = new CGX2IndexBuffer(nIndexCount * nSlices);
     }
 
     CGX2Mesh::~CGX2Mesh()
@@ -145,8 +184,11 @@ namespace gx2
     {
         memset(&desc, 0, sizeof(desc));
 
+        // The lock's region, not the start of the buffer: dynamic meshes hand
+        // out a fresh slice-relative range per lock.
         unsigned char* pBase = bValid && m_pVertexBuffer
-                                   ? (unsigned char*)m_pVertexBuffer->GetBuffer()
+                                   ? (unsigned char*)m_pVertexBuffer->GetBuffer() +
+                                         (size_t)m_nLockVertexBase * GX2_VERTEX_STRIDE
                                    : NULL;
 
         if (!pBase)
@@ -222,7 +264,8 @@ namespace gx2
 
         if (bValid && m_pIndexBuffer && m_pIndexBuffer->GetBuffer())
         {
-            desc.m_pIndices = (unsigned short*)m_pIndexBuffer->GetBuffer();
+            desc.m_pIndices = (unsigned short*)m_pIndexBuffer->GetBuffer() +
+                              m_nLockIndexBase;
             desc.m_nIndexSize = 1;   // in units of unsigned short, per Source
         }
         else
@@ -242,19 +285,28 @@ namespace gx2
     {
         (void)bAppend;
 
-        const int nCapacity = VertexCount();
-        const bool bFits = (nVertexCount >= 0) && (nVertexCount <= nCapacity) &&
+        const uint32_t nRemaining = m_nFrameVertexCapacity - m_nVertexBump;
+        const bool bFits = (nVertexCount >= 0) &&
+                           ((uint32_t)nVertexCount <= nRemaining) &&
                            m_pVertexBuffer && m_pVertexBuffer->IsValid();
 
         if (!bFits)
         {
-            WHBLogPrintf("HL2U: vertex lock of %d rejected (capacity %d) - "
-                         "returning scratch desc",
-                         nVertexCount, nCapacity);
+            // Refuse rather than wrap. Wrapping back to the start of the slice
+            // would hand out memory an already-submitted draw is still reading
+            // - the exact aliasing this allocator exists to prevent - and the
+            // result would be intermittent corruption rather than an obvious
+            // missing object.
+            WHBLogPrintf("HL2U: vertex lock of %d rejected (%u of %u left in "
+                         "this frame) - geometry dropped",
+                         nVertexCount, nRemaining, m_nFrameVertexCapacity);
             BuildVertexDesc(desc, false);
             m_nLockedVertexCount = 0;
             return false;
         }
+
+        m_nLockVertexBase = (uint32_t)m_nFrameSlice * m_nFrameVertexCapacity +
+                            m_nVertexBump;
 
         BuildVertexDesc(desc, true);
         m_nLockedVertexCount = nVertexCount;
@@ -269,6 +321,39 @@ namespace gx2
             WHBLogPrintf("HL2U: vertex unlock claims %d written, only %d locked",
                          nVertexCount, m_nLockedVertexCount);
         }
+
+        // Espresso's caches are not coherent with the GPU: CMeshBuilder just
+        // wrote these vertices through the CPU cache, and the vertex fetcher
+        // reads RAM. Without this the GPU draws whatever was in that memory
+        // before, which presents as "the draw call does nothing" rather than
+        // as corruption.
+        //
+        // Flush the whole written span, clamped to what was actually locked -
+        // a caller overclaiming (logged above) must not turn into an
+        // out-of-range flush.
+        if (nVertexCount > 0)
+        {
+            m_nWrittenVertexCount = nVertexCount;
+        }
+
+        if (m_pVertexBuffer && m_pVertexBuffer->IsValid() && nVertexCount > 0)
+        {
+            const int nFlush = nVertexCount < m_nLockedVertexCount
+                                   ? nVertexCount : m_nLockedVertexCount;
+            if (nFlush > 0)
+            {
+                GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
+                              (unsigned char*)m_pVertexBuffer->GetBuffer() +
+                                  (size_t)m_nLockVertexBase * GX2_VERTEX_STRIDE,
+                              (uint32_t)nFlush * GX2_VERTEX_STRIDE);
+            }
+
+            if (m_bIsDynamic)
+            {
+                m_nVertexBump += AlignUp((uint32_t)nFlush, kVertexBumpAlign);
+            }
+        }
+
         m_nLockedVertexCount = 0;
     }
 
@@ -276,19 +361,23 @@ namespace gx2
     {
         (void)bAppend;
 
-        const int nCapacity = IndexCount();
-        const bool bFits = (nMaxIndexCount >= 0) && (nMaxIndexCount <= nCapacity) &&
+        const uint32_t nRemaining = m_nFrameIndexCapacity - m_nIndexBump;
+        const bool bFits = (nMaxIndexCount >= 0) &&
+                           ((uint32_t)nMaxIndexCount <= nRemaining) &&
                            m_pIndexBuffer && m_pIndexBuffer->IsValid();
 
         if (!bFits)
         {
-            WHBLogPrintf("HL2U: index lock of %d rejected (capacity %d) - "
-                         "returning scratch desc",
-                         nMaxIndexCount, nCapacity);
+            WHBLogPrintf("HL2U: index lock of %d rejected (%u of %u left in "
+                         "this frame) - geometry dropped",
+                         nMaxIndexCount, nRemaining, m_nFrameIndexCapacity);
             BuildIndexDesc(desc, false);
             m_nLockedIndexCount = 0;
             return false;
         }
+
+        m_nLockIndexBase = (uint32_t)m_nFrameSlice * m_nFrameIndexCapacity +
+                           m_nIndexBump;
 
         BuildIndexDesc(desc, true);
         m_nLockedIndexCount = nMaxIndexCount;
@@ -303,6 +392,30 @@ namespace gx2
             WHBLogPrintf("HL2U: index unlock claims %d written, only %d locked",
                          nWrittenIndexCount, m_nLockedIndexCount);
         }
+
+        // Same cache-coherency rule as the vertex path above.
+        if (nWrittenIndexCount > 0)
+        {
+            m_nWrittenIndexCount = nWrittenIndexCount;
+        }
+
+        if (m_pIndexBuffer && m_pIndexBuffer->IsValid() && nWrittenIndexCount > 0)
+        {
+            const int nFlush = nWrittenIndexCount < m_nLockedIndexCount
+                                   ? nWrittenIndexCount : m_nLockedIndexCount;
+            if (nFlush > 0)
+            {
+                GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
+                              (uint16_t*)m_pIndexBuffer->GetBuffer() + m_nLockIndexBase,
+                              (uint32_t)nFlush * sizeof(uint16_t));
+            }
+
+            if (m_bIsDynamic)
+            {
+                m_nIndexBump += AlignUp((uint32_t)nFlush, kIndexBumpAlign);
+            }
+        }
+
         m_nLockedIndexCount = 0;
     }
 
@@ -351,12 +464,132 @@ namespace gx2
                        nIndexCount >= 0 && nIndexCount <= IndexCount());
     }
 
+    //------------------------------------------------------------------------
+    // Note what this does NOT do: draw.
+    //
+    // A Source mesh hands itself to the material system, which runs the bound
+    // material's shader once per pass and calls back into RenderPass() each
+    // time. Submitting here instead would draw a two-pass material once, with
+    // whichever pass's state happened to be set last. See docs/RENDERER.md
+    // section 1.
+    //------------------------------------------------------------------------
     void CGX2Mesh::Draw(int nFirstIndex, int nIndexCount)
     {
-        // The GX2 submit path lands in gx2_meshrender; until the fetch shader
-        // and attribute streams are wired up there is nothing to submit.
+        // Gives the material system its chance to swallow the draw - queued
+        // rendering and the null render context both refuse here.
+        if (!ShaderUtil()->OnDrawMesh(this, nFirstIndex, nIndexCount))
+        {
+            MarkAsDrawn();
+            return;
+        }
+
+        // Latched now, not read at RenderPass time: the next lock moves the
+        // bump allocator on, and a multipass material renders after that.
+        m_nDrawVertexBase = m_nLockVertexBase;
+        m_nDrawIndexBase = m_nLockIndexBase;
+
+        if (nFirstIndex < 0 || nIndexCount <= 0)
+        {
+            // "All of it", which is what CMeshBuilder-driven callers pass.
+            m_nDrawFirstIndex = 0;
+            m_nDrawIndexCount = m_nWrittenIndexCount;
+        }
+        else
+        {
+            m_nDrawFirstIndex = nFirstIndex;
+            m_nDrawIndexCount = nIndexCount;
+        }
+
+        if (m_nDrawIndexCount <= 0)
+        {
+            return;
+        }
+
         GX2_TRACE("HL2U: CGX2Mesh::Draw(first=%d count=%d prim=%d)",
-                  nFirstIndex, nIndexCount, (int)m_PrimitiveType);
+                  m_nDrawFirstIndex, m_nDrawIndexCount, (int)m_PrimitiveType);
+
+        ShaderAPIDrawMesh(this);
+    }
+
+    void* CGX2Mesh::VertexData() const
+    {
+        return m_pVertexBuffer ? m_pVertexBuffer->GetBuffer() : NULL;
+    }
+
+    void* CGX2Mesh::IndexData() const
+    {
+        return m_pIndexBuffer ? m_pIndexBuffer->GetBuffer() : NULL;
+    }
+
+    namespace
+    {
+        GX2PrimitiveMode ToGX2Primitive(MaterialPrimitiveType_t type)
+        {
+            switch (type)
+            {
+            case MATERIAL_POINTS:         return GX2_PRIMITIVE_MODE_POINTS;
+            case MATERIAL_LINES:          return GX2_PRIMITIVE_MODE_LINES;
+            case MATERIAL_TRIANGLES:      return GX2_PRIMITIVE_MODE_TRIANGLES;
+            case MATERIAL_TRIANGLE_STRIP: return GX2_PRIMITIVE_MODE_TRIANGLE_STRIP;
+            case MATERIAL_LINE_STRIP:     return GX2_PRIMITIVE_MODE_LINE_STRIP;
+            case MATERIAL_LINE_LOOP:      return GX2_PRIMITIVE_MODE_LINE_LOOP;
+            // Latte has real quad primitives, so Source's quad lists do not
+            // need splitting into triangles.
+            case MATERIAL_QUADS:          return GX2_PRIMITIVE_MODE_QUADS;
+            default:                      return GX2_PRIMITIVE_MODE_TRIANGLES;
+            }
+        }
+    }
+
+    void CGX2Mesh::BeginFrame()
+    {
+        if (!m_bIsDynamic)
+        {
+            return;
+        }
+
+        m_nFrameSlice = (m_nFrameSlice + 1) % DYNAMIC_FRAME_SLICES;
+        m_nVertexBump = 0;
+        m_nIndexBump = 0;
+    }
+
+    void CGX2Mesh::RenderPass()
+    {
+        if (!m_pVertexBuffer || !m_pVertexBuffer->IsValid() ||
+            !m_pIndexBuffer || !m_pIndexBuffer->IsValid() ||
+            m_nDrawIndexCount <= 0)
+        {
+            return;
+        }
+
+        const uint32_t nVertexCount = m_nWrittenVertexCount > 0
+                                          ? (uint32_t)m_nWrittenVertexCount
+                                          : m_pVertexBuffer->VertexCount();
+
+        // The attribute buffer is this draw's region, so the indices
+        // CMeshBuilder wrote - which count from zero within its own lock -
+        // address it directly.
+        unsigned char* pVertices =
+            static_cast<unsigned char*>(m_pVertexBuffer->GetBuffer()) +
+            (size_t)m_nDrawVertexBase * GX2_VERTEX_STRIDE;
+
+        GX2SetAttribBuffer(0,
+                           nVertexCount * GX2_VERTEX_STRIDE,
+                           GX2_VERTEX_STRIDE,
+                           pVertices);
+
+        const uint16_t* pIndices =
+            static_cast<const uint16_t*>(m_pIndexBuffer->GetBuffer()) +
+            m_nDrawIndexBase + m_nDrawFirstIndex;
+
+        // GX2_INDEX_TYPE_U16, not U16_LE: these were written by a big-endian
+        // CPU and are read back in native order.
+        GX2DrawIndexedEx(ToGX2Primitive(m_PrimitiveType),
+                         (uint32_t)m_nDrawIndexCount,
+                         GX2_INDEX_TYPE_U16,
+                         pIndices,
+                         0,
+                         1);
     }
 
     void CGX2Mesh::Draw(CPrimList* pLists, int nLists)

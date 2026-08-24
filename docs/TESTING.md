@@ -1,8 +1,11 @@
 # Testing HL2U
 
-How to build the port and verify what currently works. Read the
-[What success looks like](#5-what-success-looks-like-right-now) section first —
+How to build the port, verify what currently works, and triage a crash when it
+does not. Read [What success looks like](#5-what-success-looks-like) first —
 the port is early, and knowing what it is *not* yet supposed to do saves time.
+
+If you are chasing a crash, jump to [Triaging a crash](#6-triaging-a-crash);
+that workflow resolved every failure during bring-up.
 
 ---
 
@@ -60,9 +63,19 @@ powerpc-eabi-nm -C build/engine_port/hl2u.elf | grep '_reg$' | sort
 powerpc-eabi-nm -C -u build/engine_port/hl2u.elf
 ```
 
-25 registrations is current and correct. If `__g_CreateCCvarICvar_reg` is
-missing, `nilusr_vstdlib` fell out of the whole-archive list and `g_pCVar` will
-be NULL — a null deref during material system startup.
+**26 registrations** is current and correct, and each version *string* must
+appear exactly once. Two registrations of one string means the winner depends
+on static-initialiser order — that is a real bug, not a style issue.
+
+Spot-checks worth knowing:
+
+- `__g_CreateCCvarICvar_reg` missing → `nilusr_vstdlib` fell out of the
+  whole-archive list, `g_pCVar` stays NULL, and the material system null-derefs
+  during startup.
+- `__g_CreateCShaderShadowWiiUIShaderShadow_reg` missing → `IMaterialSystem::Init`
+  hard-fails; it requires `IShaderShadow` to resolve.
+- `__g_CreateCInputSystemWiiUIInputSystem_reg` missing → vgui crashes every
+  frame in `CMatSystemSurface::RunFrame`.
 
 ---
 
@@ -80,21 +93,30 @@ The directory can be empty. The port writes `hl2u_fs_probe.txt` into it and
 reads it back.
 
 > No HL2 content is needed yet, and mounting it would not help — the renderer
-> cannot draw geometry. See [section 5](#5-what-success-looks-like-right-now).
+> cannot draw geometry. See [section 5](#5-what-success-looks-like).
 
 ---
 
 ## 4. Run it
 
-### Option A — Cemu (easiest, gives you a log window)
+### Option A — Cemu
 
-Cemu is **not currently installed on this machine**; get it from
-<https://cemu.info>.
+1. **Enable OSReport logging.** *Debug → Logging → OSReport*. Without it the
+   log contains none of the port's own output and you are debugging blind —
+   this cost several rounds during bring-up. Verify with:
 
-1. Cemu → *Options → General → Logging* → enable **`OSReport`** (this is the
-   sink `WHBLogCafeInit()` writes to; without it you see nothing).
+   ```
+   %APPDATA%\Cemu\settings.xml   ->   <logflag>  must not be 0
+   ```
+
 2. *File → Load* → `build/engine_port/hl2u.rpx`.
-3. Watch the log window.
+
+3. The log is written to **`%APPDATA%\Cemu\log.txt`** and survives crashes —
+   Cemu appends a full crash report (host stack, PPC registers, PPC stack
+   dump, thread list) to the same file.
+
+> **Cemu truncates `log.txt` on every launch.** After a crash, copy it
+> somewhere before relaunching, or the evidence is gone.
 
 Cemu emulates GX2 well enough for this stage, but it is an emulator — a clean
 Cemu run is evidence, not proof.
@@ -102,34 +124,118 @@ Cemu run is evidence, not proof.
 ### Option B — Real hardware (Aroma)
 
 1. Copy `hl2u.wuhb` to `sd:/wiiu/apps/`.
-2. Boot the Wii U into Aroma, open the Wii U Menu, launch **HL2U**.
-3. To see any output, start the UDP log server on a PC on the same network
-   **before** launching:
+2. Launch **HL2U** from the Wii U Menu under Aroma.
+3. Start the UDP log server on a PC on the same network **before** launching:
 
    ```sh
    /opt/devkitpro/tools/bin/udplogserver.exe
    ```
 
-   The platform layer calls `WHBLogUdpInit()`, which broadcasts on port 4405.
-   On hardware this is the only way to see the diagnostics — `OSReport` goes
-   nowhere without a debugger.
+   `platform_wiiu.cpp` calls both `WHBLogCafeInit()` (OSReport — Cemu only)
+   and `WHBLogUdpInit()` (port 4405). On hardware the UDP sink is the only way
+   to see any output; OSReport goes nowhere without a debugger.
 
 ---
 
-## 5. What success looks like right now
+## 5. What success looks like
 
-**On screen:** the TV should show a solid colour that animates smoothly —
-it is driven by a `QAngle`/`VectorRotate` spin through the real compiled
-mathlib, so a *changing* colour proves mathlib, the material system render
-context, and the GX2 clear path all work end to end.
+**On screen:** the TV shows a solid colour that **animates smoothly**. That is
+the pass/fail signal, and it is a stronger one than it looks — the colour comes
+from a `QAngle`/`VectorRotate` spin through the real compiled mathlib, so a
+*changing* colour proves this whole chain works end to end:
 
-**The GamePad (DRC) will not show this.** The GX2 backend only owns the TV
-render pass; the DRC is left alone. Expect it to be black or stale.
+```
+VectorRotate (compiled mathlib on Espresso)
+  -> IMatRenderContext::ClearColor4ub / ClearBuffers
+    -> CWiiUShaderAPI::ClearBuffers
+      -> CGX2Framebuffer::Clear + RestoreContextState
+        -> GX2ClearColor on the TV colour buffer
+          -> WHBGfxBeginRenderTV / FinishRenderTV -> scan buffer
+```
 
-**You will not see:** any geometry, text, or menu. There is no draw
-submission and no shader yet (`gx2_meshrender.cpp` still logs instead of
-calling `GX2DrawIndexedEx`). VGUI initialises and traverses its panel tree,
-but every draw it issues is discarded. That is expected, not a bug.
+A *static* colour would be a much weaker result — it would not prove mathlib.
+
+**The GamePad (DRC) is not driven.** The GX2 backend owns only the TV render
+pass; expect the GamePad to be black or stale.
+
+**A spinning triangle over the clear colour.** As of milestone M1 the port
+draws one hardcoded triangle: red at the top, green bottom-left, blue
+bottom-right, rotating about the centre of the screen. It is drawn straight to
+GX2, bypassing the material system, and it is the port's first real geometry.
+
+The rotation is a second test riding along with the first. It comes from a
+matrix uploaded to the vertex uniform registers every frame, so a triangle that
+renders but sits still means constants are not reaching the GPU — the same
+reasoning as the animated clear colour, one layer up.
+
+Its colours are the interesting part. The vertices are packed byte-for-byte the
+way `CVertexBuilder::Color4ub` packs them, which on this big-endian target
+lands in memory as ARGB rather than the BGRA every PC build assumes, and the
+positions are big-endian floats. So:
+
+| What you see | What it means |
+|---|---|
+| Red / green / blue corners | Attribute endian swap and component select are both right |
+| Right shape, wrong colours | The colour attribute's `mask` is wrong (`gx2_debugdraw.cpp`) |
+| Nothing, or garbage geometry | Position endian swap, or the vertex buffer was not invalidated to the GPU |
+| Nothing at all, and no shader log line | The build had no `latte-assembler`; see step 2 |
+| Nothing, and `carries NO attribute metadata` in the log | The `.gsh` lost its `$ATTRIB_VARS`. Run `python tools/gsh_dump.py` on it — see [BUILD.md](BUILD.md#two-traps-in-the-assembler) |
+| Correct triangle, but not spinning | The matrix is not reaching the uniform registers. Check for `falling back to the pass-through` in the log |
+| Triangle gone entirely once a transform is involved | Constants written to the wrong offset. `GX2SetVertexUniformReg` counts in dwords, not `vec4` registers — see `UniformRegOffset()` |
+| Spinning but stretched, skewed, or gone | The matrix convention is wrong — constants must hold the rows each output component is dotted against |
+| Triangle fine, no quad, `mesh drawn with no material bound` | `IShaderAPI::Bind` never ran — the render context binds before drawing |
+| Triangle fine, no quad, no complaint in the log | The material resolved to a shader with no passes; check the `debug material shader` line |
+
+**A four-colour quad in the top-left.** That one goes through the material
+system rather than straight to GX2: a material created in code, bound, built
+with `CMeshBuilder`, and submitted one pass at a time. It is the M2 test, and
+it exercises snapshots, shadow state, the matrix stacks and constant upload.
+
+Its corners are red, green, blue and yellow. Look for
+`HL2U: debug material shader = VertexColorWiiU` in the log — if it says
+`Wireframe` or the material failed, the shader did not register, which almost
+always means its object file was dropped from the `--whole-archive` list.
+
+**A checkerboard quad on the right.** Orange and blue squares, repeating twice
+across the quad, rotating with the triangle. Like the triangle it is drawn
+straight to GX2, and its texture is generated in code, so it needs no mounted
+content. It is the texture path's smoke test:
+
+| What you see | What it means |
+|---|---|
+| Sharp orange/blue checks, two repeats | Surface layout, upload, sampler and the shader's TEX clause all agree |
+| Blurred, streaked or noise-like | The surface tile mode does not match how the data was written (§7.1) |
+| One enormous square, or a flat colour | UVs are not reaching the pixel shader — check the vertex shader's PARAM0 export |
+| Right pattern, wrong colours | The texture's component map, not the vertex colour swizzle — these are separate paths |
+| Only one repeat, edges smeared | The sampler is clamping instead of wrapping |
+
+**A VGUI test panel: three overlapping coloured rectangles and a line of white
+text**, upper left. This is `CHL2UTestPanel`, built in `main.cpp` — the port
+constructs no menu, so without it VGUI has nothing to paint and an empty screen
+would look exactly like a broken renderer.
+
+| What you see | What it means |
+|---|---|
+| Rects and text | The whole UI path works: material, white texture, fonts, blending |
+| Rects but no text, log says `scheme has 0 font(s)` | The scheme loaded but is **empty**. `SourceScheme.res` is a one-line `#base` include; if `platform/` is missing from the SD card the include silently resolves to nothing and the scheme comes back with no fonts, colours or borders |
+| Rects but no text, log lists fonts | They parsed under names the panel does not ask for — the log prints each one |
+| Rects and glyphs tinted by some unrelated image | A sampler was enabled with nothing bound, so the unit still held the previous draw's texture. The log says `sampler N enabled with no texture bound`; the usual cause is the standard textures never being allocated |
+| A solid object renders as its own interior — more faces visible than geometrically possible | Either front-face winding, or the material is running a shader whose state you did not set. **Check the shader name first.** A VMT naming an unregistered shader still yields a material, `IsErrorMaterial()` still answers false, and the substitute is `shader_error` — so none of the intended render state applies |
+| Rects flickering against each other | The dynamic mesh allocator is handing out memory the GPU still has in flight (docs/RENDERER.md section 6.5) |
+| Nothing at all | Check `test panel created` in the log; if absent the panel was never constructed |
+
+**Older note, still true of everything else.** Its materials
+resolve to a real shader for the first time (`UnlitGeneric` falls back to
+`TexturedWiiU`), so its draws reach the GPU. Two caveats, both expected:
+
+- **Flicker or torn geometry should not happen.** Dynamic geometry is
+  bump-allocated per draw and rotated across three frames (docs/RENDERER.md
+  section 6.5). If UI does flicker, that allocator is the first suspect.
+- **`geometry dropped` in the log** means a frame asked for more dynamic
+  vertices or indices than one slice holds. The fix is to raise the per-frame
+  capacity in `EnsureManagers`, not to make the allocator wrap.
+- **No text until content is mounted.** `LoadSchemeFromFile` still fails, so
+  there are no fonts or colours.
 
 ### Expected log, in order
 
@@ -138,21 +244,26 @@ HL2U: WiiU platform layer initialized (ProcUI + GX2 via WHBGfx).
 HL2U: Nilusr vendor tree detected by CMake.
 HL2U: tier0 spew online, cpu=... cores=...
 HL2U: command line: ...
-HL2U: tier0 allocator returned 0x... (size 4096)
+HL2U: tier0 allocator returned 0x... (size 4100)
 HL2U: tier1 KeyValues parsed, platform=wiiu 1280x720
 HL2U: tier1 CUtlVector count=8 last=49
 HL2U: SD card mounted at /vol/external01
 HL2U: filesystem search path -> /vol/external01/wiiu/hl2u
 HL2U: filesystem round-trip ok, 22 bytes: "hl2u filesystem online"
-HL2U: materialsystem connected on shaderapiwiiu (GX2 backend)
-HL2U: GX2Framebuffer initialized (1280x720 format=0x0000001a)
 HL2U: GX2TextureManager initialized (4096 slots)
 HL2U: GX2ShaderManager initialized (1024 slots)
+HL2U: materialsystem connected on shaderapiwiiu (GX2 backend)
+HL2U: GX2Framebuffer initialized (1920x1080 format=0x0000001a)
 HL2U: GX2 device up at 1280x720
-HL2U: FindMaterial -> ... (error material: yes)
-HL2U: vgui up, root panel 1280x720
+HL2U: program loaded (2 attributes, ...-byte fetch shader)
+HL2U: bring-up triangle ready (48-byte vertex buffer)
+HL2U: FindMaterial -> ___error (error material: yes)
+HL2U: vgui interfaces connected
+HL2U: vgui up, root panel 1920x1080
 HL2U: LoadSchemeFromFile(resource/SourceScheme.res) -> FAILED (content not mounted?)
 ```
+
+Then silence — the render loop logs nothing per frame by design.
 
 Each line is load-bearing:
 
@@ -161,68 +272,159 @@ Each line is load-bearing:
 | `tier0 allocator returned` | Valve's allocator works on Espresso |
 | `tier1 KeyValues parsed` | the parser every VMT/config depends on |
 | `filesystem round-trip ok` | `CreateInterface` static registry + real SD I/O |
-| `materialsystem connected` | all 6 shader interfaces resolved, incl. `IShaderShadow` |
-| `GX2 device up` | `SetMode` ran; framebuffer/texture/shader managers allocated |
-| `vgui up, root panel` | tier3 connect, `ISurface::Init`, panel tree alive |
+| `GX2TextureManager initialized` | backend managers exist *before* the material system needs them |
+| `materialsystem connected` | all six shader interfaces resolved, including `IShaderShadow` |
+| `GX2 device up` | `SetMode` ran; framebuffer bound to WHBGfx's TV buffers |
+| `vgui interfaces connected` | tier3 connect + `CVGui::Connect` populated vgui2's internal globals |
+| `vgui up, root panel` | `ISurface::Init` succeeded and the panel tree is alive |
 
-The `SourceScheme.res` failure is **expected** — that file lives in HL2
-content which is not mounted. It is reported rather than treated as fatal.
+**Known-benign messages:**
+
+- `LoadSchemeFromFile(...) -> FAILED` — expected; `SourceScheme.res` lives in
+  HL2 content that is not mounted. Reported rather than treated as fatal.
+- `Vgui is losing input messages! Call brian!` — fires once. The stub input
+  system starts its poll counter at 1, so the first frame looks like a skipped
+  poll to `CMatSystemSurface::RunFrame`. Harmless; the tidy fix is
+  `SetAppDrivesInput(true)` since we drive the pump ourselves.
+
+**Known cosmetic mismatch:** `GX2Framebuffer initialized (1920x1080)` but
+`GX2 device up at 1280x720`. The TV surface WHBGfx hands us is 1080p while
+`main.cpp` hardcodes 720p in the config — which is also why the vgui root panel
+comes up 1920x1080. Reconcile before laying out any real UI, or it will be
+positioned against the wrong extents.
 
 ---
 
-## 6. Failure modes and what they mean
+## 6. Triaging a crash
+
+This is the workflow that actually resolved every crash during bring-up. Cemu's
+crash report gives you a PPC instruction pointer, and **the port's code is
+linked at a fixed address**, so it symbolises directly.
+
+`.text` starts at `0x02000000`; `.rodata`/`.data` at `0x10000000`. Any `IP`/`LR`
+in the `0x02xxxxxx` range is our code.
+
+**1. Get the fault address** from `log.txt`:
+
+```
+IP 0x020991e0 LR 0x020991cc Thread 0x0e000700
+r0 =... r3 =00000000 ...
+```
+
+**2. Symbolise it** (this resolves inlining, which matters — the useful frame is
+often several levels up):
+
+```sh
+powerpc-eabi-addr2line -f -C -i -e build/engine_port/hl2u.elf 0x020991e0
+```
+
+**3. Read the actual instruction.** This is what distinguishes "null pointer"
+from "valid pointer, garbage vtable" — a distinction that was wrong twice
+before it was checked:
+
+```sh
+powerpc-eabi-objdump -d --start-address=0x02099180 --stop-address=0x02099200 \
+    build/engine_port/hl2u.elf
+```
+
+**4. Enable Cemu's PPC stack trace** (the other Debug → Logging options). It
+prints a symbolised call chain, which is usually enough on its own:
+
+```
+hl2u._ZN15CMaterialSystem19UncacheAllMaterialsEv+0x148
+hl2u._ZN15CMaterialSystem15ReloadMaterialsEPKc+0x5e8
+hl2u.main+0x664
+```
+
+### Reading the registers
+
+| Sign | Means |
+|---|---|
+| `IP = 0x00000000` | jumped through a null function pointer — usually a virtual call on an object whose vtable slot is 0 |
+| `r3 = 0` at a `lwz rN,0(r3)` | null `this` on a virtual call (`r3` is the first argument / `this` on PPC EABI) |
+| `0xdeadbeef` anywhere | **use-after-free on a texture or material** — `~CTexture()` deliberately stomps its own vtable pointer to this value to catch exactly that |
+| `ReturnAddr 00000000` repeated in the stack walk | the stack is not walkable; trust `IP`/`LR` instead |
+| `LR = __do_global_ctors_aux` | crash in a **global constructor**, before `main()` — see the ordering section below |
+| null deref inside `CCvar::RegisterConCommand` | two ConVars share a name and `s_pCVarQuery` was never installed — the cvar system was not `Connect()`ed. Upstream, duplicate names across DLLs are normal and get linked as child/parent; in one image they collide for real |
+
+### When analysis stops converging
+
+If two successive fixes only move the fault a few instructions, stop patching
+dereferences and **make the code report its state instead**. During bring-up a
+single dump of the texture dictionary (count, index, key, pointer, and the
+vtable word read as raw data rather than called) identified in one run what
+three rounds of reasoning had got wrong.
+
+---
+
+## 7. Failure modes and what they mean
 
 | Symptom | Cause |
 |---|---|
 | `failed to mount SD card` | no SD inserted, or Cemu has no mlc path |
 | `filesystem write open FAILED` | `sd:/wiiu/hl2u/` missing or read-only |
-| `IMaterialSystem::Init FAILED` | an interface did not resolve — check the `_reg` list from step 2. Historically this was `IShaderShadow` |
+| `IMaterialSystem::Init FAILED` | an interface did not resolve — check the `_reg` list from step 2. Historically `IShaderShadow` |
 | `IMaterialSystem::SetMode FAILED` | `WHBGfxInit()` did not run before the material system, or the TV buffers are missing |
+| `IVGui::Connect FAILED` | tier3 not connected first — `CVGui::Connect` requires `g_pFullFileSystem` and `g_pVGuiLocalize` |
+| Crash in `CVGui::PanelCreated` | `CVGui::Connect()` was never called, so vgui2's *internal* `g_pSurface` is null. It is separate from tier3's `g_pVGuiSurface` and nothing else sets it |
+| Crash in `CMatSystemSurface::RunFrame` | `g_pInputSystem` is null. `vguimatsurface` dereferences it unconditionally every frame; see `platform/wiiu/inputsystem_wiiu.cpp` |
 | `VGUI interfaces missing` | `nilusr_vgui2`/`nilusr_vguimatsurface` dropped from the whole-archive list |
 | `FATAL - pure virtual function called` | a generated stub base is out of sync with the vendored headers — regenerate: `python tools/gen_shaderapi_stubs/gen_shaderapi_stubs.py` |
-| Crash at PC=0 with no message | should not happen now; `__cxa_pure_virtual` is defined in `platform_wiiu.cpp` to log first |
-| Black screen, logs otherwise fine | the expected state if the TV render pass is not paired — check `CGX2Framebuffer::Begin/EndFrame` |
-| Crash with **no HL2U output at all**, LR in `__do_global_ctors_aux` | a global constructor allocated before tier0's allocator was built. See below. |
+| Crash with **no output at all**, `LR = __do_global_ctors_aux` | a global constructor allocated before tier0's allocator existed — see below |
+| Black screen, logs otherwise clean | the TV render pass is not paired — check `CGX2Framebuffer::Begin/EndFrame` |
 
 ### Global constructor ordering (a real trap on this toolchain)
 
 devkitPPC emits global constructors into `.ctors`, and there is no
 `__libc_init_array` in the image — only crtstuff's `__do_global_ctors_aux`,
-which walks `.ctors` **backward**. wut.ld places prioritised constructors
-*first* in the output section:
+which walks `.ctors` **backward**. wut.ld lays the section out as:
 
 ```
 KEEP (*(SORT_BY_INIT_PRIORITY(.init_array.*) SORT_BY_INIT_PRIORITY(.ctors.*)))
 KEEP (*(.init_array EXCLUDE_FILE (...) .ctors))
 ```
 
-That is correct for `.init_array` (walked forward) and exactly backwards for
-`.ctors`. The effect is that `__attribute__((init_priority))` — which Source
-uses as `CONSTRUCT_EARLY` on its memory allocator — makes a constructor run
-**last** instead of first.
+Prioritised constructors are placed **first**. That is correct for
+`.init_array` (walked forward) and exactly backwards for `.ctors`. The effect:
+`__attribute__((init_priority))` — which Source uses as `CONSTRUCT_EARLY` on
+its memory allocator — makes a constructor run **last** instead of first.
 
-Measured before the fix: the allocator ran 92nd of 93; an ordinary file-scope
-`CUtlVector` in vgui ran 15th and crashed calling `g_pMemAlloc->Alloc()`
-through a still-null vtable pointer.
+Measured before the fix: the allocator ran **92nd of 93**, while an ordinary
+file-scope `CUtlVector` in vgui ran **15th** and crashed calling
+`g_pMemAlloc->Alloc()` through a still-null vtable pointer.
 
 `platform.h` therefore defines `CONSTRUCT_EARLY` as **empty** under
 `__DEVKITPPC__`. Plain `.ctors` are concatenated in link order, and
 `nilusr_tier0` is last on hl2u's link line, so its constructors sit at the
-highest addresses and run first under the backward walk.
+highest addresses and run first under the backward walk. Verified: the
+allocator now constructs **4th of 93**.
 
 **This depends on `nilusr_tier0` staying last in `target_link_libraries(hl2u ...)`.**
-If you reorder the link line, verify with:
 
-```sh
-powerpc-eabi-nm -C build/engine_port/hl2u.elf | grep CStdMemAlloc
-```
+To audit the order, dump `__CTOR_LIST__`..`__CTOR_END__` from the ELF and
+symbolise each pointer, remembering the list executes in **reverse** memory
+order. Note there are two `__CTOR_LIST__` symbols — use the lower (local) one,
+which is the `0xffffffff` sentinel.
 
-then dump `__CTOR_LIST__`..`__CTOR_END__` and confirm `CStdMemAlloc::CStdMemAlloc()`
-is among the first few to run (the list executes in reverse memory order).
+### Static initialisation order between singletons
+
+Separate from the above: several Source singletons are file-scope statics whose
+constructors call *other* singletons. Global construction order across static
+libraries is link-order dependent, so this is unsafe in general. Where it bit,
+the accessor was converted to construct-on-first-use:
+
+- `KeyValuesSystem()` — vgui's `CSystem` constructor does
+  `new KeyValues("registry")`, which routes through
+  `KeyValues::operator new` -> `AllocKeyValuesMemory()`. Consumer ran 58th,
+  provider 66th.
+- `FontManager()` — allocated in its constructor before the allocator existed.
+
+If a new crash lands in `__do_global_ctors_aux`, this is the pattern: find the
+provider and make it a function-local static.
 
 ---
 
-## 7. Shader toolchain (independent of the port)
+## 8. Shader toolchain (independent of the port)
 
 The GPU has no runtime compiler, so shaders are assembled offline.
 
@@ -253,7 +455,7 @@ already done.
 
 ---
 
-## 8. Regression checks before committing
+## 9. Regression checks before committing
 
 ```sh
 # stub header still matches the vendored interfaces

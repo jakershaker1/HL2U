@@ -1,0 +1,856 @@
+# Renderer and Shader Plan
+
+How HL2U gets from an animated clear colour to a drawn frame. This is the design
+for `materialsystem/shaderapiwiiu` and everything downstream of it — written
+after the backend was scaffolded and while it is being built out, so most of it
+is still a plan rather than a description — [§9 Milestones](#9-milestones) says
+which parts exist. Where today's code contradicts the plan, that is called out
+in [§10 Traps already in the tree](#10-traps-already-in-the-tree).
+
+Read [README.md](../README.md) for the port's overall state and
+[TESTING.md](TESTING.md) for how to run what you build.
+
+---
+
+## 1. The one thing to understand first
+
+**The material system is the renderer. `shaderapiwiiu` is a state-and-submit
+layer that gets called back into.** Almost every mistake available here comes
+from forgetting that and trying to draw from the place that looks like it draws.
+
+A Source draw is a callback sandwich. Following it once, with real symbols, is
+worth more than any amount of prose:
+
+```
+IMesh::Draw()                                    gx2_mesh.cpp:354      <- looks like the draw
+  ShaderUtil()->OnDrawMesh(...)                  ishaderutil.h:102       queue/instrumentation veto
+  ShaderAPI()->DrawMesh( this )                  shaderapidx8.cpp:3898   records mesh, commits vertex decl
+    IMaterialInternal::DrawMesh()                imaterialinternal.h:84
+      CShaderSystem::DrawElements()              shadersystem.cpp:1572
+        g_pShaderAPI->SetDefaultState()
+        g_pShaderAPI->BeginPass( snapshot )
+        IShader::DrawElements()                  the shader: binds textures + constants
+          CBaseShader::Draw()                    BaseShader.cpp:220
+            CShaderSystem::DrawSnapshot()        shadersystem.cpp:1708
+              g_pShaderAPI->RenderPass( i, n )   shaderapidx8.cpp:9874
+                pRenderMesh->RenderPass()        <- THE DRAW HAPPENS HERE
+```
+
+So `CGX2Mesh::Draw()` must **not** call `GX2DrawIndexedEx`. It hands control to
+the material system, which runs one `IShader::DrawElements` per pass, and each
+pass calls back into `RenderPass()` — which is where fetch shader, attribute
+buffers, uniforms and `GX2DrawIndexedEx` belong. A multipass material draws the
+same mesh two or three times with different state; a mesh that drew itself would
+draw it once, with the state of whichever pass happened to be last.
+
+The same interface is used in two distinct modes, and every `IShader` method
+branches on which:
+
+| Mode | Who is called | What it does |
+|---|---|---|
+| **Snapshotting** | `IShaderShadow` | Describes static state (blend, depth, shader programs, vertex format) for one pass. Ends in `TakeSnapshot()`, which returns a `StateSnapshot_t`. Happens once per material/modulation combination. |
+| **Dynamic** | `IShaderDynamicAPI` | Per draw: bind textures, set constants, `Draw()`. Happens every frame. |
+
+`shaderapiwiiu` implements both. The snapshot half is where GX2's register-object
+API earns its keep — see §4.
+
+---
+
+## 2. Current state
+
+| Piece | File | Real? |
+|---|---|---|
+| TV render pass, clear, present | `gx2_framebuffer.cpp` | Yes — TV only, no DRC |
+| `ImageFormat` → `GX2SurfaceFormat` | `gx2_format.cpp` | Yes, incl. DXT→BC |
+| Texture alloc / free / handle table | `gx2_texture.cpp` | Yes — surfaces are `LINEAR_ALIGNED`, so untiled source data uploads correctly (§7.1) |
+| Sampler cache | `gx2_sampler.cpp` | Yes — built on demand, keyed on filter/clamp |
+| Vertex/index buffers, `VertexDesc_t` | `gx2_mesh.cpp` | Allocates and hands out valid pointers, correctly aligned and flushed on unlock; fixed 160-byte superset vertex |
+| Shader blob load/validate (GFD) | `gx2_shader.cpp` | Yes — accepts `.gsh`, copies, returns an ID. Nothing binds these yet; M1 binds through `gx2_program.cpp` instead |
+| Program = VS + PS + fetch shader | `gx2_program.cpp` | Yes — loads a GFD, resolves attributes by name, builds and flushes a fetch shader |
+| Bring-up draw path | `gx2_debugdraw.cpp` | Yes — one triangle, straight to GX2 (M1) |
+| Snapshots / shadow state | `gx2_shadowstate.cpp` | Yes — logical state in, GX2 register objects out, deduped |
+| Draw submission via the material system | `shaderapiwiiu.cpp`, `gx2_mesh.cpp` | Yes — `Bind`/`TakeSnapshot`/`BeginPass`/`RenderPass`, mesh submits per pass |
+| Shader constants, matrix stacks | `shaderapiwiiu.cpp` | Yes — 256 vec4 shadow file with dirty ranges; `cModelViewProj` committed per pass |
+| The port's own `IShader`s | `materialsystem/shaderwiiu/` | `VertexColorWiiU`, `TexturedWiiU` (stands in for `UnlitGeneric`), `World3DWiiU` (depth + culling; stands in for `LightmappedGeneric` and `WorldVertexTransition`) |
+| Texture + sampler binding per pass | `shaderapiwiiu.cpp` | Yes — driven by the snapshot's sampler-enable mask |
+| `gx2_meshrender.cpp`, `gx2_draw.cpp` | | **Superseded stubs** — the real path is above; these still only log |
+| Render state | `gx2_renderstate.cpp` | **Superseded by `gx2_shadowstate.cpp`** |
+| ~440 other `IShaderAPI` methods | `shaderapiwiiu_stubs.h` | Inert defaults (generated) |
+| Offline assembler | `tools/latte-assembler` | Built, verified byte-identical against wut's reference `.gsh`. Wired into CMake: `shaders/latte/*.{vsh,psh}` are assembled and embedded in the RPX |
+| Shader disassembler | `tools/gsh_dump.py` | Yes — reads back an assembled `.gsh`, the only check available without a device |
+| Valve shader C++ (`stdshaders`) | vendored, 745 files | **Not compiled** — but see §5 |
+
+---
+
+## 3. Frame architecture
+
+### 3.1 Ownership
+
+`WHBGfx` owns the scan buffers, the TV/DRC colour+depth surfaces and the two
+context states. `wiiu::init()` calls `WHBGfxInit()` before the material system
+exists, so `CGX2Framebuffer` **borrows** those pointers and must never free them.
+That stays true.
+
+### 3.2 The frame, as it should end up
+
+```
+wiiu::beginFrame()                  WHBGfxBeginRender()
+  materials->BeginFrame()
+    IShaderAPI::BeginFrame()        -> WHBGfxBeginRenderTV(), GX2SetContextState(TV),
+                                       GX2SetViewport/GX2SetScissor from the real surface
+    ... engine/vgui draw calls ...
+  materials->EndFrame()
+    IShaderAPI::EndFrame()          -> WHBGfxFinishRenderTV()
+  [DRC pass]                        -> see 3.4
+wiiu::endFrame()                    WHBGfxFinishRender()   (flip)
+```
+
+Today `main.cpp` drives this directly. When the engine layer lands it will call
+`IShaderDevice::Present()` instead, so `Present()` — currently empty — should
+become the owner of `WHBGfxFinishRender()`, and `main.cpp`'s explicit
+`wiiu::endFrame()` should go away in the same change. Do not split that: two
+places calling finish-render is a hang, not a glitch.
+
+### 3.3 Clears
+
+`GX2ClearColor` / `GX2ClearDepthStencilEx` clear the **whole surface** and
+**reset the context state**. `CGX2Framebuffer::RestoreContextState()` already
+handles the second half; the first half is a problem HL2 hits immediately. The
+engine clears sub-rectangles constantly (viewports, 3D skybox, split rendering)
+and calls `ClearBuffersObeyStencil`.
+
+There are therefore two clear paths, and the backend needs both:
+
+- **Full-surface, no stencil test** → `GX2ClearColor` + restore context state.
+- **Anything else** (scissored, stencil-obeying, colour-only, depth-only) → draw
+  a full-screen quad with a trivial `clear` shader and the right
+  depth/stencil/colour-mask state. The DX9 backend does the same thing;
+  `BufferClearObeyStencil` is a real shader in `stdshaders`.
+
+The quad path depends on §5 and §6, so full-surface clear stays the only path
+until M2.
+
+### 3.4 The DRC (gamepad screen)
+
+Nothing renders to it today, so it holds whatever was last there. Three options,
+in increasing cost: leave it cleared to black; blit the TV colour buffer using
+the textured-quad shader M1 produces; render the frame twice. **Recommendation:
+blit.** One extra fullscreen draw, free to write once the M1 shader exists, and
+it makes the port look finished on hardware. Gamepad-specific UI is a later
+question.
+
+### 3.5 Resolution
+
+`GX2Framebuffer` reads the real TV surface (1080p under Cemu's default) while
+`main.cpp` hardcodes 720p into the material system config. **Lock the port to
+720p**: it is what the hardware realistically sustains for HL2, and it makes
+render-target budgeting predictable. Let the scan buffer scale on present rather
+than rendering at 1080p.
+
+---
+
+## 4. State model: snapshots are GX2 register objects
+
+Do **not** port `CTransitionTable` from `shaderapidx9`. It exists because D3D9
+state changes were expensive and had to be diffed pairwise; that is ~4k lines
+solving a problem GX2 does not have.
+
+GX2's register API is a near-exact match for Source's snapshot concept:
+
+```c
+GX2InitBlendControlReg( &reg, target, srcColor, dstColor, colorOp, ... );  // build once
+GX2SetBlendControlReg( &reg );                                            // replay cheaply
+```
+
+Every state family has this `GX2Init*Reg` / `GX2Set*Reg` pair: `BlendControl`,
+`DepthStencilControl`, `StencilMask`, `PolygonControl`, `PolygonOffset`,
+`AlphaTest`, `TargetChannelMask`, `ColorControl`, `Scissor`.
+
+So:
+
+```cpp
+struct ShadowState_t                 // POD, hashable, comparable with memcmp
+{
+    GX2DepthStencilControlReg m_DepthStencil;
+    GX2BlendControlReg        m_Blend;
+    GX2ColorControlReg        m_ColorControl;
+    GX2PolygonControlReg      m_PolyControl;
+    GX2TargetChannelMaskReg   m_ChannelMask;
+    GX2AlphaTestReg           m_AlphaTest;
+    // program + layout identity
+    ShaderKey_t               m_VertexShader;   // name id + static index
+    ShaderKey_t               m_PixelShader;
+    VertexFormat_t            m_VertexFormat;
+    uint32_t                  m_nSamplerEnableMask;
+    bool                      m_bSRGBWrite;
+    ...
+};
+```
+
+- `IShaderShadow::*` setters write into a scratch `ShadowState_t`.
+- `TakeSnapshot()` hashes it, dedups against a `CUtlVector<ShadowState_t>`, and
+  returns the index as `StateSnapshot_t`.
+- `BeginPass( snapshot )` records the index.
+- `RenderPass()` replays the registers, binds shaders / fetch shader / textures /
+  uniforms, and draws.
+
+Replaying every register every pass is correct, and is the right first
+implementation — GX2 setters append PM4 packets to a command buffer, they do not
+stall. Add a "same snapshot as last time, skip the block" guard when profiling
+says so, and not before.
+
+### 4.1 Source → GX2 state mapping
+
+| `IShaderShadow` | GX2 |
+|---|---|
+| `EnableDepthTest`, `EnableDepthWrites`, `DepthFunc` | `GX2InitDepthStencilControlReg` |
+| `EnableStencil`, `StencilFunc/PassOp/FailOp/DepthFailOp` | same reg (front + back) |
+| `StencilMask`, `StencilWriteMask`, `StencilReference` | `GX2InitStencilMaskReg` (+ ref in the DS reg) |
+| `EnableBlending`, `BlendFunc`, `BlendOp`, `*SeparateAlpha` | `GX2InitBlendControlReg` per target |
+| blend enable bitmask | `GX2InitColorControlReg` |
+| `EnableColorWrites`, `EnableAlphaWrites` | `GX2InitTargetChannelMasksReg` |
+| `EnableAlphaTest`, `AlphaFunc` | `GX2InitAlphaTestReg` — Latte still has fixed-function alpha test, use it |
+| `EnableCulling`, `CullMode`, `PolyMode` | `GX2InitPolygonControlReg` (front face, cull front/back, fill/line) |
+| `EnablePolyOffset` | `GX2InitPolygonOffsetReg` |
+| scissor (dynamic) | `GX2SetScissor` |
+| `EnableSRGBWrite` | colour-buffer format (`*_SRGB` variant), not a per-draw toggle |
+| `EnableSRGBRead(sampler)` | texture surface format — see §7.4 |
+| `FogMode` | **no fixed-function fog on Latte.** Shader-side, from `cFogParams` (c16). Source's dx9 shaders already do this |
+| `EnableLighting`, `EnableSpecular`, `OverbrightValue`, `CustomTextureStages`, `TexGen` | fixed-function leftovers from the dx6/dx8 era. Ignore — nothing at dx9 level calls them |
+
+---
+
+## 5. Shaders
+
+### 5.1 The actual problem
+
+Latte has no runtime compiler. Source ships shaders as DirectX bytecode inside
+`.vcs` files. Neither fact is negotiable, so shader binaries have to be produced
+offline, by us, in Latte microcode.
+
+What *is* negotiable — and this is the load-bearing discovery — is how much of
+Valve's shader layer gets reused. A Source "shader" is two halves:
+
+1. **The C++ half** (`stdshaders/*.cpp`): parameter declarations, defaults,
+   fallback chains, per-pass state, which constant register gets which value,
+   modulation handling. 745 vendored files, plain C++, **compiles as-is**.
+2. **The HLSL half** (`stdshaders/*.fxc` → `.vcs`): the microcode. Unusable here.
+
+Between them sit the **combo index headers** (`stdshaders/fxctmp9/*.inc`, 384 of
+them, vendored). They are the ABI: `unlitgeneric_vs20_Static_Index` turns combo
+booleans into an integer, and the C++ half calls
+
+```cpp
+pShaderShadow->SetVertexShader( "unlitgeneric_vs20", vshIndex.GetIndex() );
+pShaderAPI->SetVertexShaderIndex( dynIndex.GetIndex() );
+```
+
+**That is the entire contract the backend has to satisfy: given a name, a static
+index and a dynamic index, produce a program.** Everything else about a Source
+shader — what it means, which registers it reads, how many passes it needs — is
+already written, already vendored, and already compiles.
+
+Also vendored: the `.fxc` HLSL sources themselves, plus `common_vs_fxc.h` and
+`common_ps_fxc.h` which define the standard constant layout. So even when writing
+a shader from scratch, the reference implementation and its exact register
+contract are sitting in the tree.
+
+### 5.2 Three ways to produce microcode
+
+| | Approach | Cost | Fidelity | Verdict |
+|---|---|---|---|---|
+| **A** | Hand-write Latte assembly, assemble with `tools/latte-assembler` | Low per shader, brutal at scale | Whatever you write | **Use for M1–M2** |
+| **B** | Small IR + emitter in-tree ("shadergen") producing Latte assembly from a readable description | One-time tool investment, then cheap per shader | Whatever you write | **Use from M3 on** |
+| **C** | `.vcs` reader + DX9 (SM2/3) bytecode → Latte translator | Large tool, weeks | Exact — every combo, correct by construction | The parity path, not the bring-up path |
+
+**Recommendation: A → B, with C as a later fidelity option.**
+
+Reasoning. (A) is unavoidable for M1 anyway — you need one known-good hand-written
+pair to prove the loader, fetch shader and draw path before any generator is
+trustworthy. (B) pays for itself around the fifth shader: Latte assembly requires
+hand-declaring `NUM_GPRS`, `SPI_VS_OUT_ID` and `SQ_VTX_SEMANTIC` tables and
+packing ALU groups into x/y/z/w/t slots, and every one of those is a
+silent-corruption bug when wrong. A generator that emits one ALU instruction per
+group — legal, just not optimal — deletes that entire class of bug. (C) is
+genuinely attractive because Source sets constants *by register number*, so a
+bytecode-faithful translation inherits correct constant semantics for free; but
+it only pays off when you want all ~1500 combos, and by then the port needs to be
+running.
+
+### 5.3 What a shader source actually looks like
+
+`latte-assembler` takes assembly with GFD metadata in comments (see
+`tools/latte-assembler/resources/example_shader.vsh` in the decaf checkout):
+
+```
+; $MODE = "UniformRegister"
+; $ATTRIB_VARS[0].name = "aPosition"
+; $ATTRIB_VARS[0].type = "Float4"
+; $ATTRIB_VARS[0].location = 0
+; $SQ_PGM_RESOURCES_VS.NUM_GPRS = 3
+; $NUM_SPI_VS_OUT_ID = 1
+; $SPI_VS_OUT_ID[0].SEMANTIC_0 = 0
+; $NUM_SQ_VTX_SEMANTIC = 2
+...
+00 CALL_FS NO_BARRIER
+01 EXP_DONE: POS0, R2.xyzw
+02 EXP_DONE: PARAM0, R1.xyzw NO_BARRIER
+END_OF_PROGRAM
+```
+
+`$MODE = "UniformRegister"` is the important line — see §5.5.
+
+Build integration: sources live in `shaders/latte/`, a CMake custom command runs
+`tools/bin/latte-assembler assemble --align --vsh X.vsh --psh X.psh out.gsh` per
+pair, and the results are packed into one archive rather than shipped loose (SD
+I/O is slow and HL2 will want hundreds of programs):
+
+```
+shaders/latte/*.vsh|*.psh  --[latte-assembler]-->  *.gsh  --[pack]-->  hl2u_shaders.gsp
+                                                                        |
+                                            sd:/wiiu/hl2u/shaders/hl2u_shaders.gsp
+```
+
+`.gsp` = header + sorted table of `(nameHash, staticIndex, dynamicIndex, offset,
+size)` + concatenated GFD blobs. One `fopen`, one read of the table, blobs read
+on demand. Fields written big-endian, which is native here.
+
+### 5.4 Runtime: name + index → GX2 shader group
+
+`CGX2ShaderManager` grows a resolver:
+
+```cpp
+// key: 64-bit  { nameHash:32, staticIndex:16, dynamicIndex:16 }
+GX2ShaderGroup* Resolve( const char *pszName, int nStatic, int nDynamic );
+```
+
+- Hash map, not the current linear scan — this is called per draw.
+- Load with `WHBGfxLoadGFDShaderGroup`: it allocates 256-byte-aligned memory,
+  copies the program in and invalidates properly. Do not hand-roll that.
+- **Miss policy:** return a magenta debug program and log the key **once** per
+  unique key. A missing combo must be loud on screen and quiet in the log; a
+  per-frame log line turns a missing shader into a 10-second frame and hides the
+  next bug.
+- Each shader's manifest declares which combo bits produce distinct programs and
+  which fold into a uniform. During bring-up most fold: a `.gsp` with 6 programs
+  for `lightmappedgeneric_vs20` beats one with 400 nobody wrote.
+
+The existing `CreateVertexShader(IShaderBuffer*)` path stays — it is the "someone
+handed us bytes" entry — but `SetVertexShader(name, index)` is the one that
+carries the port.
+
+### 5.5 Constants: uniform-register mode maps 1:1 onto Source
+
+Latte's `UniformRegister` mode exposes an ALU constant file of 256 `vec4` per
+stage, indexed exactly like DX9's `c0..c255`. Source's assignment lives in
+`public/materialsystem/ishadersystem_declarations.h` and
+`stdshaders/common_vs_fxc.h`:
+
+| Register | Contents | Set by |
+|---|---|---|
+| c1 | `cConstants1` | shaderapi |
+| c2 | `cEyePosWaterZ` | shaderapi |
+| c4–c7 | `cModelViewProj` | shaderapi (matrix stack) |
+| c8–c11 | `cViewProj` | shaderapi |
+| c16 | `cFogParams` | shaderapi |
+| c17–c20 | `cViewModel` | shaderapi |
+| c21–c26 | ambient cube | `SetVertexShaderStateAmbientLightCube` |
+| c27–c36 | 4 × `LightInfo` | shaderapi light state |
+| c47 | `cModulationColor` | shaderapi |
+| c48–c57 | `SHADER_SPECIFIC_CONST_0..9` | the shader |
+| c58–c216 | `cModel[53]` — bone matrices, 3 registers each | `SetSkinningMatrices` |
+| c217–c224 | `SHADER_SPECIFIC_CONST_12..19` | the shader |
+
+Consequences for the backend:
+
+1. Keep a shadow array of 256 `vec4` per stage plus a dirty range. Flush in
+   `RenderPass()` with one `GX2SetVertexUniformReg` per contiguous dirty run.
+2. **The standard-constant setters are not optional.**
+   `SetStandardVertexShaderConstants`, `SetSkinningMatrices`,
+   `SetVertexShaderStateAmbientLightCube`, `SetPixelShaderFogParams`, and the
+   matrix stack (`MatrixMode`, `LoadMatrix`, `MultMatrix`, `PushMatrix`,
+   `LoadIdentity`, …) are all stubs today. Shaders read those registers; the
+   shader C++ never writes them. Stubbed means every model at the origin, or
+   nothing on screen at all.
+3. `GX2SetVertexUniformReg( offset, count, data )` — **both arguments are in
+   dwords (single floats), not `vec4` registers.** Settled, having got it wrong
+   once: the call maps to `SQ_ALU_CONSTANT0_256 + 4 * offset`, and those
+   register identifiers are *byte* addresses whose four components sit 4 bytes
+   apart (`SQ_ALU_CONSTANT0_0 = 0x30000`, `SQ_ALU_CONSTANT1_0 = 0x30004`), so
+   one unit of offset advances exactly one float. Source numbers its constants
+   by `vec4` register, so every register number needs `* 4` — which is what
+   `UniformRegOffset()` / `UniformRegCount()` in `gx2_program.h` are for.
+
+   decaf's own GLSL front end agrees (it emits `bytes / 4`); a plausible
+   reading of the runtime's `4 * offset` does not. Trust the register layout.
+
+   It fails silently, and not as a wrong-looking image: the data lands a
+   quarter of the way up the constant file, the transform reads whatever was
+   already there, and the geometry goes off screen. The symptom is *nothing at
+   all*.
+4. **Matrix convention.** DX9 shaders do `dp4 oPos.x, v0, c4` — constants hold
+   rows, dotted against the vector. Author the Latte shaders the same way and the
+   C++ side needs no transposes. Transposition is the most common cause of "the
+   pipeline works but nothing appears".
+5. Boolean/integer constants (`SetBooleanVertexShaderConstant`): we author the
+   shaders, so fold them into float uniforms rather than wiring Latte's bool and
+   loop constant files.
+
+### 5.6 Which shaders, in which order
+
+Not "all of `stdshaders`". The order is driven by what each milestone can show:
+
+| Shader | Needed for | Notes |
+|---|---|---|
+| `debug_pos_col` (ours) | M1 | Not a Source shader; a direct-draw smoke test |
+| `UnlitGeneric` | M2, all of VGUI | `vguimatsurface` builds its materials as `UnlitGeneric` (`MatSystemSurface.cpp:317,346`). `$basetexture`, `$vertexcolor`, `$vertexalpha`, `$translucent` |
+| `Wireframe`, `DebugDrawEnvmapMask` | M2 | Trivial, and they are what the error material falls back to |
+| `LightmappedGeneric` | M4, the world | Unbumped first; bumped (`$bumpmap`, 3× lightmap) later |
+| `WorldVertexTransition` | M4 | Blended world materials — very common in HL2 |
+| `VertexLitGeneric` | M5, all models | Ambient cube + up to 4 lights + skinning |
+| `UnlitTwoTexture`, `Sprite`, `SpriteCard` | M6 | Effects |
+| `Water`, `Refract` | M6 | Needs render targets (§8) |
+
+For each, the choice per §5.1 is: compile Valve's `.cpp` (correct parameter and
+fallback semantics, for free) and supply microcode for the combos it asks for.
+Take that route wherever the `.cpp` compiles cleanly; write a bespoke `IShader`
+only where Valve's drags in something the port does not have. Register bespoke
+ones through `DEFINE_FALLBACK_SHADER` so unported material types degrade to
+something that draws instead of to the error material.
+
+**Linking note:** shaders self-register from static initialisers that nothing
+references by symbol — the same trap as `EXPOSE_SINGLE_INTERFACE_GLOBALVAR`. Any
+object file containing shaders must be in `HL2U_WHOLE_ARCHIVE_LIBS` or the linker
+drops it and the shader dictionary comes up empty.
+
+---
+
+## 6. Vertex data
+
+### 6.1 Layout
+
+`CGX2Mesh` currently allocates a fixed 160-byte superset vertex and points every
+`VertexDesc_t` field at real memory. That was the right call for bring-up —
+`CMeshBuilder` writes through whichever pointers the *material's* format names,
+not the mesh's, so any unset pointer is a wild write — and it should stay through
+M4, because a fixed layout also means one attribute stream table and one fetch
+shader per shader.
+
+It costs roughly 5× the bandwidth of a packed world vertex, so M6 replaces it
+with a `VertexFormat_t`-driven packer. Not before: packed formats plus untested
+shaders plus untested fetch shaders is three unknowns in one bug.
+
+### 6.2 Fetch shaders
+
+GX2 has no vertex declaration object; it has a *fetch shader*, a generated
+program that reads attributes:
+
+```c
+uint32_t size = GX2CalcFetchShaderSizeEx( nAttribs, GX2_FETCH_SHADER_TESSELLATION_NONE,
+                                          GX2_TESSELLATION_MODE_DISCRETE );
+void *buf = memalign( GX2_SHADER_PROGRAM_ALIGNMENT, size );
+GX2InitFetchShaderEx( &fetch, buf, nAttribs, attribs, ... );
+GX2Invalidate( GX2_INVALIDATE_MODE_CPU_SHADER, buf, size );
+```
+
+Cache them keyed by `(VertexFormat_t, vertex shader identity)` — a fetch shader
+belongs to the pairing of a layout with a program's attribute semantics, not to
+either alone. With the fixed superset layout there is effectively one per shader.
+
+### 6.3 Byte order — read this before writing an attribute table
+
+Two things bite on big-endian, and both are silent.
+
+**Vertex colours are ARGB in memory, not BGRA.** `CVertexBuilder::Color4ub`
+(`public/materialsystem/imesh.h:1920`) builds `int col = b | (g<<8) | (r<<16) |
+(a<<24)` and stores it as an `int`. On x86 that lands as bytes `[b,g,r,a]`
+(D3DCOLOR). On Espresso it lands as `[a,r,g,b]` — which Source itself
+acknowledges in the `IsX360()` branch of `CVertexBuilder::Color()`: *"in memory
+as argb"*.
+
+Fix it in the attribute table, not by defining `OPENGL_SWAP_COLORS` and not in
+the shader. `GX2AttribStream` carries both `mask` (component select) and
+`endianSwap`: with `GX2_ENDIAN_SWAP_NONE` the GPU sees `x=a, y=r, z=g, w=b`, so a
+component select of `.yzwx` yields RGBA. Get this wrong and every vertex colour
+is alpha-shifted — which reads as "translucency is broken", not "colours are
+wrong".
+
+**Float attributes need the swap; colours must not get it.**
+`GX2_ENDIAN_SWAP_DEFAULT` resolves per format (8-in-32 for 32-bit components),
+which is correct for big-endian-written floats. Set it explicitly per attribute
+rather than trusting the default to do the right thing for the 8-8-8-8 case.
+
+**Indices:** use `GX2_INDEX_TYPE_U16` (value 4), *not* `GX2_INDEX_TYPE_U16_LE`
+(value 0). The CPU writes indices in native big-endian.
+
+### 6.4 Buffers and cache coherency
+
+Espresso's caches are not coherent with the GPU. Two rules, both currently unmet:
+
+- **Alignment**: `GX2_VERTEX_BUFFER_ALIGNMENT` is `0x40` and
+  `GX2_INDEX_BUFFER_ALIGNMENT` is `0x20`. `gx2_mesh.cpp:26` uses 32 for both.
+- **Invalidate after write**: every `Unlock` must
+  `GX2Invalidate( GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, ptr, size )` over the
+  range written. There is no such call in `gx2_mesh.cpp` today. Without it the
+  GPU reads stale memory — which during bring-up looks like "the draw call does
+  nothing", the hardest failure mode to attribute.
+
+### 6.5 The dynamic mesh: bump-allocated, slice-rotated
+
+One shared buffer per dynamic mesh is not enough once more than one draw
+happens per frame. The GPU reads vertices out of RAM asynchronously, so the next
+`CMeshBuilder` overwrites geometry a submitted-but-not-yet-executed draw still
+needs. That was harmless while nothing drew and while there was one draw per
+frame; it stopped being harmless the moment `UnlitGeneric` gained a fallback and
+VGUI started issuing dozens.
+
+So a dynamic `CGX2Mesh` owns `DYNAMIC_FRAME_SLICES` (3) frames' worth of buffer,
+bump-allocates within the current slice, and rotates slices from
+`IShaderAPI::BeginFrame`. A region is not reused until three frames later, by
+which time the GPU is long past it.
+
+Three details that are not obvious:
+
+- **The draw's region is latched at `Draw()`, not read at `RenderPass()`.** The
+  next lock moves the bump on, and a multipass material renders after that.
+- **The attribute buffer bound is the draw's own region**, so the indices
+  `CMeshBuilder` wrote — which count from zero within its lock — address it
+  directly, with no base-vertex arithmetic.
+- **A lock past the end of a slice is refused, not wrapped.** Wrapping would
+  hand out memory an already-submitted draw is still reading, which is the exact
+  aliasing this exists to prevent; the result would be intermittent corruption
+  instead of an obviously missing object plus a log line.
+
+Static meshes are written once and always sit at offset 0.
+
+Needed before M2 is trustworthy: a ring of N buffers (3 is standard) rotated per
+frame, with a bump allocator inside each and `GX2DrawDone`/fence gating reuse.
+Cheapest correct version: one large per-frame arena, bump-allocated, rotated
+3-deep, never reused within a frame.
+
+### 6.6 Primitives
+
+| Source | GX2 |
+|---|---|
+| `MATERIAL_POINTS` | `GX2_PRIMITIVE_MODE_POINTS` |
+| `MATERIAL_LINES` | `GX2_PRIMITIVE_MODE_LINES` |
+| `MATERIAL_TRIANGLES` | `GX2_PRIMITIVE_MODE_TRIANGLES` |
+| `MATERIAL_TRIANGLE_STRIP` | `GX2_PRIMITIVE_MODE_TRIANGLE_STRIP` |
+| `MATERIAL_QUADS` | `GX2_PRIMITIVE_MODE_QUADS` exists — use it |
+| `MATERIAL_LINE_STRIP` / `LINE_LOOP` | `LINE_STRIP` / `LINE_LOOP` |
+
+### 6.7 Vertex compression
+
+`IMaterialSystemHardwareConfig::SupportsCompressedVertices()` should return
+`VERTEX_COMPRESSION_NONE` on this backend. Source's compressed format packs
+normals into 32 bits with a scheme the shader must undo — a real cost in both
+microcode and debugging, for bandwidth we are not yet in a position to measure.
+Revisit at M6 alongside the packed-format work, so both land together.
+
+---
+
+## 7. Textures
+
+Allocation, format mapping and the handle table are done. What is left:
+
+### 7.1 Tiling
+
+Surfaces are allocated `GX2_TILE_MODE_LINEAR_ALIGNED`, and untiled source data
+is uploaded straight into them. This was previously `GX2_TILE_MODE_DEFAULT`,
+which selects a *tiled* layout: texels get reordered into GPU-friendly blocks,
+so an untiled copy into one scrambles the image — quietly, since the texture
+still samples, it just looks like noise.
+
+The remaining option, for M6, is to upload into a linear staging surface and
+`GX2CopySurface` into a tiled one, letting the GPU retile. That buys sampling
+throughput, and it handles compressed formats. Lightmap pages should stay linear
+even then: they take partial sub-rect updates every frame, which is painful
+against a tiled layout.
+
+### 7.2 Mips and cubemaps
+
+- `GX2CalcSurfaceSizeAndAlignment` fills `mipmapSize` and the per-level offset
+  table; allocate `surface.mipmaps` from it. VTF stores mips **smallest first** —
+  map level order explicitly rather than assuming.
+- Cubemaps: `GX2_SURFACE_DIM_TEXTURE_CUBE`, `depth = 6`. Source's face order and
+  Z-up world convention do not match GX2's `+X,-X,+Y,-Y,+Z,-Z` — expect to swap
+  faces, and expect a wrong swap to look like *plausible* reflections pointing
+  the wrong way.
+
+### 7.3 Samplers
+
+`gx2_sampler.cpp` caches `GX2Sampler` objects keyed on filter and clamp state,
+building each on first request. Kept separate from the texture manager on
+purpose: in GX2, as in D3D10 and later, **the sampler is not a property of the
+texture** — the same texture is sampled clamped by one material and wrapped by
+another, and binding is two independent calls.
+
+Bind in `RenderPass` with `GX2SetPixelSampler(sampler, unit)` alongside
+`GX2SetPixelTexture(texture, unit)` for every sampler enabled in the snapshot.
+Mip filtering is keyed too: sampling a texture with no mip chain through a mip
+filter reads a level that was never allocated.
+
+### 7.4 sRGB
+
+Latte does sRGB at the *format* level, in both directions. `EnableSRGBRead(sampler,
+bool)` is a per-material toggle Source can flip on a texture that already exists,
+which does not map. Resolve it at texture creation instead: HL2 base textures are
+sRGB, normal maps and masks are not, and the VTF flags say which. Ignore the
+per-sampler toggle. `EnableSRGBWrite` likewise becomes a colour-buffer format
+choice.
+
+### 7.5 Standard textures
+
+`BindStandardTexture( sampler, id )` must return real textures for `white`,
+`black`, `grey`, flat normal, lightmap and fullscreen. Today the `white` texture
+is created and destroyed before first use — VGUI leans on it for every solid
+fill, so this is an M2 blocker, not a cleanup.
+
+---
+
+## 8. Render targets
+
+HL2 needs more than the backbuffer: `_rt_FullFrameFB` (refract), water
+reflection/refraction, shadow depth, and the power-of-two frame copies.
+
+Design: a `CGX2RenderTarget` wrapping a `GX2ColorBuffer` (plus optional
+`GX2DepthBuffer`), allocated *through* the texture manager so an `ITexture` can
+point at the same surface. `SetRenderTarget` → `GX2SetColorBuffer` /
+`GX2SetDepthBuffer` / `GX2SetViewport` / `GX2SetScissor`.
+`CopyRenderTargetToTexture` → `GX2CopySurface`.
+
+Budget: at 720p a full-frame RGBA8 target is 3.5 MB and HL2 wants several. Start
+with HDR off (`mat_hdr_level 0`) and water reflections off; both are config
+levers, not code.
+
+---
+
+## 9. Milestones
+
+Each is defined by what you can *see*, because on this hardware a silent wrong
+answer is the normal failure.
+
+**M1 — First triangle. Done, verified on device.**
+`shaders/latte/debug_pos_col.{vsh,psh}` assemble at build time and are embedded
+in the RPX by `tools/bin2c.cmake`; `gx2_program.cpp` loads the GFD and builds
+the fetch shader; `gx2_debugdraw.cpp` submits the draw from `main.cpp`,
+bypassing the material system entirely. Proves: GFD load, fetch shader
+construction, attribute buffer alignment and invalidation, `GX2DrawEx`, and the
+endianness of both floats and colours.
+
+Shaders are embedded rather than loaded from the `.gsp` pack described in §5.3 —
+the pack arrives with M2, when there is more than one program to key. Verified
+statically with `tools/gsh_dump.py`, which now reports the attribute table as
+well as the microcode:
+
+```
+  num_sq_vtx_semantic = 2
+  semantic -> gpr     = id 0 -> R1, id 1 -> R2
+  attribVarCount      = 2
+    [0] aPosition    vec4  count=0 location=0  (-> R1)
+    [1] aColour      vec4  count=0 location=1  (-> R2)
+  ...
+  01 EXPORT_DONE  POS0     <- R1.xyzw
+  02 EXPORT_DONE  PARAM0   <- R2.xyzw
+```
+
+**The first attempt at M1 rendered nothing, and the reason is worth keeping.**
+The assembler silently discarded every `$` metadata directive — a grammar rule
+captured comment text without the leading `;` that the consuming regex
+required, so `parseComment` rejected each one and the caller skipped it. The
+`.gsh` assembled without complaint and looked correct: valid container, correct
+microcode. But `num_sq_vtx_semantic` was 0 and `ATTRIB_VARS` was empty, so the
+vertex shader consumed no attributes at all. Two lessons, both now built into
+the tooling:
+
+- A shader that assembles is not a shader that works. `gsh_dump.py` calls out
+  an empty attribute table, and `CGX2Program::Load` refuses a shader with no
+  attribute metadata rather than failing later on a name lookup.
+- Build steps must depend on the tools that run them, not just their inputs.
+  Neither the grammar header nor the `.gsh` depended on the binary that
+  generates it, so fixing the assembler appeared to change nothing until those
+  `DEPENDS` were added.
+
+*Acceptance:* a triangle with correct per-vertex colours over the animated clear.
+Met.
+
+**M1.5 — Transform and uniform registers.** `shaders/latte/debug_transform.vsh` adds the port's first ALU
+clause: four `DOT4` groups multiplying the position by a matrix read from
+constants `C4..C7`. The debug path uploads a Z rotation there every frame with
+`GX2SetVertexUniformReg`, so the triangle spins.
+
+This exists to settle the two §5.5 unknowns before the material path depends on
+them — that the uniform-register offset is a `vec4` index (so Source's
+`c0..c255` maps straight onto it) and that constants hold the rows each output
+component is dotted against, matching DX9's `dp4 oPos.x, v0, c4`. `c4` was
+chosen because that is where `common_vs_fxc.h` puts `cModelViewProj`: the same
+upload path then serves the real shaders.
+
+*Acceptance:* the triangle spins smoothly. A still triangle over a changing
+clear colour means constants are not reaching the GPU; a distorted or vanished
+one means the matrix convention is wrong. If the transform shader fails to
+load, the port falls back to the pass-through shader and logs it — the
+triangle then renders unrotated rather than disappearing.
+
+**M2 — First material draw. Structural half built; awaiting on-device
+verification.** `Bind` / `TakeSnapshot` / `BeginPass` / `RenderPass` are real,
+`CGX2Mesh::Draw` hands control to the material system per §1 and submits from
+`RenderPass`, shadow state becomes GX2 register objects, and constants and
+matrix stacks are live. `VertexColorWiiU` is the port's first `IShader` — until
+it existed no material could draw at all, because the shader dictionary was
+empty and every material resolved to the error material.
+
+Deliberately *not* named `UnlitGeneric`: claiming a Source shader name means
+inheriting its parameter contract and quietly ignoring most of it, which
+conflates "the material path works" with "UnlitGeneric works".
+
+*Acceptance:* a quad built with `CMeshBuilder` from a material created in code
+appears, with per-vertex colours. **Met.**
+
+**M2.5 — Textures. Built; awaiting on-device verification.** Surfaces are
+allocated in a sampleable tile mode (§7.1), `gx2_sampler.cpp` caches samplers
+(§7.3), and `shaders/latte/debug_textured.{vsh,psh}` adds the port's first TEX
+clause — a `SAMPLE` from unit 0 at an interpolated UV.
+
+Proven the same way M1 was: directly, before the material system is involved.
+`DebugDrawTexturedQuad` draws a quad sampling a checkerboard generated in code,
+so it needs no mounted content. A checkerboard rather than a flat colour because
+wrong tiling, wrong pitch and wrong UV interpolation are each visible at a
+glance; orange and blue rather than black and white so a wrong component map
+stays legible.
+
+*Acceptance:* a sharp orange/blue checkerboard, repeating twice across the quad,
+rotating with the triangle. Blurred or streaked means tiling or pitch; a single
+enormous square means UVs are not interpolating; wrong hues mean the component
+map.
+
+**M2.75 — Textures through the material path. Built; awaiting on-device
+verification.** `BindTexture` records per sampler unit and `RenderPass` binds
+texture *and* sampler for every unit the snapshot enabled;
+`BindStandardTexture` routes back to the material system, so the procedural
+white texture is available to solid fills. `TexturedWiiU` is a Source shader
+that enables a sampler and binds `$basetexture`, falling back to white when a
+material names none.
+
+It is also registered as the fallback for **`UnlitGeneric`**, which is what
+`vguimatsurface` names when it builds its materials in code. That is what makes
+VGUI able to draw at all — every one of its materials previously resolved to the
+error material. It is emphatically not an implementation of `UnlitGeneric`: that
+shader's parameter contract runs to a dozen options and this honours
+`$basetexture`. See §5.6.
+
+**M2.9 — The dynamic mesh ring (§6.5). Built; awaiting on-device
+verification.** What makes VGUI's many-small-draws-per-frame pattern correct
+rather than merely working.
+
+Still outstanding for M2: real Source shaders.
+
+**M3 — VGUI paints. Built; awaiting on-device verification.** HL2 content is
+mounted (three VPKs plus the loose tree), `SourceScheme.res` loads, and
+`FindMaterial` resolves to real materials rather than the error material.
+
+The missing piece turned out not to be the renderer at all: the port built a
+root panel and nothing else, so VGUI traversed an empty tree and painted
+nothing — which is indistinguishable from a broken backend, and cost a round of
+debugging saying so. `CHL2UTestPanel` in `main.cpp` fixes that. It is a
+diagnostic, not a menu:
+
+| What it draws | What that proves |
+|---|---|
+| Three overlapping filled rects | `UnlitGeneric` resolved to `TexturedWiiU`, the procedural white texture bound, and colour modulation works — a solid fill is white sampled through a colour |
+| One of them partly transparent | The blend state the shader's snapshot sets |
+| Text in the scheme's `Default` font | freetype rasterised a glyph sheet into an A8 texture, and the material texture path sampled a texture the port did not generate itself |
+| All of it in one frame | Many small draws stay correct, which is what the slice-rotating mesh allocator is for |
+
+Font textures are `IMAGE_FORMAT_A8`, mapped to `UNORM_R8` with a component map
+of `(1,1,1,R)` — colour reads white, alpha comes from the glyph. That is the
+swizzle this milestone was flagged as depending on, and it was already right.
+
+*Acceptance:* coloured rectangles and legible white text. Rectangles but no text
+means fonts; flicker between the overlapping rects means the mesh allocator.
+
+**M3.5 — First 3D. Built; awaiting on-device verification.** A rotating,
+perspective-projected, depth-tested cube drawn through the material system.
+Everything before it drew flat, with depth and culling off and geometry already
+in clip space — deliberately, since each of those is a way for correct geometry
+to become invisible.
+
+What it exercises that nothing before did:
+
+- **The full matrix stack.** Model, view and projection are all set and all
+  different, so `CommitViewProjection`'s composition order is under test for
+  the first time. The flat draws used identity everywhere, which is the one
+  case where getting the order wrong still looks right.
+- **A real projection**, so `w` is no longer 1 and the perspective divide does
+  something.
+- **The depth buffer**, which nothing had written to or read from.
+- **Winding order**, now that back faces are culled.
+
+`MatrixBuildPerspectiveX`'s bottom row is `[0 0 -1 0]`, so `w = -z_camera`:
+camera space is x right, y up, view down −z, depth range [0,1]. That is D3D's
+convention, not Source's x-forward world convention — Source reaches its own by
+folding a basis change into the view matrix.
+
+The cube tries a real HL2 material first (`brick/…`, `concrete/…`) and falls
+back to a material built in code. Resolving one is a much bigger test than it
+looks: it means the VMT parsed, its shader name mapped to something the port
+registers, and the VTF it names was found, byte-swapped, decoded and uploaded.
+
+*Acceptance:* a solid cube rotating in perspective, faces occluding correctly.
+A cube with faces showing through means depth; one missing face means winding;
+a smeared or absent cube means the matrix composition.
+
+**A trap worth knowing before M4.** A VMT naming a shader the port does not
+register still produces a material, and that material answers
+`IsErrorMaterial()` with *false* — only the shader failed, and it was
+substituted with `shader_error`. Use it and none of the render state the
+intended shader sets is ever applied, so depth and culling appear broken while
+the actual fault is material resolution. Check `GetShaderName()`, not just
+`IsErrorMaterial()`. Every brush face in HL2 is `LightmappedGeneric`, so this
+is the default outcome until that name is registered.
+
+**M4 — The world.** `LightmappedGeneric` unbumped, lightmap pages, fog in the
+pixel shader, static meshes, BSP index buffers.
+*Acceptance:* a loaded map renders recognisably, lit.
+
+**M5 — Models.** `VertexLitGeneric`, ambient cube, up to 4 dynamic lights,
+skinning through c58+.
+*Acceptance:* an animated model renders lit and deforms correctly.
+
+**M6 — Everything else, and performance.** Water/refract/sprites/particles,
+render targets, packed vertex formats, tiled texture upload, display lists,
+snapshot diffing.
+
+---
+
+## 10. Traps already in the tree
+
+Bugs and near-bugs visible now, worth fixing as the relevant milestone lands
+rather than being rediscovered from a black screen:
+
+| Where | What |
+|---|---|
+| ~~`gx2_mesh.cpp:26`~~ | ~~Buffer alignment is 32; needs 0x40 (vertex) / 0x20 (index)~~ — fixed, uses the wut constants |
+| ~~`gx2_mesh.cpp:264,298`~~ | ~~`Unlock` never calls `GX2Invalidate`~~ — fixed, both paths flush the written span |
+| `shaderapiwiiu.cpp:232` | One shared dynamic mesh, no ring, no fence — corrupts in-flight draws |
+| `shaderapiwiiu.cpp:526` | `ComputeVertexFormat` returns `VERTEX_POSITION` regardless of snapshots — mis-sizes every vertex as soon as materials are real |
+| `gx2_texture.cpp:278` | Linear `memcpy` into a tiled surface (§7.1) |
+| `gx2_framebuffer.cpp` | TV only; the DRC is never rendered |
+| `shaderapiwiiu.cpp:202` | Standard `white` texture destroyed before first use |
+| `gx2_shader.cpp` | `FindShader` is a linear scan over 1024 slots, called per bind |
+| `main.cpp` | Hardcodes 720p while the TV surface may be 1080p (§3.5) |
+| `imesh.h:1920` | Vertex colours are ARGB in memory on this target (§6.3) |
+| `GetDynamicMesh` | Ignores `pVertexOverride` / `pIndexOverride`, which the engine uses for static prop batching |
+| `CGX2Mesh::BeginCastBuffer` | Silently ignores 32-bit index requests |
+
+---
+
+## 11. Decisions to make before M2
+
+1. **720p lock** — recommended yes (§3.5).
+2. **HDR off, water reflections off to start** — recommended yes (§8).
+3. **Vertex compression off** — recommended yes (§6.7).
+4. **Compile Valve's `stdshaders` C++ selectively vs. write bespoke `IShader`s** —
+   recommended: Valve's where it compiles clean, bespoke behind
+   `DEFINE_FALLBACK_SHADER` where it does not (§5.6).
+5. **DRC: blit, black, or off** — recommended blit (§3.4).

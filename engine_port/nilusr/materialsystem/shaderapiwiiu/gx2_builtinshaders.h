@@ -1,0 +1,56 @@
+//=============================================================================
+// The shaders compiled into the executable.
+//
+// Purpose:
+//   Latte has no runtime compiler, so shaders are assembled on the host and
+//   embedded in the RPX (see engine_port/CMakeLists.txt). This is the one
+//   place that includes those generated blobs, so they are not duplicated into
+//   every translation unit that wants to draw.
+//
+//   Loading is separated from the blob because the same program is used with
+//   different vertex layouts: the bring-up triangle packs a 16-byte vertex,
+//   while meshes coming from the material system use CGX2Mesh's superset
+//   layout. Same microcode, different attribute offsets and stride, so the
+//   caller supplies the attribute table.
+//
+//   When there are enough shaders to need keying by name and combo index,
+//   this grows into the resolver described in docs/RENDERER.md section 5.4.
+//=============================================================================
+
+#pragma once
+
+#include "gx2_program.h"
+
+namespace gx2
+{
+    enum BuiltinShader_t
+    {
+        // Position + colour, no transform: positions are already in clip
+        // space. Needs no constants, which makes it the fallback when the
+        // uniform path is what is suspect.
+        BUILTIN_SHADER_POS_COL = 0,
+
+        // Position x cModelViewProj (constants C4..C7) + colour.
+        BUILTIN_SHADER_TRANSFORM,
+
+        // Position x cModelViewProj + a UV, sampled from texture unit 0.
+        BUILTIN_SHADER_TEXTURED,
+
+        // The same, modulated by the vertex colour. This is what UI draws
+        // need: VGUI puts a fill's colour in the vertex colour and leaves the
+        // texture white.
+        BUILTIN_SHADER_TEX_VERTEXCOLOR,
+
+        BUILTIN_SHADER_COUNT
+    };
+
+    // False when the port was built without the Latte assembler, in which case
+    // the blob is empty.
+    bool IsBuiltinShaderAvailable(BuiltinShader_t which);
+
+    // Loads one of the built-in blobs into program with the given attribute
+    // table. Logs and returns false on failure.
+    bool LoadBuiltinProgram(CGX2Program& program, BuiltinShader_t which,
+                            const ProgramAttrib_t* pAttribs, int nAttribCount);
+
+}  // namespace gx2
