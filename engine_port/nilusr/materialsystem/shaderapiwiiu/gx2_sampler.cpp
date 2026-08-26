@@ -60,13 +60,7 @@ namespace gx2
 
     const GX2Sampler* CGX2SamplerCache::GetDefault()
     {
-        SamplerKey_t key;
-        key.m_ClampU = GX2_TEX_CLAMP_MODE_WRAP;
-        key.m_ClampV = GX2_TEX_CLAMP_MODE_WRAP;
-        key.m_MinFilter = GX2_TEX_XY_FILTER_MODE_LINEAR;
-        key.m_MagFilter = GX2_TEX_XY_FILTER_MODE_LINEAR;
-        key.m_bMipmapped = false;
-        return Get(key);
+        return Get(DefaultSamplerKey());
     }
 
 }  // namespace gx2

@@ -551,8 +551,31 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
     // generated config. The m_bGeneratedConfig asserts this skips are all
     // compiled out in release.
     MaterialSystem_Config_t config;
-    config.m_VideoMode.m_Width = 1280;
-    config.m_VideoMode.m_Height = 720;
+
+    // The TV surface is the single source of truth for size.
+    //
+    // CGX2Framebuffer does not allocate a backbuffer, it borrows WHBGfx's,
+    // whose size is whatever scan mode the console is in - 1080p under Cemu's
+    // default. Hardcoding 720p here did not make anything render at 720p; it
+    // just made the material system's idea of the screen disagree with the
+    // surface it was drawing into, while vgui laid out against the surface via
+    // GetScreenSize(). Two different answers to "how big is the screen" is a
+    // bug waiting for the first piece of UI that has to be positioned.
+    //
+    // Rendering at 720p for performance is a separate question and a real one
+    // (docs/RENDERER.md section 3.5), but it needs control over the TV scan
+    // mode - WHBGfxInit() takes no parameters and picks the system's. Until
+    // then, agreeing with the hardware beats disagreeing with it.
+    int nModeWidth = 1280, nModeHeight = 720;
+    if (wiiu::getTVSize(nModeWidth, nModeHeight)) {
+        Msg("HL2U: TV surface is %dx%d\n", nModeWidth, nModeHeight);
+    } else {
+        Warning("HL2U: TV size unavailable, assuming %dx%d\n",
+                nModeWidth, nModeHeight);
+    }
+
+    config.m_VideoMode.m_Width = nModeWidth;
+    config.m_VideoMode.m_Height = nModeHeight;
     config.m_VideoMode.m_Format = IMAGE_FORMAT_RGBA8888;
     config.m_VideoMode.m_RefreshRate = 60;
     config.SetFlag(MATSYS_VIDCFG_FLAGS_WINDOWED, false);
@@ -821,6 +844,17 @@ int main(int argc, char** argv) {
 
             if (bUsable) {
                 pCubeMaterial = pTry;
+
+                // FindMaterial hands back a material whose reference count
+                // is zero, and CMatRenderContext::Bind silently substitutes
+                // the error material for anything at zero
+                // (cmatrendercontext.cpp:2233). CreateMaterial takes a
+                // reference of its own, which is why the debug quad drew
+                // correctly and this one did not: none of the render state
+                // World3DWiiU sets was ever applied, so depth and culling
+                // looked broken while the real fault was the bind.
+                pCubeMaterial->IncrementReferenceCount();
+
                 Msg("HL2U: cube material = '%s' (shader %s)\n",
                     kCandidates[i], pTry->GetShaderName());
                 break;
@@ -834,6 +868,26 @@ int main(int argc, char** argv) {
             Msg("HL2U: cube falling back to a material built in code (shader %s)\n",
                 pCubeMaterial ? pCubeMaterial->GetShaderName() : "none");
         }
+    }
+
+    // Pull the bits of every referenced material's textures onto the GPU.
+    //
+    // FindMaterial and CreateMaterial build the material and its ITexture
+    // objects, but a file-backed texture never uploads itself. CTexture
+    // downloads from Precache(), and Precache() early-outs on a material
+    // that is already precached - which every material here is by the time
+    // it has drawn once. So CacheUsedMaterials() is the wrong lever: it
+    // precaches, and precaching is exactly what has already happened.
+    //
+    // ReloadTextures() goes at the texture list directly
+    // (RestoreNonRenderTargetTextures -> Download on every entry), which is
+    // what mat_reloadtextures does in a running game. Without it every
+    // $basetexture binds as handle 0 and the backend substitutes white,
+    // which looks exactly like a broken sampler.
+    if (pMaterialSystem) {
+        Msg("HL2U: reloading textures...\n");
+        pMaterialSystem->ReloadTextures();
+        Msg("HL2U: reloading textures ok\n");
     }
 
     // Engine initialization and Nilusr integration will go here. For now,

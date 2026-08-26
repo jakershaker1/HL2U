@@ -1262,6 +1262,16 @@ int CPackedStore::ReadData( CPackedStoreFileHandle &handle, void *pOutData, int 
 
 	// clamp read size to file size
 	nNumBytes = MIN( nNumBytes, handle.m_nFileSize - handle.m_nCurrentFileOffset );
+
+	// HL2U: a read that comes back short is the failure mode that hides
+	// behind "is the file empty?" in the VTF loader - the data is simply not
+	// there and every later error is a consequence. Logged with the split
+	// between metadata (stored in the _dir file) and archive bytes, because
+	// a read that spans that boundary exercises a different path from one
+	// that does not. Bounded, so it cannot turn a per-frame fault into a
+	// ten-second frame.
+	const int nWanted = nNumBytes;
+	const int nStartOffset = handle.m_nCurrentFileOffset;
 	if ( nNumBytes > 0 )
 	{
 		// first satisfy from the metadata, if we can
@@ -1311,6 +1321,19 @@ int CPackedStore::ReadData( CPackedStoreFileHandle &handle, void *pOutData, int 
 		}
 	}
 	m_PackedStoreReadCache.RetryAllBadCacheLines();
+
+	if ( nRet != nWanted )
+	{
+		static int s_nShortReadsLogged = 0;
+		if ( s_nShortReadsLogged < 16 )
+		{
+			++s_nShortReadsLogged;
+			Warning( "VPK short read: wanted %d got %d at offset %d (file size %d, metadata %d, archive %03d)\n",
+					 nWanted, nRet, nStartOffset, handle.m_nFileSize,
+					 (int)handle.m_nMetaDataSize, (int)handle.m_nFileNumber );
+		}
+	}
+
 	return nRet;
 }
 

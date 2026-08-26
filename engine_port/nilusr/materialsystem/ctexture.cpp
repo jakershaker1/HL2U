@@ -4193,7 +4193,12 @@ bool SLoadTextureBitsFromFile( IVTFTexture **ppOutVtfTexture, FileHandle_t hFile
 		int nBytesOptimalRead = GetOptimalReadBuffer( &buf, hFile, nHeaderSize );
 		int nBytesRead = g_pFullFileSystem->ReadEx( buf.Base(), nBytesOptimalRead, Min( nHeaderSize, ( int ) g_pFullFileSystem->Size( hFile ) ), hFile ); // only read as much as the file has
 		buf.SeekPut( CUtlBuffer::SEEK_HEAD, nBytesRead );
-		nBytesRead = nHeaderSize = ( ( VTFFileBaseHeader_t * ) buf.Base() )->headerSize;
+		// buf still holds raw file bytes at this point - Unserialize() below is
+		// what byteswaps them - so this one field has to be swapped by hand.
+		// Espresso is big-endian and every VTF on disk is little-endian, so
+		// read raw it yields a header size around 1.3GB and seeks the handle
+		// far past EOF. See README.md, "Endianness".
+		nBytesRead = nHeaderSize = LittleLong( ( ( VTFFileBaseHeader_t * ) buf.Base() )->headerSize );
 		g_pFullFileSystem->Seek( hFile, nHeaderSize, FILESYSTEM_SEEK_HEAD );
 	}
 

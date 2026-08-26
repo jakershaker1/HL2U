@@ -23,6 +23,7 @@
 #include "shaderapi/ishaderdevice.h"
 #include "tier1/interface.h"
 #include "tier1/strtools.h"
+#include "vtf/vtf.h"                                  // IVTFTexture, for TexImageFromVTF
 #include "shaderapiwiiu_stubs.h"
 #include "gx2_builtinshaders.h"
 #include "gx2_format.h"
@@ -918,6 +919,40 @@ public:
                                 : INVALID_SHADERAPI_TEXTURE_HANDLE;
     }
 
+    //--------------------------------------------------------------------------
+    // The plural form is the one the material system actually uses.
+    //
+    // CTexture::AllocateShaderAPITextures() calls this and nothing else; the
+    // singular CreateTexture() above is only reached by code creating a
+    // texture by hand. Left as the generated no-op stub it filled
+    // m_pTextureHandles with zeroes, while CTexture went on to set its
+    // ALLOCATED flag and return true - so HasBeenAllocated() answered true,
+    // CTexture::Bind() took the handles-are-valid branch without warning,
+    // and every file texture arrived here as handle 0. The symptom was a
+    // sampler bound to nothing, which reads as a broken texture path rather
+    // than as an unimplemented method.
+    //--------------------------------------------------------------------------
+    virtual void CreateTextures(ShaderAPITextureHandle_t* pHandles, int count,
+                                int width, int height, int depth,
+                                ImageFormat dstImageFormat, int numMipLevels,
+                                int numCopies, int flags, const char* pDebugName,
+                                const char* pTextureGroupName) override
+    {
+        if (!pHandles || count <= 0)
+        {
+            return;
+        }
+
+        // Frames of an animated texture are independent images, so each one
+        // gets its own surface rather than sharing a single allocation.
+        for (int i = 0; i < count; ++i)
+        {
+            pHandles[i] = CreateTexture(width, height, depth, dstImageFormat,
+                                        numMipLevels, numCopies, flags,
+                                        pDebugName, pTextureGroupName);
+        }
+    }
+
     virtual void DeleteTexture(ShaderAPITextureHandle_t textureHandle) override
     {
         if (m_pTextureManager && textureHandle != INVALID_SHADERAPI_TEXTURE_HANDLE)
@@ -926,9 +961,246 @@ public:
         }
     }
 
+    static GX2TexXYFilterMode ToGX2Filter(ShaderTexFilterMode_t mode)
+    {
+        // Latte's XY filter is point or linear; the mipmap half of Source's
+        // mode names selects the *mip* filter, which the sampler cache keys
+        // separately. Anisotropic degrades to linear rather than being
+        // refused - it is a quality knob, not a correctness one.
+        switch (mode)
+        {
+        case SHADER_TEXFILTERMODE_NEAREST:
+        case SHADER_TEXFILTERMODE_NEAREST_MIPMAP_NEAREST:
+        case SHADER_TEXFILTERMODE_NEAREST_MIPMAP_LINEAR:
+            return GX2_TEX_XY_FILTER_MODE_POINT;
+        default:
+            return GX2_TEX_XY_FILTER_MODE_LINEAR;
+        }
+    }
+
+    static bool UsesMips(ShaderTexFilterMode_t mode)
+    {
+        switch (mode)
+        {
+        case SHADER_TEXFILTERMODE_NEAREST_MIPMAP_NEAREST:
+        case SHADER_TEXFILTERMODE_LINEAR_MIPMAP_NEAREST:
+        case SHADER_TEXFILTERMODE_NEAREST_MIPMAP_LINEAR:
+        case SHADER_TEXFILTERMODE_LINEAR_MIPMAP_LINEAR:
+        case SHADER_TEXFILTERMODE_ANISOTROPIC:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    static GX2TexClampMode ToGX2Clamp(ShaderTexWrapMode_t mode)
+    {
+        switch (mode)
+        {
+        case SHADER_TEXWRAPMODE_CLAMP:  return GX2_TEX_CLAMP_MODE_CLAMP;
+        case SHADER_TEXWRAPMODE_BORDER: return GX2_TEX_CLAMP_MODE_CLAMP_BORDER;
+        default:                        return GX2_TEX_CLAMP_MODE_WRAP;
+        }
+    }
+
+    // Write the accumulated state through to the texture it belongs to.
+    void FlushTexState()
+    {
+        if (m_pTextureManager && m_hModifyTexture != INVALID_SHADERAPI_TEXTURE_HANDLE)
+        {
+            m_pTextureManager->SetSamplerState((uint32_t)m_hModifyTexture, m_TexState);
+        }
+    }
+
+    //--------------------------------------------------------------------------
+    // Per-texture filter and wrap state.
+    //
+    // CTexture::SetFilteringAndClampingMode drives these from the VTF's flags
+    // once per texture, against whatever ModifyTexture() last selected. Left
+    // stubbed, every texture sampled with the cache's default - bilinear and
+    // wrapping - so a CLAMPS/CLAMPT texture tiled at its edges and a
+    // POINTSAMPLE one came out smoothed.
+    //--------------------------------------------------------------------------
+    virtual void TexMinFilter(ShaderTexFilterMode_t mode) override
+    {
+        // Mip filtering is part of the key: sampling a texture that has no mip
+        // chain through a mip filter reads a level that was never allocated.
+        m_TexState.m_MinFilter = ToGX2Filter(mode);
+        m_TexState.m_bMipmapped = UsesMips(mode);
+        FlushTexState();
+    }
+
+    virtual void TexMagFilter(ShaderTexFilterMode_t mode) override
+    {
+        // Magnification never involves mips, whatever the mode says.
+        m_TexState.m_MagFilter = ToGX2Filter(mode);
+        FlushTexState();
+    }
+
+    virtual void TexWrap(ShaderTexCoordComponent_t coord,
+                         ShaderTexWrapMode_t wrapMode) override
+    {
+        const GX2TexClampMode clamp = ToGX2Clamp(wrapMode);
+        switch (coord)
+        {
+        case SHADER_TEXCOORD_S: m_TexState.m_ClampU = clamp; break;
+        case SHADER_TEXCOORD_T: m_TexState.m_ClampV = clamp; break;
+        default: break;  // W: no volume textures on this backend yet.
+        }
+        FlushTexState();
+    }
+
+    // Whether a handle names a live texture. ctexture.cpp asks before
+    // reusing one; answering false unconditionally makes it re-create
+    // textures that already exist.
+    virtual bool IsTexture(ShaderAPITextureHandle_t textureHandle) override
+    {
+        if (!m_pTextureManager || textureHandle == INVALID_SHADERAPI_TEXTURE_HANDLE)
+        {
+            return false;
+        }
+        const gx2::TextureHandle* p =
+            m_pTextureManager->FindTexture((uint32_t)textureHandle);
+        return p != NULL && p->IsValid();
+    }
+
     virtual void ModifyTexture(ShaderAPITextureHandle_t textureHandle) override
     {
         m_hModifyTexture = textureHandle;
+
+        // Start from what this texture already had, so setting one component
+        // does not silently reset the others. A texture with nothing recorded
+        // starts from the cache's default.
+        if (m_pTextureManager)
+        {
+            const gx2::SamplerKey_t* pExisting =
+                m_pTextureManager->GetSamplerState((uint32_t)textureHandle);
+            m_TexState = pExisting ? *pExisting : gx2::DefaultSamplerKey();
+        }
+    }
+
+    //--------------------------------------------------------------------------
+    // The upload path the material system actually uses.
+    //
+    // CTexture::WriteDataToShaderAPITexture calls this and nothing else, once
+    // per frame of the texture, handing over the whole decoded VTF. TexImage2D
+    // below is never reached from the material system at all - it was written
+    // first, and left this a generated no-op, so every texture allocated by
+    // CreateTextures kept the zeroed memory it was given. A texture that
+    // samples as black is not obviously an unimplemented method.
+    //--------------------------------------------------------------------------
+    //--------------------------------------------------------------------------
+    // Partial upload into the currently-modified texture.
+    //
+    // This is the whole of vgui's font path: a glyph page is allocated once
+    // and every character is blitted into it as it is rasterised, through
+    // CTexture::ReconstructPartialTexture. Left as the generated no-op, the
+    // page kept the contents it was allocated with, so text drew as a dot
+    // pattern - present, positioned correctly, and unreadable.
+    //--------------------------------------------------------------------------
+    virtual void TexSubImage2D(int level, int cubeFaceID, int xOffset, int yOffset,
+                               int zOffset, int width, int height, ImageFormat srcFormat,
+                               int srcStride, bool bSrcIsTiled, void* imageData) override
+    {
+        (void)cubeFaceID;
+        (void)zOffset;
+
+        // Only mip 0 of an untiled source. Mip levels of a partially-updated
+        // texture are not regenerated, which is correct for font pages: they
+        // are allocated with a single level.
+        if (!m_pTextureManager || level != 0 || bSrcIsTiled || !imageData ||
+            width <= 0 || height <= 0 ||
+            m_hModifyTexture == INVALID_SHADERAPI_TEXTURE_HANDLE)
+        {
+            return;
+        }
+
+        // Bytes per texel from the source format. A block-compressed format
+        // has no per-texel size, and a sub-rect of one would have to be
+        // block-aligned - refuse rather than compute a plausible wrong stride.
+        if (ImageLoader::IsCompressed(srcFormat))
+        {
+            static bool s_bLoggedCompressed = false;
+            if (!s_bLoggedCompressed)
+            {
+                s_bLoggedCompressed = true;
+                WHBLogPrintf("HL2U: TexSubImage2D refused compressed format %s",
+                             gx2::FormatName(srcFormat));
+            }
+            return;
+        }
+
+        const uint32_t nBytesPerTexel = gx2::ImageDataSize(srcFormat, 1, 1);
+        if (nBytesPerTexel == 0)
+        {
+            return;
+        }
+
+        // srcStride is the stride of the surface the glyph sits *in*, not of
+        // the glyph: vgui hands over a pointer into the page and the page's
+        // own row size (1024 for a 256-wide RGBA page). Fall back to a tight
+        // row only if a caller leaves it unset.
+        const uint32_t nStride = srcStride > 0 ? (uint32_t)srcStride
+                                               : (uint32_t)width * nBytesPerTexel;
+
+        // The surface's component selectors were chosen when CTexture
+        // allocated it, from *its* format. The bytes arriving here come from
+        // the VTF, whose format can differ - a procedural RGBA8888 font page
+        // regenerates as BGRA8888. Believing the allocation swaps red and blue.
+        m_pTextureManager->SetComponentMap((uint32_t)m_hModifyTexture,
+                                           gx2::MapImageFormat(srcFormat).m_nCompMap);
+
+        m_pTextureManager->UploadTextureSubRect((uint32_t)m_hModifyTexture,
+                                                (uint32_t)xOffset, (uint32_t)yOffset,
+                                                (uint32_t)width, (uint32_t)height,
+                                                imageData, nStride, nBytesPerTexel);
+    }
+
+    virtual void TexImageFromVTF(IVTFTexture* pVTF, int iVTFFrame) override
+    {
+        if (!pVTF || !m_pTextureManager ||
+            m_hModifyTexture == INVALID_SHADERAPI_TEXTURE_HANDLE)
+        {
+            return;
+        }
+
+        // Cubemap faces are not handled here yet: the surface is allocated
+        // with six slices, but only face 0 is written. Say so rather than
+        // uploading one face and letting the other five sample as black,
+        // which reads as a reflection bug rather than a missing upload.
+        const int nFaceCount = pVTF->FaceCount();
+        if (nFaceCount > 1)
+        {
+            static bool s_bLoggedCubemap = false;
+            if (!s_bLoggedCubemap)
+            {
+                s_bLoggedCubemap = true;
+                WHBLogPrintf("HL2U: TexImageFromVTF: %d faces, only face 0 uploaded",
+                             nFaceCount);
+            }
+        }
+
+        // Same reasoning as TexSubImage2D: the selectors were chosen from the
+        // format CTexture allocated with, and the bytes come from the VTF.
+        m_pTextureManager->SetComponentMap((uint32_t)m_hModifyTexture,
+                                           gx2::MapImageFormat(pVTF->Format()).m_nCompMap);
+
+        const int nMipCount = pVTF->MipCount();
+        for (int iMip = 0; iMip < nMipCount; ++iMip)
+        {
+            // ImageData() indexes by level with 0 as the largest, whatever
+            // order the file stored them in.
+            unsigned char* pBits = pVTF->ImageData(iVTFFrame, 0, iMip);
+            const int nSize = pVTF->ComputeMipSize(iMip);
+            if (!pBits || nSize <= 0)
+            {
+                continue;
+            }
+
+            m_pTextureManager->UploadTextureLevel((uint32_t)m_hModifyTexture,
+                                                  (uint32_t)iMip, pBits,
+                                                  (uint32_t)nSize);
+        }
     }
 
     virtual void TexImage2D(int level, int cubeFaceID, ImageFormat dstFormat, int zOffset,
@@ -1093,10 +1365,22 @@ private:
 
             // Texture and sampler are independent objects in GX2 - the same
             // texture is sampled wrapped by one material and clamped by
-            // another. Filtering still comes from the default sampler; wiring
-            // Source's per-texture filter state (TexMinFilter and friends,
-            // still stubs) is what turns that into real per-material state.
-            const GX2Sampler* pSampler = m_SamplerCache.GetDefault();
+            // another - so the state Source recorded per texture is resolved
+            // to a shared sampler object here rather than being stored with
+            // the surface. A texture that never had filter or wrap set falls
+            // back to the cache's default.
+            const gx2::SamplerKey_t* pKey =
+                m_pTextureManager->GetSamplerState((uint32_t)pHandle->m_nID);
+
+            // Never ask for a mip filter on a surface with a single level:
+            // the texture unit would read a level that was never allocated.
+            gx2::SamplerKey_t key = pKey ? *pKey : gx2::DefaultSamplerKey();
+            if (pHandle->m_pTexture->surface.mipLevels <= 1)
+            {
+                key.m_bMipmapped = false;
+            }
+
+            const GX2Sampler* pSampler = m_SamplerCache.Get(key);
             if (!pSampler)
             {
                 continue;
@@ -1365,6 +1649,11 @@ private:
 
     // Target of the current ModifyTexture()/TexImage2D() pair.
     ShaderAPITextureHandle_t m_hModifyTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
+
+    // Filter/wrap state accumulated for that texture. Source sets the
+    // components one call at a time, so this is built up and written through
+    // to the texture manager after each one.
+    gx2::SamplerKey_t m_TexState;
 
     // GetDisplayDeviceName returns char*, so it cannot hand back a literal.
     char m_szDisplayName[16] = "Wii U GX2";

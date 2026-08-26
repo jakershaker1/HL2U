@@ -512,7 +512,10 @@ FORCEINLINE_PIXEL void CPixelWriter::WritePixelNoAdvance( int r, int g, int b, i
 			}
 		case 2:
 			{
-				((unsigned short *)m_pBits)[0] = (unsigned short)((val & 0xffff));
+				// See the 4-byte case below: the shift table describes a
+				// little-endian memory layout, so the assembled word has to be
+				// stored in that order rather than the host's.
+				((unsigned short *)m_pBits)[0] = LittleWord( (unsigned short)((val & 0xffff)) );
 				return;
 			}
 		case 3:
@@ -532,7 +535,21 @@ FORCEINLINE_PIXEL void CPixelWriter::WritePixelNoAdvance( int r, int g, int b, i
 			}
 		case 4:
 			{
-				((unsigned int *)m_pBits)[0] = val;
+				// The shift table above describes where each channel sits in a
+				// 32-bit word, and the format comment says the low order bits are
+				// first - which is a statement about *memory* order, and only true
+				// on a little-endian CPU. Storing the word natively on Espresso
+				// lays BGRA down as ARGB.
+				//
+				// The symptom is not a colour shift. Alpha lands in the first byte
+				// and the texture unit reads a constant 255 there instead of the
+				// glyph's coverage, so every antialiased edge becomes fully opaque
+				// and text renders as solid blocks in roughly the right places.
+				//
+				// ActivateByteSwapping() exists for this and is compiled out, with a
+				// note that the writer was ported to native pixels only - so fix it
+				// where the word meets memory instead.
+				((unsigned int *)m_pBits)[0] = LittleDWord( val );
 				return;
 			}
 		}

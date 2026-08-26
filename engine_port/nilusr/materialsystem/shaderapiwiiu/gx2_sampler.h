@@ -38,6 +38,20 @@ namespace gx2
         bool m_bMipmapped;
     };
 
+    // Bilinear, wrapping, no mips. What a texture Source never set filter or
+    // wrap state on should sample as, and the starting point a partial
+    // TexMinFilter/TexWrap sequence builds on.
+    inline SamplerKey_t DefaultSamplerKey()
+    {
+        SamplerKey_t key;
+        key.m_ClampU = GX2_TEX_CLAMP_MODE_WRAP;
+        key.m_ClampV = GX2_TEX_CLAMP_MODE_WRAP;
+        key.m_MinFilter = GX2_TEX_XY_FILTER_MODE_LINEAR;
+        key.m_MagFilter = GX2_TEX_XY_FILTER_MODE_LINEAR;
+        key.m_bMipmapped = false;
+        return key;
+    }
+
     class CGX2SamplerCache
     {
     public:

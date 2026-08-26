@@ -20,6 +20,8 @@
 #include <gx2/surface.h>
 #include <gx2/texture.h>
 
+#include "gx2_sampler.h"
+
 namespace gx2
 {
     //------------------------------------------------------------------------
@@ -75,6 +77,46 @@ namespace gx2
         // Upload pixel data to a texture and flush it to the GPU.
         void UploadTextureData(uint32_t nID, const void* pData, uint32_t nDataSize);
 
+        // Upload one mip level. Level 0 lands in surface.image, higher levels
+        // in the mip chain at the offset GX2 computed for them. The material
+        // system uploads a whole VTF frame at a time, so a texture allocated
+        // with a mip chain has to have every level written - a level left
+        // zeroed is not invisible, it is sampled as black once the texture is
+        // far enough away for the mip filter to reach it.
+        void UploadTextureLevel(uint32_t nID, uint32_t nLevel,
+                                const void* pData, uint32_t nDataSize);
+
+        // Blit a sub-rectangle into mip level 0. This is how vgui fills a font
+        // page: the page is allocated once and each glyph is written into it
+        // as it is rasterised, so a no-op here leaves the page holding
+        // whatever it was allocated with and text renders as noise.
+        // Uncompressed formats only - a block-compressed sub-rect would have
+        // to be block-aligned, and nothing asks for one.
+        void UploadTextureSubRect(uint32_t nID, uint32_t nX, uint32_t nY,
+                                  uint32_t nWidth, uint32_t nHeight,
+                                  const void* pData, uint32_t nSrcStride,
+                                  uint32_t nBytesPerTexel);
+
+        // Re-point the texture unit's component selectors.
+        //
+        // The compMap is chosen when the surface is allocated, from the format
+        // CTexture was created with - but the bytes that arrive later come from
+        // a VTF whose format need not match it (a procedural RGBA8888 texture
+        // regenerates as BGRA8888, for one). The upload knows the real byte
+        // order, so it gets to correct the selectors.
+        void SetComponentMap(uint32_t nID, uint32_t nCompMap);
+        // Per-texture sampler state.
+        //
+        // A GX2 sampler is not part of a texture, and the cache keeps them
+        // shared - but Source's API for setting filter and wrap
+        // (TexMinFilter / TexMagFilter / TexWrap, driven from
+        // CTexture::SetFilteringAndClampingMode) is per texture. So the
+        // *state* is recorded here and resolved to a shared sampler object at
+        // bind time, which keeps both models intact.
+        void SetSamplerState(uint32_t nID, const SamplerKey_t& key);
+
+        // The recorded state, or NULL if the texture never had any set.
+        const SamplerKey_t* GetSamplerState(uint32_t nID) const;
         // Bind a texture to a pixel sampler unit.
         void BindTexture(uint32_t nID, uint32_t nSamplerUnit);
 
@@ -92,6 +134,12 @@ namespace gx2
         // map does not silently run out and hand back invalid handles.
         static const int MAX_TEXTURES = 4096;
         TextureHandle m_Textures[MAX_TEXTURES];
+
+        // Parallel to m_Textures. m_bHasSamplerState marks entries that
+        // Source actually set, so a texture it never touched keeps the
+        // cache's default rather than an accidental all-zero key.
+        SamplerKey_t m_SamplerStates[MAX_TEXTURES];
+        bool m_bHasSamplerState[MAX_TEXTURES];
     };
 
 }  // namespace gx2

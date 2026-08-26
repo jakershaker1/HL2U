@@ -550,7 +550,17 @@ struct alignas(16) VTFFileHeaderV7_3_t
 typedef VTFFileHeaderV7_3_t VTFFileHeader_t;
 
 #define BYTE_POS( byteVal, shft )	uint32( uint32(uint8(byteVal)) << uint8(shft * 8) )
-#if !defined( _X360 )
+// This is a byte-order switch, not a platform switch. ResourceEntryInfo::eType
+// is a union over four raw bytes read straight out of the file, so which end
+// of the word the three tag bytes land in follows the CPU's endianness - X360
+// was simply the only big-endian target upstream shipped. Espresso is
+// big-endian too, and taking the little-endian branch here makes every
+// dictionary lookup miss: FindResourceEntryInfo( VTF_LEGACY_RSRC_IMAGE )
+// returns NULL, so CVTFTexture::FileSize() returns 0, the loader asks the
+// filesystem for zero bytes, and the failure surfaces as
+// "Error unserializing VTF file... is the file empty?". Affects every VTF at
+// version 7.3 or later, which is most of HL2's.
+#if !defined( _X360 ) && !defined( VALVE_BIG_ENDIAN )
 #define MK_VTF_RSRC_ID(a, b, c)		uint32( BYTE_POS(a, 0) | BYTE_POS(b, 1) | BYTE_POS(c, 2) )
 #define MK_VTF_RSRCF(d)				BYTE_POS(d, 3)
 #else

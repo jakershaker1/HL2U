@@ -55,6 +55,17 @@ bool isRunning() {
     return WHBProcIsRunning();
 }
 
+bool getTVSize(int& width, int& height) {
+    const GX2ColorBuffer* pTV = WHBGfxGetTVColourBuffer();
+    if (!pTV || pTV->surface.width == 0 || pTV->surface.height == 0) {
+        return false;
+    }
+
+    width = (int)pTV->surface.width;
+    height = (int)pTV->surface.height;
+    return true;
+}
+
 void beginFrame() {
     WHBGfxBeginRender();
 }
