@@ -46,6 +46,15 @@ namespace gx2
 
     uint32_t HashShaderName(const char* pszName);
 
+    // As above, but remembers the name so a hash can be turned back into
+    // one. The snapshot carries only the hash - it has to stay POD and
+    // memcmp-comparable - but a diagnostic that says which shader was
+    // wanted is worth far more than one quoting a 32-bit number.
+    uint32_t InternShaderName(const char* pszName);
+
+    // The name last interned for this hash, or NULL if it was never seen.
+    const char* ShaderNameFromHash(uint32_t nHash);
+
     //------------------------------------------------------------------------
     // A finished snapshot: GX2 registers plus the few things the material
     // system asks about later.

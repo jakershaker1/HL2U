@@ -42,6 +42,10 @@ namespace gx2
     {
         // TextureHandle's default ctor zeroes each slot.
         memset(m_bHasSamplerState, 0, sizeof(m_bHasSamplerState));
+        for (int i = 0; i < MAX_TEXTURES; ++i)
+        {
+            m_SourceFormats[i] = -1;
+        }
     }
 
     CGX2TextureManager::~CGX2TextureManager()
@@ -314,6 +318,30 @@ namespace gx2
                 memcpy(pDst + y * nDstRow, p + y * nSrcRow, nCopy);
             }
         }
+    }
+
+    void CGX2TextureManager::SetSourceFormat(uint32_t nID, int nImageFormat)
+    {
+        for (int i = 0; i < MAX_TEXTURES; ++i)
+        {
+            if (m_Textures[i].m_nID == nID && nID != 0)
+            {
+                m_SourceFormats[i] = nImageFormat;
+                return;
+            }
+        }
+    }
+
+    int CGX2TextureManager::GetSourceFormat(uint32_t nID) const
+    {
+        for (int i = 0; i < MAX_TEXTURES; ++i)
+        {
+            if (m_Textures[i].m_nID == nID && nID != 0)
+            {
+                return m_SourceFormats[i];
+            }
+        }
+        return -1;
     }
 
     void CGX2TextureManager::SetSamplerState(uint32_t nID, const SamplerKey_t& key)

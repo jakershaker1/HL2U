@@ -1,0 +1,33 @@
+; debug_magenta.psh - the "no program for this shader" marker.
+;
+; Pairs with debug_transform.vsh, so geometry still lands where it belongs and
+; only the shading says something is wrong. That matters: a missing program
+; that drew nothing would be indistinguishable from a culling, transform or
+; depth bug, and those are the things you would go looking at first.
+;
+; Magenta because nothing in Half-Life 2's palette is this colour, so a single
+; magenta surface in a screenshot is unambiguous. Opaque, because a translucent
+; marker over a busy scene is easy to miss.
+;
+; The vertex shader exports a colour on PARAM0 and this ignores it. The
+; interpolant is still declared: the pixel shader's input map has to describe
+; what the vertex shader exports, whether or not the value is read.
+;
+; Constants come through the ALU literal pool rather than inline IMM sources -
+; the assembler only folds 0.0f into an inline (see assembler_alu.cpp), so the
+; three 1.0f values become literals. Three is well inside the four a group can
+; carry.
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+00 ALU:
+    0  x: MOV R0.x, 1.0f
+       y: MOV R0.y, 0.0f
+       z: MOV R0.z, 1.0f
+       w: MOV R0.w, 1.0f
+01 EXP_DONE: PIX0, R0.xyzw
+END_OF_PROGRAM

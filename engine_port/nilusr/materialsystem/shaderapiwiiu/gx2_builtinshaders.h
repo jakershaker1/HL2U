@@ -41,6 +41,11 @@ namespace gx2
         // texture white.
         BUILTIN_SHADER_TEX_VERTEXCOLOR,
 
+        // Flat magenta, on the transform vertex shader. What a pass whose
+        // program could not be resolved draws instead of nothing - see
+        // gx2_programcache.h for why nothing is the worse answer.
+        BUILTIN_SHADER_MISSING,
+
         BUILTIN_SHADER_COUNT
     };
 

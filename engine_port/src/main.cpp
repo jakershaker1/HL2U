@@ -38,6 +38,16 @@
 #include <cmath>
 #include <cstdint>
 
+// Owned by materialsystem, whose header is not on this target's include path.
+// Declared rather than included so the one call below does not require opening
+// that directory up.
+extern float g_LinearToVertex[4096];
+namespace ColorSpace
+{
+    void SetGamma(float screenGamma, float texGamma,
+                  float overbright, bool allowCheats, bool linearFrameBuffer);
+}
+
 namespace {
 
 // Route Source's spew (Msg/Warning/Error) into the Wii U log so engine
@@ -589,6 +599,27 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
     Msg("HL2U: GX2 device up at %dx%d\n",
         config.m_VideoMode.m_Width, config.m_VideoMode.m_Height);
 
+    // Build the colour-space tables.
+    //
+    // ColorSpace::LinearToLightmap converts every lightmap texel through
+    // g_LinearToVertex, and that table is filled by ColorSpace::SetGamma and
+    // nothing else. SetGamma is reached only from OverrideConfig, and only
+    // when it decides textures or lightmaps need redownloading - so the table
+    // stayed all zeros here and every lightmap texel converted to black.
+    // Uniformly black, with no error anywhere, which in a lit level reads as a
+    // lighting bug rather than a missing initialisation.
+    //
+    // Called directly rather than through OverrideConfig: the config path
+    // reaches this as a side effect of decisions about reloading, and a forced
+    // config update to get one table built is a large lever for a small job.
+    // Declared here rather than including materialsystem's private header,
+    // which is not on this target's include path.
+    {
+        ColorSpace::SetGamma(2.2f, 2.2f, OVERBRIGHT, false, false);
+        Msg("HL2U: colour space tables built (g_LinearToVertex[1024] = %f)\n",
+            g_LinearToVertex[1024]);
+    }
+
     // Force the standard textures into existence.
     //
     // white, black, grey, flat-normal and the fullbright lightmap are created
@@ -867,6 +898,75 @@ int main(int argc, char** argv) {
             pCubeMaterial = pMaterialSystem->CreateMaterial("__hl2u_cube", pVMT);
             Msg("HL2U: cube falling back to a material built in code (shader %s)\n",
                 pCubeMaterial ? pCubeMaterial->GetShaderName() : "none");
+        }
+    }
+
+    // Drive one lightmap page through the real allocation and update path.
+    //
+    // M4 is "the world", and the world is lit by lightmap pages. Those do not
+    // arrive through any of the texture paths already proven: cmatlightmaps.cpp
+    // locks a page, walks it with a CPixelWriter and unlocks, which is the only
+    // upload in the material system that writes into GPU memory directly rather
+    // than handing over a finished buffer. Both halves of that were generated
+    // stubs - TexLock returned false, so InitLightmapBits gave up immediately
+    // and every page would have stayed as allocated.
+    //
+    // Loading a BSP is a long way off, but nothing about this path needs one:
+    // allocate a page, fill it, and the lock/update/unlock sequence is exactly
+    // what a level load performs. Doing it now means the lightmap plumbing is
+    // known-good before there is a map to blame.
+    if (pMaterialSystem && pCubeMaterial) {
+        const int kLightmapSize = 32;
+        int nOffset[2] = { 0, 0 };
+
+        pMaterialSystem->BeginLightmapAllocation();
+        const int nSortID = pMaterialSystem->AllocateLightmap(
+            kLightmapSize, kLightmapSize, nOffset, pCubeMaterial);
+        pMaterialSystem->EndLightmapAllocation();
+
+        // AllocateLightmap hands back a sort id, not a page id; the mapping
+        // between them is what GetSortInfo is for.
+        int nPageID = -1;
+        const int nSortIDs = pMaterialSystem->GetNumSortIDs();
+        if (nSortID >= 0 && nSortIDs > 0) {
+            MaterialSystem_SortInfo_t* pSortInfo =
+                new MaterialSystem_SortInfo_t[nSortIDs];
+            pMaterialSystem->GetSortInfo(pSortInfo);
+            if (nSortID < nSortIDs) {
+                nPageID = pSortInfo[nSortID].lightmapPageID;
+            }
+            delete[] pSortInfo;
+        }
+
+        Msg("HL2U: lightmap sort id %d -> page %d (of %d sort ids), offset %d,%d\n",
+            nSortID, nPageID, nSortIDs, nOffset[0], nOffset[1]);
+
+        if (nPageID >= 0) {
+            // Four floats per texel - Vector4D, RGB plus alpha - tightly
+            // packed, which is what LightmapBitsToPixelWriter_LDR walks.
+            // A gradient rather than a flat value: a page that uploaded but
+            // landed at the wrong stride still looks uniform if every texel
+            // is the same, and says nothing.
+            const int nFloats = kLightmapSize * kLightmapSize * 4;
+            float* pImage = new float[nFloats];
+            for (int y = 0; y < kLightmapSize; ++y) {
+                for (int x = 0; x < kLightmapSize; ++x) {
+                    float* p = pImage + (y * kLightmapSize + x) * 4;
+                    p[0] = (float)x / (float)(kLightmapSize - 1);
+                    p[1] = (float)y / (float)(kLightmapSize - 1);
+                    p[2] = 0.5f;
+                    p[3] = 1.0f;
+                }
+            }
+
+            int nSize[2] = { kLightmapSize, kLightmapSize };
+            pMaterialSystem->UpdateLightmap(nPageID, nSize, nOffset,
+                                            pImage, NULL, NULL, NULL);
+            delete[] pImage;
+            Msg("HL2U: lightmap page %d updated (%dx%d)\n",
+                nPageID, kLightmapSize, kLightmapSize);
+        } else {
+            Warning("HL2U: no lightmap page for sort id %d\n", nSortID);
         }
     }
 

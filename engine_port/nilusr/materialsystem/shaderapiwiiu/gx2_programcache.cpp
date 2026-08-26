@@ -1,0 +1,273 @@
+//=============================================================================
+// Name + static index -> program.
+//=============================================================================
+
+#include "gx2_programcache.h"
+
+#include "gx2_builtinshaders.h"
+#include "gx2_mesh.h"          // VTX_OFFSET_*, the superset vertex layout
+#include "gx2_shadowstate.h"   // HashShaderName, ShaderNameFromHash
+
+#include <gx2/enum.h>
+#include <gx2/utils.h>    // GX2_SEL_MASK, GX2_SQ_SEL_*
+
+#include <whb/log.h>
+#include <string.h>
+
+namespace gx2
+{
+    namespace
+    {
+        //--------------------------------------------------------------------
+        // Attribute tables.
+        //
+        // These describe how a program reads CGX2Mesh's fixed superset vertex,
+        // so they belong to the program's semantics rather than to the mesh.
+        // Two things here are load-bearing on this target and neither is a
+        // default worth trusting (docs/RENDERER.md section 6.3):
+        //
+        //   - floats are written big-endian by the CPU, so they need the
+        //     8-in-32 swap;
+        //   - CMeshBuilder packs a colour as an int, which lands in memory as
+        //     ARGB rather than the BGRA every PC build assumes, so the colour
+        //     stream takes no swap and a .yzwx component select instead.
+        //--------------------------------------------------------------------
+        const ProgramAttrib_t kAttribsPosCol[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
+        const ProgramAttrib_t kAttribsPosUvCol[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                // Texcoord 0 of the eight the superset layout reserves.
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
+        //--------------------------------------------------------------------
+        // The registry.
+        //
+        // One row per (shader name, static index) the port can satisfy. A row
+        // with m_nStaticIndex == kAnyStaticIndex answers for every index of
+        // that name, which is how a shader whose combo bits do not change the
+        // microcode is expressed - and during bring-up that is most of them.
+        // Splitting a name into real per-combo rows later is additive.
+        //--------------------------------------------------------------------
+        const int kAnyStaticIndex = -1;
+
+        struct Registration_t
+        {
+            const char*            m_pszName;
+            int                    m_nStaticIndex;
+            BuiltinShader_t        m_Builtin;
+            const ProgramAttrib_t* m_pAttribs;
+            int                    m_nAttribs;
+        };
+
+        const Registration_t kRegistry[] =
+        {
+            { "wiiu_vertexcolor_vs", kAnyStaticIndex, BUILTIN_SHADER_TRANSFORM,
+              kAttribsPosCol, 2 },
+            { "wiiu_textured_vs", kAnyStaticIndex, BUILTIN_SHADER_TEX_VERTEXCOLOR,
+              kAttribsPosUvCol, 3 },
+            { "wiiu_world3d_vs", kAnyStaticIndex, BUILTIN_SHADER_TEX_VERTEXCOLOR,
+              kAttribsPosUvCol, 3 },
+        };
+
+        const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));
+
+        // Hashes are computed once rather than per lookup; the table is const
+        // and its names never change.
+        uint32_t s_RegistryHashes[kRegistryCount];
+        bool     s_bHashesBuilt = false;
+
+        void EnsureHashes()
+        {
+            if (s_bHashesBuilt)
+            {
+                return;
+            }
+            for (int i = 0; i < kRegistryCount; ++i)
+            {
+                s_RegistryHashes[i] = HashShaderName(kRegistry[i].m_pszName);
+            }
+            s_bHashesBuilt = true;
+        }
+
+        const Registration_t* FindRegistration(uint32_t nNameHash, int nStaticIndex)
+        {
+            EnsureHashes();
+
+            // An exact index match wins over a catch-all row, so adding a real
+            // per-combo program later does not require touching the fallback.
+            const Registration_t* pAny = NULL;
+            for (int i = 0; i < kRegistryCount; ++i)
+            {
+                if (s_RegistryHashes[i] != nNameHash)
+                {
+                    continue;
+                }
+                if (kRegistry[i].m_nStaticIndex == nStaticIndex)
+                {
+                    return &kRegistry[i];
+                }
+                if (kRegistry[i].m_nStaticIndex == kAnyStaticIndex && !pAny)
+                {
+                    pAny = &kRegistry[i];
+                }
+            }
+            return pAny;
+        }
+    }  // namespace
+
+    CGX2ProgramCache::CGX2ProgramCache()
+        : m_nCount(0), m_bMarkerTried(false), m_nLoggedMisses(0)
+    {
+        memset(m_Entries, 0, sizeof(m_Entries));
+    }
+
+    CGX2ProgramCache::~CGX2ProgramCache()
+    {
+        Shutdown();
+    }
+
+    void CGX2ProgramCache::Shutdown()
+    {
+        for (int i = 0; i < m_nCount; ++i)
+        {
+            m_Entries[i].m_Program.Destroy();
+            m_Entries[i].m_bLoaded = false;
+        }
+        m_nCount = 0;
+
+        m_Marker.Destroy();
+        m_bMarkerTried = false;
+        m_nLoggedMisses = 0;
+    }
+
+    CGX2ProgramCache::Entry_t* CGX2ProgramCache::Find(uint32_t nNameHash,
+                                                      int nStaticIndex)
+    {
+        for (int i = 0; i < m_nCount; ++i)
+        {
+            if (m_Entries[i].m_nNameHash == nNameHash &&
+                m_Entries[i].m_nStaticIndex == nStaticIndex)
+            {
+                return &m_Entries[i];
+            }
+        }
+        return NULL;
+    }
+
+    void CGX2ProgramCache::NoteMiss(uint32_t nNameHash, int nStaticIndex)
+    {
+        for (int i = 0; i < m_nLoggedMisses; ++i)
+        {
+            if (m_LoggedMisses[i] == nNameHash)
+            {
+                return;
+            }
+        }
+
+        if (m_nLoggedMisses >= MAX_LOGGED_MISSES)
+        {
+            return;
+        }
+        m_LoggedMisses[m_nLoggedMisses++] = nNameHash;
+
+        const char* pszName = ShaderNameFromHash(nNameHash);
+        WHBLogPrintf("HL2U: no program for shader '%s' (static index %d) - "
+                     "drawing magenta",
+                     pszName ? pszName : "(unknown)", nStaticIndex);
+    }
+
+    const CGX2Program* CGX2ProgramCache::MarkerProgram()
+    {
+        if (m_bMarkerTried)
+        {
+            return m_Marker.IsValid() ? &m_Marker : NULL;
+        }
+        m_bMarkerTried = true;
+
+        // Position and colour, because it shares debug_transform.vsh - the
+        // pixel shader ignores the colour but the vertex shader still exports
+        // it, and an attribute a program declares has to be fed.
+        if (!LoadBuiltinProgram(m_Marker, BUILTIN_SHADER_MISSING,
+                                kAttribsPosCol, 2))
+        {
+            WHBLogPrintf("HL2U: the missing-program marker itself failed to "
+                         "load - unresolved shaders will draw nothing");
+            return NULL;
+        }
+        return &m_Marker;
+    }
+
+    const CGX2Program* CGX2ProgramCache::Resolve(uint32_t nNameHash, int nStaticIndex)
+    {
+        if (Entry_t* pEntry = Find(nNameHash, nStaticIndex))
+        {
+            // A failed load is cached as well as a successful one: retrying it
+            // per draw would re-run the whole GFD path every frame.
+            return pEntry->m_bLoaded ? &pEntry->m_Program : MarkerProgram();
+        }
+
+        const Registration_t* pReg = FindRegistration(nNameHash, nStaticIndex);
+        if (!pReg)
+        {
+            NoteMiss(nNameHash, nStaticIndex);
+            return MarkerProgram();
+        }
+
+        if (m_nCount >= MAX_PROGRAMS)
+        {
+            WHBLogPrintf("HL2U: program cache full (%d) - '%s' will draw magenta",
+                         MAX_PROGRAMS, pReg->m_pszName);
+            return MarkerProgram();
+        }
+
+        Entry_t& entry = m_Entries[m_nCount++];
+        entry.m_nNameHash = nNameHash;
+        entry.m_nStaticIndex = nStaticIndex;
+        entry.m_bLoaded = LoadBuiltinProgram(entry.m_Program, pReg->m_Builtin,
+                                             pReg->m_pAttribs, pReg->m_nAttribs);
+
+        if (!entry.m_bLoaded)
+        {
+            WHBLogPrintf("HL2U: '%s' is registered but its program failed to "
+                         "load - drawing magenta", pReg->m_pszName);
+            return MarkerProgram();
+        }
+
+        WHBLogPrintf("HL2U: program '%s' (static index %d) resolved, %d resident",
+                     pReg->m_pszName, nStaticIndex, m_nCount);
+        return &entry.m_Program;
+    }
+
+}  // namespace gx2

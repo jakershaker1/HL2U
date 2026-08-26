@@ -23,6 +23,7 @@
 #include "shaderapi/ishaderdevice.h"
 #include "tier1/interface.h"
 #include "tier1/strtools.h"
+#include "pixelwriter.h"                              // CPixelWriter, for TexLock
 #include "vtf/vtf.h"                                  // IVTFTexture, for TexImageFromVTF
 #include "shaderapiwiiu_stubs.h"
 #include "gx2_builtinshaders.h"
@@ -31,6 +32,7 @@
 #include "gx2_internal.h"
 #include "gx2_mesh.h"
 #include "gx2_program.h"
+#include "gx2_programcache.h"
 #include "gx2_renderstate.h"
 #include "gx2_sampler.h"
 #include "gx2_shader.h"
@@ -43,6 +45,7 @@
 #include "mathlib/vmatrix.h"
 
 #include <gx2/draw.h>
+#include <gx2/mem.h>                                    // GX2Invalidate
 #include <gx2/registers.h>
 #include <gx2/shaders.h>
 #include <gx2/utils.h>
@@ -652,18 +655,19 @@ public:
             pState->Apply();
         }
 
-        // Which program a pass wants is, for now, decided by whether it
-        // enabled any sampler - the shader names in the snapshot are recorded
-        // but not yet resolved (docs/RENDERER.md section 5.4).
-        const bool bTextured = pState && pState->m_nSamplerEnableMask != 0;
-
-        const gx2::CGX2Program* pProgram = MaterialProgram(bTextured);
-        if (!pProgram && bTextured)
-        {
-            // A textured pass with no textured program still draws, untextured,
-            // rather than vanishing.
-            pProgram = MaterialProgram(false);
-        }
+        // The program comes from the name and static index the pass declared,
+        // not from guessing at its shape. Selecting on "did it enable a
+        // sampler" was workable for three shaders and is a hard ceiling at
+        // four: LightmappedGeneric and VertexLitGeneric both enable samplers
+        // and need entirely different microcode.
+        //
+        // A key with no program resolves to magenta rather than to NULL, so an
+        // unported shader is visible on screen instead of being a hole that
+        // looks like a culling or depth fault.
+        const gx2::CGX2Program* pProgram =
+            pState ? m_ProgramCache.Resolve(pState->m_VertexShader.m_nNameHash,
+                                            pState->m_VertexShader.m_nStaticIndex)
+                   : NULL;
         if (!pProgram)
         {
             return;
@@ -915,8 +919,17 @@ public:
             numMipLevels > 0 ? (uint32_t)numMipLevels : 1, mapping.m_nCompMap,
             bCubemap);
 
-        return handle.IsValid() ? (ShaderAPITextureHandle_t)handle.m_nID
-                                : INVALID_SHADERAPI_TEXTURE_HANDLE;
+        if (!handle.IsValid())
+        {
+            return INVALID_SHADERAPI_TEXTURE_HANDLE;
+        }
+
+        // Remember what Source thinks this texture is. TexLock has to describe
+        // the memory to a CPixelWriter in those terms, and the GX2 format it
+        // was mapped to does not carry enough to get back here.
+        m_pTextureManager->SetSourceFormat(handle.m_nID, (int)dstImageFormat);
+
+        return (ShaderAPITextureHandle_t)handle.m_nID;
     }
 
     //--------------------------------------------------------------------------
@@ -1154,6 +1167,117 @@ public:
                                                 (uint32_t)xOffset, (uint32_t)yOffset,
                                                 (uint32_t)width, (uint32_t)height,
                                                 imageData, nStride, nBytesPerTexel);
+    }
+
+    //--------------------------------------------------------------------------
+    // Lock a rectangle of a texture for direct CPU writes.
+    //
+    // This is how lightmap pages are built: cmatlightmaps.cpp locks a page,
+    // walks it with a CPixelWriter, and unlocks. It is the only writer that
+    // does not hand over a finished buffer, so it is also the only one that
+    // needs the surface's real layout described to it.
+    //
+    // The lock points straight into the GX2 surface rather than into a staging
+    // buffer. That is only sound because these surfaces are
+    // GX2_TILE_MODE_LINEAR_ALIGNED - a tiled surface has no row stride to give
+    // a pixel writer, and this is exactly the reason docs/RENDERER.md section
+    // 7.1 says lightmap pages stay linear even once other textures retile.
+    //--------------------------------------------------------------------------
+    virtual bool TexLock(int level, int cubeFaceID, int xOffset, int yOffset,
+                         int width, int height, CPixelWriter& writer) override
+    {
+        (void)cubeFaceID;
+
+        if (!m_pTextureManager || level != 0 || width <= 0 || height <= 0 ||
+            m_hModifyTexture == INVALID_SHADERAPI_TEXTURE_HANDLE)
+        {
+            return false;
+        }
+
+        const gx2::TextureHandle* pHandle =
+            m_pTextureManager->FindTexture((uint32_t)m_hModifyTexture);
+        if (!pHandle || !pHandle->IsValid() || !pHandle->m_pTexture->surface.image)
+        {
+            return false;
+        }
+
+        const GX2Surface& surf = pHandle->m_pTexture->surface;
+
+        const int nSourceFormat =
+            m_pTextureManager->GetSourceFormat((uint32_t)m_hModifyTexture);
+        if (nSourceFormat < 0)
+        {
+            return false;
+        }
+        const ImageFormat fmt = (ImageFormat)nSourceFormat;
+
+        // A block-compressed surface has no per-texel address to hand a pixel
+        // writer. Nothing locks one, and quietly handing back a plausible
+        // pointer would corrupt the surface rather than fail.
+        if (ImageLoader::IsCompressed(fmt))
+        {
+            WHBLogPrintf("HL2U: TexLock refused on compressed texture %d (%s)",
+                         (int)m_hModifyTexture, gx2::FormatName(fmt));
+            return false;
+        }
+
+        const uint32_t nBytesPerTexel = gx2::ImageDataSize(fmt, 1, 1);
+        if (nBytesPerTexel == 0)
+        {
+            return false;
+        }
+
+        if (xOffset < 0 || yOffset < 0 ||
+            (uint32_t)(xOffset + width) > surf.width ||
+            (uint32_t)(yOffset + height) > surf.height)
+        {
+            WHBLogPrintf("HL2U: TexLock (%d,%d %dx%d) is outside a %ux%u surface",
+                         xOffset, yOffset, width, height, surf.width, surf.height);
+            return false;
+        }
+
+        // Stride is the surface's padded pitch, not its width. CPixelWriter
+        // holds it in an unsigned short, so a pitch beyond 16k texels would
+        // silently wrap - worth refusing rather than corrupting.
+        const uint32_t nStride = surf.pitch * nBytesPerTexel;
+        if (nStride > 0xFFFFu)
+        {
+            WHBLogPrintf("HL2U: TexLock stride %u exceeds what CPixelWriter can "
+                         "address", nStride);
+            return false;
+        }
+
+        uint8_t* pBase = static_cast<uint8_t*>(surf.image) +
+                         (size_t)yOffset * nStride +
+                         (size_t)xOffset * nBytesPerTexel;
+
+        // The base is already offset to the rectangle, so the caller's
+        // Seek( 0, y ) addresses the region rather than the surface.
+        writer.SetPixelMemory(fmt, pBase, (int)nStride);
+
+        m_LockedTexture = m_hModifyTexture;
+        m_pLockedBase = pBase;
+        m_nLockedBytes = (size_t)(height - 1) * nStride +
+                         (size_t)width * nBytesPerTexel;
+        return true;
+    }
+
+    virtual void TexUnlock() override
+    {
+        if (m_LockedTexture == INVALID_SHADERAPI_TEXTURE_HANDLE || !m_pLockedBase)
+        {
+            return;
+        }
+
+        // The GPU does not see the CPU's cache, and the writes just made went
+        // through it. Only the locked span is flushed - a lightmap update
+        // touches one small rectangle of a large page every frame.
+        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, m_pLockedBase,
+                      (uint32_t)m_nLockedBytes);
+
+        m_LockedTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
+        m_pLockedBase = NULL;
+        m_nLockedBytes = 0;
     }
 
     virtual void TexImageFromVTF(IVTFTexture* pVTF, int iVTFFrame) override
@@ -1501,6 +1625,24 @@ private:
     // a skinned model touches 160 consecutive registers, and 160 calls would
     // be 160 PM4 packets for one upload.
     //--------------------------------------------------------------------------
+    // Composes model x view x projection and uploads it to the register
+    // cModelViewProj lives in.
+    //
+    // Transposed on the way out: Source's shaders dot the position against
+    // constant *rows* (dp4 oPos.x, v0, c4), which is what the port's Latte
+    // shaders were authored to match, so the C++ side hands over rows.
+    void CommitViewProjection()
+    {
+        VMatrix modelView, modelViewProj, transposed;
+        MatrixMultiply(m_Matrices[MATERIAL_MODEL], m_Matrices[MATERIAL_VIEW], modelView);
+        MatrixMultiply(modelView, m_Matrices[MATERIAL_PROJECTION], modelViewProj);
+        MatrixTranspose(modelViewProj, transposed);
+
+        // Explicit final argument: the override does not inherit the
+        // interface's default parameters.
+        SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ, transposed.Base(), 4, false);
+    }
+
     void FlushConstants()
     {
         if (m_nVSConstDirtyMin <= m_nVSConstDirtyMax)
@@ -1532,113 +1674,6 @@ private:
     // with them exactly: multiply model x view x projection in that order,
     // transpose the result, upload four registers. Deviating from that recipe
     // is the classic "everything is set up correctly and nothing appears".
-    //--------------------------------------------------------------------------
-    void CommitViewProjection()
-    {
-        VMatrix modelView, modelViewProj, transposed;
-        MatrixMultiply(m_Matrices[MATERIAL_MODEL], m_Matrices[MATERIAL_VIEW], modelView);
-        MatrixMultiply(modelView, m_Matrices[MATERIAL_PROJECTION], modelViewProj);
-        MatrixTranspose(modelViewProj, transposed);
-
-        // Explicit final argument: the override does not inherit the
-        // interface's default parameters.
-        SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ, transposed.Base(), 4, false);
-    }
-
-    // Resolves the program for the pass being rendered. Every material gets
-    // the same built-in program until real shaders land (docs/RENDERER.md
-    // section 5.4); the vertex layout is CGX2Mesh's fixed superset, so one
-    // attribute table serves them all.
-    const gx2::CGX2Program* MaterialProgram(bool bTextured)
-    {
-        if (bTextured)
-        {
-            return MaterialTexturedProgram();
-        }
-
-        if (m_bMaterialProgramTried)
-        {
-            return m_MaterialProgram.IsValid() ? &m_MaterialProgram : NULL;
-        }
-        m_bMaterialProgramTried = true;
-
-        const gx2::ProgramAttrib_t attribs[] =
-        {
-            {
-                "aPosition", 0, gx2::VTX_OFFSET_POSITION,
-                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
-                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
-                GX2_ENDIAN_SWAP_8_IN_32,
-            },
-            {
-                // CMeshBuilder packs colours as an int, which lands in memory
-                // as ARGB on this big-endian target; .yzwx puts it back to
-                // rgba. See docs/RENDERER.md section 6.3.
-                "aColour", 0, gx2::VTX_OFFSET_COLOR,
-                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
-                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
-                GX2_ENDIAN_SWAP_NONE,
-            },
-        };
-
-        if (!gx2::LoadBuiltinProgram(m_MaterialProgram, gx2::BUILTIN_SHADER_TRANSFORM,
-                                     attribs, 2))
-        {
-            WHBLogPrintf("HL2U: no material program - nothing will draw through "
-                         "the material system");
-            return NULL;
-        }
-        return &m_MaterialProgram;
-    }
-
-    // The textured variant. Reads texcoord 0 out of CGX2Mesh's superset
-    // layout, so a mesh built by CMeshBuilder feeds it unchanged.
-    const gx2::CGX2Program* MaterialTexturedProgram()
-    {
-        if (m_bMaterialTexturedProgramTried)
-        {
-            return m_MaterialTexturedProgram.IsValid() ? &m_MaterialTexturedProgram
-                                                       : NULL;
-        }
-        m_bMaterialTexturedProgramTried = true;
-
-        const gx2::ProgramAttrib_t attribs[] =
-        {
-            {
-                "aPosition", 0, gx2::VTX_OFFSET_POSITION,
-                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
-                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
-                GX2_ENDIAN_SWAP_8_IN_32,
-            },
-            {
-                // Texcoord 0 of the eight the superset layout reserves.
-                "aTexCoord", 0, gx2::VTX_OFFSET_TEXCOORD,
-                GX2_ATTRIB_FORMAT_FLOAT_32_32,
-                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
-                GX2_ENDIAN_SWAP_8_IN_32,
-            },
-            {
-                // ARGB in memory on this target - see docs/RENDERER.md 6.3.
-                "aColour", 0, gx2::VTX_OFFSET_COLOR,
-                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
-                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
-                GX2_ENDIAN_SWAP_NONE,
-            },
-        };
-
-        // Modulated by the vertex colour, because that is where VGUI puts a
-        // fill's colour. Sampling the texture alone drew every panel and every
-        // glyph in whatever shade the bound texture happened to average to.
-        if (!gx2::LoadBuiltinProgram(m_MaterialTexturedProgram,
-                                     gx2::BUILTIN_SHADER_TEX_VERTEXCOLOR,
-                                     attribs, 3))
-        {
-            WHBLogPrintf("HL2U: no textured material program - textured passes "
-                         "will fall back to vertex colour");
-            return NULL;
-        }
-        return &m_MaterialTexturedProgram;
-    }
 
     CWiiURenderState m_State;
     gx2::CGX2Framebuffer* m_pFramebuffer;
@@ -1647,6 +1682,13 @@ private:
     gx2::CGX2ShaderManager* m_pShaderManager;
     gx2::CGX2RenderState* m_pRenderState;
 
+    // Resolves a pass's ShaderKey_t to microcode. Owns the programs.
+    gx2::CGX2ProgramCache m_ProgramCache;
+
+    // The region TexLock handed out, so TexUnlock can flush exactly it.
+    ShaderAPITextureHandle_t m_LockedTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
+    void*  m_pLockedBase = NULL;
+    size_t m_nLockedBytes = 0;
     // Target of the current ModifyTexture()/TexImage2D() pair.
     ShaderAPITextureHandle_t m_hModifyTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
 
@@ -1664,15 +1706,6 @@ private:
     IMaterialInternal* m_pMaterial = NULL;
     gx2::CGX2Mesh* m_pRenderMesh = NULL;
     int m_nCurrentSnapshot = -1;
-
-    gx2::CGX2Program m_MaterialProgram;
-    bool m_bMaterialProgramTried = false;
-
-    // The textured variant. A separate program because its vertex shader
-    // consumes a UV where the other consumes a colour, so the attribute table
-    // - and therefore the fetch shader - differs.
-    gx2::CGX2Program m_MaterialTexturedProgram;
-    bool m_bMaterialTexturedProgramTried = false;
 
     gx2::CGX2SamplerCache m_SamplerCache;
 

@@ -105,6 +105,16 @@ namespace gx2
         // regenerates as BGRA8888, for one). The upload knows the real byte
         // order, so it gets to correct the selectors.
         void SetComponentMap(uint32_t nID, uint32_t nCompMap);
+        // The Source ImageFormat the texture was created with.
+        //
+        // The surface only records a GX2SurfaceFormat, and that mapping is
+        // not reversible - several Source formats share one GX2 format and
+        // differ only by component map. TexLock has to hand CPixelWriter a
+        // Source format, so the original is kept rather than guessed at.
+        void SetSourceFormat(uint32_t nID, int nImageFormat);
+
+        // -1 when nothing was recorded for this texture.
+        int GetSourceFormat(uint32_t nID) const;
         // Per-texture sampler state.
         //
         // A GX2 sampler is not part of a texture, and the cache keeps them
@@ -140,6 +150,9 @@ namespace gx2
         // cache's default rather than an accidental all-zero key.
         SamplerKey_t m_SamplerStates[MAX_TEXTURES];
         bool m_bHasSamplerState[MAX_TEXTURES];
+
+        // Also parallel to m_Textures; -1 means never set.
+        int m_SourceFormats[MAX_TEXTURES];
     };
 
 }  // namespace gx2

@@ -404,11 +404,17 @@ if(HL2U_USE_VENDORED_NILUSR)
         # a header defining <symbol> / <symbol>Size.
         #
         # An optional third argument names a different pixel shader to pair
-        # with, for the common case of several vertex shaders feeding one
-        # trivial fragment program. Copying the .psh instead would leave two
-        # files to keep in sync for no benefit.
+        # with, and a fourth a different vertex shader, for the common case of
+        # several programs sharing one trivial half. Copying the source instead
+        # would leave two files to keep in sync for no benefit.
+        #
+        #   hl2u_add_latte_shader(<name> <symbol> [<psh-name> [<vsh-name>]])
         function(hl2u_add_latte_shader name symbol)
-            set(_vsh "${HL2U_SHADER_SRC_DIR}/${name}.vsh")
+            if(ARGC GREATER 3)
+                set(_vsh "${HL2U_SHADER_SRC_DIR}/${ARGV3}.vsh")
+            else()
+                set(_vsh "${HL2U_SHADER_SRC_DIR}/${name}.vsh")
+            endif()
             if(ARGC GREATER 2)
                 set(_psh "${HL2U_SHADER_SRC_DIR}/${ARGV2}.psh")
             else()
@@ -498,6 +504,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderapiwiiu/gx2_meshrender.cpp
             nilusr/materialsystem/shaderapiwiiu/gx2_program.cpp
             nilusr/materialsystem/shaderapiwiiu/gx2_builtinshaders.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_programcache.cpp
             nilusr/materialsystem/shaderapiwiiu/gx2_shadowstate.cpp
             nilusr/materialsystem/shaderapiwiiu/gx2_sampler.cpp
             nilusr/materialsystem/shaderapiwiiu/gx2_debugdraw.cpp
@@ -520,6 +527,10 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_latte_shader(debug_transform g_DebugTransformShader debug_pos_col)
         hl2u_add_latte_shader(debug_textured g_DebugTexturedShader)
         hl2u_add_latte_shader(tex_vertexcolor g_TexVertexColorShader)
+        # Its own pixel shader, but the transform vertex shader, so a
+        # missing program still draws in the right place.
+        hl2u_add_latte_shader(debug_magenta g_DebugMagentaShader
+                              debug_magenta debug_transform)
         # nilusr_bitmap for ImageLoader::GetMemRequired/ImageFormatInfo, which
         # gx2_format.cpp uses to size uploads from the source format rather
         # than assuming 4 bytes per texel.
