@@ -121,8 +121,11 @@ END_SHADER
 // unlit" and "the level is not there", and the first is a far better place to
 // debug from. Lightmaps are the next real step - docs/RENDERER.md section 5.6.
 //-----------------------------------------------------------------------------
-DEFINE_FALLBACK_SHADER( LightmappedGeneric, World3DWiiU )
+// LightmappedGeneric now resolves to LightmappedGenericWiiU, which samples
+// the lightmap. This shader stays as the unlit stand-in for the world
+// material types that do not have a lit implementation yet.
 
 // Blended world materials are as common as plain ones in HL2; without this
 // they are holes in the level rather than merely untinted.
-DEFINE_FALLBACK_SHADER( WorldVertexTransition, World3DWiiU )
+// WorldVertexTransition now resolves to WorldVertexTransitionWiiU, which
+// blends both of its base textures and samples the lightmap.

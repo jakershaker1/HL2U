@@ -480,7 +480,9 @@ if(HL2U_USE_VENDORED_NILUSR)
         add_library(nilusr_shaderwiiu STATIC
             nilusr/materialsystem/shaderwiiu/wiiu_vertexcolor.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_textured.cpp
-            nilusr/materialsystem/shaderwiiu/wiiu_world3d.cpp)
+            nilusr/materialsystem/shaderwiiu/wiiu_world3d.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_lightmapped.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_worldvertextransition.cpp)
         target_include_directories(nilusr_shaderwiiu PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
         )
@@ -527,6 +529,11 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_latte_shader(debug_transform g_DebugTransformShader debug_pos_col)
         hl2u_add_latte_shader(debug_textured g_DebugTexturedShader)
         hl2u_add_latte_shader(tex_vertexcolor g_TexVertexColorShader)
+        hl2u_add_latte_shader(lightmapped g_LightmappedShader)
+        # Its own pixel shader; the vertex half is identical to the plain
+        # lightmapped one, so it is shared rather than copied.
+        hl2u_add_latte_shader(worldvertextransition g_WorldVertexTransitionShader
+                              worldvertextransition lightmapped)
         # Its own pixel shader, but the transform vertex shader, so a
         # missing program still draws in the right place.
         hl2u_add_latte_shader(debug_magenta g_DebugMagentaShader

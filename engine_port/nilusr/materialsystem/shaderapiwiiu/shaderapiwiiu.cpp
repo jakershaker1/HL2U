@@ -679,6 +679,7 @@ public:
         // Constants are uploaded after the shaders are bound: GX2 records them
         // against the current shader state.
         CommitViewProjection();
+        CommitFog();
         FlushConstants();
 
         static bool s_bLoggedFirstSubmit = false;
@@ -1392,6 +1393,110 @@ public:
         }
     }
 
+    //--------------------------------------------------------------------------
+    // Fog.
+    //
+    // Latte has no fixed-function fog - that went with the dx8 era - so this is
+    // state, not a switch. The backend records what the render context sets and
+    // hands it to the shaders as constants; the blend itself happens in
+    // microcode. docs/RENDERER.md section 4.1 flagged this as the one entry in
+    // the state table with no GX2 register behind it.
+    //
+    // Only MATERIAL_FOG_LINEAR is honoured. HL2 uses linear fog for the world;
+    // MATERIAL_FOG_LINEAR_BELOW_FOG_Z is for water volumes, which need render
+    // targets this port does not have yet, and treating it as ordinary fog
+    // would fog the whole scene rather than the part under the surface.
+    //--------------------------------------------------------------------------
+    virtual void SceneFogMode(MaterialFogMode_t fogMode) override
+    {
+        m_FogMode = fogMode;
+    }
+
+    virtual MaterialFogMode_t GetSceneFogMode() override
+    {
+        return m_FogMode;
+    }
+
+    virtual MaterialFogMode_t GetCurrentFogType() const override
+    {
+        return m_FogMode;
+    }
+
+    virtual void SceneFogColor3ub(unsigned char r, unsigned char g,
+                                  unsigned char b) override
+    {
+        m_flFogColor[0] = (float)r / 255.0f;
+        m_flFogColor[1] = (float)g / 255.0f;
+        m_flFogColor[2] = (float)b / 255.0f;
+    }
+
+    virtual void GetSceneFogColor(unsigned char* rgb) override
+    {
+        if (!rgb)
+        {
+            return;
+        }
+        for (int i = 0; i < 3; ++i)
+        {
+            rgb[i] = (unsigned char)(m_flFogColor[i] * 255.0f);
+        }
+    }
+
+    virtual void FogStart(float flStart) override { m_flFogStart = flStart; }
+    virtual void FogEnd(float flEnd) override { m_flFogEnd = flEnd; }
+    virtual void SetFogZ(float flFogZ) override { m_flFogZ = flFogZ; }
+
+    virtual void GetFogDistances(float* pStart, float* pEnd, float* pFogZ) override
+    {
+        if (pStart) *pStart = m_flFogStart;
+        if (pEnd)   *pEnd = m_flFogEnd;
+        if (pFogZ)  *pFogZ = m_flFogZ;
+    }
+
+private:
+    //--------------------------------------------------------------------------
+    // Hands the fog state to the shaders.
+    //
+    // The vertex half gets (end, 1/(end-start)) so the microcode can compute
+    // a factor with one subtract and one multiply rather than a divide per
+    // vertex; the pixel half gets the colour to blend towards.
+    //
+    // Fog off is expressed as a range that can never be entered rather than as
+    // a separate shader: one program that always fogs, with parameters that
+    // make the factor come out 1, beats two programs differing by three
+    // instructions.
+    //--------------------------------------------------------------------------
+    void CommitFog()
+    {
+        float fogParams[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+        if (m_FogMode == MATERIAL_FOG_LINEAR && m_flFogEnd > m_flFogStart)
+        {
+            fogParams[0] = m_flFogEnd;
+            fogParams[1] = 1.0f / (m_flFogEnd - m_flFogStart);
+        }
+        else
+        {
+            // The factor is 1 for no fog and 0 for fully fogged, so "off"
+            // has to saturate it high, not low. Both enormous: (end - d) is
+            // huge for any real distance, the slope makes it huger, and the
+            // shader clamps it to 1. A zero slope would have produced a
+            // factor of 0 - every surface drawn in solid fog colour.
+            fogParams[0] = 1.0e9f;
+            fogParams[1] = 1.0e9f;
+        }
+
+        SetVertexShaderConstant(VERTEX_SHADER_FOG_PARAMS, fogParams, 1, false);
+
+        const float fogColor[4] =
+        {
+            m_flFogColor[0], m_flFogColor[1], m_flFogColor[2], 1.0f
+        };
+        SetPixelShaderConstant(0, fogColor, 1, false);
+    }
+
+public:
+
     virtual void BindStandardTexture(Sampler_t sampler, StandardTextureId_t id) override
     {
         // The standard textures (white, black, grey, the normalisation
@@ -1689,6 +1794,12 @@ private:
     ShaderAPITextureHandle_t m_LockedTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
     void*  m_pLockedBase = NULL;
     size_t m_nLockedBytes = 0;
+    // Fog, as the render context last set it.
+    MaterialFogMode_t m_FogMode = MATERIAL_FOG_NONE;
+    float m_flFogStart = 0.0f;
+    float m_flFogEnd = 0.0f;
+    float m_flFogZ = 0.0f;
+    float m_flFogColor[3] = { 0.0f, 0.0f, 0.0f };
     // Target of the current ModifyTexture()/TexImage2D() pair.
     ShaderAPITextureHandle_t m_hModifyTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
 

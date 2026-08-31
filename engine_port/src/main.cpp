@@ -15,6 +15,8 @@
 #include <materialsystem/imaterial.h>
 #include <materialsystem/imaterialsystem.h>
 #include <materialsystem/imesh.h>
+#include <materialsystem/itexture.h>          // ITexture, ITextureRegenerator
+#include <vtf/vtf.h>                          // IVTFTexture, for the regenerator
 #include <materialsystem/materialsystem_config.h>
 #include <tier3/tier3.h>
 #include <vgui/IVGui.h>
@@ -79,6 +81,16 @@ SpewRetval_t HL2USpewOutput(SpewType_t type, const tchar* pMsg) {
 // (Proj * View * Model), so the matrices handed in here are ordinary
 // column-vector VMatrices and no transposing is needed on this side.
 //-----------------------------------------------------------------------------
+// Where the test lightmap ended up inside its page, as texture coordinates.
+//
+// A lightmap page is shared by many surfaces and the packer decides where each
+// one lands, so a surface addresses its own rectangle purely through texcoord
+// 1. Nothing derives these from the base UVs - that is the whole reason the
+// second coordinate set exists.
+int   g_nLightmapPage = -1;
+float g_flLightmapU0 = 0.0f, g_flLightmapV0 = 0.0f;
+float g_flLightmapU1 = 1.0f, g_flLightmapV1 = 1.0f;
+
 void DrawTestCube(IMatRenderContext* pRC, IMaterial* pMaterial, float flAngleDeg) {
     int nWidth = 0, nHeight = 0;
     pRC->GetRenderTargetDimensions(nWidth, nHeight);
@@ -118,6 +130,12 @@ void DrawTestCube(IMatRenderContext* pRC, IMaterial* pMaterial, float flAngleDeg
     pRC->LoadMatrix(view);
     pRC->MatrixMode(MATERIAL_MODEL);
     pRC->LoadMatrix(model);
+
+    // Which lightmap page the next draws sample. The engine sets this per
+    // batch as it walks surfaces sorted by page; here there is one page.
+    if (g_nLightmapPage >= 0) {
+        pRC->BindLightmapPage(g_nLightmapPage);
+    }
 
     pRC->Bind(pMaterial);
 
@@ -159,6 +177,15 @@ void DrawTestCube(IMatRenderContext* pRC, IMaterial* pMaterial, float flAngleDeg
                                kFaces[f][v][1] * s,
                                kFaces[f][v][2] * s);
             builder.TexCoord2f(0, kUV[v][0], kUV[v][1]);
+
+            // Texcoord 1 walks the rectangle this surface was given inside the
+            // shared page, not the whole page. Every face gets the same
+            // rectangle here, so all six should show the same gradient - which
+            // is what makes a wrong page offset obvious rather than plausible.
+            builder.TexCoord2f(
+                1,
+                g_flLightmapU0 + kUV[v][0] * (g_flLightmapU1 - g_flLightmapU0),
+                g_flLightmapV0 + kUV[v][1] * (g_flLightmapV1 - g_flLightmapV0));
             builder.Color4ub(kFaceTint[f][0], kFaceTint[f][1], kFaceTint[f][2], 255);
             builder.AdvanceVertex();
         }
@@ -174,6 +201,221 @@ void DrawTestCube(IMatRenderContext* pRC, IMaterial* pMaterial, float flAngleDeg
         builder.FastIndex(nBase + 3);
     }
 
+    builder.End();
+    pMesh->Draw();
+}
+
+//-----------------------------------------------------------------------------
+// A quad that blends between two materials across its width.
+//
+// WorldVertexTransition stores the blend weight per vertex, in the alpha
+// channel, so this ramps alpha 0 to 1 left to right: the left edge should be
+// entirely $basetexture, the right entirely $basetexture2, with a smooth mix
+// between. A shader that ignored the second texture would show the first
+// everywhere and look perfectly reasonable, which is why the ramp runs across
+// the whole quad rather than switching at the midpoint.
+//
+// Lit by the same lightmap rectangle as the cube, so a blend that worked but
+// lost the lightmap would be visible as a brightness difference between them.
+//-----------------------------------------------------------------------------
+void DrawTransitionQuad(IMatRenderContext* pRC, IMaterial* pMaterial, float flAngleDeg) {
+    if (!pMaterial) {
+        return;
+    }
+
+    int nWidth = 0, nHeight = 0;
+    pRC->GetRenderTargetDimensions(nWidth, nHeight);
+    if (nWidth <= 0 || nHeight <= 0) {
+        return;
+    }
+
+    VMatrix proj, view, model, spin;
+    MatrixBuildPerspectiveX(proj, 65.0f,
+                            (float)nWidth / (float)nHeight, 1.0f, 4096.0f);
+    MatrixBuildTranslation(view, 0.0f, 0.0f, -400.0f);
+
+    // Off to one side of the cube, and deliberately not rotating. The cube
+    // already proves the transform; what this quad is for is the blend ramp
+    // across its surface, and a spinning test surface spends most frames too
+    // oblique to read - which makes the test worse, not more thorough.
+    (void)flAngleDeg;
+    (void)spin;
+    MatrixBuildTranslation(model, -190.0f, 0.0f, 0.0f);
+
+    pRC->MatrixMode(MATERIAL_PROJECTION);
+    pRC->LoadMatrix(proj);
+    pRC->MatrixMode(MATERIAL_VIEW);
+    pRC->LoadMatrix(view);
+    pRC->MatrixMode(MATERIAL_MODEL);
+    pRC->LoadMatrix(model);
+
+    if (g_nLightmapPage >= 0) {
+        pRC->BindLightmapPage(g_nLightmapPage);
+    }
+    pRC->Bind(pMaterial);
+
+    IMesh* pMesh = pRC->GetDynamicMesh(true, nullptr, nullptr, pMaterial);
+    if (!pMesh) {
+        return;
+    }
+
+    const float s = 70.0f;
+    // Wound to match the cube's front faces - counter clockwise seen from
+    // outside, which on a quad facing the camera reads clockwise on screen.
+    // The obvious ordering is the other way round and is back-facing, which
+    // with culling on means the quad is simply not there. It was visible
+    // while this still rotated, on the frames that showed its back.
+    //
+    // The blend ramp is derived from the corner position rather than the
+    // vertex index, so reordering these does not move it.
+    static const float kCorner[4][2] = { { -1, 1 }, { 1, 1 }, { 1, -1 }, { -1, -1 } };
+
+    CMeshBuilder builder;
+    builder.Begin(pMesh, MATERIAL_TRIANGLES, 4, 6);
+
+    for (int v = 0; v < 4; ++v) {
+        const float u = (kCorner[v][0] + 1.0f) * 0.5f;
+        const float t = (kCorner[v][1] + 1.0f) * 0.5f;
+
+        builder.Position3f(kCorner[v][0] * s, kCorner[v][1] * s, 0.0f);
+        builder.TexCoord2f(0, u, t);
+        builder.TexCoord2f(
+            1,
+            g_flLightmapU0 + u * (g_flLightmapU1 - g_flLightmapU0),
+            g_flLightmapV0 + t * (g_flLightmapV1 - g_flLightmapV0));
+
+        // White, so the blend and the lightmap are the only things shading it.
+        // Alpha is the blend weight, not opacity.
+        builder.Color4ub(255, 255, 255, (unsigned char)(u * 255.0f));
+        builder.AdvanceVertex();
+    }
+
+    builder.FastIndex(0); builder.FastIndex(1); builder.FastIndex(2);
+    builder.FastIndex(0); builder.FastIndex(2); builder.FastIndex(3);
+
+    builder.End();
+    pMesh->Draw();
+}
+
+//-----------------------------------------------------------------------------
+// Generates a texture whose alpha channel has holes in it.
+//
+// Alpha test needs a texture carrying alpha, and no particular HL2 material is
+// guaranteed to be installed - a test that silently passes because the material
+// it wanted was missing is worse than no test. So the pattern is generated:
+// opaque rings separated by fully transparent gaps, which under an alpha test
+// become solid rings with holes between them, and under blending become a
+// smooth falloff. Both readings are distinguishable at a glance, which is the
+// point of choosing rings over a checkerboard.
+//
+// This is also the first time the port drives the procedural texture path from
+// outside vgui: CreateProceduralTexture, a regenerator, and a Download that
+// lands in TexImageFromVTF.
+//-----------------------------------------------------------------------------
+class CHL2UAlphaPattern : public ITextureRegenerator {
+public:
+    virtual void RegenerateTextureBits(ITexture* pTexture, IVTFTexture* pVTFTexture,
+                                       Rect_t* pRect) override {
+        (void)pTexture;
+        (void)pRect;
+
+        const int nWidth = pVTFTexture->Width();
+        const int nHeight = pVTFTexture->Height();
+        unsigned char* pBits = pVTFTexture->ImageData(0, 0, 0);
+        if (!pBits || nWidth <= 0 || nHeight <= 0) {
+            return;
+        }
+
+        // Written a byte at a time rather than through a packed int: this is
+        // the same trap CPixelWriter fell into, and on a big-endian CPU an
+        // (r<<24)|(g<<16)... store lands in the opposite order.
+        const int nStride = pVTFTexture->RowSizeInBytes(0);
+        for (int y = 0; y < nHeight; ++y) {
+            unsigned char* pRow = pBits + y * nStride;
+            for (int x = 0; x < nWidth; ++x) {
+                const float dx = (float)x / (float)(nWidth - 1) - 0.5f;
+                const float dy = (float)y / (float)(nHeight - 1) - 0.5f;
+                const float r = sqrtf(dx * dx + dy * dy) * 6.0f;
+
+                // A smooth radial ripple rather than hard bands, so the two
+                // features it is used to test are distinguishable: an alpha
+                // test cuts it into hard rings at the reference value, while
+                // blending shows the falloff itself. A binary pattern would
+                // look identical either way and prove neither.
+                const float a = sinf(r * 3.14159265f) * 0.5f + 0.5f;
+
+                unsigned char* p = pRow + x * 4;
+                p[0] = 255;
+                p[1] = 220;
+                p[2] = 90;
+                p[3] = (unsigned char)(a * 255.0f);
+            }
+        }
+    }
+
+    virtual void Release() override {}
+};
+
+CHL2UAlphaPattern g_AlphaPattern;
+
+//-----------------------------------------------------------------------------
+// A quad drawn with whatever material is handed in, beside the cube.
+//-----------------------------------------------------------------------------
+void DrawFlatQuad(IMatRenderContext* pRC, IMaterial* pMaterial,
+                  float flOffsetX, float flOffsetZ = 0.0f) {
+    if (!pMaterial) {
+        return;
+    }
+
+    int nWidth = 0, nHeight = 0;
+    pRC->GetRenderTargetDimensions(nWidth, nHeight);
+    if (nWidth <= 0 || nHeight <= 0) {
+        return;
+    }
+
+    VMatrix proj, view, model;
+    MatrixBuildPerspectiveX(proj, 65.0f,
+                            (float)nWidth / (float)nHeight, 1.0f, 4096.0f);
+    MatrixBuildTranslation(view, 0.0f, 0.0f, -400.0f);
+    MatrixBuildTranslation(model, flOffsetX, 0.0f, flOffsetZ);
+
+    pRC->MatrixMode(MATERIAL_PROJECTION);
+    pRC->LoadMatrix(proj);
+    pRC->MatrixMode(MATERIAL_VIEW);
+    pRC->LoadMatrix(view);
+    pRC->MatrixMode(MATERIAL_MODEL);
+    pRC->LoadMatrix(model);
+
+    if (g_nLightmapPage >= 0) {
+        pRC->BindLightmapPage(g_nLightmapPage);
+    }
+    pRC->Bind(pMaterial);
+
+    IMesh* pMesh = pRC->GetDynamicMesh(true, nullptr, nullptr, pMaterial);
+    if (!pMesh) {
+        return;
+    }
+
+    const float s = 70.0f;
+    // Same winding as the cube's front faces; the obvious order is back-facing.
+    static const float kCorner[4][2] = { { -1, 1 }, { 1, 1 }, { 1, -1 }, { -1, -1 } };
+
+    CMeshBuilder builder;
+    builder.Begin(pMesh, MATERIAL_TRIANGLES, 4, 6);
+    for (int v = 0; v < 4; ++v) {
+        const float u = (kCorner[v][0] + 1.0f) * 0.5f;
+        const float t = (1.0f - kCorner[v][1]) * 0.5f;
+        builder.Position3f(kCorner[v][0] * s, kCorner[v][1] * s, 0.0f);
+        builder.TexCoord2f(0, u, t);
+        builder.TexCoord2f(
+            1,
+            g_flLightmapU0 + u * (g_flLightmapU1 - g_flLightmapU0),
+            g_flLightmapV0 + t * (g_flLightmapV1 - g_flLightmapV0));
+        builder.Color4ub(255, 255, 255, 255);
+        builder.AdvanceVertex();
+    }
+    builder.FastIndex(0); builder.FastIndex(1); builder.FastIndex(2);
+    builder.FastIndex(0); builder.FastIndex(2); builder.FastIndex(3);
     builder.End();
     pMesh->Draw();
 }
@@ -901,6 +1143,64 @@ int main(int argc, char** argv) {
         }
     }
 
+    // An alpha-tested material over a generated texture.
+    IMaterial* pAlphaTestMaterial = nullptr;
+    IMaterial* pTranslucentMaterial = nullptr;
+    if (pMaterialSystem) {
+        ITexture* pAlphaTex = pMaterialSystem->CreateProceduralTexture(
+            "__hl2u_alphapattern", TEXTURE_GROUP_OTHER, 64, 64,
+            IMAGE_FORMAT_RGBA8888,
+            TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_NOMIP |
+            TEXTUREFLAGS_NOLOD | TEXTUREFLAGS_PROCEDURAL |
+            TEXTUREFLAGS_SINGLECOPY);
+
+        if (pAlphaTex) {
+            pAlphaTex->SetTextureRegenerator(&g_AlphaPattern);
+            pAlphaTex->Download();
+
+            KeyValues* pVMT = new KeyValues("LightmappedGeneric");
+            pVMT->SetString("$basetexture", "__hl2u_alphapattern");
+            pVMT->SetInt("$alphatest", 1);
+            pVMT->SetFloat("$alphatestreference", 0.5f);
+            pAlphaTestMaterial =
+                pMaterialSystem->CreateMaterial("__hl2u_alphatest", pVMT);
+            Msg("HL2U: alpha test material shader = %s\n",
+                pAlphaTestMaterial ? pAlphaTestMaterial->GetShaderName() : "none");
+
+            // The same texture, blended instead of tested. Drawn in front of
+            // the cube rather than beside it: translucency is about what shows
+            // through, so a translucent surface with nothing behind it proves
+            // nothing. Depth writes are off for it, which is what stops it
+            // from hiding the cube it is meant to reveal.
+            KeyValues* pBlendVMT = new KeyValues("LightmappedGeneric");
+            pBlendVMT->SetString("$basetexture", "__hl2u_alphapattern");
+            pBlendVMT->SetInt("$translucent", 1);
+            pTranslucentMaterial =
+                pMaterialSystem->CreateMaterial("__hl2u_translucent", pBlendVMT);
+            Msg("HL2U: translucent material shader = %s\n",
+                pTranslucentMaterial ? pTranslucentMaterial->GetShaderName() : "none");
+        } else {
+            Warning("HL2U: could not create the alpha pattern texture\n");
+        }
+    }
+
+    // A blended material, built in code.
+    //
+    // No stock HL2 VMT is guaranteed to be present and name two textures we can
+    // rely on, and the point here is the shader rather than the content, so the
+    // pairing is chosen rather than discovered. Both names are ordinary HL2
+    // materials; if either fails to load the shader binds white for it, which
+    // shows up as one half of the quad going flat rather than as nothing.
+    IMaterial* pBlendMaterial = nullptr;
+    if (pMaterialSystem) {
+        KeyValues* pVMT = new KeyValues("WorldVertexTransition");
+        pVMT->SetString("$basetexture", "brick/brickwall003a");
+        pVMT->SetString("$basetexture2", "concrete/concretefloor001a");
+        pBlendMaterial = pMaterialSystem->CreateMaterial("__hl2u_blend", pVMT);
+        Msg("HL2U: blend material shader = %s\n",
+            pBlendMaterial ? pBlendMaterial->GetShaderName() : "none");
+    }
+
     // Drive one lightmap page through the real allocation and update path.
     //
     // M4 is "the world", and the world is lit by lightmap pages. Those do not
@@ -963,6 +1263,23 @@ int main(int argc, char** argv) {
             pMaterialSystem->UpdateLightmap(nPageID, nSize, nOffset,
                                             pImage, NULL, NULL, NULL);
             delete[] pImage;
+
+            // Convert the rectangle to page-relative texture coordinates for
+            // the cube to sample. The page is wider than the lightmap - the
+            // packer fits many of them side by side - so this is not 0..1.
+            int nPageW = 0, nPageH = 0;
+            pMaterialSystem->GetLightmapPageSize(nPageID, &nPageW, &nPageH);
+            if (nPageW > 0 && nPageH > 0) {
+                g_nLightmapPage = nPageID;
+                g_flLightmapU0 = (float)nOffset[0] / (float)nPageW;
+                g_flLightmapV0 = (float)nOffset[1] / (float)nPageH;
+                g_flLightmapU1 = (float)(nOffset[0] + kLightmapSize) / (float)nPageW;
+                g_flLightmapV1 = (float)(nOffset[1] + kLightmapSize) / (float)nPageH;
+                Msg("HL2U: lightmap page %d is %dx%d, rect u %f..%f v %f..%f\n",
+                    nPageID, nPageW, nPageH,
+                    g_flLightmapU0, g_flLightmapU1,
+                    g_flLightmapV0, g_flLightmapV1);
+            }
             Msg("HL2U: lightmap page %d updated (%dx%d)\n",
                 nPageID, kLightmapSize, kLightmapSize);
         } else {
@@ -1042,6 +1359,24 @@ int main(int argc, char** argv) {
                 pRC->ClearBuffers(true, true, false);
                 bRenderedViaMaterialSystem = true;
 
+                // Fog, set per frame the way the engine does at the start of a
+                // view. Latte has no fixed-function fog, so this is state the
+                // backend hands to the shaders as constants and the microcode
+                // does the blend - see CommitFog in shaderapiwiiu.cpp.
+                //
+                // The range is deliberately tight around the test geometry: the
+                // cube sits 400 units out and is 120 across, so a 300..520 ramp
+                // puts its near face nearly clear and its far face nearly gone.
+                // Fog that only reached the far clip plane would be indistinct
+                // from no fog at all in a screenshot.
+                //
+                // The fog colour matches nothing else on screen, so a surface
+                // that is fogged is obvious and one that is not is equally so.
+                pRC->FogMode(MATERIAL_FOG_LINEAR);
+                pRC->FogStart(300.0f);
+                pRC->FogEnd(520.0f);
+                pRC->FogColor3f(0.10f, 0.45f, 0.30f);
+
                 // First real geometry in the port. Drawn after the clear and
                 // before vgui, straight into the TV pass the material system
                 // opened in BeginFrame.
@@ -1059,6 +1394,21 @@ int main(int argc, char** argv) {
                 // do not test against it.
                 if (pCubeMaterial) {
                     DrawTestCube(pRC, pCubeMaterial, t);
+                }
+
+                if (pBlendMaterial) {
+                    DrawTransitionQuad(pRC, pBlendMaterial, t);
+                }
+
+                if (pAlphaTestMaterial) {
+                    DrawFlatQuad(pRC, pAlphaTestMaterial, 190.0f);
+                }
+
+                // Last, and in front. Translucent geometry has to be drawn
+                // after whatever it blends over, because with depth writes off
+                // it cannot sort itself.
+                if (pTranslucentMaterial) {
+                    DrawFlatQuad(pRC, pTranslucentMaterial, 0.0f, 130.0f);
                 }
 
                 if (pDebugMaterial) {

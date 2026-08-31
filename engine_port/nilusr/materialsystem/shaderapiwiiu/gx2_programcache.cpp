@@ -71,6 +71,39 @@ namespace gx2
             },
         };
 
+        // Position, both texture coordinate sets, and colour.
+        //
+        // Texcoord 1 sits one float2 along from texcoord 0: the superset vertex
+        // reserves eight of them back to back, and Source numbers them in that
+        // order.
+        const ProgramAttrib_t kAttribsPosUv2Col[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aLightmapCoord", 0, VTX_OFFSET_TEXCOORD + 8,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
         //--------------------------------------------------------------------
         // The registry.
         //
@@ -99,6 +132,10 @@ namespace gx2
               kAttribsPosUvCol, 3 },
             { "wiiu_world3d_vs", kAnyStaticIndex, BUILTIN_SHADER_TEX_VERTEXCOLOR,
               kAttribsPosUvCol, 3 },
+            { "wiiu_lightmapped_vs", kAnyStaticIndex, BUILTIN_SHADER_LIGHTMAPPED,
+              kAttribsPosUv2Col, 4 },
+            { "wiiu_worldvertextransition_vs", kAnyStaticIndex,
+              BUILTIN_SHADER_WORLDVERTEXTRANSITION, kAttribsPosUv2Col, 4 },
         };
 
         const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));

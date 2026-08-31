@@ -12,6 +12,8 @@
 #include "shaders/debug_transform_gsh.h"
 #include "shaders/debug_textured_gsh.h"
 #include "shaders/tex_vertexcolor_gsh.h"
+#include "shaders/lightmapped_gsh.h"
+#include "shaders/worldvertextransition_gsh.h"
 #include "shaders/debug_magenta_gsh.h"
 
 #include <whb/log.h>
@@ -33,6 +35,9 @@ namespace gx2
             { "debug_transform", g_DebugTransformShader, g_DebugTransformShaderSize },
             { "debug_textured",  g_DebugTexturedShader,  g_DebugTexturedShaderSize  },
             { "tex_vertexcolor", g_TexVertexColorShader, g_TexVertexColorShaderSize },
+            { "lightmapped",     g_LightmappedShader,    g_LightmappedShaderSize    },
+            { "worldvertextransition", g_WorldVertexTransitionShader,
+              g_WorldVertexTransitionShaderSize },
             { "debug_magenta",   g_DebugMagentaShader,   g_DebugMagentaShaderSize   },
         };
     }

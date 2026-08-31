@@ -41,6 +41,15 @@ namespace gx2
         // texture white.
         BUILTIN_SHADER_TEX_VERTEXCOLOR,
 
+        // Base texture times lightmap, modulated by the vertex colour.
+        // Two texture coordinate sets - the second addresses a rectangle
+        // of a shared lightmap page.
+        BUILTIN_SHADER_LIGHTMAPPED,
+
+        // Two base textures blended by vertex alpha, then the lightmap.
+        // Shares the lightmapped vertex program.
+        BUILTIN_SHADER_WORLDVERTEXTRANSITION,
+
         // Flat magenta, on the transform vertex shader. What a pass whose
         // program could not be resolved draws instead of nothing - see
         // gx2_programcache.h for why nothing is the worse answer.

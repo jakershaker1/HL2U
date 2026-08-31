@@ -137,13 +137,44 @@ namespace gx2
         int TextureCount() const;
 
     private:
-        uint32_t m_nNextTextureID;
 
         // HL2 maps reference textures in the thousands. This is still a fixed
         // pool rather than a growable one, but it is sized so that a normal
         // map does not silently run out and hand back invalid handles.
         static const int MAX_TEXTURES = 4096;
         TextureHandle m_Textures[MAX_TEXTURES];
+
+        //--------------------------------------------------------------------
+        // ID -> slot, in constant time.
+        //
+        // A texture ID carries its own slot index in the low bits and a
+        // generation counter above them, so a lookup is a mask and one
+        // validation rather than a scan of the pool. That matters because the
+        // bind path performs several lookups per texture per pass, and the pool
+        // is 4096 entries: a map's worth of comparisons per draw is not
+        // something a 1.24GHz in-order core absorbs quietly.
+        //
+        // The generation is what makes reuse safe. Encoding only the slot would
+        // let a freed handle silently address whichever texture landed in that
+        // slot next - a use-after-free that reads as a wrong texture rather
+        // than as a crash. Bumping the generation on free means a stale ID
+        // fails the validation instead.
+        //--------------------------------------------------------------------
+        static const uint32_t SLOT_BITS = 12;   // 4096 slots
+        static const uint32_t SLOT_MASK = (1u << SLOT_BITS) - 1u;
+
+        int SlotForID(uint32_t nID) const
+        {
+            const uint32_t nSlot = nID & SLOT_MASK;
+            if (nID == 0 || nSlot >= (uint32_t)MAX_TEXTURES)
+            {
+                return -1;
+            }
+            return m_Textures[nSlot].m_nID == nID ? (int)nSlot : -1;
+        }
+
+        // Generation for each slot, incremented whenever one is freed.
+        uint32_t m_SlotGeneration[MAX_TEXTURES];
 
         // Parallel to m_Textures. m_bHasSamplerState marks entries that
         // Source actually set, so a texture it never touched keeps the

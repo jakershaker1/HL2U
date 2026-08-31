@@ -38,10 +38,15 @@ namespace gx2
     }
 
     CGX2TextureManager::CGX2TextureManager()
-        : m_nNextTextureID(1)
     {
         // TextureHandle's default ctor zeroes each slot.
         memset(m_bHasSamplerState, 0, sizeof(m_bHasSamplerState));
+        for (int i = 0; i < MAX_TEXTURES; ++i)
+        {
+            // From 1, so the low bits can never make an ID of 0 - that
+            // value is INVALID_SHADERAPI_TEXTURE_HANDLE.
+            m_SlotGeneration[i] = 1;
+        }
         for (int i = 0; i < MAX_TEXTURES; ++i)
         {
             m_SourceFormats[i] = -1;
@@ -228,7 +233,7 @@ namespace gx2
                      pTexture->surface.imageSize, pTexture->surface.alignment,
                      (uint32_t)pTexture->surface.tileMode, nMipLevels);
 
-        result.m_nID = m_nNextTextureID++;
+        result.m_nID = (m_SlotGeneration[nSlot] << SLOT_BITS) | (uint32_t)nSlot;
         result.m_pTexture = pTexture;
         m_Textures[nSlot] = result;
 
@@ -322,26 +327,17 @@ namespace gx2
 
     void CGX2TextureManager::SetSourceFormat(uint32_t nID, int nImageFormat)
     {
-        for (int i = 0; i < MAX_TEXTURES; ++i)
+        const int nSlot = SlotForID(nID);
+        if (nSlot >= 0)
         {
-            if (m_Textures[i].m_nID == nID && nID != 0)
-            {
-                m_SourceFormats[i] = nImageFormat;
-                return;
-            }
+            m_SourceFormats[nSlot] = nImageFormat;
         }
     }
 
     int CGX2TextureManager::GetSourceFormat(uint32_t nID) const
     {
-        for (int i = 0; i < MAX_TEXTURES; ++i)
-        {
-            if (m_Textures[i].m_nID == nID && nID != 0)
-            {
-                return m_SourceFormats[i];
-            }
-        }
-        return -1;
+        const int nSlot = SlotForID(nID);
+        return nSlot >= 0 ? m_SourceFormats[nSlot] : -1;
     }
 
     void CGX2TextureManager::SetSamplerState(uint32_t nID, const SamplerKey_t& key)
@@ -351,14 +347,11 @@ namespace gx2
             return;
         }
 
-        for (int i = 0; i < MAX_TEXTURES; ++i)
+        const int nSlot = SlotForID(nID);
+        if (nSlot >= 0)
         {
-            if (m_Textures[i].m_nID == nID)
-            {
-                m_SamplerStates[i] = key;
-                m_bHasSamplerState[i] = true;
-                return;
-            }
+            m_SamplerStates[nSlot] = key;
+            m_bHasSamplerState[nSlot] = true;
         }
     }
 
@@ -369,14 +362,12 @@ namespace gx2
             return NULL;
         }
 
-        for (int i = 0; i < MAX_TEXTURES; ++i)
+        const int nSlot = SlotForID(nID);
+        if (nSlot < 0)
         {
-            if (m_Textures[i].m_nID == nID)
-            {
-                return m_bHasSamplerState[i] ? &m_SamplerStates[i] : NULL;
-            }
+            return NULL;
         }
-        return NULL;
+        return m_bHasSamplerState[nSlot] ? &m_SamplerStates[nSlot] : NULL;
     }
 
     const TextureHandle* CGX2TextureManager::FindTexture(uint32_t nID) const
@@ -386,14 +377,8 @@ namespace gx2
             return NULL;
         }
 
-        for (int i = 0; i < MAX_TEXTURES; ++i)
-        {
-            if (m_Textures[i].m_nID == nID)
-            {
-                return &m_Textures[i];
-            }
-        }
-        return NULL;
+        const int nSlot = SlotForID(nID);
+        return nSlot >= 0 ? &m_Textures[nSlot] : NULL;
     }
 
     void CGX2TextureManager::FreeTexture(TextureHandle& handle)
@@ -415,19 +400,21 @@ namespace gx2
             return false;
         }
 
-        for (int i = 0; i < MAX_TEXTURES; ++i)
+        const int nSlot = SlotForID(nID);
+        if (nSlot < 0)
         {
-            if (m_Textures[i].m_nID != nID)
-            {
-                continue;
-            }
-
-            DestroyTexture(m_Textures[i].m_pTexture);
-            m_Textures[i] = TextureHandle();
-            return true;
+            return false;
         }
 
-        return false;
+        DestroyTexture(m_Textures[nSlot].m_pTexture);
+        m_Textures[nSlot] = TextureHandle();
+
+        // Any ID still referring to this slot is now stale, and will fail
+        // SlotForID rather than addressing whatever is allocated here next.
+        ++m_SlotGeneration[nSlot];
+        m_bHasSamplerState[nSlot] = false;
+        m_SourceFormats[nSlot] = -1;
+        return true;
     }
 
     //------------------------------------------------------------------------
