@@ -50,6 +50,10 @@ namespace gx2
         // Shares the lightmapped vertex program.
         BUILTIN_SHADER_WORLDVERTEXTRANSITION,
 
+        // Base texture lit by the ambient cube, from the vertex normal.
+        // The model shader.
+        BUILTIN_SHADER_VERTEXLIT,
+
         // Flat magenta, on the transform vertex shader. What a pass whose
         // program could not be resolved draws instead of nothing - see
         // gx2_programcache.h for why nothing is the worse answer.

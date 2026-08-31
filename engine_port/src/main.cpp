@@ -81,6 +81,12 @@ SpewRetval_t HL2USpewOutput(SpewType_t type, const tchar* pMsg) {
 // (Proj * View * Model), so the matrices handed in here are ordinary
 // column-vector VMatrices and no transposing is needed on this side.
 //-----------------------------------------------------------------------------
+// Draw the M1/M2.5 bring-up geometry - the spinning triangle and the
+// checkerboard quad - which submit directly to GX2 rather than through the
+// material system. Off by default now that the material path is well covered;
+// turn it on to separate a GPU fault from a material system fault.
+const bool kDrawBringUpGeometry = false;
+
 // Where the test lightmap ended up inside its page, as texture coordinates.
 //
 // A lightmap page is shared by many surfaces and the packer decides where each
@@ -416,6 +422,107 @@ void DrawFlatQuad(IMatRenderContext* pRC, IMaterial* pMaterial,
     }
     builder.FastIndex(0); builder.FastIndex(1); builder.FastIndex(2);
     builder.FastIndex(0); builder.FastIndex(2); builder.FastIndex(3);
+    builder.End();
+    pMesh->Draw();
+}
+
+//-----------------------------------------------------------------------------
+// A static cube lit by the ambient cube.
+//
+// Deliberately not rotating, and deliberately drawn with a distinctly coloured
+// ambient cube per axis. A model shader that ignored the normal, or that got
+// the sign selection backwards, would still produce a plausible-looking solid
+// - so the test is that the six faces come out as six *different, predictable*
+// colours. Red on +X, green on +Y, blue on +Z, and dimmer complements on the
+// negative axes.
+//
+// Rotating it would defeat that: with the normal used in object space the
+// lighting would turn with the cube and every face would keep its colour, which
+// is exactly the failure this is meant to catch.
+//-----------------------------------------------------------------------------
+void DrawLitCube(IMatRenderContext* pRC, IMaterial* pMaterial, float flOffsetX) {
+    if (!pMaterial) {
+        return;
+    }
+
+    int nWidth = 0, nHeight = 0;
+    pRC->GetRenderTargetDimensions(nWidth, nHeight);
+    if (nWidth <= 0 || nHeight <= 0) {
+        return;
+    }
+
+    VMatrix proj, view, model, spinY, spinX;
+    MatrixBuildPerspectiveX(proj, 65.0f,
+                            (float)nWidth / (float)nHeight, 1.0f, 4096.0f);
+    MatrixBuildTranslation(view, 0.0f, 0.0f, -400.0f);
+
+    // A fixed tilt so three faces are visible at once, applied as a translation
+    // only - the vertices are pre-rotated below rather than the matrix doing it,
+    // because the shader reads the normal in object space.
+    // Bottom centre. MatrixBuildPerspectiveX takes a *horizontal* field of
+    // view, so at this distance the visible half-height is only about 143
+    // units against 255 across - the first placement put this cube off the
+    // top of the screen on that mistake.
+    MatrixBuildTranslation(model, flOffsetX, -100.0f, 0.0f);
+
+    pRC->MatrixMode(MATERIAL_PROJECTION);
+    pRC->LoadMatrix(proj);
+    pRC->MatrixMode(MATERIAL_VIEW);
+    pRC->LoadMatrix(view);
+    pRC->MatrixMode(MATERIAL_MODEL);
+    pRC->LoadMatrix(model);
+
+    pRC->Bind(pMaterial);
+
+    IMesh* pMesh = pRC->GetDynamicMesh(true, nullptr, nullptr, pMaterial);
+    if (!pMesh) {
+        return;
+    }
+
+    const float s = 38.0f;
+
+    // Face order +x, -x, +y, -y, +z, -z, wound counter clockwise seen from
+    // outside - the same convention the brick cube uses.
+    static const float kFaces[6][4][3] = {
+        { {  1,  1, -1 }, {  1, -1, -1 }, {  1, -1,  1 }, {  1,  1,  1 } },
+        { { -1, -1, -1 }, { -1,  1, -1 }, { -1,  1,  1 }, { -1, -1,  1 } },
+        { { -1,  1, -1 }, {  1,  1, -1 }, {  1,  1,  1 }, { -1,  1,  1 } },
+        { {  1, -1, -1 }, { -1, -1, -1 }, { -1, -1,  1 }, {  1, -1,  1 } },
+        { { -1,  1,  1 }, {  1,  1,  1 }, {  1, -1,  1 }, { -1, -1,  1 } },
+        { { -1, -1, -1 }, {  1, -1, -1 }, {  1,  1, -1 }, { -1,  1, -1 } },
+    };
+    static const float kNormals[6][3] = {
+        {  1,  0,  0 }, { -1,  0,  0 },
+        {  0,  1,  0 }, {  0, -1,  0 },
+        {  0,  0,  1 }, {  0,  0, -1 },
+    };
+    static const float kUV[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+
+    CMeshBuilder builder;
+    builder.Begin(pMesh, MATERIAL_TRIANGLES, 24, 36);
+    for (int f = 0; f < 6; ++f) {
+        for (int v = 0; v < 4; ++v) {
+            builder.Position3f(kFaces[f][v][0] * s,
+                               kFaces[f][v][1] * s,
+                               kFaces[f][v][2] * s);
+            builder.Normal3f(kNormals[f][0], kNormals[f][1], kNormals[f][2]);
+            builder.TexCoord2f(0, kUV[v][0], kUV[v][1]);
+
+            // White: the ambient cube is the only thing colouring this, so a
+            // tint here would muddy exactly the signal being read.
+            builder.Color4ub(255, 255, 255, 255);
+            builder.AdvanceVertex();
+        }
+    }
+    for (int f = 0; f < 6; ++f) {
+        const int nBase = f * 4;
+        builder.FastIndex(nBase + 0);
+        builder.FastIndex(nBase + 1);
+        builder.FastIndex(nBase + 2);
+        builder.FastIndex(nBase + 0);
+        builder.FastIndex(nBase + 2);
+        builder.FastIndex(nBase + 3);
+    }
     builder.End();
     pMesh->Draw();
 }
@@ -1143,6 +1250,16 @@ int main(int argc, char** argv) {
         }
     }
 
+    // A model material. VertexLitGeneric is what every prop in the game names.
+    IMaterial* pModelMaterial = nullptr;
+    if (pMaterialSystem) {
+        KeyValues* pVMT = new KeyValues("VertexLitGeneric");
+        pVMT->SetString("$basetexture", "brick/brickwall003a");
+        pModelMaterial = pMaterialSystem->CreateMaterial("__hl2u_model", pVMT);
+        Msg("HL2U: model material shader = %s\n",
+            pModelMaterial ? pModelMaterial->GetShaderName() : "none");
+    }
+
     // An alpha-tested material over a generated texture.
     IMaterial* pAlphaTestMaterial = nullptr;
     IMaterial* pTranslucentMaterial = nullptr;
@@ -1384,7 +1501,16 @@ int main(int argc, char** argv) {
                 // so one glance says whether the uniform upload is live: a
                 // still triangle over a changing background means the
                 // constants are not reaching the GPU.
-                if (bDebugTriangle) {
+                // The bring-up draws go straight to GX2, bypassing the
+                // material system entirely, and they are the only test that
+                // isolates the GPU path from Source. That made them essential
+                // through M1 and makes them noise now that six material-system
+                // objects are competing for the same screen.
+                //
+                // Kept and gated rather than deleted: when the material path
+                // next produces nothing, being able to turn these back on
+                // answers "is the GPU working at all" in one build.
+                if (bDebugTriangle && kDrawBringUpGeometry) {
                     const float flSpin = DEG2RAD(fmodf(t, 360.0f));
                     gx2::DebugDrawTriangle(flSpin);
                     gx2::DebugDrawTexturedQuad(flSpin);
@@ -1402,6 +1528,23 @@ int main(int argc, char** argv) {
 
                 if (pAlphaTestMaterial) {
                     DrawFlatQuad(pRC, pAlphaTestMaterial, 190.0f);
+                }
+
+                // Six distinct colours, one per axis direction. The engine
+                // would sample these from a light cache at the object's
+                // position; here they are chosen so each face of the test cube
+                // is identifiable on sight.
+                if (pModelMaterial) {
+                    Vector4D ambientCube[6] = {
+                        Vector4D(0.90f, 0.15f, 0.15f, 1.0f),   // +x  red
+                        Vector4D(0.30f, 0.05f, 0.05f, 1.0f),   // -x  dim red
+                        Vector4D(0.15f, 0.90f, 0.15f, 1.0f),   // +y  green
+                        Vector4D(0.05f, 0.30f, 0.05f, 1.0f),   // -y  dim green
+                        Vector4D(0.20f, 0.30f, 0.95f, 1.0f),   // +z  blue
+                        Vector4D(0.05f, 0.08f, 0.30f, 1.0f),   // -z  dim blue
+                    };
+                    pRC->SetAmbientLightCube(ambientCube);
+                    DrawLitCube(pRC, pModelMaterial, 0.0f);
                 }
 
                 // Last, and in front. Translucent geometry has to be drawn

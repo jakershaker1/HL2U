@@ -14,6 +14,7 @@
 #include "shaders/tex_vertexcolor_gsh.h"
 #include "shaders/lightmapped_gsh.h"
 #include "shaders/worldvertextransition_gsh.h"
+#include "shaders/vertexlit_gsh.h"
 #include "shaders/debug_magenta_gsh.h"
 
 #include <whb/log.h>
@@ -38,6 +39,7 @@ namespace gx2
             { "lightmapped",     g_LightmappedShader,    g_LightmappedShaderSize    },
             { "worldvertextransition", g_WorldVertexTransitionShader,
               g_WorldVertexTransitionShaderSize },
+            { "vertexlit",       g_VertexLitShader,      g_VertexLitShaderSize      },
             { "debug_magenta",   g_DebugMagentaShader,   g_DebugMagentaShaderSize   },
         };
     }

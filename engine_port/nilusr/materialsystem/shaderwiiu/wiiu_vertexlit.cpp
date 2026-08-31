@@ -1,0 +1,117 @@
+//=============================================================================
+// VertexLitGenericWiiU - the model shader.
+//
+// Purpose:
+//   Everything in Half-Life 2 that is not brushwork is VertexLitGeneric: props,
+//   weapons, characters, debris. Those are not lit by lightmaps - a lightmap
+//   belongs to a static surface, and a crate that can be pushed around does
+//   not have one. They sample an ambient cube instead: six colours, one per
+//   axis direction, which the engine looks up from a light cache at the
+//   object's position.
+//
+//   This is the ambient half of milestone M5. Dynamic lights (up to four, at
+//   VERTEX_SHADER_LIGHTS) and skinning are the rest of it, and both are
+//   additive to this - they add terms to the same lighting value the vertex
+//   shader already computes and hands to the pixel shader.
+//
+//   Not an implementation of VertexLitGeneric: that shader carries bump maps,
+//   phong, rim lighting, self-illumination, detail textures and env maps. This
+//   honours $basetexture and the ambient cube.
+//=============================================================================
+
+#include "shaderlib/cshader.h"
+
+// memdbgon must be the last include file in a .cpp file
+#include "tier0/memdbgon.h"
+
+BEGIN_SHADER( VertexLitGenericWiiU,
+              "Base texture lit by the ambient cube. The model shader for the "
+              "Wii U GX2 backend." )
+
+    BEGIN_SHADER_PARAMS
+        SHADER_PARAM( ALPHATESTREFERENCE, SHADER_PARAM_TYPE_FLOAT, "0",
+                      "Alpha below this is discarded rather than drawn" )
+    END_SHADER_PARAMS
+
+    SHADER_INIT_PARAMS()
+    {
+    }
+
+    SHADER_INIT
+    {
+        if ( params[BASETEXTURE]->IsDefined() )
+        {
+            LoadTexture( BASETEXTURE );
+        }
+    }
+
+    SHADER_DRAW
+    {
+        SHADOW_STATE
+        {
+            pShaderShadow->EnableDepthTest( true );
+            pShaderShadow->DepthFunc( SHADER_DEPTHFUNC_NEAREROREQUAL );
+            pShaderShadow->EnableCulling( true );
+
+            const bool bAlphaTest = IS_FLAG_SET( MATERIAL_VAR_ALPHATEST );
+            const bool bTranslucent = IS_FLAG_SET( MATERIAL_VAR_TRANSLUCENT );
+
+            if ( bAlphaTest )
+            {
+                float flRef = params[ALPHATESTREFERENCE]->GetFloatValue();
+                if ( flRef <= 0.0f )
+                {
+                    flRef = 0.7f;
+                }
+                pShaderShadow->EnableAlphaTest( true );
+                pShaderShadow->AlphaFunc( SHADER_ALPHAFUNC_GEQUAL, flRef );
+            }
+            else
+            {
+                pShaderShadow->EnableAlphaTest( false );
+            }
+
+            pShaderShadow->EnableBlending( bTranslucent );
+            if ( bTranslucent )
+            {
+                pShaderShadow->BlendFunc( SHADER_BLEND_SRC_ALPHA,
+                                          SHADER_BLEND_ONE_MINUS_SRC_ALPHA );
+            }
+            pShaderShadow->EnableDepthWrites( !bTranslucent );
+
+            pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
+
+            // VERTEX_NORMAL is what separates this from every shader written
+            // here so far. A lightmapped surface needs no normal - its lighting
+            // was baked into a page - but an ambient cube is a function of
+            // direction, so the normal is the input.
+            int nTexCoordDims = 2;
+            pShaderShadow->VertexShaderVertexFormat(
+                VERTEX_POSITION | VERTEX_NORMAL | VERTEX_COLOR,
+                1, &nTexCoordDims, 0 );
+
+            pShaderShadow->SetVertexShader( "wiiu_vertexlit_vs", 0 );
+            pShaderShadow->SetPixelShader( "wiiu_vertexlit_ps", 0 );
+        }
+
+        DYNAMIC_STATE
+        {
+            if ( params[BASETEXTURE]->IsDefined() )
+            {
+                BindTexture( SHADER_SAMPLER0, BASETEXTURE, FRAME );
+            }
+            else
+            {
+                pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_WHITE );
+            }
+        }
+
+        Draw();
+    }
+
+END_SHADER
+
+//-----------------------------------------------------------------------------
+// Every model material in the game names one of these.
+//-----------------------------------------------------------------------------
+DEFINE_FALLBACK_SHADER( VertexLitGeneric, VertexLitGenericWiiU )

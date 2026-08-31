@@ -104,6 +104,39 @@ namespace gx2
             },
         };
 
+        // Position, normal, one texture coordinate set, and colour.
+        //
+        // The normal is what model lighting is a function of, and this is the
+        // first layout to carry one. The superset vertex has always reserved
+        // the slot; nothing had read it until now.
+        const ProgramAttrib_t kAttribsPosNrmUvCol[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
         //--------------------------------------------------------------------
         // The registry.
         //
@@ -136,6 +169,8 @@ namespace gx2
               kAttribsPosUv2Col, 4 },
             { "wiiu_worldvertextransition_vs", kAnyStaticIndex,
               BUILTIN_SHADER_WORLDVERTEXTRANSITION, kAttribsPosUv2Col, 4 },
+            { "wiiu_vertexlit_vs", kAnyStaticIndex, BUILTIN_SHADER_VERTEXLIT,
+              kAttribsPosNrmUvCol, 4 },
         };
 
         const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));

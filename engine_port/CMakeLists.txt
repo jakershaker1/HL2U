@@ -482,7 +482,8 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_textured.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_world3d.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_lightmapped.cpp
-            nilusr/materialsystem/shaderwiiu/wiiu_worldvertextransition.cpp)
+            nilusr/materialsystem/shaderwiiu/wiiu_worldvertextransition.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_vertexlit.cpp)
         target_include_directories(nilusr_shaderwiiu PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
         )
@@ -530,6 +531,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_latte_shader(debug_textured g_DebugTexturedShader)
         hl2u_add_latte_shader(tex_vertexcolor g_TexVertexColorShader)
         hl2u_add_latte_shader(lightmapped g_LightmappedShader)
+        hl2u_add_latte_shader(vertexlit g_VertexLitShader)
         # Its own pixel shader; the vertex half is identical to the plain
         # lightmapped one, so it is shared rather than copied.
         hl2u_add_latte_shader(worldvertextransition g_WorldVertexTransitionShader

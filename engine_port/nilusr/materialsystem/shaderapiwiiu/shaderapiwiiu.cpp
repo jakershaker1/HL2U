@@ -1497,6 +1497,24 @@ private:
 
 public:
 
+    //--------------------------------------------------------------------------
+    // The ambient cube: six directional colours that light a model.
+    //
+    // Straight into the constant file. Source numbers these from
+    // VERTEX_SHADER_AMBIENT_LIGHT and the port's shaders read them from the
+    // same registers, so there is no translation to do - which is the payoff
+    // for Latte's uniform-register mode matching DX9's c0..c255 numbering.
+    //--------------------------------------------------------------------------
+    virtual void SetAmbientLightCube(Vector4D cube[6]) override
+    {
+        if (!cube)
+        {
+            return;
+        }
+        SetVertexShaderConstant(VERTEX_SHADER_AMBIENT_LIGHT,
+                                cube[0].Base(), 6, false);
+    }
+
     virtual void BindStandardTexture(Sampler_t sampler, StandardTextureId_t id) override
     {
         // The standard textures (white, black, grey, the normalisation
