@@ -58,6 +58,11 @@ namespace gx2
         // and that bone's matrix takes it to world space.
         BUILTIN_SHADER_VERTEXLIT_SKINNED,
 
+        // The same, with up to three bone matrices blended per vertex. What
+        // anything that actually deforms needs: one bone per vertex creases
+        // and tears at every joint.
+        BUILTIN_SHADER_VERTEXLIT_WEIGHTED,
+
         // Flat magenta, on the transform vertex shader. What a pass whose
         // program could not be resolved draws instead of nothing - see
         // gx2_programcache.h for why nothing is the worse answer.

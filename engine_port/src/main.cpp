@@ -586,7 +586,14 @@ void DrawSkinnedBar(IMatRenderContext* pRC, IMaterial* pMaterial,
     // than orbit.
     matrix3x4_t bone0, bone1;
     AngleMatrix(QAngle(0.0f, 0.0f, 0.0f), Vector(flOffsetX, flOffsetY, 0.0f), bone0);
-    AngleMatrix(QAngle(0.0f, 0.0f, flAngleDeg), Vector(flOffsetX, flOffsetY, 0.0f),
+    // Yaw, not roll. QAngle is (pitch, yaw, roll) and roll turns about X, which
+    // for a shape lying in the XY plane tips it out of the screen instead of
+    // swinging it across. It still looks like sideways motion, because the end
+    // that moves towards the camera projects further from centre - a shift
+    // proportional to how far off-axis the object sits, which silently makes
+    // two objects at different x incomparable. Yaw turns about Z and keeps
+    // everything at one depth.
+    AngleMatrix(QAngle(0.0f, flAngleDeg, 0.0f), Vector(flOffsetX, flOffsetY, 0.0f),
                 bone1);
     pRC->LoadBoneMatrix(0, bone0);
     pRC->LoadBoneMatrix(1, bone1);
@@ -644,6 +651,130 @@ void DrawSkinnedBar(IMatRenderContext* pRC, IMaterial* pMaterial,
     pMesh->Draw();
 
     // Back to unskinned, or every later draw would ask for the skinned combo.
+    pRC->SetNumBoneWeights(0);
+}
+
+//-----------------------------------------------------------------------------
+// A three-row strip whose middle row is shared equally between two bones.
+//
+// Rigid skinning gives each vertex one bone, which is why a rigidly skinned
+// character tears open at every joint: the two sides of the seam follow
+// different matrices and nothing holds them together. Weighted skinning gives
+// the seam vertices a share of both.
+//
+// The strip stands on the pivot and runs upward. Bone 0 holds still, bone 1
+// rotates about the pivot, and the rows are weighted 1/0, then half and half,
+// then 0/1. The blend is linear in the matrix, so the prediction is exact
+// rather than qualitative: at 40 degrees the top row swings 45.0 units
+// sideways and the middle row - which would swing 22.5 if it belonged wholly
+// to bone 1 - swings half of that, 11.2.
+//
+// That ratio is the test. One quarter of the top row's displacement means the
+// weights were applied; one half means the middle row took bone 1 whole and
+// this is still rigid skinning wearing a different shader.
+//-----------------------------------------------------------------------------
+void DrawWeightedStrip(IMatRenderContext* pRC, IMaterial* pMaterial,
+                       float flOffsetX, float flOffsetY, float flAngleDeg,
+                       bool bWeighted) {
+    if (!pMaterial) {
+        return;
+    }
+
+    int nWidth = 0, nHeight = 0;
+    pRC->GetRenderTargetDimensions(nWidth, nHeight);
+    if (nWidth <= 0 || nHeight <= 0) {
+        return;
+    }
+
+    VMatrix proj, view;
+    MatrixBuildPerspectiveX(proj, 65.0f,
+                            (float)nWidth / (float)nHeight, 1.0f, 4096.0f);
+    MatrixBuildTranslation(view, 0.0f, 0.0f, -400.0f);
+
+    pRC->MatrixMode(MATERIAL_PROJECTION);
+    pRC->LoadMatrix(proj);
+    pRC->MatrixMode(MATERIAL_VIEW);
+    pRC->LoadMatrix(view);
+
+    // Both bones sit at the pivot; only one of them turns.
+    matrix3x4_t bone0, bone1;
+    AngleMatrix(QAngle(0.0f, 0.0f, 0.0f), Vector(flOffsetX, flOffsetY, 0.0f), bone0);
+    // Yaw, not roll. QAngle is (pitch, yaw, roll) and roll turns about X, which
+    // for a shape lying in the XY plane tips it out of the screen instead of
+    // swinging it across. It still looks like sideways motion, because the end
+    // that moves towards the camera projects further from centre - a shift
+    // proportional to how far off-axis the object sits, which silently makes
+    // two objects at different x incomparable. Yaw turns about Z and keeps
+    // everything at one depth.
+    AngleMatrix(QAngle(0.0f, flAngleDeg, 0.0f), Vector(flOffsetX, flOffsetY, 0.0f),
+                bone1);
+    pRC->LoadBoneMatrix(0, bone0);
+    pRC->LoadBoneMatrix(1, bone1);
+
+    // Two weights selects the weighted combo; one selects the rigid one, which
+    // reads only the first bone index and ignores the weights entirely.
+    pRC->SetNumBoneWeights(bWeighted ? 2 : 1);
+
+    pRC->Bind(pMaterial);
+
+    IMesh* pMesh = pRC->GetDynamicMesh(true, nullptr, nullptr, pMaterial);
+    if (!pMesh) {
+        pRC->SetNumBoneWeights(0);
+        return;
+    }
+
+    const float w = 20.0f;
+
+    // Bottom row is bone 0's alone, top row is bone 1's alone, and the middle
+    // row is the seam. Tinted so the three are distinguishable in a capture.
+    struct Row { float y, w0, w1; unsigned char r, g, b; };
+    static const Row kRows[3] = {
+        {  0.0f, 1.0f, 0.0f, 255,  80,  80 },
+        { 35.0f, 0.5f, 0.5f, 220, 120, 255 },
+        { 70.0f, 0.0f, 1.0f,  96, 128, 255 },
+    };
+
+    CMeshBuilder builder;
+    builder.Begin(pMesh, MATERIAL_TRIANGLES, 6, 12);
+    for (int row = 0; row < 3; ++row) {
+        const float corner[2] = { -w, w };
+        for (int v = 0; v < 2; ++v) {
+            builder.Position3f(corner[v], kRows[row].y, 0.0f);
+            builder.Normal3f(0.0f, 0.0f, 1.0f);
+            builder.TexCoord2f(0, (float)v, kRows[row].y / 92.0f);
+            builder.Color4ub(kRows[row].r, kRows[row].g, kRows[row].b, 255);
+
+            builder.BoneWeight(0, kRows[row].w0);
+            builder.BoneWeight(1, kRows[row].w1);
+
+            // The rigid shader reads only the first index, so for it the seam
+            // row has to pick a side - it takes bone 1, which is the closest
+            // rigid skinning can get to a shared vertex. That is the whole
+            // difference being measured: the seam row swings the full arc
+            // there and half of it under weighting.
+            if (bWeighted) {
+                builder.BoneMatrix(0, 0);
+                builder.BoneMatrix(1, 1);
+            } else {
+                builder.BoneMatrix(0, kRows[row].w1 > 0.0f ? 1 : 0);
+                builder.BoneMatrix(1, 1);
+            }
+
+            // Never weighted - w2 is 1 - w0 - w1, which these rows leave at
+            // zero - but it still addresses the constant file, so it names a
+            // real matrix rather than whatever the vertex happened to contain.
+            builder.BoneMatrix(2, 0);
+            builder.AdvanceVertex();
+        }
+    }
+    for (int quad = 0; quad < 2; ++quad) {
+        const int b = quad * 2;
+        builder.FastIndex(b + 0); builder.FastIndex(b + 2); builder.FastIndex(b + 3);
+        builder.FastIndex(b + 0); builder.FastIndex(b + 3); builder.FastIndex(b + 1);
+    }
+    builder.End();
+    pMesh->Draw();
+
     pRC->SetNumBoneWeights(0);
 }
 
@@ -1719,10 +1850,22 @@ int main(int argc, char** argv) {
                     // other holds still.
                     const float flBoneAngle =
                         kSkinningABTest
-                            ? (bBentPose ? 40.0f : 0.0f)
+                            ? (bBentPose ? 30.0f : 0.0f)
                             : 40.0f * sinf(DEG2RAD(fmodf(t * 2.0f, 360.0f)));
                     DrawSkinnedBar(pRC, pModelMaterial, 190.0f, -95.0f,
                                    flBoneAngle);
+
+                    // Same bone motion, but the seam row is shared between the
+                    // two bones instead of belonging to one of them.
+                    // The same strip and the same bone motion twice: the
+                    // seam row shared between both bones, and beside it the
+                    // rigid version where it belongs to one. Comparing them
+                    // to each other needs no projection arithmetic - the
+                    // weighted seam has to move exactly half as far.
+                    DrawWeightedStrip(pRC, pModelMaterial, -195.0f, -140.0f,
+                                      flBoneAngle, true);
+                    DrawWeightedStrip(pRC, pModelMaterial, -100.0f, -140.0f,
+                                      flBoneAngle, false);
                 }
 
                 // Last, and in front. Translucent geometry has to be drawn

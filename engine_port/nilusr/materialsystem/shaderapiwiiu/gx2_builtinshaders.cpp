@@ -16,6 +16,7 @@
 #include "shaders/worldvertextransition_gsh.h"
 #include "shaders/vertexlit_gsh.h"
 #include "shaders/vertexlitskinned_gsh.h"
+#include "shaders/vertexlitweighted_gsh.h"
 #include "shaders/debug_magenta_gsh.h"
 
 #include <whb/log.h>
@@ -43,6 +44,8 @@ namespace gx2
             { "vertexlit",       g_VertexLitShader,      g_VertexLitShaderSize      },
             { "vertexlitskinned", g_VertexLitSkinnedShader,
               g_VertexLitSkinnedShaderSize },
+            { "vertexlitweighted", g_VertexLitWeightedShader,
+              g_VertexLitWeightedShaderSize },
             { "debug_magenta",   g_DebugMagentaShader,   g_DebugMagentaShaderSize   },
         };
     }

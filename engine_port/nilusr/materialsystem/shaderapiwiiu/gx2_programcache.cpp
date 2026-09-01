@@ -176,6 +176,52 @@ namespace gx2
             },
         };
 
+        // The same again with the bone weights. Two floats, not three: the
+        // third weight is 1 - w0 - w1 and the shader derives it rather than
+        // reading a byte that carries no information.
+        const ProgramAttrib_t kAttribsPosNrmUvColBoneWeight[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                // Bytes, so no endian swap and a straight component order.
+                "aBoneIndex", 0, VTX_OFFSET_BONE_INDEX,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                // Floats, so the swap applies. The unused components read 0
+                // and 1 rather than whatever the vertex happens to hold.
+                "aBoneWeight", 0, VTX_OFFSET_BONE_WEIGHT,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
         //--------------------------------------------------------------------
         // The registry.
         //
@@ -216,6 +262,13 @@ namespace gx2
               kAttribsPosNrmUvCol, 4 },
             { "wiiu_vertexlit_vs", kAnyStaticIndex, 1,
               BUILTIN_SHADER_VERTEXLIT_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            // Two and three bones share one program: the weighted shader
+            // derives w2 = 1 - w0 - w1, which is exactly zero in the two-bone
+            // case, so the third bone contributes nothing on its own.
+            { "wiiu_vertexlit_vs", kAnyStaticIndex, 2,
+              BUILTIN_SHADER_VERTEXLIT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_vertexlit_vs", kAnyStaticIndex, 3,
+              BUILTIN_SHADER_VERTEXLIT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
         };
 
         const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));

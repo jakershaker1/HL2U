@@ -109,8 +109,16 @@ BEGIN_SHADER( VertexLitGenericWiiU,
             // material draws a static prop and an animated one. So it selects a
             // combo of this shader rather than a different shader, which is
             // what the dynamic index is for.
-            pShaderAPI->SetVertexShaderIndex(
-                pShaderAPI->GetCurrentNumBones() > 0 ? 1 : 0 );
+            // The combo is the bone count: 0 unskinned, 1 rigid, 2 and 3
+            // weighted. Clamped because the constant file holds a fixed number
+            // of matrices and a shader picked for four bones would read past
+            // the three the vertex format carries.
+            int nBones = pShaderAPI->GetCurrentNumBones();
+            if ( nBones > 3 )
+            {
+                nBones = 3;
+            }
+            pShaderAPI->SetVertexShaderIndex( nBones );
         }
 
         Draw();

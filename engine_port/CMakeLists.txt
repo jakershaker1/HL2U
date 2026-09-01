@@ -535,6 +535,9 @@ if(HL2U_USE_VENDORED_NILUSR)
         # Skinned variant; same pixel half, the vertex work differs.
         hl2u_add_latte_shader(vertexlitskinned g_VertexLitSkinnedShader
                               vertexlit)
+        # Weighted skinning; same pixel half again, up to three bones blended.
+        hl2u_add_latte_shader(vertexlitweighted g_VertexLitWeightedShader
+                              vertexlit)
         # Its own pixel shader; the vertex half is identical to the plain
         # lightmapped one, so it is shared rather than copied.
         hl2u_add_latte_shader(worldvertextransition g_WorldVertexTransitionShader
