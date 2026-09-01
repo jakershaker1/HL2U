@@ -680,6 +680,7 @@ public:
         // against the current shader state.
         CommitViewProjection();
         CommitFog();
+        CommitLights();
         FlushConstants();
 
         static bool s_bLoggedFirstSubmit = false;
@@ -1515,6 +1516,99 @@ public:
                                 cube[0].Base(), 6, false);
     }
 
+    //--------------------------------------------------------------------------
+    // Dynamic lights.
+    //
+    // The ambient cube gives a model its base shading; these are what put a
+    // highlight on the side facing the sun, or a lamp. Only directional lights
+    // are honoured so far - that is light_environment, which is the dominant
+    // light on anything outdoors. Point and spot lights need an attenuation
+    // term and a per-vertex position difference, and adding them half-done
+    // would light props from the wrong place rather than not at all.
+    //
+    // Registers follow Source's spacing: light i starts at
+    // VERTEX_SHADER_LIGHTS + 5*i, because that is the stride cLightInfo uses.
+    // Only the first two slots of each are filled here (colour, then direction);
+    // the other three are position, spot parameters and attenuation. Keeping
+    // the stride costs nothing and means real Source microcode would find its
+    // constants where it expects them.
+    //--------------------------------------------------------------------------
+    virtual int GetMaxLights() const override { return MAX_DYNAMIC_LIGHTS; }
+
+    virtual const LightDesc_t& GetLight(int nLight) const override
+    {
+        static const LightDesc_t s_Default = LightDesc_t();
+        if (nLight < 0 || nLight >= MAX_DYNAMIC_LIGHTS)
+        {
+            return s_Default;
+        }
+        return m_Lights[nLight];
+    }
+
+    virtual void SetLight(int nLight, const LightDesc_t& desc) override
+    {
+        if (nLight < 0 || nLight >= MAX_DYNAMIC_LIGHTS)
+        {
+            return;
+        }
+        m_Lights[nLight] = desc;
+    }
+
+    virtual void DisableAllLocalLights() override
+    {
+        for (int i = 0; i < MAX_DYNAMIC_LIGHTS; ++i)
+        {
+            m_Lights[i].m_Type = MATERIAL_LIGHT_DISABLE;
+        }
+    }
+
+private:
+    //--------------------------------------------------------------------------
+    // Uploads the light state the shaders read.
+    //
+    // A disabled light is written as a black colour rather than skipped. The
+    // shader then evaluates it and adds nothing, which is cheaper than the
+    // branch it would otherwise need and - more importantly - means a stale
+    // light from a previous draw cannot survive into this one.
+    //--------------------------------------------------------------------------
+    void CommitLights()
+    {
+        for (int i = 0; i < MAX_DYNAMIC_LIGHTS; ++i)
+        {
+            const LightDesc_t& light = m_Lights[i];
+            const bool bOn = (light.m_Type == MATERIAL_LIGHT_DIRECTIONAL);
+
+            const float colour[4] =
+            {
+                bOn ? light.m_Color.x : 0.0f,
+                bOn ? light.m_Color.y : 0.0f,
+                bOn ? light.m_Color.z : 0.0f,
+                0.0f,
+            };
+
+            // Source stores the direction the light travels. The shader wants
+            // the direction *to* the light, which is what N dotted against it
+            // has to be, so it is negated here rather than in microcode.
+            //
+            // w is zero so the shader's DOT4 behaves as a three-component dot:
+            // the normal's w is zeroed by its attribute mask for the same
+            // reason. That saves needing a separate DOT3 form.
+            const float dir[4] =
+            {
+                bOn ? -light.m_Direction.x : 0.0f,
+                bOn ? -light.m_Direction.y : 0.0f,
+                bOn ? -light.m_Direction.z : 0.0f,
+                0.0f,
+            };
+
+            const int nBase = VERTEX_SHADER_LIGHTS + i * LIGHT_REGISTER_STRIDE;
+            SetVertexShaderConstant(nBase + 0, colour, 1, false);
+            SetVertexShaderConstant(nBase + 1, dir, 1, false);
+        }
+    }
+
+public:
+
     virtual void BindStandardTexture(Sampler_t sampler, StandardTextureId_t id) override
     {
         // The standard textures (white, black, grey, the normalisation
@@ -1812,6 +1906,15 @@ private:
     ShaderAPITextureHandle_t m_LockedTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
     void*  m_pLockedBase = NULL;
     size_t m_nLockedBytes = 0;
+    // Two directional lights. Source allows four; the limit here is what
+    // the vertex shader evaluates, and raising it is a shader change plus
+    // this constant rather than a design change.
+    static const int MAX_DYNAMIC_LIGHTS = 2;
+
+    // Registers per light, matching Source's cLightInfo stride.
+    static const int LIGHT_REGISTER_STRIDE = 5;
+
+    LightDesc_t m_Lights[MAX_DYNAMIC_LIGHTS];
     // Fog, as the render context last set it.
     MaterialFogMode_t m_FogMode = MATERIAL_FOG_NONE;
     float m_flFogStart = 0.0f;

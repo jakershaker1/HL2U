@@ -27,6 +27,22 @@
 ;
 ; C21..C26 are the six cube colours; that is where Source puts them
 ; (VERTEX_SHADER_AMBIENT_LIGHT), so the register numbering already matches.
+;
+; Two directional lights are then added on top, at C27/C28 and C32/C33 - colour
+; and direction, five registers apart, which is the stride Source's cLightInfo
+; uses. The three registers skipped in each are position, spot parameters and
+; attenuation, which only point and spot lights need.
+;
+; Each light is a dot, a clamp and a multiply-add:
+;
+;   lighting += colour * max( dot( N, dirToLight ), 0 )
+;
+; DOT4 rather than a three-component dot because Latte's reduction instruction
+; is DOT4 and both operands already have w == 0 - the normal's attribute mask
+; zeroes it, and the CPU writes zero into the direction's w for exactly this.
+;
+; A disabled light arrives as a black colour rather than being skipped, so there
+; is no branch here and no way for a stale light to survive into a later draw.
 
 ; $MODE = "UniformRegister"
 
@@ -87,14 +103,30 @@
     10 x: MULADD R10.x, R9.x, R6.z, R10.x
        y: MULADD R10.y, R9.y, R6.z, R10.y
        z: MULADD R10.z, R9.z, R6.z, R10.z
-    11 x: MUL R10.x, R10.x, R4.x
+    11 x: DOT4 R12.x, R2.x, C28.x
+       y: DOT4 ____, R2.y, C28.y
+       z: DOT4 ____, R2.z, C28.z
+       w: DOT4 ____, R2.w, C28.w
+    12 x: MAX R12.x, R12.x, 0.0f
+    13 x: MULADD R10.x, C27.x, R12.x, R10.x
+       y: MULADD R10.y, C27.y, R12.x, R10.y
+       z: MULADD R10.z, C27.z, R12.x, R10.z
+    14 x: DOT4 R12.x, R2.x, C33.x
+       y: DOT4 ____, R2.y, C33.y
+       z: DOT4 ____, R2.z, C33.z
+       w: DOT4 ____, R2.w, C33.w
+    15 x: MAX R12.x, R12.x, 0.0f
+    16 x: MULADD R10.x, C32.x, R12.x, R10.x
+       y: MULADD R10.y, C32.y, R12.x, R10.y
+       z: MULADD R10.z, C32.z, R12.x, R10.z
+    17 x: MUL R10.x, R10.x, R4.x
        y: MUL R10.y, R10.y, R4.y
        z: MUL R10.z, R10.z, R4.z
        w: MOV R10.w, R4.w
-    12 x: ADD R11.x, C16.x, -R5.w
-    13 x: MUL R11.x, R11.x, C16.y
-    14 x: MAX R11.x, R11.x, 0.0f
-    15 x: MIN R3.z, R11.x, 1.0f
+    18 x: ADD R11.x, C16.x, -R5.w
+    19 x: MUL R11.x, R11.x, C16.y
+    20 x: MAX R11.x, R11.x, 0.0f
+    21 x: MIN R3.z, R11.x, 1.0f
 02 EXP_DONE: POS0, R5.xyzw
 03 EXP: PARAM0, R3.xyzw
 04 EXP_DONE: PARAM1, R10.xyzw NO_BARRIER

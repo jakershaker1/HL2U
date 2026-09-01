@@ -1544,6 +1544,38 @@ int main(int argc, char** argv) {
                         Vector4D(0.05f, 0.08f, 0.30f, 1.0f),   // -z  dim blue
                     };
                     pRC->SetAmbientLightCube(ambientCube);
+
+                    // One directional light, sweeping around the vertical axis.
+                    //
+                    // The object is static and the light moves, which is the
+                    // only arrangement that tests this properly: a moving object
+                    // under a fixed light and a fixed object under a moving
+                    // light look identical if the shader is right, but only the
+                    // second still looks wrong if the shader ignores the normal
+                    // - a normal-ignoring shader gives a static cube a
+                    // completely static appearance, and the sweep vanishes.
+                    //
+                    // Dimmed well below the ambient so the highlight reads as
+                    // shading rather than washing the faces out.
+                    const float flLightAngle = DEG2RAD(fmodf(t * 1.7f, 360.0f));
+                    LightDesc_t light;
+                    memset(&light, 0, sizeof(light));
+                    light.m_Type = MATERIAL_LIGHT_DIRECTIONAL;
+                    light.m_Color.Init(0.85f, 0.80f, 0.65f);
+
+                    // The direction the light travels, which is what Source
+                    // stores; the backend negates it for the shader.
+                    light.m_Direction.Init(-cosf(flLightAngle), -0.25f,
+                                           -sinf(flLightAngle));
+                    VectorNormalize(light.m_Direction);
+
+                    pRC->SetLight(0, light);
+
+                    LightDesc_t off;
+                    memset(&off, 0, sizeof(off));
+                    off.m_Type = MATERIAL_LIGHT_DISABLE;
+                    pRC->SetLight(1, off);
+
                     DrawLitCube(pRC, pModelMaterial, 0.0f);
                 }
 
