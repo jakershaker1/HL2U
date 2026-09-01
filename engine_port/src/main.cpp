@@ -539,6 +539,107 @@ void DrawLitCube(IMatRenderContext* pRC, IMaterial* pMaterial,
     pMesh->Draw();
 }
 
+//-----------------------------------------------------------------------------
+// A two-segment bar, one segment per bone.
+//
+// Rigid skinning: each vertex names a bone and is carried to world space by
+// that bone's matrix. Bone 0 holds still and bone 1 rotates about the joint
+// between them, so the upper segment should swing while the lower one does not.
+//
+// That asymmetry is the whole test. A shader that ignored the bone index would
+// transform every vertex by whichever matrix it happened to read - both
+// segments would move together, or neither would - and either way the bar would
+// stay straight. Only a per-vertex matrix lookup can bend it.
+//-----------------------------------------------------------------------------
+void DrawSkinnedBar(IMatRenderContext* pRC, IMaterial* pMaterial,
+                    float flOffsetX, float flOffsetY, float flAngleDeg) {
+    if (!pMaterial) {
+        return;
+    }
+
+    int nWidth = 0, nHeight = 0;
+    pRC->GetRenderTargetDimensions(nWidth, nHeight);
+    if (nWidth <= 0 || nHeight <= 0) {
+        return;
+    }
+
+    VMatrix proj, view;
+    MatrixBuildPerspectiveX(proj, 65.0f,
+                            (float)nWidth / (float)nHeight, 1.0f, 4096.0f);
+    MatrixBuildTranslation(view, 0.0f, 0.0f, -400.0f);
+
+    pRC->MatrixMode(MATERIAL_PROJECTION);
+    pRC->LoadMatrix(proj);
+    pRC->MatrixMode(MATERIAL_VIEW);
+    pRC->LoadMatrix(view);
+
+    // The model matrix is not used by the skinned path - a bone matrix is
+    // already object-to-world - but the fog factor still comes from the clip
+    // position, so the view and projection above do matter.
+    VMatrix identity;
+    identity.Identity();
+    pRC->MatrixMode(MATERIAL_MODEL);
+    pRC->LoadMatrix(identity);
+
+    // Bone 0: the joint position, no rotation. Bone 1: the same position with a
+    // rotation about it, which is what makes the upper segment swing rather
+    // than orbit.
+    matrix3x4_t bone0, bone1;
+    AngleMatrix(QAngle(0.0f, 0.0f, 0.0f), Vector(flOffsetX, flOffsetY, 0.0f), bone0);
+    AngleMatrix(QAngle(0.0f, 0.0f, flAngleDeg), Vector(flOffsetX, flOffsetY, 0.0f),
+                bone1);
+    pRC->LoadBoneMatrix(0, bone0);
+    pRC->LoadBoneMatrix(1, bone1);
+
+    // Non-zero is what makes VertexLitGenericWiiU ask for the skinned combo.
+    pRC->SetNumBoneWeights(1);
+
+    pRC->Bind(pMaterial);
+
+    IMesh* pMesh = pRC->GetDynamicMesh(true, nullptr, nullptr, pMaterial);
+    if (!pMesh) {
+        pRC->SetNumBoneWeights(0);
+        return;
+    }
+
+    const float w = 22.0f;
+    const float h = 46.0f;
+
+    // Two quads sharing the joint at y = 0: the lower on bone 0, upper on bone 1.
+    // Wound to match the cube's front faces.
+    struct Seg { float y0, y1; int bone; };
+    static const Seg kSegs[2] = { { -h, 0.0f, 0 }, { 0.0f, h, 1 } };
+
+    CMeshBuilder builder;
+    builder.Begin(pMesh, MATERIAL_TRIANGLES, 8, 12);
+    for (int seg = 0; seg < 2; ++seg) {
+        const float y0 = kSegs[seg].y0;
+        const float y1 = kSegs[seg].y1;
+        const float corner[4][2] = { { -w, y1 }, { w, y1 }, { w, y0 }, { -w, y0 } };
+        for (int v = 0; v < 4; ++v) {
+            builder.Position3f(corner[v][0], corner[v][1], 0.0f);
+            builder.Normal3f(0.0f, 0.0f, 1.0f);
+            builder.TexCoord2f(0, (corner[v][0] + w) / (2.0f * w),
+                               (v < 2) ? 0.0f : 1.0f);
+            builder.Color4ub(255, 255, 255, 255);
+
+            // The whole point: which matrix this vertex is transformed by.
+            builder.BoneMatrix(0, kSegs[seg].bone);
+            builder.AdvanceVertex();
+        }
+    }
+    for (int seg = 0; seg < 2; ++seg) {
+        const int b = seg * 4;
+        builder.FastIndex(b + 0); builder.FastIndex(b + 1); builder.FastIndex(b + 2);
+        builder.FastIndex(b + 0); builder.FastIndex(b + 2); builder.FastIndex(b + 3);
+    }
+    builder.End();
+    pMesh->Draw();
+
+    // Back to unskinned, or every later draw would ask for the skinned combo.
+    pRC->SetNumBoneWeights(0);
+}
+
 // Mount the SD card and stand up Source's filesystem on top of it.
 // Resolving it through CreateInterface also exercises the static
 // InterfaceReg registry that stands in for dlopen on this platform.
@@ -1583,6 +1684,11 @@ int main(int argc, char** argv) {
                     pRC->SetLight(1, off);
 
                     DrawLitCube(pRC, pModelMaterial, 0.0f, t);
+
+                    // The bone that moves swings through +/- 40 degrees; the
+                    // other holds still.
+                    DrawSkinnedBar(pRC, pModelMaterial, 190.0f, -95.0f,
+                                   40.0f * sinf(DEG2RAD(fmodf(t * 2.0f, 360.0f))));
                 }
 
                 // Last, and in front. Translucent geometry has to be drawn

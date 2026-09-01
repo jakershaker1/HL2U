@@ -532,6 +532,9 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_latte_shader(tex_vertexcolor g_TexVertexColorShader)
         hl2u_add_latte_shader(lightmapped g_LightmappedShader)
         hl2u_add_latte_shader(vertexlit g_VertexLitShader)
+        # Skinned variant; same pixel half, the vertex work differs.
+        hl2u_add_latte_shader(vertexlitskinned g_VertexLitSkinnedShader
+                              vertexlit)
         # Its own pixel shader; the vertex half is identical to the plain
         # lightmapped one, so it is shared rather than copied.
         hl2u_add_latte_shader(worldvertextransition g_WorldVertexTransitionShader

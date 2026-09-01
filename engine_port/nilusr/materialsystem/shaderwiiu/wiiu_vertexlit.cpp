@@ -104,6 +104,13 @@ BEGIN_SHADER( VertexLitGenericWiiU,
             {
                 pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_WHITE );
             }
+
+            // Skinning is a per-draw property, not a per-material one: the same
+            // material draws a static prop and an animated one. So it selects a
+            // combo of this shader rather than a different shader, which is
+            // what the dynamic index is for.
+            pShaderAPI->SetVertexShaderIndex(
+                pShaderAPI->GetCurrentNumBones() > 0 ? 1 : 0 );
         }
 
         Draw();

@@ -43,7 +43,8 @@ namespace gx2
         // Returns the program for this key, loading it on first use. Returns
         // NULL only if even the magenta marker could not be built - which
         // means the shaders were not compiled into this executable at all.
-        const CGX2Program* Resolve(uint32_t nNameHash, int nStaticIndex);
+        const CGX2Program* Resolve(uint32_t nNameHash, int nStaticIndex,
+                                   int nDynamicIndex);
 
         void Shutdown();
 
@@ -64,11 +65,12 @@ namespace gx2
         {
             uint32_t    m_nNameHash;
             int32_t     m_nStaticIndex;
+            int32_t     m_nDynamicIndex;
             bool        m_bLoaded;
             CGX2Program m_Program;
         };
 
-        Entry_t* Find(uint32_t nNameHash, int nStaticIndex);
+        Entry_t* Find(uint32_t nNameHash, int nStaticIndex, int nDynamicIndex);
         const CGX2Program* MarkerProgram();
         void NoteMiss(uint32_t nNameHash, int nStaticIndex);
 

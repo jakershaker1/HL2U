@@ -137,6 +137,45 @@ namespace gx2
             },
         };
 
+        // As above plus the bone index, which relative constant addressing
+        // turns into a matrix number. UNORM rather than an integer format: the
+        // shader wants to scale it by three anyway, and a float multiply is one
+        // instruction where the integer path would need several.
+        const ProgramAttrib_t kAttribsPosNrmUvColBone[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                // Bytes, so no endian swap and a straight component order.
+                "aBoneIndex", 0, VTX_OFFSET_BONE_INDEX,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
         //--------------------------------------------------------------------
         // The registry.
         //
@@ -147,11 +186,13 @@ namespace gx2
         // Splitting a name into real per-combo rows later is additive.
         //--------------------------------------------------------------------
         const int kAnyStaticIndex = -1;
+        const int kAnyDynamicIndex = -1;
 
         struct Registration_t
         {
             const char*            m_pszName;
             int                    m_nStaticIndex;
+            int                    m_nDynamicIndex;
             BuiltinShader_t        m_Builtin;
             const ProgramAttrib_t* m_pAttribs;
             int                    m_nAttribs;
@@ -159,18 +200,22 @@ namespace gx2
 
         const Registration_t kRegistry[] =
         {
-            { "wiiu_vertexcolor_vs", kAnyStaticIndex, BUILTIN_SHADER_TRANSFORM,
+            { "wiiu_vertexcolor_vs", kAnyStaticIndex, kAnyDynamicIndex, BUILTIN_SHADER_TRANSFORM,
               kAttribsPosCol, 2 },
-            { "wiiu_textured_vs", kAnyStaticIndex, BUILTIN_SHADER_TEX_VERTEXCOLOR,
+            { "wiiu_textured_vs", kAnyStaticIndex, kAnyDynamicIndex, BUILTIN_SHADER_TEX_VERTEXCOLOR,
               kAttribsPosUvCol, 3 },
-            { "wiiu_world3d_vs", kAnyStaticIndex, BUILTIN_SHADER_TEX_VERTEXCOLOR,
+            { "wiiu_world3d_vs", kAnyStaticIndex, kAnyDynamicIndex, BUILTIN_SHADER_TEX_VERTEXCOLOR,
               kAttribsPosUvCol, 3 },
-            { "wiiu_lightmapped_vs", kAnyStaticIndex, BUILTIN_SHADER_LIGHTMAPPED,
+            { "wiiu_lightmapped_vs", kAnyStaticIndex, kAnyDynamicIndex, BUILTIN_SHADER_LIGHTMAPPED,
               kAttribsPosUv2Col, 4 },
-            { "wiiu_worldvertextransition_vs", kAnyStaticIndex,
+            { "wiiu_worldvertextransition_vs", kAnyStaticIndex, kAnyDynamicIndex,
               BUILTIN_SHADER_WORLDVERTEXTRANSITION, kAttribsPosUv2Col, 4 },
-            { "wiiu_vertexlit_vs", kAnyStaticIndex, BUILTIN_SHADER_VERTEXLIT,
+            // Two combos of one shader, selected per draw. Dynamic index 1
+            // is what VertexLitGenericWiiU asks for when the draw has bones.
+            { "wiiu_vertexlit_vs", kAnyStaticIndex, 0, BUILTIN_SHADER_VERTEXLIT,
               kAttribsPosNrmUvCol, 4 },
+            { "wiiu_vertexlit_vs", kAnyStaticIndex, 1,
+              BUILTIN_SHADER_VERTEXLIT_SKINNED, kAttribsPosNrmUvColBone, 5 },
         };
 
         const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));
@@ -193,7 +238,8 @@ namespace gx2
             s_bHashesBuilt = true;
         }
 
-        const Registration_t* FindRegistration(uint32_t nNameHash, int nStaticIndex)
+        const Registration_t* FindRegistration(uint32_t nNameHash, int nStaticIndex,
+                                               int nDynamicIndex)
         {
             EnsureHashes();
 
@@ -206,11 +252,23 @@ namespace gx2
                 {
                     continue;
                 }
-                if (kRegistry[i].m_nStaticIndex == nStaticIndex)
+                const bool bStaticOk = kRegistry[i].m_nStaticIndex == nStaticIndex ||
+                                       kRegistry[i].m_nStaticIndex == kAnyStaticIndex;
+                const bool bDynamicOk = kRegistry[i].m_nDynamicIndex == nDynamicIndex ||
+                                        kRegistry[i].m_nDynamicIndex == kAnyDynamicIndex;
+                if (!bStaticOk || !bDynamicOk)
+                {
+                    continue;
+                }
+
+                // An exactly-specified row beats a catch-all, so adding a real
+                // combo later does not disturb the general case.
+                if (kRegistry[i].m_nStaticIndex == nStaticIndex &&
+                    kRegistry[i].m_nDynamicIndex == nDynamicIndex)
                 {
                     return &kRegistry[i];
                 }
-                if (kRegistry[i].m_nStaticIndex == kAnyStaticIndex && !pAny)
+                if (!pAny)
                 {
                     pAny = &kRegistry[i];
                 }
@@ -245,12 +303,14 @@ namespace gx2
     }
 
     CGX2ProgramCache::Entry_t* CGX2ProgramCache::Find(uint32_t nNameHash,
-                                                      int nStaticIndex)
+                                                      int nStaticIndex,
+                                                      int nDynamicIndex)
     {
         for (int i = 0; i < m_nCount; ++i)
         {
             if (m_Entries[i].m_nNameHash == nNameHash &&
-                m_Entries[i].m_nStaticIndex == nStaticIndex)
+                m_Entries[i].m_nStaticIndex == nStaticIndex &&
+                m_Entries[i].m_nDynamicIndex == nDynamicIndex)
             {
                 return &m_Entries[i];
             }
@@ -301,16 +361,18 @@ namespace gx2
         return &m_Marker;
     }
 
-    const CGX2Program* CGX2ProgramCache::Resolve(uint32_t nNameHash, int nStaticIndex)
+    const CGX2Program* CGX2ProgramCache::Resolve(uint32_t nNameHash, int nStaticIndex,
+                                                 int nDynamicIndex)
     {
-        if (Entry_t* pEntry = Find(nNameHash, nStaticIndex))
+        if (Entry_t* pEntry = Find(nNameHash, nStaticIndex, nDynamicIndex))
         {
             // A failed load is cached as well as a successful one: retrying it
             // per draw would re-run the whole GFD path every frame.
             return pEntry->m_bLoaded ? &pEntry->m_Program : MarkerProgram();
         }
 
-        const Registration_t* pReg = FindRegistration(nNameHash, nStaticIndex);
+        const Registration_t* pReg = FindRegistration(nNameHash, nStaticIndex,
+                                                     nDynamicIndex);
         if (!pReg)
         {
             NoteMiss(nNameHash, nStaticIndex);
@@ -327,6 +389,7 @@ namespace gx2
         Entry_t& entry = m_Entries[m_nCount++];
         entry.m_nNameHash = nNameHash;
         entry.m_nStaticIndex = nStaticIndex;
+        entry.m_nDynamicIndex = nDynamicIndex;
         entry.m_bLoaded = LoadBuiltinProgram(entry.m_Program, pReg->m_Builtin,
                                              pReg->m_pAttribs, pReg->m_nAttribs);
 
@@ -337,8 +400,8 @@ namespace gx2
             return MarkerProgram();
         }
 
-        WHBLogPrintf("HL2U: program '%s' (static index %d) resolved, %d resident",
-                     pReg->m_pszName, nStaticIndex, m_nCount);
+        WHBLogPrintf("HL2U: program '%s' (static %d, dynamic %d) resolved, %d resident",
+                     pReg->m_pszName, nStaticIndex, nDynamicIndex, m_nCount);
         return &entry.m_Program;
     }
 

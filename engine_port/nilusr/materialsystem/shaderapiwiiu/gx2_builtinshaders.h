@@ -54,6 +54,10 @@ namespace gx2
         // The model shader.
         BUILTIN_SHADER_VERTEXLIT,
 
+        // The same, with rigid one-bone skinning: each vertex names a bone
+        // and that bone's matrix takes it to world space.
+        BUILTIN_SHADER_VERTEXLIT_SKINNED,
+
         // Flat magenta, on the transform vertex shader. What a pass whose
         // program could not be resolved draws instead of nothing - see
         // gx2_programcache.h for why nothing is the worse answer.

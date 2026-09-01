@@ -611,6 +611,14 @@ public:
     virtual void BeginPass(StateSnapshot_t snapshot) override
     {
         m_nCurrentSnapshot = (int)snapshot;
+
+        // A pass starts on combo zero. The dynamic index is set by the shader
+        // during DYNAMIC_STATE, which runs after this; a shader that does not
+        // set one would otherwise inherit whatever the previous draw asked for.
+        // That was visible as five programs resolving twice - once per stale
+        // index - and would eventually be a draw rendered with another
+        // material's combo.
+        m_nVertexShaderIndex = 0;
     }
 
     virtual void RenderPass(int nPass, int nPassCount) override
@@ -666,7 +674,8 @@ public:
         // looks like a culling or depth fault.
         const gx2::CGX2Program* pProgram =
             pState ? m_ProgramCache.Resolve(pState->m_VertexShader.m_nNameHash,
-                                            pState->m_VertexShader.m_nStaticIndex)
+                                            pState->m_VertexShader.m_nStaticIndex,
+                                            m_nVertexShaderIndex)
                    : NULL;
         if (!pProgram)
         {
@@ -1610,6 +1619,47 @@ private:
 
 public:
 
+    //--------------------------------------------------------------------------
+    // Bone matrices.
+    //
+    // A bone matrix is object-to-world for one bone, and there is an array of
+    // them starting at VERTEX_SHADER_MODEL - which is why the model matrix for
+    // an unskinned draw is simply bone zero. Three registers each, and unlike
+    // the VMatrix path these arrive as matrix3x4_t, which is already the
+    // row-major layout the shader dots against. No transpose.
+    //
+    // Skinned positions therefore come out in world space, not object space,
+    // so a skinned shader multiplies by the view-projection alone rather than
+    // by the combined model-view-projection every other shader here uses.
+    //--------------------------------------------------------------------------
+    // Which combo of the named vertex shader this draw wants. Source sets this
+    // per draw, after the snapshot is chosen, which is why it is not part of
+    // the snapshot's ShaderKey_t and has to be carried separately.
+    virtual void SetVertexShaderIndex(int nIndex) override
+    {
+        m_nVertexShaderIndex = nIndex;
+    }
+
+    virtual void LoadBoneMatrix(int nBoneIndex, const float* pMatrix) override
+    {
+        if (!pMatrix || nBoneIndex < 0 || nBoneIndex >= MAX_BONE_MATRICES)
+        {
+            return;
+        }
+        SetVertexShaderConstant(VERTEX_SHADER_MODEL + nBoneIndex * 3,
+                                pMatrix, 3, false);
+    }
+
+    virtual void SetNumBoneWeights(int nBones) override
+    {
+        m_nNumBoneWeights = nBones;
+    }
+
+    virtual int GetCurrentNumBones() const override
+    {
+        return m_nNumBoneWeights;
+    }
+
     virtual void BindStandardTexture(Sampler_t sampler, StandardTextureId_t id) override
     {
         // The standard textures (white, black, grey, the normalisation
@@ -1859,6 +1909,16 @@ private:
         // Explicit final argument: the override does not inherit the
         // interface's default parameters.
         SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ, transposed.Base(), 4, false);
+
+        // View-projection on its own, for shaders whose vertices are already in
+        // world space by the time they reach it. A skinned vertex is: its bone
+        // matrix carried it there, so applying the model transform again would
+        // place it twice.
+        VMatrix viewProj, viewProjT;
+        MatrixMultiply(m_Matrices[MATERIAL_VIEW], m_Matrices[MATERIAL_PROJECTION],
+                       viewProj);
+        MatrixTranspose(viewProj, viewProjT);
+        SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ, viewProjT.Base(), 4, false);
     }
 
     //--------------------------------------------------------------------------
@@ -1925,6 +1985,13 @@ private:
     ShaderAPITextureHandle_t m_LockedTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
     void*  m_pLockedBase = NULL;
     size_t m_nLockedBytes = 0;
+    // Bones the shader can index. Source supports 53 on DX9 and the
+    // registers are reserved through 216; the cap here is what the port has
+    // reason to upload, and raising it costs only constant file space.
+    static const int MAX_BONE_MATRICES = 16;
+
+    int m_nNumBoneWeights = 0;
+    int m_nVertexShaderIndex = 0;
     // Two directional lights. Source allows four; the limit here is what
     // the vertex shader evaluates, and raising it is a shader change plus
     // this constant rather than a design change.
