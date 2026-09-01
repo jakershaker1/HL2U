@@ -440,7 +440,8 @@ void DrawFlatQuad(IMatRenderContext* pRC, IMaterial* pMaterial,
 // lighting would turn with the cube and every face would keep its colour, which
 // is exactly the failure this is meant to catch.
 //-----------------------------------------------------------------------------
-void DrawLitCube(IMatRenderContext* pRC, IMaterial* pMaterial, float flOffsetX) {
+void DrawLitCube(IMatRenderContext* pRC, IMaterial* pMaterial,
+                 float flOffsetX, float flAngleDeg) {
     if (!pMaterial) {
         return;
     }
@@ -463,7 +464,18 @@ void DrawLitCube(IMatRenderContext* pRC, IMaterial* pMaterial, float flOffsetX) 
     // view, so at this distance the visible half-height is only about 143
     // units against 255 across - the first placement put this cube off the
     // top of the screen on that mistake.
-    MatrixBuildTranslation(model, flOffsetX, -100.0f, 0.0f);
+    //
+    // It rotates now, and that is the test. The normal is transformed into
+    // world space in the shader, so the lighting should stay put while the cube
+    // turns through it: a face that was catching the light should lose it, and
+    // the ambient colours should slide across the faces. If the transform were
+    // missing the lighting would ride along and a spinning cube would look
+    // completely static in colour.
+    MatrixBuildRotationAboutAxis(spinY, Vector(0.0f, 1.0f, 0.0f),
+                                 fmodf(flAngleDeg * 0.8f, 360.0f));
+    MatrixBuildRotationAboutAxis(spinX, Vector(1.0f, 0.0f, 0.0f), 20.0f);
+    MatrixMultiply(spinY, spinX, model);
+    MatrixSetColumn(model, 3, Vector(flOffsetX, -100.0f, 0.0f));
 
     pRC->MatrixMode(MATERIAL_PROJECTION);
     pRC->LoadMatrix(proj);
@@ -1545,19 +1557,13 @@ int main(int argc, char** argv) {
                     };
                     pRC->SetAmbientLightCube(ambientCube);
 
-                    // One directional light, sweeping around the vertical axis.
-                    //
-                    // The object is static and the light moves, which is the
-                    // only arrangement that tests this properly: a moving object
-                    // under a fixed light and a fixed object under a moving
-                    // light look identical if the shader is right, but only the
-                    // second still looks wrong if the shader ignores the normal
-                    // - a normal-ignoring shader gives a static cube a
-                    // completely static appearance, and the sweep vanishes.
-                    //
-                    // Dimmed well below the ambient so the highlight reads as
-                    // shading rather than washing the faces out.
-                    const float flLightAngle = DEG2RAD(fmodf(t * 1.7f, 360.0f));
+                    // One directional light, fixed in world space, with the
+                    // cube turning under it.
+                    // Fixed now. With the cube turning, a moving light would
+                    // make it impossible to say which of the two the shading
+                    // was following - and the normal transform is what is under
+                    // test here, not N dot L again.
+                    const float flLightAngle = DEG2RAD(35.0f);
                     LightDesc_t light;
                     memset(&light, 0, sizeof(light));
                     light.m_Type = MATERIAL_LIGHT_DIRECTIONAL;
@@ -1576,7 +1582,7 @@ int main(int argc, char** argv) {
                     off.m_Type = MATERIAL_LIGHT_DISABLE;
                     pRC->SetLight(1, off);
 
-                    DrawLitCube(pRC, pModelMaterial, 0.0f);
+                    DrawLitCube(pRC, pModelMaterial, 0.0f, t);
                 }
 
                 // Last, and in front. Translucent geometry has to be drawn

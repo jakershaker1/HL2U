@@ -679,6 +679,7 @@ public:
         // Constants are uploaded after the shaders are bound: GX2 records them
         // against the current shader state.
         CommitViewProjection();
+        CommitModelMatrix();
         CommitFog();
         CommitLights();
         FlushConstants();
@@ -1858,6 +1859,24 @@ private:
         // Explicit final argument: the override does not inherit the
         // interface's default parameters.
         SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ, transposed.Base(), 4, false);
+    }
+
+    //--------------------------------------------------------------------------
+    // The model matrix, for shaders that need to move a direction into world
+    // space rather than just a position into clip space.
+    //
+    // Three registers, not four: a matrix that transforms points needs only its
+    // first three rows, because the fourth contributes nothing a shader reads
+    // back. Source numbers this from VERTEX_SHADER_MODEL, which is also the
+    // base of the bone matrix array - an unskinned model is simply bone zero,
+    // so skinning later extends this rather than replacing it.
+    //
+    // Rows, like cModelViewProj: the shader dots its input against them.
+    void CommitModelMatrix()
+    {
+        VMatrix transposed;
+        MatrixTranspose(m_Matrices[MATERIAL_MODEL], transposed);
+        SetVertexShaderConstant(VERTEX_SHADER_MODEL, transposed.Base(), 3, false);
     }
 
     void FlushConstants()

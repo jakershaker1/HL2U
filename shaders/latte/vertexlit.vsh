@@ -19,11 +19,21 @@
 ;   location 2  aTexCoord -> R3
 ;   location 3  aColour   -> R4
 ;
-; The normal is used in object space, not world space. That is only correct for
-; an object whose model matrix has no rotation, which is exactly what the test
-; object is - a rotating one would carry its lighting around with it and prove
-; nothing about direction. Transforming the normal needs the model matrix as its
-; own constant, which is the next thing this shader will want.
+; The normal is transformed into world space first, by the model matrix at
+; C58..C60. Without that the lighting rides along with the object: a rotating
+; model would keep the same face bright no matter which way it turned, because
+; the ambient cube and the light directions live in world space and the normal
+; did not.
+;
+; DOT4 against a three-row matrix works for a direction because the normal's w
+; is zero - its attribute mask sets it - so the translation column multiplies
+; out. The same instruction that transforms a point transforms a direction, the
+; w just decides which.
+;
+; No renormalisation afterwards. A rotation keeps the normal unit length, and
+; the model matrices this shader sees are rotations and translations. A model
+; matrix carrying non-uniform scale would need the inverse transpose and a
+; normalise, and would be wrong here.
 ;
 ; C21..C26 are the six cube colours; that is where Source puts them
 ; (VERTEX_SHADER_AMBIENT_LIGHT), so the register numbering already matches.
@@ -82,51 +92,63 @@
        y: DOT4 ____, R1.y, C7.y
        z: DOT4 ____, R1.z, C7.z
        w: DOT4 R5.w, R1.w, C7.w
-    4  x: MUL R6.x, R2.x, R2.x
-       y: MUL R6.y, R2.y, R2.y
-       z: MUL R6.z, R2.z, R2.z
-    5  x: CNDGE R7.x, R2.x, C21.x, C22.x
-       y: CNDGE R7.y, R2.x, C21.y, C22.y
-       z: CNDGE R7.z, R2.x, C21.z, C22.z
-    6  x: CNDGE R8.x, R2.y, C23.x, C24.x
-       y: CNDGE R8.y, R2.y, C23.y, C24.y
-       z: CNDGE R8.z, R2.y, C23.z, C24.z
-    7  x: CNDGE R9.x, R2.z, C25.x, C26.x
-       y: CNDGE R9.y, R2.z, C25.y, C26.y
-       z: CNDGE R9.z, R2.z, C25.z, C26.z
-    8  x: MUL R10.x, R7.x, R6.x
+    4  x: DOT4 R13.x, R2.x, C58.x
+       y: DOT4 ____, R2.y, C58.y
+       z: DOT4 ____, R2.z, C58.z
+       w: DOT4 ____, R2.w, C58.w
+    5  x: DOT4 R13.y, R2.x, C59.x
+       y: DOT4 ____, R2.y, C59.y
+       z: DOT4 ____, R2.z, C59.z
+       w: DOT4 ____, R2.w, C59.w
+    6  x: DOT4 R13.z, R2.x, C60.x
+       y: DOT4 ____, R2.y, C60.y
+       z: DOT4 ____, R2.z, C60.z
+       w: DOT4 ____, R2.w, C60.w
+    7  x: MUL R6.x, R13.x, R13.x
+       y: MUL R6.y, R13.y, R13.y
+       z: MUL R6.z, R13.z, R13.z
+    8  x: CNDGE R7.x, R13.x, C21.x, C22.x
+       y: CNDGE R7.y, R13.x, C21.y, C22.y
+       z: CNDGE R7.z, R13.x, C21.z, C22.z
+    9  x: CNDGE R8.x, R13.y, C23.x, C24.x
+       y: CNDGE R8.y, R13.y, C23.y, C24.y
+       z: CNDGE R8.z, R13.y, C23.z, C24.z
+    10 x: CNDGE R9.x, R13.z, C25.x, C26.x
+       y: CNDGE R9.y, R13.z, C25.y, C26.y
+       z: CNDGE R9.z, R13.z, C25.z, C26.z
+    11 x: MUL R10.x, R7.x, R6.x
        y: MUL R10.y, R7.y, R6.x
        z: MUL R10.z, R7.z, R6.x
-    9  x: MULADD R10.x, R8.x, R6.y, R10.x
+    12 x: MULADD R10.x, R8.x, R6.y, R10.x
        y: MULADD R10.y, R8.y, R6.y, R10.y
        z: MULADD R10.z, R8.z, R6.y, R10.z
-    10 x: MULADD R10.x, R9.x, R6.z, R10.x
+    13 x: MULADD R10.x, R9.x, R6.z, R10.x
        y: MULADD R10.y, R9.y, R6.z, R10.y
        z: MULADD R10.z, R9.z, R6.z, R10.z
-    11 x: DOT4 R12.x, R2.x, C28.x
-       y: DOT4 ____, R2.y, C28.y
-       z: DOT4 ____, R2.z, C28.z
-       w: DOT4 ____, R2.w, C28.w
-    12 x: MAX R12.x, R12.x, 0.0f
-    13 x: MULADD R10.x, C27.x, R12.x, R10.x
+    14 x: DOT4 R12.x, R13.x, C28.x
+       y: DOT4 ____, R13.y, C28.y
+       z: DOT4 ____, R13.z, C28.z
+       w: DOT4 ____, R13.w, C28.w
+    15 x: MAX R12.x, R12.x, 0.0f
+    16 x: MULADD R10.x, C27.x, R12.x, R10.x
        y: MULADD R10.y, C27.y, R12.x, R10.y
        z: MULADD R10.z, C27.z, R12.x, R10.z
-    14 x: DOT4 R12.x, R2.x, C33.x
-       y: DOT4 ____, R2.y, C33.y
-       z: DOT4 ____, R2.z, C33.z
-       w: DOT4 ____, R2.w, C33.w
-    15 x: MAX R12.x, R12.x, 0.0f
-    16 x: MULADD R10.x, C32.x, R12.x, R10.x
+    17 x: DOT4 R12.x, R13.x, C33.x
+       y: DOT4 ____, R13.y, C33.y
+       z: DOT4 ____, R13.z, C33.z
+       w: DOT4 ____, R13.w, C33.w
+    18 x: MAX R12.x, R12.x, 0.0f
+    19 x: MULADD R10.x, C32.x, R12.x, R10.x
        y: MULADD R10.y, C32.y, R12.x, R10.y
        z: MULADD R10.z, C32.z, R12.x, R10.z
-    17 x: MUL R10.x, R10.x, R4.x
+    20 x: MUL R10.x, R10.x, R4.x
        y: MUL R10.y, R10.y, R4.y
        z: MUL R10.z, R10.z, R4.z
        w: MOV R10.w, R4.w
-    18 x: ADD R11.x, C16.x, -R5.w
-    19 x: MUL R11.x, R11.x, C16.y
-    20 x: MAX R11.x, R11.x, 0.0f
-    21 x: MIN R3.z, R11.x, 1.0f
+    21 x: ADD R11.x, C16.x, -R5.w
+    22 x: MUL R11.x, R11.x, C16.y
+    23 x: MAX R11.x, R11.x, 0.0f
+    24 x: MIN R3.z, R11.x, 1.0f
 02 EXP_DONE: POS0, R5.xyzw
 03 EXP: PARAM0, R3.xyzw
 04 EXP_DONE: PARAM1, R10.xyzw NO_BARRIER
