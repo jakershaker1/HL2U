@@ -621,7 +621,14 @@ void DrawSkinnedBar(IMatRenderContext* pRC, IMaterial* pMaterial,
             builder.Normal3f(0.0f, 0.0f, 1.0f);
             builder.TexCoord2f(0, (corner[v][0] + w) / (2.0f * w),
                                (v < 2) ? 0.0f : 1.0f);
-            builder.Color4ub(255, 255, 255, 255);
+            // Tinted per bone, because which segment moved is the entire
+            // question and a uniformly coloured bar cannot answer it: in the
+            // rest pose the two segments are flush and indistinguishable.
+            if (kSegs[seg].bone == 0) {
+                builder.Color4ub(255, 80, 80, 255);
+            } else {
+                builder.Color4ub(96, 128, 255, 255);
+            }
 
             // The whole point: which matrix this vertex is transformed by.
             builder.BoneMatrix(0, kSegs[seg].bone);
@@ -1544,7 +1551,30 @@ int main(int argc, char** argv) {
     // device, not just that it links.
     uint32_t frame = 0;
     while (wiiu::isRunning()) {
-        const float t = static_cast<float>(frame) * 0.5f;
+        // Skinning A/B (see DrawSkinnedBar).
+        //
+        // Every animated quantity in the scene is frozen and the moving bone is
+        // square-waved between two angles, so any pixel that differs between
+        // two captures taken at different times belongs to the part of the bar
+        // that bone drives - and nothing else can contribute a difference.
+        //
+        // That is what makes the comparison mean something. The bar has one
+        // segment per bone and only bone 1 rotates, so a correct per-vertex
+        // matrix lookup changes the upper segment and leaves the lower one
+        // untouched. A shader that ignored the bone index would transform every
+        // vertex by the same matrix and move both segments together, which the
+        // "lower segment unchanged" half of the test catches and which simply
+        // looking at the bar would not.
+        // Off: the bone sweeps smoothly and the rest of the scene animates.
+        // Turn it on to re-run the comparison described above.
+        static const bool kSkinningABTest = false;
+        static const uint32_t kABPoseFrames = 120;  // ~2s per pose at 60Hz
+
+        const bool bBentPose =
+            kSkinningABTest && ((frame / kABPoseFrames) & 1u) != 0;
+
+        const float t = kSkinningABTest ? 120.0f
+                                        : static_cast<float>(frame) * 0.5f;
 
         const QAngle spin(0.0f, fmodf(t, 360.0f), 0.0f);
         const Vector axis(1.0f, 0.0f, 0.0f);
@@ -1687,8 +1717,12 @@ int main(int argc, char** argv) {
 
                     // The bone that moves swings through +/- 40 degrees; the
                     // other holds still.
+                    const float flBoneAngle =
+                        kSkinningABTest
+                            ? (bBentPose ? 40.0f : 0.0f)
+                            : 40.0f * sinf(DEG2RAD(fmodf(t * 2.0f, 360.0f)));
                     DrawSkinnedBar(pRC, pModelMaterial, 190.0f, -95.0f,
-                                   40.0f * sinf(DEG2RAD(fmodf(t * 2.0f, 360.0f))));
+                                   flBoneAngle);
                 }
 
                 // Last, and in front. Translucent geometry has to be drawn

@@ -1934,6 +1934,23 @@ private:
     // Rows, like cModelViewProj: the shader dots its input against them.
     void CommitModelMatrix()
     {
+        // VERTEX_SHADER_MODEL is register 58, which is also bone matrix slot
+        // zero. Source overlaps them deliberately: an unskinned draw is the
+        // one-bone case, with the model matrix acting as that bone. So a
+        // skinned draw must not write here - the bone matrices are already in
+        // place, and this would overwrite the first of them.
+        //
+        // The failure is quiet and easy to misread. Geometry weighted to bone
+        // 0 gets transformed by the model matrix instead, which for a draw
+        // that sets no model transform is identity - so those vertices land
+        // in raw object space somewhere else entirely, while every other bone
+        // renders correctly. It looks like "some of the mesh is missing",
+        // not like a constant-register conflict.
+        if (m_nNumBoneWeights > 0)
+        {
+            return;
+        }
+
         VMatrix transposed;
         MatrixTranspose(m_Matrices[MATERIAL_MODEL], transposed);
         SetVertexShaderConstant(VERTEX_SHADER_MODEL, transposed.Base(), 3, false);
