@@ -1942,6 +1942,13 @@ int main(int argc, char** argv) {
 
         const Vector color = (rotated + Vector(1.0f, 1.0f, 1.0f)) * 0.5f;
 
+        // One input poll per frame, through IInputSystem - the same door vgui
+        // and the client DLL read from. It has to happen before anything
+        // consumes input, which now includes the world camera.
+        if (g_pInputSystem) {
+            g_pInputSystem->PollInputState();
+        }
+
         wiiu::beginFrame();
 
         // Drive the frame through the material system when the device came
@@ -2149,11 +2156,10 @@ int main(int argc, char** argv) {
                 // embedded panel down, so this draws the whole UI.
                 if (vguiRoot) {
                     // CMatSystemSurface::RunFrame() early-returns unless the
-                    // input system's poll count has advanced, so pump it or
-                    // vgui never ticks.
-                    if (g_pInputSystem) {
-                        g_pInputSystem->PollInputState();
-                    }
+                    // input system's poll count has advanced. That poll now
+                    // happens once at the top of the frame, before anything
+                    // reads input - polling again here would consume the
+                    // event queue a second time and hand vgui an empty one.
                     g_pVGui->RunFrame();
                     if (!bLoggedStages) Msg("HL2U: [frame] vgui paint...\n");
                     g_pVGuiSurface->PaintTraverseEx(vguiRoot, true);

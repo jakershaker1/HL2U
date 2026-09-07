@@ -13,6 +13,9 @@
 #include "bsp_render.h"
 #include "bsp_load.h"
 
+#include "inputsystem/iinputsystem.h"
+#include "tier2/tier2.h"
+
 #include "gl_model_private.h"
 #include "gl_matsysiface.h"
 
@@ -33,6 +36,7 @@ Vector  g_vecCameraOrigin( 0.0f, 0.0f, 0.0f );
 QAngle  g_angCameraAngles( 0.0f, 0.0f, 0.0f );
 bool    g_bCameraPlaced = false;
 bool    g_bCameraFrozen = false;
+bool    g_bPadEverUsed = false;
 
 // Last frame's counters.
 int g_nSurfacesDrawn = 0;
@@ -481,7 +485,126 @@ void UpdateCamera( float flDeltaSeconds )
     if ( g_bCameraFrozen )
         return;
 
-    // 18 degrees a second: a full turn every 20 seconds. Slow enough to read a
+    // Real input, when a GamePad is there.
+    //
+    //   left stick   move forward/back and strafe
+    //   right stick  look
+    //   ZL / ZR      down / up
+    //   L or R       hold to move faster
+    //
+    // Source's world convention is x forward, y left, z up, and AngleVectors
+    // returns basis vectors in that space - so movement composes from them
+    // directly and no basis change belongs here. The one change there is lives
+    // in ComputeViewMatrix, where it belongs, because it is a property of the
+    // renderer's camera space rather than of the world.
+    // "A pad is connected" is not the same as "someone is driving".
+    //
+    // Cemu reports a successful VPAD read with every stick at zero when no
+    // controller is bound to it, and hardware does the same whenever the pad is
+    // simply sitting there. Handing the camera over on connection alone leaves
+    // a perfectly still frame - which is the exact failure mode the automatic
+    // turn exists to prevent, and it looks identical to a frozen camera.
+    //
+    // So the pad has to *do* something once. After that it owns the camera for
+    // good, including when the player deliberately holds still.
+    // Read through IInputSystem, the same door vgui, the menu and the client
+    // DLL use. Nothing in the port reads VPAD directly any more;
+    // inputsystem_wiiu.cpp owns it.
+    //
+    // Source's joystick range is DirectInput's -32768..32767.
+    const float kInvScale = 1.0f / 32767.0f;
+
+    // The deadzone lives here rather than in the input system, because the
+    // input system reports what the hardware said and Source applies its own
+    // joy_deadzone downstream. Two deadzones in series compose silently: the
+    // player sets one and gets a bigger one, with nothing to explain it.
+    const float kDeadzone = 0.15f;
+
+    float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
+    bool bFast = false, bUp = false, bDown = false;
+
+    if ( g_pInputSystem )
+    {
+        lx = g_pInputSystem->GetAnalogValue( JOYSTICK_AXIS( 0, JOY_AXIS_X ) ) * kInvScale;
+        ly = g_pInputSystem->GetAnalogValue( JOYSTICK_AXIS( 0, JOY_AXIS_Y ) ) * kInvScale;
+        rx = g_pInputSystem->GetAnalogValue( JOYSTICK_AXIS( 0, JOY_AXIS_U ) ) * kInvScale;
+        ry = g_pInputSystem->GetAnalogValue( JOYSTICK_AXIS( 0, JOY_AXIS_R ) ) * kInvScale;
+
+        if ( fabsf( lx ) <= kDeadzone ) lx = 0.0f;
+        if ( fabsf( ly ) <= kDeadzone ) ly = 0.0f;
+        if ( fabsf( rx ) <= kDeadzone ) rx = 0.0f;
+        if ( fabsf( ry ) <= kDeadzone ) ry = 0.0f;
+
+        bUp   = g_pInputSystem->IsButtonDown( KEY_XBUTTON_RTRIGGER );
+        bDown = g_pInputSystem->IsButtonDown( KEY_XBUTTON_LTRIGGER );
+        bFast = g_pInputSystem->IsButtonDown( KEY_XBUTTON_LEFT_SHOULDER ) ||
+                g_pInputSystem->IsButtonDown( KEY_XBUTTON_RIGHT_SHOULDER );
+
+        // "A pad is connected" is not "someone is driving". Cemu reports a
+        // successful read with every stick at zero when no controller is
+        // bound, and hardware does the same when the pad is just sitting
+        // there. Handing the camera over on connection alone leaves a
+        // perfectly still frame - the exact failure the automatic turn exists
+        // to prevent, and indistinguishable from a frozen camera. So the pad
+        // has to move something once; after that it owns the camera for good.
+        if ( !g_bPadEverUsed &&
+             ( lx != 0.0f || ly != 0.0f || rx != 0.0f || ry != 0.0f ||
+               bUp || bDown || bFast ||
+               g_pInputSystem->IsButtonDown( KEY_XBUTTON_A ) ||
+               g_pInputSystem->IsButtonDown( KEY_XBUTTON_B ) ) )
+        {
+            g_bPadEverUsed = true;
+            Msg( "HL2U: world: pad input detected, camera is now on the sticks\n" );
+        }
+    }
+
+    if ( g_pInputSystem && g_bPadEverUsed )
+    {
+        // Look. Yaw is inverted against stick x because yaw increases
+        // counter-clockwise (towards +y, which is left) while pushing the
+        // stick right should turn right.
+        const float flLookSpeed = 120.0f;   // degrees per second at full stick
+        g_angCameraAngles.y -= rx * flLookSpeed * flDeltaSeconds;
+        g_angCameraAngles.x += ry * flLookSpeed * flDeltaSeconds;
+
+        // Stop just short of straight up and down. At exactly +/-90 the yaw
+        // axis and the view direction line up and the camera gimbal-locks -
+        // it does not crash, it just stops responding to yaw, which reads as
+        // the stick having died.
+        if ( g_angCameraAngles.x > 89.0f )  g_angCameraAngles.x = 89.0f;
+        if ( g_angCameraAngles.x < -89.0f ) g_angCameraAngles.x = -89.0f;
+
+        g_angCameraAngles.y = fmodf( g_angCameraAngles.y, 360.0f );
+        g_angCameraAngles.z = 0.0f;
+
+        // Move.
+        Vector vForward, vRight, vUp;
+        AngleVectors( g_angCameraAngles, &vForward, &vRight, &vUp );
+
+        // 400 units/s is roughly HL2's sprint. The multiplier exists because a
+        // map is thousands of units across and crossing one at walking pace to
+        // check a far corner is its own kind of debugging cost.
+        float flSpeed = 400.0f;
+        if ( bFast )
+            flSpeed *= 4.0f;
+
+        Vector vMove( 0.0f, 0.0f, 0.0f );
+        // Source's joystick y is positive-back, so forward is -ly.
+        vMove += vForward * -ly;
+        vMove += vRight * lx;
+        if ( bUp )   vMove.z += 1.0f;
+        if ( bDown ) vMove.z -= 1.0f;
+
+        if ( vMove.LengthSqr() > 0.0f )
+            g_vecCameraOrigin += vMove * ( flSpeed * flDeltaSeconds );
+
+        // Any stick input at all takes over from the automatic turn; otherwise
+        // a connected pad that is merely sitting there would leave the camera
+        // spinning under it.
+        return;
+    }
+
+    // Nothing driving. 18 degrees a second: a full turn every 20 seconds. Slow enough to read a
     // surface as it goes past, fast enough that a frame capture taken at two
     // different moments is obviously different.
     g_angCameraAngles.y = fmodf( g_angCameraAngles.y + 18.0f * flDeltaSeconds,
@@ -763,6 +886,22 @@ void ReportLastFrame()
     Msg( "HL2U: world: camera (%.0f %.0f %.0f) angles (%.0f %.0f %.0f)\n",
          g_vecCameraOrigin.x, g_vecCameraOrigin.y, g_vecCameraOrigin.z,
          g_angCameraAngles.x, g_angCameraAngles.y, g_angCameraAngles.z );
+
+    // Which camera is actually driving, and the raw sticks.
+    //
+    // Worth logging because the two failure modes look the same on screen: a
+    // GamePad that reads successfully but never moves leaves the camera
+    // perfectly still, and so does a frozen camera. Under an emulator with no
+    // controller bound, "input up with zero sticks" is the expected state.
+    Msg( "HL2U: world: input %s, sticks L(%.2f %.2f) R(%.2f %.2f) - camera is %s\n",
+         g_pInputSystem ? "up" : "ABSENT",
+         g_pInputSystem ? g_pInputSystem->GetAnalogValue( JOYSTICK_AXIS( 0, JOY_AXIS_X ) ) / 32767.0f : 0.0f,
+         g_pInputSystem ? g_pInputSystem->GetAnalogValue( JOYSTICK_AXIS( 0, JOY_AXIS_Y ) ) / 32767.0f : 0.0f,
+         g_pInputSystem ? g_pInputSystem->GetAnalogValue( JOYSTICK_AXIS( 0, JOY_AXIS_U ) ) / 32767.0f : 0.0f,
+         g_pInputSystem ? g_pInputSystem->GetAnalogValue( JOYSTICK_AXIS( 0, JOY_AXIS_R ) ) / 32767.0f : 0.0f,
+         g_bCameraFrozen ? "frozen"
+                         : ( ( g_pInputSystem && g_bPadEverUsed ) ? "on the sticks"
+                                                                  : "auto-turning" ) );
 }
 
 } // namespace world

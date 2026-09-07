@@ -1,39 +1,48 @@
 //=============================================================================
-// Minimal IInputSystem for the Wii U port.
+// IInputSystem for the Wii U port, backed by VPAD.
 //
-// vguimatsurface hard-requires this interface: CMatSystemSurface::RunFrame()
-// dereferences g_pInputSystem on its very first line, every frame, with no
-// null check. Without it vgui cannot be pumped at all.
+// This is the port's ONLY input path, deliberately. vgui, the menu and the
+// client DLL all read input through IInputSystem - Source has no other door -
+// so anything that reads VPAD directly is a parallel path that has to be
+// deleted again the moment real HL2 input matters.
 //
-// Source's real implementation (inputsystem/) is built on SDL plus an
-// ILauncherMgr, neither of which exists here - and it is the wrong shape
-// anyway, since Wii U input comes from VPAD (GamePad) and WPAD (Wii Remote).
-// So this is a stub that satisfies the contract vgui depends on:
+// What that means concretely:
+//   - VPAD is read here, in PollInputState(), and nowhere else.
+//   - GamePad buttons are reported as the Xbox-style ButtonCode_t values
+//     Source's joystick code already understands (KEY_XBUTTON_A and friends),
+//     so joystick bindings in a stock config work without translation.
+//   - Sticks are reported through GetAnalogValue as JOYSTICK_AXIS(0, ...) in
+//     DirectInput's -32768..32767 range, which is what in_joystick.cpp scales
+//     against.
+//   - Button transitions become IE_ButtonPressed / IE_ButtonReleased events,
+//     which is how vgui receives them.
 //
+// The contract vgui depends on is still honoured:
 //   GetPollCount()  must advance every frame, or CMatSystemSurface::RunFrame
 //                   early-returns forever and vgui never ticks.
 //   PollInputState() is what advances it.
-//   GetEventCount()/GetEventData() report an empty queue for now.
-//
-// Everything else is inert. Real VPAD/WPAD reading belongs here later; the
-// interface is already the right place for it.
 //=============================================================================
 
 #include "inputsystem/iinputsystem.h"
 #include "tier1/interface.h"
 #include "tier2/tier2.h"
 
+#include <vpad/input.h>
+
+#include <string.h>
+
+
 class CInputSystemWiiU : public IInputSystem
 {
 public:
     virtual ~CInputSystemWiiU() {}
 
-    //--- the handful vgui actually uses -----------------------------------
-    virtual void PollInputState() override { ++m_nPollCount; }
+    //--- polling ----------------------------------------------------------
+    virtual void PollInputState() override;
     virtual int  GetPollCount() const override { return m_nPollCount; }
     virtual int  GetPollTick() const override { return m_nPollCount; }
-    virtual int  GetEventCount() const override { return 0; }
-    virtual const InputEvent_t *GetEventData() const override { return NULL; }
+    virtual int  GetEventCount() const override { return m_nEventCount; }
+    virtual const InputEvent_t *GetEventData() const override { return m_Events; }
     virtual void SetCursorPosition(int x, int y) override { m_nCursorX = x; m_nCursorY = y; }
 
     //--- IAppSystem -------------------------------------------------------
@@ -44,9 +53,33 @@ public:
     virtual void Shutdown() override {}
 
 private:
+    // Queue one event per button transition plus the axes. A frame cannot
+    // produce more transitions than there are buttons, so this cannot overflow
+    // from real input - the cap is here so a malformed read cannot run past
+    // the array either.
+    enum { MAX_EVENTS = 64 };
+
+    void QueueButton( ButtonCode_t code, bool bDown );
+    void QueueAnalog( AnalogCode_t code, int nValue );
+
     int m_nPollCount = 1;   // starts at 1 so the first RunFrame() does work
     int m_nCursorX = 0;
     int m_nCursorY = 0;
+
+    InputEvent_t m_Events[MAX_EVENTS] = {};
+    int          m_nEventCount = 0;
+
+    // Button state, indexed by ButtonCode_t. BUTTON_CODE_LAST is a few
+    // hundred entries; a flat array is simpler and faster than anything
+    // cleverer at this size.
+    bool m_bButtonDown[BUTTON_CODE_LAST] = {};
+    int  m_nButtonPressedTick[BUTTON_CODE_LAST] = {};
+    int  m_nButtonReleasedTick[BUTTON_CODE_LAST] = {};
+
+    int m_nAnalogValue[ANALOG_CODE_LAST] = {};
+    int m_nAnalogDelta[ANALOG_CODE_LAST] = {};
+
+    bool m_bJoystickEnabled = true;
 
 public:
     //--- generated inert defaults -----------------------------------------
@@ -54,19 +87,31 @@ public:
     virtual void DetachFromWindow() override { }
     virtual void EnableInput(bool bEnable) override { }
     virtual void EnableMessagePump(bool bEnable) override { }
-    virtual bool IsButtonDown(ButtonCode_t code) const override { return false; }
-    virtual int GetButtonPressedTick(ButtonCode_t code) const override { return 0; }
-    virtual int GetButtonReleasedTick(ButtonCode_t code) const override { return 0; }
-    virtual int GetAnalogValue(AnalogCode_t code) const override { return 0; }
-    virtual int GetAnalogDelta(AnalogCode_t code) const override { return 0; }
+    virtual bool IsButtonDown(ButtonCode_t code) const override
+    { return ( code > 0 && code < BUTTON_CODE_LAST ) ? m_bButtonDown[code] : false; }
+    virtual int GetButtonPressedTick(ButtonCode_t code) const override
+    { return ( code > 0 && code < BUTTON_CODE_LAST ) ? m_nButtonPressedTick[code] : 0; }
+    virtual int GetButtonReleasedTick(ButtonCode_t code) const override
+    { return ( code > 0 && code < BUTTON_CODE_LAST ) ? m_nButtonReleasedTick[code] : 0; }
+    virtual int GetAnalogValue(AnalogCode_t code) const override
+    { return ( code >= 0 && code < ANALOG_CODE_LAST ) ? m_nAnalogValue[code] : 0; }
+    virtual int GetAnalogDelta(AnalogCode_t code) const override
+    { return ( code >= 0 && code < ANALOG_CODE_LAST ) ? m_nAnalogDelta[code] : 0; }
     virtual void PostUserEvent(const InputEvent_t &event) override { }
-    virtual int GetJoystickCount() const override { return 0; }
-    virtual void EnableJoystickInput(int nJoystick, bool bEnable) override { }
+    virtual int GetJoystickCount() const override { return 1; }
+    virtual void EnableJoystickInput(int nJoystick, bool bEnable) override
+    { m_bJoystickEnabled = bEnable; }
     virtual void EnableJoystickDiagonalPOV(int nJoystick, bool bEnable) override { }
-    virtual void SampleDevices(void) override { }
+    virtual void SampleDevices(void) override { PollInputState(); }
     virtual void SetRumble(float fLeftMotor, float fRightMotor, int userId) override { }
     virtual void StopRumble(void) override { }
-    virtual void ResetInputState() override { }
+    virtual void ResetInputState() override
+    {
+        memset( m_bButtonDown, 0, sizeof( m_bButtonDown ) );
+        memset( m_nAnalogValue, 0, sizeof( m_nAnalogValue ) );
+        memset( m_nAnalogDelta, 0, sizeof( m_nAnalogDelta ) );
+        m_nEventCount = 0;
+    }
     virtual void SetPrimaryUserId(int userId) override { }
     virtual const char * ButtonCodeToString(ButtonCode_t code) const override { return NULL; }
     virtual const char * AnalogCodeToString(AnalogCode_t code) const override { return NULL; }
@@ -97,6 +142,128 @@ public:
     virtual void SetSkipControllerInitialization(bool bSkip) override { }
     virtual void StartTextInput() override { }
 };
+
+//-----------------------------------------------------------------------------
+void CInputSystemWiiU::QueueButton( ButtonCode_t code, bool bDown )
+{
+    if ( code <= 0 || code >= BUTTON_CODE_LAST )
+        return;
+
+    // Only transitions are events. A held button generates one press and one
+    // release, not one per frame - vgui and the client both count on that.
+    if ( m_bButtonDown[code] == bDown )
+        return;
+
+    m_bButtonDown[code] = bDown;
+    if ( bDown )
+        m_nButtonPressedTick[code] = m_nPollCount;
+    else
+        m_nButtonReleasedTick[code] = m_nPollCount;
+
+    if ( m_nEventCount >= MAX_EVENTS )
+        return;
+
+    InputEvent_t &e = m_Events[m_nEventCount++];
+    e.m_nType = bDown ? IE_ButtonPressed : IE_ButtonReleased;
+    e.m_nTick = m_nPollCount;
+    e.m_nData = code;
+    e.m_nData2 = code;      // the "virtual key"; no keyboard here
+    e.m_nData3 = 0;
+}
+
+//-----------------------------------------------------------------------------
+void CInputSystemWiiU::QueueAnalog( AnalogCode_t code, int nValue )
+{
+    if ( code < 0 || code >= ANALOG_CODE_LAST )
+        return;
+
+    m_nAnalogDelta[code] = nValue - m_nAnalogValue[code];
+    m_nAnalogValue[code] = nValue;
+
+    if ( m_nAnalogDelta[code] == 0 || m_nEventCount >= MAX_EVENTS )
+        return;
+
+    InputEvent_t &e = m_Events[m_nEventCount++];
+    e.m_nType = IE_AnalogValueChanged;
+    e.m_nTick = m_nPollCount;
+    e.m_nData = code;
+    e.m_nData2 = nValue;
+    e.m_nData3 = m_nAnalogDelta[code];
+}
+
+//-----------------------------------------------------------------------------
+// Read the GamePad and turn it into Source input.
+//-----------------------------------------------------------------------------
+void CInputSystemWiiU::PollInputState()
+{
+    ++m_nPollCount;
+    m_nEventCount = 0;
+
+    VPADStatus status;
+    VPADReadError err = VPAD_READ_SUCCESS;
+
+    const int32_t nRead = VPADRead( VPAD_CHAN_0, &status, 1, &err );
+    if ( nRead <= 0 || err != VPAD_READ_SUCCESS || !m_bJoystickEnabled )
+    {
+        // No pad this frame. Release anything that was held rather than
+        // leaving it stuck down - a button that never comes up is worse than
+        // one that never goes down, because it keeps firing.
+        for ( int i = JOYSTICK_FIRST; i <= JOYSTICK_LAST; ++i )
+        {
+            if ( m_bButtonDown[i] )
+                QueueButton( (ButtonCode_t)i, false );
+        }
+        return;
+    }
+
+    const uint32_t h = status.hold;
+
+    // Face buttons. Nintendo's A/B and X/Y sit where Xbox's B/A and Y/X do
+    // physically, but Source's KEY_XBUTTON_A means "accept" and on Wii U that
+    // is A - so this maps by role, not by position, and a stock joystick
+    // binding does the right thing.
+    QueueButton( KEY_XBUTTON_A, ( h & VPAD_BUTTON_A ) != 0 );
+    QueueButton( KEY_XBUTTON_B, ( h & VPAD_BUTTON_B ) != 0 );
+    QueueButton( KEY_XBUTTON_X, ( h & VPAD_BUTTON_X ) != 0 );
+    QueueButton( KEY_XBUTTON_Y, ( h & VPAD_BUTTON_Y ) != 0 );
+
+    QueueButton( KEY_XBUTTON_LEFT_SHOULDER,  ( h & VPAD_BUTTON_L ) != 0 );
+    QueueButton( KEY_XBUTTON_RIGHT_SHOULDER, ( h & VPAD_BUTTON_R ) != 0 );
+
+    // ZL/ZR are digital on this hardware but Source treats the triggers as
+    // axis-buttons; reporting them as such is what lets +attack bind to them.
+    QueueButton( KEY_XBUTTON_LTRIGGER, ( h & VPAD_BUTTON_ZL ) != 0 );
+    QueueButton( KEY_XBUTTON_RTRIGGER, ( h & VPAD_BUTTON_ZR ) != 0 );
+
+    QueueButton( KEY_XBUTTON_START, ( h & VPAD_BUTTON_PLUS ) != 0 );
+    QueueButton( KEY_XBUTTON_BACK,  ( h & VPAD_BUTTON_MINUS ) != 0 );
+
+    QueueButton( KEY_XBUTTON_STICK1, ( h & VPAD_BUTTON_STICK_L ) != 0 );
+    QueueButton( KEY_XBUTTON_STICK2, ( h & VPAD_BUTTON_STICK_R ) != 0 );
+
+    // D-pad, as POV buttons.
+    QueueButton( KEY_XBUTTON_UP,    ( h & VPAD_BUTTON_UP ) != 0 );
+    QueueButton( KEY_XBUTTON_DOWN,  ( h & VPAD_BUTTON_DOWN ) != 0 );
+    QueueButton( KEY_XBUTTON_LEFT,  ( h & VPAD_BUTTON_LEFT ) != 0 );
+    QueueButton( KEY_XBUTTON_RIGHT, ( h & VPAD_BUTTON_RIGHT ) != 0 );
+
+    // Sticks.
+    //
+    // VPAD gives -1..1 floats; Source's joystick path is written against
+    // DirectInput's -32768..32767, and in_joystick.cpp scales against that
+    // range. The y axes are negated because Source's convention is
+    // screen-style (positive is down/back) while VPAD's is stick-style.
+    //
+    // The deadzone is deliberately NOT applied here. Source has its own
+    // (joy_deadzone / joy_response_curve), and applying one at this level
+    // would silently compose with it - the player would set a deadzone and get
+    // a larger one, with nothing to explain the difference.
+    const float kScale = 32767.0f;
+    QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_X ), (int)(  status.leftStick.x  * kScale ) );
+    QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_Y ), (int)( -status.leftStick.y  * kScale ) );
+    QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_U ), (int)(  status.rightStick.x * kScale ) );
+    QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_R ), (int)( -status.rightStick.y * kScale ) );
+}
 
 static CInputSystemWiiU g_InputSystemWiiU;
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CInputSystemWiiU, IInputSystem,

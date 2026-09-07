@@ -771,6 +771,48 @@ that changes no pixels and saves no time is not working either.
 
 ## 8. Phase 6 — A camera
 
+**Built; stick response awaiting a bound controller.** VPAD reading is in
+`platform_wiiu.cpp`, the free-fly camera in `bsp_render.cpp::UpdateCamera`.
+
+| | |
+|---|---|
+| left stick | forward / back, strafe |
+| right stick | look |
+| ZL / ZR | down / up |
+| L or R | hold for 4x speed |
+
+Movement composes from `AngleVectors` in Source's own world space (x forward,
+y left, z up) and no basis change belongs here — the one that exists lives in
+`ComputeViewMatrix`, because it is a property of the renderer's camera space
+rather than of the world. Pitch clamps at ±89°: at exactly ±90 the yaw axis and
+the view direction line up and the camera gimbal-locks, which reads as the
+stick having died rather than as a maths problem.
+
+**Reading VPAD lives in the platform layer, not `inputsystem_wiiu.cpp`.** That
+file's comment says real input belongs there, and for *Source* input it does —
+but VPAD has the same lifecycle as ProcUI and belongs beside it, and the
+consumer here is the port's own camera rather than anything Source-side. When
+Source input events are eventually needed, `IInputSystem` should be fed from the
+same `wiiu::PadState` rather than reading VPAD a second time.
+
+**"A pad is connected" is not "someone is driving", and conflating them undoes
+the whole point of the automatic camera.** Cemu reports a *successful* VPAD read
+with every stick at zero when its emulated controller is Disabled, and hardware
+does the same whenever the pad is simply sitting there. Handing the camera over
+on connection alone produced a perfectly still frame — the exact failure the
+automatic turn exists to prevent, and indistinguishable from a frozen camera.
+So the pad has to actually move something once; after that it owns the camera
+for good, including when the player deliberately holds still. The first-frame
+log says which is driving:
+
+```
+HL2U: world: pad connected, sticks L(0.00 0.00) R(0.00 0.00) - camera is auto-turning
+```
+
+What is **not** verified: the stick response itself. That needs a controller
+bound in Cemu's input settings or real hardware; the fallback path and the
+handover latch are verified on-emulator, the motion is not.
+
 Trivial, and it should not be skipped: a static viewpoint hides most world bugs.
 Wire VPAD sticks through `inputsystem_wiiu.cpp` — which the README already names
 as the right home for real input — to a free-fly camera feeding the view matrix.
@@ -884,7 +926,7 @@ Phase 2  materials                         <- DONE, verified
 Phase 3  lightmaps (fullbright, then lit)  <- DONE, verified
 Phase 4  first draw, unculled              <- DONE, verified (M4 MET)
 Phase 5  culling, sorting, batching        <- DONE, verified (static meshes deferred, 7.3)
-Phase 6  camera                            <- can land any time after 4; do it early
+Phase 6  camera                            <- BUILT (stick response unverified, 8)
 Phase 7  displacements
 ```
 
