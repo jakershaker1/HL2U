@@ -278,6 +278,21 @@ Each line is load-bearing:
 | `vgui interfaces connected` | tier3 connect + `CVGui::Connect` populated vgui2's internal globals |
 | `vgui up, root panel` | `ISurface::Init` succeeded and the panel tree is alive |
 
+**A `%` in a log message used to eat the rest of the line.** Worth knowing
+because the symptom looks like a truncated write rather than a formatting
+problem: the message stops dead at the `%`, the newline is lost, and the *next*
+message is concatenated onto it.
+
+tier0 has already run `vsnprintf` by the time a message reaches the port's spew
+handler, so the string holds literal text — but `WHBLogPrintf` formats it into
+its own buffer and hands that buffer to `OSReport` as a *format string*, where a
+surviving `%` is reinterpreted. `HL2USpewOutput` now doubles every `%` before
+handing the message over, so all of Source's own spew is safe too.
+
+This went unnoticed until the world material census printed the first
+percentage in the port's history — nothing else in `main.cpp` or the backend
+had ever logged a literal `%`.
+
 **Known-benign messages:**
 
 - `LoadSchemeFromFile(...) -> FAILED` — expected; `SourceScheme.res` lives in

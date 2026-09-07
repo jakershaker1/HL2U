@@ -32,23 +32,33 @@ Building and linking into `hl2u.rpx` today:
 | `vgui_controls` | The widget set the menu is built from (~66k lines, compiled unmodified). |
 | `vguimatsurface` | `ISurface` implemented on the material system. |
 | `inputsystem` | Minimal Wii U stub (`platform/wiiu/inputsystem_wiiu.cpp`) — vgui requires it every frame. |
-| GX2 Backend | **`shaderapiwiiu`** — active backend. Framebuffer owns the TV render pass; texture manager allocates real `GX2Texture` surfaces; `ImageFormat`→`GX2SurfaceFormat` mapping incl. DXT→BC. Shader loading, fetch shaders and draw submission exist (`gx2_program.cpp`); submission *through the material system* is still stubbed. |
-| Rendering | **Geometry, shaders, constants and textures all reach the GPU.** The material path — bind, snapshot, pass, submit — is real, HL2 content is mounted, and VGUI has a test panel drawing rects and text through it. |
+| `engine bootstrap` | `nilusr_engine_bootstrap` compiles the non-rendering host, filesystem, networking, and system glue for Wii U; it is compile-only until the client/server module boundary is ported. |
+| GX2 Backend | **`shaderapiwiiu`** — active backend. Framebuffer owns the TV render pass; texture manager allocates real `GX2Texture` surfaces including cubemaps; `ImageFormat`→`GX2SurfaceFormat` mapping incl. DXT→BC. Shader loading, fetch shaders, snapshots and draw submission through the material system are all real. Render targets are the main gap — `SetRenderTarget` only ever binds the back buffer. |
+| Rendering | **Lit, textured, skinned geometry with real HL2 materials.** The material path — bind, snapshot, pass, submit — is real. Lightmapped world surfaces with detail textures, models with an ambient cube, directional lights, rigid and weighted skinning, and cubemap reflections. 87.6% of the game's 5,205 materials resolve to a real shader. |
 
-**Current milestone (M1, first geometry — verified on device):** the port boots
-to a stable render loop and draws. Startup runs platform → tier0 → tier1 →
-filesystem (real SD I/O) → material system → GX2 device → VGUI root panel, then
-every frame clears to an animated colour and draws one spinning triangle.
+**Current milestone (M5, models — verified on device; M4 awaits a map):** the
+port boots to a stable render loop and draws real HL2 materials. Startup runs
+platform → tier0 → tier1 → filesystem (real SD I/O) → material system → GX2
+device → VGUI root panel, then every frame renders a test scene: lightmapped
+world surfaces with detail textures, a reflective lit cube, skinned geometry,
+translucent and fogged quads, and VGUI panels with text.
 
-Everything about that frame is a test. The colour is driven through compiled
-`mathlib`, so motion proves that chain rather than just the clear. The triangle
-proves the GPU path — GFD load, fetch shader, attribute streams, cache
-invalidation, `GX2DrawEx` — and its vertex colours prove the endianness of both
-float and packed-colour attributes. Its rotation comes from a matrix uploaded
-to the vertex uniform registers each frame, proving shader constants reach the
-GPU with Source's `c0..c255` numbering intact. See
+Everything in that scene is a test rather than a demo, and each one is designed
+so that the wrong answer looks different from the right one rather than merely
+worse. Skinning is verified by drawing the same strip weighted and rigid side
+by side, where the weighted seam has to move exactly half as far. Detail
+textures and reflections are verified by nulling their contribution and
+measuring the *variance* of the difference, because a sampler stuck on a
+constant would shift a surface uniformly and still look plausible. See
 [docs/TESTING.md](docs/TESTING.md#5-what-success-looks-like) for how to read the
-result, and [docs/RENDERER.md](docs/RENDERER.md) for the milestones.
+result, and [docs/RENDERER.md](docs/RENDERER.md) for the milestones and the
+integration surface the engine will need (§10.1).
+
+The renderer has never rendered a BSP: there is no BSP loader yet, so M4's
+acceptance — "a loaded map renders recognisably, lit" — is unmet even though
+the shaders it needs are built and verified against Valve's own content.
+[docs/WORLD.md](docs/WORLD.md) is the plan for closing that: how much of the
+engine to bring up, and the phases from BSP bytes to a lit frame.
 
 `materialsystem` now runs on **`shaderapiwiiu`**, a backend implementing
 `IShaderAPI`/`IShaderDevice` that is the foundation for real GX2 rendering.

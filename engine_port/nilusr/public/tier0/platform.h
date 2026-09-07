@@ -925,7 +925,7 @@ static FORCEINLINE double fsel(double fComparand, double fValGE, double fLT)
 
 		#endif
 	#endif
-#elif defined (__arm__) || defined (__aarch64__)
+#elif defined (__arm__) || defined (__aarch64__) || defined (__DEVKITPPC__)
 	inline void SetupFPUControlWord() {}
 #else
 	inline void SetupFPUControlWord()

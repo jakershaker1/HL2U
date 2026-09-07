@@ -27,6 +27,36 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_compile_definitions(hl2u PRIVATE HL2U_HAS_NILUSR_VENDOR=1)
         target_include_directories(hl2u PUBLIC "${HL2U_VENDORED_NILUSR_DIR}/public")
 
+        # The world module: BSP loading and, eventually, the world render path.
+        # Added here rather than to ENGINE_PORT_SOURCES because every file in
+        # it needs the vendored headers - it defines the byteswap datadescs
+        # that public/bspfile.h only declares.
+        #
+        # These compile into hl2u itself rather than a static library on
+        # purpose: nothing here exposes an interface through InterfaceReg, so
+        # there is no whole-archive question to get wrong.
+        target_sources(hl2u PRIVATE
+            src/world/bsp_swap.cpp
+            src/world/bsp_probe.cpp
+            src/world/bsp_load.cpp
+            src/world/bsp_render.cpp
+        )
+        target_include_directories(hl2u PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            # bsp_load.cpp builds Valve's own worldbrushdata_t rather than a
+            # port-owned structure (docs/WORLD.md section 1), so it includes
+            # engine/gl_model_private.h and the headers that reaches:
+            # host.h, cmodel.h, idispinfo.h, shadowmgr.h, studio.h, Overlay.h.
+            #
+            # These are headers only. No engine object is linked, and
+            # nilusr_engine_bootstrap stays compile-only - gl_model_private.h
+            # was checked to compile standalone against exactly this set before
+            # the loader was written.
+            "${HL2U_VENDORED_NILUSR_DIR}/engine"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/engine"
+            "${HL2U_VENDORED_NILUSR_DIR}/common"
+        )
+
         add_custom_target(hl2u_nilusr_vendor_check ALL
             COMMAND ${CMAKE_COMMAND} -E echo "Using vendored Nilusr from ${HL2U_VENDORED_NILUSR_DIR}"
         )
@@ -483,7 +513,9 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_world3d.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_lightmapped.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_worldvertextransition.cpp
-            nilusr/materialsystem/shaderwiiu/wiiu_vertexlit.cpp)
+            nilusr/materialsystem/shaderwiiu/wiiu_vertexlit.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_modulate.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_water.cpp)
         target_include_directories(nilusr_shaderwiiu PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
         )
@@ -532,6 +564,11 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_latte_shader(tex_vertexcolor g_TexVertexColorShader)
         hl2u_add_latte_shader(lightmapped g_LightmappedShader)
         hl2u_add_latte_shader(vertexlit g_VertexLitShader)
+        hl2u_add_latte_shader(vertexlitenvmap g_VertexLitEnvMapShader)
+        # Detail-textured world surfaces: its own pixel half, but the vertex
+        # half is identical to the plain lightmapped one, so it is shared.
+        hl2u_add_latte_shader(lightmapped_detail g_LightmappedDetailShader
+                              lightmapped_detail lightmapped)
         # Skinned variant; same pixel half, the vertex work differs.
         hl2u_add_latte_shader(vertexlitskinned g_VertexLitSkinnedShader
                               vertexlit)
@@ -603,6 +640,114 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_link_libraries(nilusr_materialsystem PUBLIC
             nilusr_shaderlib nilusr_vtf nilusr_bitmap nilusr_tier2
             nilusr_vstdlib nilusr_mathlib nilusr_build_settings)
+
+        # First non-rendering engine integration slice. Keep this compile-only
+        # until the host/client/server module boundary is wired: the legacy
+        # engine target mixes renderer, audio, and platform entry points in one
+        # shared library. This target proves the host, filesystem, networking,
+        # and system glue can compile for Espresso without changing the active
+        # GX2 backend.
+        set(HL2U_NILUSR_ENGINE_BOOTSTRAP_SOURCES
+            nilusr/engine/common.cpp
+            nilusr/engine/cvar.cpp
+            nilusr/engine/filesystem_engine.cpp
+            nilusr/engine/host.cpp
+            nilusr/engine/host_cmd.cpp
+            nilusr/engine/host_state.cpp
+            nilusr/engine/initmathlib.cpp
+            nilusr/engine/net_chan.cpp
+            nilusr/engine/net_synctags.cpp
+            nilusr/engine/net_ws.cpp
+            nilusr/engine/networkstringtable.cpp
+            nilusr/engine/networkstringtableclient.cpp
+            nilusr/engine/networkstringtableserver.cpp
+            nilusr/engine/quakedef.cpp
+            nilusr/engine/sys_dll.cpp
+            nilusr/engine/sys_dll2.cpp
+            nilusr/engine/sys_engine.cpp
+            nilusr/engine/sys_stubwind.cpp
+            nilusr/engine/zone.cpp
+            nilusr/public/filesystem_helpers.cpp
+            nilusr/public/filesystem_init.cpp
+            nilusr/public/networkvar.cpp
+        )
+        add_library(nilusr_engine_bootstrap STATIC
+            ${HL2U_NILUSR_ENGINE_BOOTSTRAP_SOURCES})
+        target_include_directories(nilusr_engine_bootstrap PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/engine"
+            "${HL2U_VENDORED_NILUSR_DIR}/public"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/engine"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/engine/audio"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/tier0"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/tier1"
+            "${HL2U_VENDORED_NILUSR_DIR}/common"
+            "${HL2U_VENDORED_NILUSR_DIR}/engine/audio"
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/wiiu/compat")
+        target_compile_definitions(nilusr_engine_bootstrap PRIVATE
+            ENGINE_DLL=1
+            DISABLE_STEAM=1
+            NO_STEAM=1
+            NO_WARN_X86_INTRINSICS=1
+            VERSION_SAFE_STEAM_API_INTERFACES=1
+            USE_CONVARS=1)
+        # This is a compile-only probe. Do not link its dependencies here:
+        # doing so would force the renderer/VGUI archives to rebuild whenever
+        # the engine slice is tested.
+        target_link_libraries(nilusr_engine_bootstrap PRIVATE nilusr_build_settings)
+
+        # Compile-only HL2 server slice. The client VPC pulls in renderer and
+        # material-facing code, so it stays outside this non-rendering pass;
+        # server gameplay is the next independent module boundary to validate.
+        # Resolve the exact HL2 source set from server_base.vpc and
+        # server_hl2.vpc. A recursive glob also picks up other games,
+        # stale experiments, and sources whose headers belong to a different
+        # Nilusr revision.
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+        set(HL2U_GAME_SERVER_MANIFEST
+            "${CMAKE_CURRENT_BINARY_DIR}/generated/hl2_server_sources.cmake")
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../tools/vpc_sources.py"
+                    --nilusr "${HL2U_VENDORED_NILUSR_DIR}"
+                    --project game/server
+                    --output-variable HL2U_NILUSR_GAME_SERVER_SOURCES
+            WORKING_DIRECTORY "${HL2U_VENDORED_NILUSR_DIR}/game/server"
+            RESULT_VARIABLE HL2U_VPC_RESULT
+            OUTPUT_VARIABLE HL2U_VPC_OUTPUT
+            ERROR_VARIABLE HL2U_VPC_ERROR)
+        if(NOT HL2U_VPC_RESULT EQUAL 0)
+            message(FATAL_ERROR
+                "Failed to generate the HL2 server source manifest: "
+                "${HL2U_VPC_ERROR}")
+        endif()
+        file(WRITE "${HL2U_GAME_SERVER_MANIFEST}" "${HL2U_VPC_OUTPUT}")
+        include("${HL2U_GAME_SERVER_MANIFEST}")
+        add_library(nilusr_game_server STATIC
+            ${HL2U_NILUSR_GAME_SERVER_SOURCES})
+        target_include_directories(nilusr_game_server PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/game/server"
+            "${HL2U_VENDORED_NILUSR_DIR}/game/server/hl2"
+            "${HL2U_VENDORED_NILUSR_DIR}/game/shared"
+            "${HL2U_VENDORED_NILUSR_DIR}/game/shared/hl2"
+            "${HL2U_VENDORED_NILUSR_DIR}/utils/common"
+            "${HL2U_VENDORED_NILUSR_DIR}/public"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/tier0"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/tier1"
+            "${HL2U_VENDORED_NILUSR_DIR}/common"
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/wiiu/compat")
+        target_compile_definitions(nilusr_game_server PRIVATE
+            GAME_DLL=1
+            HL2_DLL=1
+            SWDS=1
+            USES_SAVERESTORE=1
+            DISABLE_STEAM=1
+            NO_STEAM=1
+            NO_WARN_X86_INTRINSICS=1
+            VERSION_SAFE_STEAM_API_INTERFACES=1)
+        # Keep this target compile-only until the static module link order and
+        # interface ownership are deliberately assembled in the executable.
+        target_link_libraries(nilusr_game_server PRIVATE nilusr_build_settings)
 
         # tier3: the appsystem glue layer VGUI sits on. vgui2's CVGui derives
         # from CTier3AppSystem, so Connect/Disconnect pull in

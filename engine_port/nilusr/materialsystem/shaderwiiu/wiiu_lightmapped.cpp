@@ -32,6 +32,12 @@ BEGIN_SHADER( LightmappedGenericWiiU,
     BEGIN_SHADER_PARAMS
         SHADER_PARAM( ALPHATESTREFERENCE, SHADER_PARAM_TYPE_FLOAT, "0",
                       "Alpha below this is discarded rather than drawn" )
+        SHADER_PARAM( DETAIL, SHADER_PARAM_TYPE_TEXTURE, "",
+                      "High-frequency pattern tiled over the base texture" )
+        SHADER_PARAM( DETAILSCALE, SHADER_PARAM_TYPE_FLOAT, "4",
+                      "How many times the detail texture tiles per base tile" )
+        SHADER_PARAM( DETAILBLENDFACTOR, SHADER_PARAM_TYPE_FLOAT, "1",
+                      "How far the detail texture is mixed in, 0 to 1" )
     END_SHADER_PARAMS
 
     SHADER_INIT_PARAMS()
@@ -43,6 +49,11 @@ BEGIN_SHADER( LightmappedGenericWiiU,
         if ( params[BASETEXTURE]->IsDefined() )
         {
             LoadTexture( BASETEXTURE );
+        }
+
+        if ( params[DETAIL]->IsDefined() )
+        {
+            LoadTexture( DETAIL );
         }
     }
 
@@ -103,6 +114,17 @@ BEGIN_SHADER( LightmappedGenericWiiU,
             pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
             pShaderShadow->EnableTexture( SHADER_SAMPLER1, true );
 
+            // Whether a material has a detail texture is fixed when it is
+            // compiled, so it selects a static combo rather than a dynamic
+            // one. The two combos share a vertex program and differ only in
+            // the pixel half, which is what keeps the detail coordinate out
+            // of the vertex format.
+            const bool bDetail = params[DETAIL]->IsDefined();
+            if ( bDetail )
+            {
+                pShaderShadow->EnableTexture( SHADER_SAMPLER2, true );
+            }
+
             // Two texture coordinate sets, both 2D. The second is the
             // lightmap's, and it has to be declared here or CMeshBuilder will
             // not give the mesh anywhere to put it.
@@ -110,8 +132,8 @@ BEGIN_SHADER( LightmappedGenericWiiU,
             pShaderShadow->VertexShaderVertexFormat(
                 VERTEX_POSITION | VERTEX_COLOR, 2, pTexCoordDims, 0 );
 
-            pShaderShadow->SetVertexShader( "wiiu_lightmapped_vs", 0 );
-            pShaderShadow->SetPixelShader( "wiiu_lightmapped_ps", 0 );
+            pShaderShadow->SetVertexShader( "wiiu_lightmapped_vs", bDetail ? 1 : 0 );
+            pShaderShadow->SetPixelShader( "wiiu_lightmapped_ps", bDetail ? 1 : 0 );
         }
 
         DYNAMIC_STATE
@@ -129,6 +151,36 @@ BEGIN_SHADER( LightmappedGenericWiiU,
             // changes between batches, so this is asked for every draw rather
             // than resolved once.
             pShaderAPI->BindStandardTexture( SHADER_SAMPLER1, TEXTURE_LIGHTMAP );
+
+            if ( params[DETAIL]->IsDefined() )
+            {
+                BindTexture( SHADER_SAMPLER2, DETAIL, FRAME );
+
+                // The pixel shader wants the blend folded, not the blend
+                // factor: mode 0 is base *= lerp(1, 2*detail, f), which is
+                // base * (detail * 2f + (1 - f)). Doing the rearrangement here
+                // costs nothing and saves the shader two operations per pixel.
+                float flScale = params[DETAILSCALE]->GetFloatValue();
+                if ( flScale <= 0.0f )
+                {
+                    flScale = 4.0f;
+                }
+
+                float flBlend = params[DETAILBLENDFACTOR]->GetFloatValue();
+                if ( flBlend < 0.0f )
+                {
+                    flBlend = 0.0f;
+                }
+                else if ( flBlend > 1.0f )
+                {
+                    flBlend = 1.0f;
+                }
+
+                const float kDetailConst[4] = {
+                    flScale, flScale, 2.0f * flBlend, 1.0f - flBlend,
+                };
+                pShaderAPI->SetPixelShaderConstant( 1, kDetailConst, 1 );
+            }
         }
 
         Draw();

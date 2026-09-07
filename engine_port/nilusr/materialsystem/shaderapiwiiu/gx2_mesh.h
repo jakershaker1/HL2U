@@ -194,6 +194,29 @@ namespace gx2
         uint32_t m_nFrameVertexCapacity;
         uint32_t m_nFrameIndexCapacity;
 
+    public:
+        // What a single batch may hold, and what is left in the slice the
+        // current frame is filling. The world renderer sizes its batches from
+        // these before it starts building: it asks how much fits, fills that
+        // much, draws, and repeats. A zero answer does not degrade the picture,
+        // it stops the loop making progress.
+        uint32_t FrameVertexCapacity() const { return m_nFrameVertexCapacity; }
+        uint32_t FrameIndexCapacity() const { return m_nFrameIndexCapacity; }
+
+        uint32_t RemainingVertices() const
+        {
+            return (m_nVertexBump < m_nFrameVertexCapacity)
+                       ? (m_nFrameVertexCapacity - m_nVertexBump) : 0u;
+        }
+
+        uint32_t RemainingIndices() const
+        {
+            return (m_nIndexBump < m_nFrameIndexCapacity)
+                       ? (m_nFrameIndexCapacity - m_nIndexBump) : 0u;
+        }
+
+    private:
+
         int m_nFrameSlice;
         uint32_t m_nVertexBump;      // vertices consumed in the current slice
         uint32_t m_nIndexBump;       // indices consumed in the current slice

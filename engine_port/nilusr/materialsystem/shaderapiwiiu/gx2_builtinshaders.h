@@ -50,6 +50,12 @@ namespace gx2
         // Shares the lightmapped vertex program.
         BUILTIN_SHADER_WORLDVERTEXTRANSITION,
 
+        // The lightmapped surface again with a detail texture folded into the
+        // base colour. The most common world material option in the game -
+        // $detail is on 47.9% of its LightmappedGeneric materials - and it
+        // differs from the plain one only in the pixel half.
+        BUILTIN_SHADER_LIGHTMAPPED_DETAIL,
+
         // Base texture lit by the ambient cube, from the vertex normal.
         // The model shader.
         BUILTIN_SHADER_VERTEXLIT,
@@ -62,6 +68,11 @@ namespace gx2
         // anything that actually deforms needs: one bone per vertex creases
         // and tears at every joint.
         BUILTIN_SHADER_VERTEXLIT_WEIGHTED,
+
+        // The model shader with a cubemap reflection. $envmap is the most
+        // common option on model materials in the game, on 44.4% of them, and
+        // this is the first thing in the port to sample a cubemap at all.
+        BUILTIN_SHADER_VERTEXLIT_ENVMAP,
 
         // Flat magenta, on the transform vertex shader. What a pass whose
         // program could not be resolved draws instead of nothing - see

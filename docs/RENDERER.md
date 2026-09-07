@@ -62,23 +62,51 @@ API earns its keep — see §4.
 |---|---|---|
 | TV render pass, clear, present | `gx2_framebuffer.cpp` | Yes — TV only, no DRC |
 | `ImageFormat` → `GX2SurfaceFormat` | `gx2_format.cpp` | Yes, incl. DXT→BC |
-| Texture alloc / free / handle table | `gx2_texture.cpp` | Yes — surfaces are `LINEAR_ALIGNED`, so untiled source data uploads correctly (§7.1) |
+| Texture alloc / upload / free | `gx2_texture.cpp` | Yes — mip chains, sub-rect blits, and all six cubemap faces. `LINEAR_ALIGNED`, so source data uploads untiled (§7.1) |
 | Sampler cache | `gx2_sampler.cpp` | Yes — built on demand, keyed on filter/clamp |
-| Vertex/index buffers, `VertexDesc_t` | `gx2_mesh.cpp` | Allocates and hands out valid pointers, correctly aligned and flushed on unlock; fixed 160-byte superset vertex |
-| Shader blob load/validate (GFD) | `gx2_shader.cpp` | Yes — accepts `.gsh`, copies, returns an ID. Nothing binds these yet; M1 binds through `gx2_program.cpp` instead |
+| Vertex/index buffers, `VertexDesc_t` | `gx2_mesh.cpp` | Yes — fixed 160-byte superset vertex, three-slice ring for dynamic geometry |
 | Program = VS + PS + fetch shader | `gx2_program.cpp` | Yes — loads a GFD, resolves attributes by name, builds and flushes a fetch shader |
-| Bring-up draw path | `gx2_debugdraw.cpp` | Yes — one triangle, straight to GX2 (M1) |
-| Snapshots / shadow state | `gx2_shadowstate.cpp` | Yes — logical state in, GX2 register objects out, deduped |
-| Draw submission via the material system | `shaderapiwiiu.cpp`, `gx2_mesh.cpp` | Yes — `Bind`/`TakeSnapshot`/`BeginPass`/`RenderPass`, mesh submits per pass |
-| Shader constants, matrix stacks | `shaderapiwiiu.cpp` | Yes — 256 vec4 shadow file with dirty ranges; `cModelViewProj` committed per pass |
-| The port's own `IShader`s | `materialsystem/shaderwiiu/` | `VertexColorWiiU`, `TexturedWiiU` (stands in for `UnlitGeneric`), `World3DWiiU` (depth + culling; stands in for `LightmappedGeneric` and `WorldVertexTransition`) |
-| Texture + sampler binding per pass | `shaderapiwiiu.cpp` | Yes — driven by the snapshot's sampler-enable mask |
-| `gx2_meshrender.cpp`, `gx2_draw.cpp` | | **Superseded stubs** — the real path is above; these still only log |
-| Render state | `gx2_renderstate.cpp` | **Superseded by `gx2_shadowstate.cpp`** |
-| ~440 other `IShaderAPI` methods | `shaderapiwiiu_stubs.h` | Inert defaults (generated) |
-| Offline assembler | `tools/latte-assembler` | Built, verified byte-identical against wut's reference `.gsh`. Wired into CMake: `shaders/latte/*.{vsh,psh}` are assembled and embedded in the RPX |
-| Shader disassembler | `tools/gsh_dump.py` | Yes — reads back an assembled `.gsh`, the only check available without a device |
+| Program cache | `gx2_programcache.cpp` | Yes — keyed on (name, static index, dynamic index); a miss draws magenta rather than nothing (§5.4) |
+| Snapshots / shadow state | `gx2_shadowstate.cpp` | Yes — logical state in, GX2 register objects out, deduped. Includes polygon offset |
+| Draw submission via the material system | `shaderapiwiiu.cpp`, `gx2_mesh.cpp` | Yes — `Bind`/`TakeSnapshot`/`BeginPass`/`RenderPass` |
+| Shader constants, matrix stacks | `shaderapiwiiu.cpp` | Yes — 256 vec4 shadow files (VS and PS) with dirty ranges |
+| Lighting | `shaderapiwiiu.cpp` | Ambient cube, up to four directional lights, world-space model matrix |
+| Skinning | `shaderapiwiiu.cpp`, `vertexlit*.vsh` | Rigid one-bone and weighted three-bone, selected by the dynamic index |
+| Fog | `shaderapiwiiu.cpp` | Linear, incl. `LINEAR_BELOW_FOG_Z` treated as linear. `FogMaxDensity` recorded, not applied |
+| The port's own `IShader`s | `materialsystem/shaderwiiu/` | `LightmappedGeneric` (+`$detail`), `WorldVertexTransition`, `VertexLitGeneric` (+`$envmap`, +skinning), `UnlitGeneric`, `Modulate`/`DecalModulate`, `Water` (stand-in), `Sky` and `UnlitTwoTexture` by fallback |
+| Shader coverage | — | **87.6%** of the game's 5,205 materials resolve to a real shader (`tools/vmt_shader_census.py`). The rest are sprites, eyes, teeth, cable and refract |
+| Batch limits | `shaderapiwiiu.cpp` | 8192 vertices / 32768 indices, reported through `GetMaxVerticesToRender` / `GetMaxIndicesToRender` |
+| Render targets | `shaderapiwiiu.cpp` | **No** — `SetRenderTarget` only ever binds the back buffer. Blocks water, refraction and monitors |
+| ~280 other `IShaderAPI` methods | `shaderapiwiiu_stubs.h` | Inert defaults. Roughly half are capability queries or fixed-function paths where a stub *is* the right answer (§2.1) |
+| Offline assembler | `tools/latte-assembler` | Built, verified byte-identical against wut's reference `.gsh`. Wired into CMake |
+| Shader disassembler | `tools/gsh_dump.py` | Yes — the only check available without a device. Walks the CF program rather than scanning for it |
+| Material census | `tools/vmt_shader_census.py` | Reads the VPKs host-side and tallies which shader each material names |
 | Valve shader C++ (`stdshaders`) | vendored, 745 files | **Not compiled** — but see §5 |
+
+### 2.1 What the remaining stubs are
+
+The count on its own is misleading. Of roughly 280 unimplemented methods:
+
+- **~64 are capability queries.** `SupportsMSAAMode`, `SupportsFetch4`,
+  `GetHDRType`, `MaxUserClipPlanes`. A stub returning "no" is the correct
+  answer for this hardware, not a gap.
+- **~35 are fixed-function legacy.** `Color3f`, `TexGen`, `Ortho`, `Rotate`,
+  `CustomTextureStages` — DX7-era paths that never execute once drawing goes
+  through shaders.
+- **~25 are debug, PIX and threading no-ops**, correct as no-ops in a
+  single-threaded renderer.
+
+A few more are stubs *by design* rather than by omission.
+`VertexShaderVertexFormat` does nothing because this backend uses one fixed fat
+vertex layout, which is why a bone index reaches the GPU even though no format
+declares it. `CullMode` and `FogMode` are stubbed because culling arrives
+through the shadow state's `EnableCulling` and fog through `SceneFogMode` —
+both work.
+
+What is genuinely missing, by feature: render targets and readback (13),
+HDR/sRGB/tonemapping (11), flashlight/shadows/morph/flex (10), clip planes (9),
+stencil (8), occlusion queries (5), plus pixel-shader combos, scissor and
+separate-alpha blending.
 
 ---
 
@@ -809,39 +837,96 @@ the actual fault is material resolution. Check `GetShaderName()`, not just
 `IsErrorMaterial()`. Every brush face in HL2 is `LightmappedGeneric`, so this
 is the default outcome until that name is registered.
 
-**M4 — The world.** `LightmappedGeneric` unbumped, lightmap pages, fog in the
-pixel shader, static meshes, BSP index buffers.
-*Acceptance:* a loaded map renders recognisably, lit.
+**M4 — The world. Shader side done, verified on device; awaiting a map.**
+`LightmappedGeneric` renders unbumped with lightmap pages and fog, and with a
+`$detail` texture as static combo 1 - $detail is the most common world material
+option in the game, on 47.9% of the 2,007 `LightmappedGeneric` materials, ahead
+of `$envmap` at 25.2% and `$bumpmap` at 21.3%. `WorldVertexTransition` blends
+two base textures by vertex alpha. Decals draw multiply-blended with a depth
+bias, and the sky falls back to `UnlitGeneric` the way Valve's own low-end path
+does.
+*Acceptance:* a loaded map renders recognisably, lit. **Met, verified under
+Cemu.** `background01` renders as City 17 — correct geometry and depth, real
+textures at the right scale, and baked lighting whose shadow boundaries follow
+the geometry. 1811 surfaces, 4858 triangles.
 
-**M5 — Models.** `VertexLitGeneric`, ambient cube, up to 4 dynamic lights,
-skinning through c58+.
-*Acceptance:* an animated model renders lit and deforms correctly.
+The loader is the port's own (`engine_port/src/world/`), building Valve's
+`worldbrushdata_t` rather than a port-owned structure so that `gl_rsurf.cpp` and
+friends stay droppable later. See [WORLD.md](WORLD.md) for how it was built and
+what it does not yet do — culling, sorting and static meshes are Phase 5,
+displacements Phase 7. §10 there covers the renderer-side changes still
+outstanding.
 
-**M6 — Everything else, and performance.** Water/refract/sprites/particles,
-render targets, packed vertex formats, tiled texture upload, display lists,
-snapshot diffing.
+**M5 — Models. Done, verified on device.** `VertexLitGeneric` with an ambient
+cube and up to four directional lights; rigid one-bone and weighted three-bone
+skinning, selected by the dynamic index; and `$envmap` cubemap reflections as
+static combo 1, which is the most common model material option at 44.4%.
+
+Weighted skinning was measured rather than eyeballed: the same three-row strip
+drawn twice side by side, once with the seam row shared between two bones and
+once rigid, needs no projection arithmetic to compare - the weighted seam has
+to move exactly half as far. It moved 18.6 px against 37.6, a ratio of 0.494,
+with the fully-bound top row matching at 81.0 px in both as a control.
+
+**M6 — Everything else, and performance.** Render targets (which gate water,
+refraction and monitors), bumped lightmaps, sprites and particles, HDR,
+stencil, clip planes, packed vertex formats, tiled texture upload, display
+lists, snapshot diffing.
+
+*Started:* water renders as a stand-in rather than the error material (§10),
+and all six cubemap faces upload. The reflective half of water is still
+unreachable without render targets.
 
 ---
 
 ## 10. Traps already in the tree
 
-Bugs and near-bugs visible now, worth fixing as the relevant milestone lands
-rather than being rediscovered from a black screen:
+Bugs and near-bugs worth fixing as the relevant milestone lands rather than
+being rediscovered from a black screen. Struck-through entries have been fixed
+and verified on device; they are kept because the reasoning is the useful part.
 
 | Where | What |
 |---|---|
 | ~~`gx2_mesh.cpp:26`~~ | ~~Buffer alignment is 32; needs 0x40 (vertex) / 0x20 (index)~~ — fixed, uses the wut constants |
 | ~~`gx2_mesh.cpp:264,298`~~ | ~~`Unlock` never calls `GX2Invalidate`~~ — fixed, both paths flush the written span |
-| `shaderapiwiiu.cpp:232` | One shared dynamic mesh, no ring, no fence — corrupts in-flight draws |
-| `shaderapiwiiu.cpp:526` | `ComputeVertexFormat` returns `VERTEX_POSITION` regardless of snapshots — mis-sizes every vertex as soon as materials are real |
-| `gx2_texture.cpp:278` | Linear `memcpy` into a tiled surface (§7.1) |
+| ~~One shared dynamic mesh, no ring~~ | ~~Corrupts in-flight draws~~ — fixed, three-slice ring (`DYNAMIC_FRAME_SLICES`) |
+| ~~`main.cpp` hardcodes 720p~~ | ~~while the TV surface may be 1080p~~ — fixed, `wiiu::getTVSize()` |
+| ~~`gx2_texture.cpp` linear `memcpy` into a tiled surface~~ | — surfaces are `LINEAR_ALIGNED`; the copy is block- and slice-aware |
+| ~~`imesh.h:1920` vertex colours are ARGB~~ | — handled by the attribute mask `.yzwx` with `GX2_ENDIAN_SWAP_NONE` (§6.3) |
+| ~~Model matrix overwrites bone 0~~ | ~~`VERTEX_SHADER_MODEL` is register 58, which is also bone slot 0~~ — fixed, `CommitModelMatrix` skips when skinning |
+| `shaderapiwiiu.cpp` `ComputeVertexFormat` | Returns `VERTEX_POSITION` regardless of snapshots. Benign today because the fat vertex ignores it — but anything that starts sizing vertices from it will be wrong |
 | `gx2_framebuffer.cpp` | TV only; the DRC is never rendered |
-| `shaderapiwiiu.cpp:202` | Standard `white` texture destroyed before first use |
 | `gx2_shader.cpp` | `FindShader` is a linear scan over 1024 slots, called per bind |
-| `main.cpp` | Hardcodes 720p while the TV surface may be 1080p (§3.5) |
-| `imesh.h:1920` | Vertex colours are ARGB in memory on this target (§6.3) |
 | `GetDynamicMesh` | Ignores `pVertexOverride` / `pIndexOverride`, which the engine uses for static prop batching |
 | `CGX2Mesh::BeginCastBuffer` | Silently ignores 32-bit index requests |
+| Program cache combo space | `(static 1, dynamic ≥1)` has no program: a material that is both reflective and skinned draws the magenta marker |
+| `WaterWiiU` | A stand-in that looks plausible, which is the dangerous kind. Replace once render targets exist |
+| Cemu readback | The emulator never writes render targets back to emulated RAM, so no GPU readback path can be tested on it — not this one, and not a future `ReadPixels` |
+
+---
+
+## 10.1 The integration surface
+
+What the engine's world path asks of the material system, checked by
+cross-referencing `gl_rsurf.cpp`, `gl_lightmap.cpp`, `modelloader.cpp` and
+`gl_matsysiface.cpp` against the backend. 52 distinct methods; these are the
+ones still missing:
+
+| Method | Consequence |
+|---|---|
+| `SetHeightClipMode` | Water clipping. No clip planes yet |
+| `CopyRenderTargetToTexture` | Water and refraction. Needs render targets |
+| `Translate` | Untraced — may be handled by `CMatRenderContext`'s matrix stack |
+
+Two notes that cost time to establish, so they are written down:
+
+- **`BindVertexBuffer` / `BindIndexBuffer` / `GetDynamicIndexBuffer` are not
+  needed.** They appear in `gl_rsurf.cpp` only under `#ifdef NEWMESH`, which is
+  never defined. The world path uses `CreateStaticMesh`, which works.
+- **Bumped lightmaps degrade gracefully.** The bumped page layout is
+  `[base][bump1][bump2][bump3]` and the base sub-rect comes first, so an
+  unbumped shader sampling a bumped page gets correct flat lighting rather than
+  corruption. `$bumpmap` is on 21.3% of world materials, so this matters.
 
 ---
 

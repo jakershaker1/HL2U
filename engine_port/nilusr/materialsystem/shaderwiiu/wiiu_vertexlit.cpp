@@ -31,6 +31,10 @@ BEGIN_SHADER( VertexLitGenericWiiU,
     BEGIN_SHADER_PARAMS
         SHADER_PARAM( ALPHATESTREFERENCE, SHADER_PARAM_TYPE_FLOAT, "0",
                       "Alpha below this is discarded rather than drawn" )
+        SHADER_PARAM( ENVMAP, SHADER_PARAM_TYPE_TEXTURE, "",
+                      "Cubemap reflected off this surface" )
+        SHADER_PARAM( ENVMAPTINT, SHADER_PARAM_TYPE_COLOR, "[1 1 1]",
+                      "How strongly, and in what colour, the reflection shows" )
     END_SHADER_PARAMS
 
     SHADER_INIT_PARAMS()
@@ -42,6 +46,11 @@ BEGIN_SHADER( VertexLitGenericWiiU,
         if ( params[BASETEXTURE]->IsDefined() )
         {
             LoadTexture( BASETEXTURE );
+        }
+
+        if ( params[ENVMAP]->IsDefined() )
+        {
+            LoadCubeMap( ENVMAP );
         }
     }
 
@@ -81,6 +90,15 @@ BEGIN_SHADER( VertexLitGenericWiiU,
 
             pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
 
+            // Whether a material reflects is fixed when it is compiled, so it
+            // picks a static combo. Skinning stays on the dynamic index - the
+            // two axes are independent, which is the point of having both.
+            const bool bEnvMap = params[ENVMAP]->IsDefined();
+            if ( bEnvMap )
+            {
+                pShaderShadow->EnableTexture( SHADER_SAMPLER1, true );
+            }
+
             // VERTEX_NORMAL is what separates this from every shader written
             // here so far. A lightmapped surface needs no normal - its lighting
             // was baked into a page - but an ambient cube is a function of
@@ -90,8 +108,8 @@ BEGIN_SHADER( VertexLitGenericWiiU,
                 VERTEX_POSITION | VERTEX_NORMAL | VERTEX_COLOR,
                 1, &nTexCoordDims, 0 );
 
-            pShaderShadow->SetVertexShader( "wiiu_vertexlit_vs", 0 );
-            pShaderShadow->SetPixelShader( "wiiu_vertexlit_ps", 0 );
+            pShaderShadow->SetVertexShader( "wiiu_vertexlit_vs", bEnvMap ? 1 : 0 );
+            pShaderShadow->SetPixelShader( "wiiu_vertexlit_ps", bEnvMap ? 1 : 0 );
         }
 
         DYNAMIC_STATE
@@ -109,6 +127,15 @@ BEGIN_SHADER( VertexLitGenericWiiU,
             // material draws a static prop and an animated one. So it selects a
             // combo of this shader rather than a different shader, which is
             // what the dynamic index is for.
+            if ( params[ENVMAP]->IsDefined() )
+            {
+                BindTexture( SHADER_SAMPLER1, ENVMAP, FRAME );
+
+                float tint[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+                params[ENVMAPTINT]->GetVecValue( tint, 3 );
+                pShaderAPI->SetPixelShaderConstant( 1, tint, 1 );
+            }
+
             // The combo is the bone count: 0 unskinned, 1 rigid, 2 and 3
             // weighted. Clamped because the constant file holds a fixed number
             // of matrices and a shader picked for four bones would read past

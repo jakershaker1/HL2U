@@ -35,10 +35,18 @@
 // routing it through the layer that is not written yet would defeat the point.
 #include "gx2_debugdraw.h"
 
+// The world module. See docs/WORLD.md.
+//   bsp_probe - describes a map without loading it (Phase 0)
+//   bsp_load  - reads it into Valve's worldbrushdata_t (Phase 1)
+#include "world/bsp_probe.h"
+#include "world/bsp_load.h"
+#include "world/bsp_render.h"
+
 #include <whb/sdcard.h>
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 // Owned by materialsystem, whose header is not on this target's include path.
 // Declared rather than included so the one call below does not require opening
@@ -54,8 +62,32 @@ namespace {
 
 // Route Source's spew (Msg/Warning/Error) into the Wii U log so engine
 // output shows up in Cemu's log window and over UDP on hardware.
+//
+// The '%' escaping is not paranoia. tier0 has already run vsnprintf by the
+// time a message reaches here, so pMsg holds literal text - but WHBLogPrintf
+// formats it into its own buffer and then hands that buffer to OSReport as a
+// *format string*, so a surviving '%' is reinterpreted there. The symptom is
+// the message being truncated at the '%' and the next one concatenated onto
+// it, with the newline lost too.
+//
+// Escaping here rather than at every call site, because the messages that hit
+// this are mostly Valve's, not the port's - and a percentage in a diagnostic
+// is exactly the kind of thing nobody thinks to check.
 SpewRetval_t HL2USpewOutput(SpewType_t type, const tchar* pMsg) {
-    WHBLogPrintf("%s", pMsg);
+    if (pMsg && strchr(pMsg, '%')) {
+        char szEscaped[2048];
+        size_t o = 0;
+        for (const char* p = pMsg; *p && o + 2 < sizeof(szEscaped); ++p) {
+            szEscaped[o++] = *p;
+            if (*p == '%') {
+                szEscaped[o++] = '%';
+            }
+        }
+        szEscaped[o] = '\0';
+        WHBLogPrintf("%s", szEscaped);
+    } else {
+        WHBLogPrintf("%s", pMsg);
+    }
     return type == SPEW_ASSERT ? SPEW_DEBUGGER : SPEW_CONTINUE;
 }
 
@@ -1404,6 +1436,87 @@ int main(int argc, char** argv) {
     BringUpCvarSystem(Sys_GetFactoryThis());
 
     IFileSystem* pFileSystem = BringUpFileSystem();
+
+    // World bring-up, phase 0: prove the BSP byteswap before anything depends
+    // on it. This reads a header and a single lump; it loads nothing and
+    // renders nothing.
+    //
+    // Runs here, before the material system, because it needs only the
+    // filesystem - so a fault in it is unambiguously a BSP fault rather than
+    // something that happened to surface after the device came up.
+    //
+    // There is no usable command line on this platform - the Homebrew Launcher
+    // passes a path and nothing else - so the default has to do something
+    // useful unaided: list what is on the card and probe the smallest map.
+    // That is also the map docs/WORLD.md section 11 says to start from.
+    // -bspprobe <mapname> overrides it under Cemu, where a command line exists.
+    if (pFileSystem) {
+        const char* pszProbeMap = CommandLine()->ParmValue("-bspprobe",
+                                                           (const char*)nullptr);
+
+        // On hardware there is no command line at all, so the map also comes
+        // from a one-line file on the card: sd:/wiiu/hl2u/hl2u_map.txt holding
+        // a bare map name. That is the only way to change map without a
+        // rebuild on this platform, and it is worth having well before there
+        // is a menu to do it from.
+        //
+        // The file is "<mapname> [nocull] [freeze]". Two extra words rather
+        // than two more files: the culling A/B in docs/WORLD.md section 7 needs
+        // the same build run twice with one flag different and the camera at a
+        // repeatable pose, and on this platform the only way to change either
+        // without a rebuild is a file on the card.
+        char szFromFile[128] = { 0 };
+        if (!pszProbeMap) {
+            CUtlBuffer buf(0, 0, CUtlBuffer::TEXT_BUFFER);
+            if (pFileSystem->ReadFile("hl2u_map.txt", "GAME", buf)) {
+                V_strncpy(szFromFile, (const char*)buf.Base(), sizeof(szFromFile));
+
+                if (Q_stristr(szFromFile, "nofrustum")) {
+                    world::SetFrustumCullEnabled(false);
+                    Msg("HL2U: bsp: frustum culling DISABLED (reference)\n");
+                }
+                if (Q_stristr(szFromFile, "nopvs")) {
+                    world::SetPvsEnabled(false);
+                    Msg("HL2U: bsp: PVS DISABLED\n");
+                }
+                if (Q_stristr(szFromFile, "freeze")) {
+                    world::SetCameraFrozen(true);
+                    Msg("HL2U: bsp: camera frozen\n");
+                }
+
+                // The map name is the first token.
+                for (char* p = szFromFile; *p; ++p) {
+                    if (*p == '\r' || *p == '\n' || *p == ' ' || *p == '\t') {
+                        *p = '\0';
+                        break;
+                    }
+                }
+                if (szFromFile[0]) {
+                    Msg("HL2U: bsp: map from hl2u_map.txt = '%s'\n", szFromFile);
+                    pszProbeMap = szFromFile;
+                }
+            }
+        }
+
+        char szSmallest[64] = { 0 };
+        if (!pszProbeMap) {
+            world::BspListMaps(pFileSystem, 20, szSmallest, sizeof(szSmallest));
+            if (szSmallest[0]) {
+                pszProbeMap = szSmallest;
+            }
+        }
+        if (pszProbeMap) {
+            world::BspProbe(pFileSystem, pszProbeMap);
+
+            // Phase 1: read it into Valve's worldbrushdata_t and check the
+            // result structurally. Nothing renders from this yet - the
+            // materials it needs are Phase 2 and the draw is Phase 4.
+            if (world::LoadBsp(pFileSystem, pszProbeMap)) {
+                world::BspValidateWorld();
+            }
+        }
+    }
+
     IMaterialSystem* pMaterialSystem = nullptr;
     vgui::VPANEL vguiRoot = 0;
     if (pFileSystem) {
@@ -1412,6 +1525,17 @@ int main(int argc, char** argv) {
         pMaterialSystem = BringUpMaterialSystem(pFileSystem);
         if (pMaterialSystem) {
             vguiRoot = BringUpVGui();
+
+            // Phase 2: now that there is a material system, resolve the
+            // world's materials and report what they resolved to.
+            //
+            // Deliberately after the load rather than part of it. Loading
+            // needs only the filesystem, so a fault there is unambiguously a
+            // BSP fault; this needs a live material system and is where
+            // content problems surface instead.
+            if (world::WorldBrush()) {
+                world::ResolveMaterials();
+            }
         }
     }
 
@@ -1454,6 +1578,11 @@ int main(int argc, char** argv) {
     IMaterial* pCubeMaterial = nullptr;
     if (pMaterialSystem) {
         static const char* const kCandidates[] = {
+            // First choice carries a $detail texture, which is the most common
+            // option on world materials in the game - so the surface the test
+            // scene shows exercises the combo most of a real level would use.
+            // $detailscale 6.783, $detailblendfactor 0.8.
+            "plaster/plasterwallpaper006a_c17",
             "brick/brickwall003a",
             "concrete/concretewall001a",
             "metal/metalwall001a",
@@ -1501,6 +1630,29 @@ int main(int argc, char** argv) {
         }
     }
 
+    // The same model shader with a cubemap reflection - $envmap is on 44.4% of
+    // the game's VertexLitGeneric materials, the most common option they carry.
+    //
+    // Deliberately a separate material from the one the skinned tests use.
+    // $envmap selects static combo 1 and skinning selects a dynamic combo, and
+    // there is no program registered at (static 1, dynamic >= 1) - a material
+    // that was both reflective and skinned would resolve to the magenta marker.
+    // That hole is real and worth seeing on its own terms rather than through a
+    // test that quietly triggers it.
+    IMaterial* pEnvMapMaterial = nullptr;
+    if (pMaterialSystem) {
+        KeyValues* pVMT = new KeyValues("VertexLitGeneric");
+        pVMT->SetString("$basetexture", "brick/brickwall003a");
+        pVMT->SetString("$envmap", "engine/defaultcubemap");
+        pVMT->SetString("$envmaptint", "[1 1 1]");
+        pEnvMapMaterial = pMaterialSystem->CreateMaterial("__hl2u_envmap", pVMT);
+        if (pEnvMapMaterial) {
+            pEnvMapMaterial->IncrementReferenceCount();
+            Msg("HL2U: envmap material shader = %s\n",
+                pEnvMapMaterial->GetShaderName());
+        }
+    }
+
     // A model material. VertexLitGeneric is what every prop in the game names.
     IMaterial* pModelMaterial = nullptr;
     if (pMaterialSystem) {
@@ -1515,6 +1667,62 @@ int main(int argc, char** argv) {
     IMaterial* pAlphaTestMaterial = nullptr;
     IMaterial* pTranslucentMaterial = nullptr;
     if (pMaterialSystem) {
+        // Force a real cubemap through the load path. Every reflective surface
+        // in the game samples one, and until now only the first of its six
+        // faces was ever written.
+        //
+        // This is a load probe, not a reflection test: it proves the six faces
+        // are uploaded and land in the right slices, which is what the
+        // addressing arithmetic can be checked against. Whether they are in
+        // the right ORDER and orientation cannot be seen until something
+        // samples a cubemap, which needs a pixel shader built on the CUBE
+        // instruction - the opcode is in the assembler's table, so the path
+        // exists, but it is not written yet.
+        {
+            static const char* const kCubemaps[] = {
+                "engine/defaultcubemap",
+                "editor/cubemap",
+                "skybox/sky_day01_01",
+            };
+            for (int i = 0; i < (int)(sizeof(kCubemaps) / sizeof(kCubemaps[0])); ++i) {
+                ITexture* pCube = pMaterialSystem->FindTexture(
+                    kCubemaps[i], TEXTURE_GROUP_CUBE_MAP, false);
+                if (pCube && !pCube->IsError()) {
+                    Msg("HL2U: cubemap '%s' loaded: %dx%d, %s\n", kCubemaps[i],
+                        pCube->GetActualWidth(), pCube->GetActualHeight(),
+                        pCube->IsCubeMap() ? "is a cubemap" : "NOT a cubemap");
+                    pCube->IncrementReferenceCount();
+                } else {
+                    Msg("HL2U: cubemap '%s' not found\n", kCubemaps[i]);
+                }
+            }
+        }
+
+        // Which shader each of the game's material types actually resolves to.
+        // A material naming a shader the port does not provide becomes the
+        // error material, so this is the difference between a surface that
+        // renders wrong and one that renders magenta. Names taken from the
+        // content itself via tools/vmt_shader_census.py, not from memory.
+        {
+            static const char* const kProbe[] = {
+                "skybox/sky_day03_06b_hdrup",       // sky            2.5%
+                "decals/metal/shot5",               // decalmodulate  1.1%
+                "vgui/screens/vgui_overlay",        // modulate       0.3%
+                "overlays/shorewave002a",           // unlittwotexture 1.3%
+                "dev/ocean",                        // water          0.9%
+                "nature/water_dx70",                // water fallback chain
+            };
+            for (int i = 0; i < (int)(sizeof(kProbe) / sizeof(kProbe[0])); ++i) {
+                IMaterial* pMat = pMaterialSystem->FindMaterial(
+                    kProbe[i], TEXTURE_GROUP_OTHER, true);
+                if (pMat) {
+                    Msg("HL2U: [shader probe] %-32s -> %s%s\n",
+                        kProbe[i], pMat->GetShaderName(),
+                        pMat->IsErrorMaterial() ? "  (ERROR MATERIAL)" : "");
+                }
+            }
+        }
+
         ITexture* pAlphaTex = pMaterialSystem->CreateProceduralTexture(
             "__hl2u_alphapattern", TEXTURE_GROUP_OTHER, 64, 64,
             IMAGE_FORMAT_RGBA8888,
@@ -1583,7 +1791,11 @@ int main(int argc, char** argv) {
     // allocate a page, fill it, and the lock/update/unlock sequence is exactly
     // what a level load performs. Doing it now means the lightmap plumbing is
     // known-good before there is a map to blame.
-    if (pMaterialSystem && pCubeMaterial) {
+    //
+    // Skipped once a world is loaded. BeginLightmapAllocation *resets* the
+    // packer, so whichever allocation runs last owns the pages - the world's
+    // and this one cannot both be live, and the world's is the real thing.
+    if (pMaterialSystem && pCubeMaterial && !world::WorldBrush()) {
         const int kLightmapSize = 32;
         int nOffset[2] = { 0, 0 };
 
@@ -1652,6 +1864,22 @@ int main(int argc, char** argv) {
                 nPageID, kLightmapSize, kLightmapSize);
         } else {
             Warning("HL2U: no lightmap page for sort id %d\n", nSortID);
+        }
+    }
+
+    // Phase 3: the world's lightmaps.
+    //
+    // Runs after the test allocation above rather than instead of it so the
+    // two stay independent - with no map on the card the test path still
+    // exercises the same plumbing.
+    //
+    // Fullbright first, deliberately. docs/WORLD.md section 5.4: "the level is
+    // there but unlit" is a far better place to debug from than "the level is
+    // not there", and the two differ by one argument.
+    if (pMaterialSystem && world::WorldBrush()) {
+        static const bool kWorldFullbright = false;
+        if (world::AllocateLightmaps()) {
+            world::UploadLightmaps(kWorldFullbright);
         }
     }
 
@@ -1763,10 +1991,21 @@ int main(int argc, char** argv) {
                 //
                 // The fog colour matches nothing else on screen, so a surface
                 // that is fogged is obvious and one that is not is equally so.
-                pRC->FogMode(MATERIAL_FOG_LINEAR);
-                pRC->FogStart(300.0f);
-                pRC->FogEnd(520.0f);
-                pRC->FogColor3f(0.10f, 0.45f, 0.30f);
+                //
+                // Only for the test scene. This range is tuned to a cube 400
+                // units away; a world is thousands of units across, so every
+                // surface past 520 units comes out solid fog green. That is
+                // exactly what the first world frame looked like - the
+                // pavement under the camera was correct and everything beyond
+                // it was a flat green wall.
+                if (!world::WorldBrush()) {
+                    pRC->FogMode(MATERIAL_FOG_LINEAR);
+                    pRC->FogStart(300.0f);
+                    pRC->FogEnd(520.0f);
+                    pRC->FogColor3f(0.10f, 0.45f, 0.30f);
+                } else {
+                    pRC->FogMode(MATERIAL_FOG_NONE);
+                }
 
                 // First real geometry in the port. Drawn after the clear and
                 // before vgui, straight into the TV pass the material system
@@ -1790,17 +2029,38 @@ int main(int argc, char** argv) {
                     gx2::DebugDrawTexturedQuad(flSpin);
                 }
 
+                // With a map loaded the world owns the frame; the test
+                // scene is built in camera space at the origin and would be
+                // buried inside the level.
+                const bool bDrawTestScene = !world::WorldBrush();
+
+                // The world, first and on its own.
+                //
+                // When a map is loaded it owns the frame: the test scene's
+                // geometry sits at the origin in camera space and would be
+                // buried inside the level, and its lightmap page was never
+                // allocated (the world's allocation supersedes it). Drawing
+                // both would make "is the world right" impossible to answer
+                // by looking.
+                if (world::WorldBrush()) {
+                    world::UpdateCamera(1.0f / 60.0f);
+                    world::DrawWorld(pRC);
+                    if (!bLoggedStages) {
+                        world::ReportLastFrame();
+                    }
+                }
+
                 // 3D first: it writes depth, and the flat overlays after it
                 // do not test against it.
-                if (pCubeMaterial) {
+                if (pCubeMaterial && bDrawTestScene) {
                     DrawTestCube(pRC, pCubeMaterial, t);
                 }
 
-                if (pBlendMaterial) {
+                if (pBlendMaterial && bDrawTestScene) {
                     DrawTransitionQuad(pRC, pBlendMaterial, t);
                 }
 
-                if (pAlphaTestMaterial) {
+                if (pAlphaTestMaterial && bDrawTestScene) {
                     DrawFlatQuad(pRC, pAlphaTestMaterial, 190.0f);
                 }
 
@@ -1808,7 +2068,7 @@ int main(int argc, char** argv) {
                 // would sample these from a light cache at the object's
                 // position; here they are chosen so each face of the test cube
                 // is identifiable on sight.
-                if (pModelMaterial) {
+                if (pModelMaterial && bDrawTestScene) {
                     Vector4D ambientCube[6] = {
                         Vector4D(0.90f, 0.15f, 0.15f, 1.0f),   // +x  red
                         Vector4D(0.30f, 0.05f, 0.05f, 1.0f),   // -x  dim red
@@ -1844,7 +2104,10 @@ int main(int argc, char** argv) {
                     off.m_Type = MATERIAL_LIGHT_DISABLE;
                     pRC->SetLight(1, off);
 
-                    DrawLitCube(pRC, pModelMaterial, 0.0f, t);
+                    DrawLitCube(pRC,
+                                pEnvMapMaterial ? pEnvMapMaterial
+                                                : pModelMaterial,
+                                0.0f, t);
 
                     // The bone that moves swings through +/- 40 degrees; the
                     // other holds still.
@@ -1871,11 +2134,11 @@ int main(int argc, char** argv) {
                 // Last, and in front. Translucent geometry has to be drawn
                 // after whatever it blends over, because with depth writes off
                 // it cannot sort itself.
-                if (pTranslucentMaterial) {
+                if (pTranslucentMaterial && bDrawTestScene) {
                     DrawFlatQuad(pRC, pTranslucentMaterial, 0.0f, 130.0f);
                 }
 
-                if (pDebugMaterial) {
+                if (pDebugMaterial && bDrawTestScene) {
                     if (!bLoggedStages) Msg("HL2U: [frame] material quad...\n");
                     DrawMaterialQuad(pRC, pDebugMaterial);
                     if (!bLoggedStages) Msg("HL2U: [frame] material quad ok\n");

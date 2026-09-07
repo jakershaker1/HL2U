@@ -268,7 +268,7 @@ extern "C" void __cdecl FailSafe( unsigned int uStructuredExceptionCode, struct 
 
 #endif
 
-#if defined( POSIX )
+#if defined( POSIX ) && !defined( __DEVKITPPC__ )
 
 static sigjmp_buf g_mark;
 static void posix_signal_handler( int i )
@@ -277,6 +277,17 @@ static void posix_signal_handler( int i )
 }
 
 #define DO_TRY		if ( sigsetjmp( g_mark, 1 ) == 0 )
+#define DO_CATCH	else
+
+#elif defined( __DEVKITPPC__ )
+
+static jmp_buf g_mark;
+static void posix_signal_handler( int i )
+{
+	longjmp( g_mark, -1 );
+}
+
+#define DO_TRY		if ( setjmp( g_mark ) == 0 )
 #define DO_CATCH	else
 
 #else
@@ -1401,6 +1412,8 @@ void CEngineAPI::PumpMessagesEditMode( bool &bIdle, long &lIdleCount )
 	}
 #elif defined( USE_SDL )
 	Error( "Not supported" );
+#elif defined( __DEVKITPPC__ )
+	// Wii U has no desktop message queue; input was polled above.
 #else
 #error
 #endif

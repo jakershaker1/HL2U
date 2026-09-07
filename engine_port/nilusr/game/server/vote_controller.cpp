@@ -780,6 +780,9 @@ void CVoteController::TrackVoteCaller( CBasePlayer *pPlayer )
 	if ( !pPlayer )
 		return;
 
+#if defined( NO_STEAM )
+	return;
+#else
 	CSteamID steamID;
 	pPlayer->GetSteamID( &steamID );
 
@@ -792,6 +795,7 @@ void CVoteController::TrackVoteCaller( CBasePlayer *pPlayer )
 	}
 
 	m_VoteCallers.Insert( steamID.ConvertToUint64(), gpGlobals->curtime + sv_vote_creation_timer.GetInt() );
+#endif
 };
 
 //-----------------------------------------------------------------------------
@@ -802,6 +806,10 @@ bool CVoteController::CanEntityCallVote( CBasePlayer *pPlayer, int &nCooldown )
 	if ( !pPlayer )
 		return false;
 	
+#if defined( NO_STEAM )
+	nCooldown = 0;
+	return true;
+#else
 	CSteamID steamID;
 	pPlayer->GetSteamID( &steamID );
 
@@ -819,6 +827,7 @@ bool CVoteController::CanEntityCallVote( CBasePlayer *pPlayer, int &nCooldown )
 	}
 
 	return true;
+#endif
 };
 
 //-----------------------------------------------------------------------------

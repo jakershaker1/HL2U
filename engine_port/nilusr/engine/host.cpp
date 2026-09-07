@@ -3904,7 +3904,7 @@ void Host_PostInit()
 		EngineVGui()->PostInit();
 	}
 
-#if defined( LINUX ) && !defined ANDROID
+#if defined( LINUX ) && !defined ANDROID && !defined( __DEVKITPPC__ )
 	const char en_US[] = "en_US.UTF-8";
 	const char *CurrentLocale = setlocale( LC_ALL, NULL );
 	if ( !CurrentLocale )
@@ -3919,7 +3919,7 @@ void Host_PostInit()
 						en_US, CurrentLocale, en_US );
 		SDL_ShowSimpleMessageBox( 0, "Warning", MessageText, GetAssertDialogParent() );
 	}
-#endif // LINUX
+#endif // LINUX, excluding Wii U
 
 #endif
 }

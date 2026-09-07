@@ -1199,13 +1199,34 @@ void CBaseFileSystem::AddMapPackFile( const char *pPath, const char *pPathID, Se
 		memset( &header, 0, sizeof(dheader_t) );
 		m_Stats.nBytesRead += FS_fread( &header, sizeof( header ), fp );
 		m_Stats.nReads++;
-	
+
+#ifdef VALVE_BIG_ENDIAN
+		// A BSP is little-endian on disk on every target - the 360 ones were
+		// swapped offline by bsppack, not at runtime. Swap before the
+		// identifier test, or it never matches on a big-endian host and this
+		// function returns below without a word, leaving the map's embedded
+		// pak lump - its built cubemaps and any map-specific materials -
+		// unmounted and every one of them resolving to the error material.
+		//
+		// Same failure the VPK header marker test had; see
+		// vpklib/packedstore.cpp and docs/WORLD.md section 2.2.
+		//
+		// Only the fields this function reads are swapped. The rest of the
+		// header is not used here, and the BSP loader swaps its own copy.
+		header.ident   = LittleLong( header.ident );
+		header.version = LittleLong( header.version );
+		header.lumps[ LUMP_PAKFILE ].fileofs =
+			LittleLong( header.lumps[ LUMP_PAKFILE ].fileofs );
+		header.lumps[ LUMP_PAKFILE ].filelen =
+			LittleLong( header.lumps[ LUMP_PAKFILE ].filelen );
+#endif
+
 		if ( header.ident != IDBSPHEADER || header.version < MINBSPVERSION || header.version > BSPVERSION )
 		{
 			Trace_FClose( fp );
 			return;
 		}
-	
+
 		// Find the LUMP_PAKFILE offset
 		lump_t *packfile = &header.lumps[ LUMP_PAKFILE ];
 		if ( packfile->filelen <= sizeof( lump_t ) )

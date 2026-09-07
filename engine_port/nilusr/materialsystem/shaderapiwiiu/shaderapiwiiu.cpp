@@ -274,11 +274,23 @@ public:
         if (!m_pDynamicMesh)
         {
             // Sized per frame, not per draw: with bump allocation every draw
-            // in a frame takes its own slice of this. VGUI is the demanding
-            // caller - each glyph and each panel edge is its own small quad -
-            // so this is generous rather than tight, and a lock past the end
-            // is refused loudly rather than wrapping onto live geometry.
-            m_pDynamicMesh = new gx2::CGX2Mesh(true, 8192, 32768);
+            // in a frame takes its own slice of this. A lock past the end is
+            // refused loudly rather than wrapping onto live geometry.
+            //
+            // 8192 was sized for VGUI, where each glyph and panel edge is its
+            // own small quad. The world is the demanding caller now:
+            // background01 submits roughly 9000 vertices a frame unculled and
+            // a story level several times that, so the old figure dropped
+            // geometry from the moment a map was drawn - 7180 refusals in one
+            // frame, each logged, and the picture still looked plausible
+            // because the surfaces that fell off were at the end of the list.
+            //
+            // This costs real memory, and it is where RENDERER.md section 6's
+            // note about the 160-byte superset vertex stops being tidiness:
+            // 65536 x 160 x DYNAMIC_FRAME_SLICES is ~31 MB of staging for
+            // ~32 bytes of actual world vertex. Mapping VertexFormat_t to real
+            // GX2 attribute streams would cut this by 5x.
+            m_pDynamicMesh = new gx2::CGX2Mesh(true, 65536, 196608);
         }
     }
 
@@ -689,6 +701,7 @@ public:
         // against the current shader state.
         CommitViewProjection();
         CommitModelMatrix();
+        CommitCameraPosition();
         CommitFog();
         CommitLights();
         FlushConstants();
@@ -1300,20 +1313,17 @@ public:
             return;
         }
 
-        // Cubemap faces are not handled here yet: the surface is allocated
-        // with six slices, but only face 0 is written. Say so rather than
-        // uploading one face and letting the other five sample as black,
-        // which reads as a reflection bug rather than a missing upload.
-        const int nFaceCount = pVTF->FaceCount();
-        if (nFaceCount > 1)
+        // A cubemap arrives as six faces per mip level. The surface was
+        // allocated with six slices to hold them, and each has to be written
+        // into its own slice.
+        int nFaceCount = pVTF->FaceCount();
+        if (nFaceCount < 1)
         {
-            static bool s_bLoggedCubemap = false;
-            if (!s_bLoggedCubemap)
-            {
-                s_bLoggedCubemap = true;
-                WHBLogPrintf("HL2U: TexImageFromVTF: %d faces, only face 0 uploaded",
-                             nFaceCount);
-            }
+            nFaceCount = 1;
+        }
+        if (nFaceCount > (int)gx2::MAX_CUBE_FACES)
+        {
+            nFaceCount = (int)gx2::MAX_CUBE_FACES;
         }
 
         // Same reasoning as TexSubImage2D: the selectors were chosen from the
@@ -1322,20 +1332,25 @@ public:
                                            gx2::MapImageFormat(pVTF->Format()).m_nCompMap);
 
         const int nMipCount = pVTF->MipCount();
-        for (int iMip = 0; iMip < nMipCount; ++iMip)
+        for (int iFace = 0; iFace < nFaceCount; ++iFace)
         {
-            // ImageData() indexes by level with 0 as the largest, whatever
-            // order the file stored them in.
-            unsigned char* pBits = pVTF->ImageData(iVTFFrame, 0, iMip);
-            const int nSize = pVTF->ComputeMipSize(iMip);
-            if (!pBits || nSize <= 0)
+            for (int iMip = 0; iMip < nMipCount; ++iMip)
             {
-                continue;
-            }
+                // ImageData() indexes by level with 0 as the largest, whatever
+                // order the file stored them in. ComputeMipSize is per face,
+                // so it does not vary with the face index.
+                unsigned char* pBits = pVTF->ImageData(iVTFFrame, iFace, iMip);
+                const int nSize = pVTF->ComputeMipSize(iMip);
+                if (!pBits || nSize <= 0)
+                {
+                    continue;
+                }
 
-            m_pTextureManager->UploadTextureLevel((uint32_t)m_hModifyTexture,
-                                                  (uint32_t)iMip, pBits,
-                                                  (uint32_t)nSize);
+                m_pTextureManager->UploadTextureLevel((uint32_t)m_hModifyTexture,
+                                                      (uint32_t)iMip, pBits,
+                                                      (uint32_t)nSize,
+                                                      (uint32_t)iFace);
+            }
         }
     }
 
@@ -1423,6 +1438,27 @@ public:
         m_FogMode = fogMode;
     }
 
+    virtual void FogMaxDensity(float flMaxDensity) override
+    {
+        m_flFogMaxDensity = flMaxDensity;
+
+        // The engine sets 1.0, which is no clamp at all and costs nothing to
+        // honour. Anything less would need the floor to reach the shader, and
+        // silently ignoring it would show up as fog that is too thick in the
+        // distance - so say so once rather than never.
+        if (flMaxDensity < 1.0f)
+        {
+            static bool s_bWarned = false;
+            if (!s_bWarned)
+            {
+                s_bWarned = true;
+                WHBLogPrintf("HL2U: FogMaxDensity(%.3f) requested but not "
+                             "applied - fog saturates fully in this backend.",
+                             flMaxDensity);
+            }
+        }
+    }
+
     virtual MaterialFogMode_t GetSceneFogMode() override
     {
         return m_FogMode;
@@ -1481,7 +1517,15 @@ private:
     {
         float fogParams[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
-        if (m_FogMode == MATERIAL_FOG_LINEAR && m_flFogEnd > m_flFogStart)
+        // The world renderer sets LINEAR_BELOW_FOG_Z as well as LINEAR
+        // (gl_rsurf.cpp), and matching only LINEAR left those batches entirely
+        // unfogged rather than approximately fogged. Height fog proper - clear
+        // above a world Z, fogged below - needs the plane in the vertex shader;
+        // this is the linear part of it, which is right below the plane and
+        // wrong above it.
+        const bool bLinear = (m_FogMode == MATERIAL_FOG_LINEAR ||
+                              m_FogMode == MATERIAL_FOG_LINEAR_BELOW_FOG_Z);
+        if (bLinear && m_flFogEnd > m_flFogStart)
         {
             fogParams[0] = m_flFogEnd;
             fogParams[1] = 1.0f / (m_flFogEnd - m_flFogStart);
@@ -1658,6 +1702,86 @@ public:
     virtual int GetCurrentNumBones() const override
     {
         return m_nNumBoneWeights;
+    }
+
+    // The size of the lightmap page currently bound, which is what a shader
+    // needs to turn a luxel offset into a texture coordinate. The material
+    // system is the only thing that knows it - cmatlightmaps.cpp packs the
+    // surfaces into pages and picks the size - so this forwards, exactly as
+    // the DX9 backend does.
+    //
+    // A stub here is not a harmless no-op: it leaves both outputs untouched,
+    // so the caller reads whatever was on its stack and scales lightmap
+    // coordinates by garbage. The world renderer calls this per batch.
+    virtual void GetLightmapDimensions(int* w, int* h) override
+    {
+        if (!w || !h)
+        {
+            return;
+        }
+
+        if (!ShaderUtil())
+        {
+            // Before the material system is connected. Not a legal page size,
+            // but defined - and a caller dividing by it gets 1, not a fault.
+            *w = 1;
+            *h = 1;
+            return;
+        }
+
+        ShaderUtil()->GetLightmapDimensions(w, h);
+    }
+
+    //--------------------------------------------------------------------------
+    // How much geometry fits in one batch.
+    //
+    // The world renderer asks before it builds: it takes the smaller of what it
+    // has and what fits, fills that much, draws, and goes round again
+    // (gl_rsurf.cpp, Shader_DrawChainsStatic and the depth-fill path). The
+    // stub answered zero, which is not a degraded picture - it is a batch that
+    // can never hold anything, so the loop stops making progress.
+    //
+    // The answer is the dynamic mesh's per-slice capacity, since that is what a
+    // caller may lock at once. Static meshes own their own buffers and are not
+    // bounded by it.
+    //--------------------------------------------------------------------------
+    virtual int GetMaxVerticesToRender(IMaterial* pMaterial) override
+    {
+        (void)pMaterial;
+        gx2::CGX2Mesh* pMesh = m_pDynamicMesh;
+        return pMesh ? (int)pMesh->FrameVertexCapacity() : 0;
+    }
+
+    virtual int GetMaxIndicesToRender() override
+    {
+        gx2::CGX2Mesh* pMesh = m_pDynamicMesh;
+        return pMesh ? (int)pMesh->FrameIndexCapacity() : 0;
+    }
+
+    virtual void GetMaxToRender(IMesh* pMesh, bool bMaxUntilFlush,
+                                int* pMaxVerts, int* pMaxIndices) override
+    {
+        gx2::CGX2Mesh* pDynamic = m_pDynamicMesh;
+        if (!pDynamic)
+        {
+            if (pMaxVerts) { *pMaxVerts = 0; }
+            if (pMaxIndices) { *pMaxIndices = 0; }
+            return;
+        }
+
+        // bMaxUntilFlush asks what is left before the buffer has to wrap, which
+        // is a smaller number than the capacity once a frame has drawn into it.
+        const bool bUseRemaining = bMaxUntilFlush && (pMesh == m_pDynamicMesh);
+        if (pMaxVerts)
+        {
+            *pMaxVerts = (int)(bUseRemaining ? pDynamic->RemainingVertices()
+                                             : pDynamic->FrameVertexCapacity());
+        }
+        if (pMaxIndices)
+        {
+            *pMaxIndices = (int)(bUseRemaining ? pDynamic->RemainingIndices()
+                                               : pDynamic->FrameIndexCapacity());
+        }
     }
 
     virtual void BindStandardTexture(Sampler_t sampler, StandardTextureId_t id) override
@@ -1932,6 +2056,24 @@ private:
     // so skinning later extends this rather than replacing it.
     //
     // Rows, like cModelViewProj: the shader dots its input against them.
+    // Where the eye is, in world space, which anything reflective needs and
+    // nothing before it did: the ambient cube and the directional lights are
+    // both functions of the normal alone, so until now no shader cared where
+    // the surface was being looked at from.
+    //
+    // The view matrix takes world space to view space, so the camera's world
+    // position is the translation of its inverse. It is a rotation and a
+    // translation, so the cheap rigid inverse is exact here - a general
+    // inverse would also work and cost more.
+    void CommitCameraPosition()
+    {
+        VMatrix inv;
+        MatrixInverseTR(m_Matrices[MATERIAL_VIEW], inv);
+
+        const float pos[4] = { inv[0][3], inv[1][3], inv[2][3], 1.0f };
+        SetVertexShaderConstant(VERTEX_SHADER_CAMERA_POS, pos, 1, false);
+    }
+
     void CommitModelMatrix()
     {
         // VERTEX_SHADER_MODEL is register 58, which is also bone matrix slot
@@ -2020,6 +2162,7 @@ private:
     LightDesc_t m_Lights[MAX_DYNAMIC_LIGHTS];
     // Fog, as the render context last set it.
     MaterialFogMode_t m_FogMode = MATERIAL_FOG_NONE;
+    float m_flFogMaxDensity = 1.0f;
     float m_flFogStart = 0.0f;
     float m_flFogEnd = 0.0f;
     float m_flFogZ = 0.0f;
@@ -2219,6 +2362,11 @@ public:
     virtual void AlphaFunc(ShaderAlphaFunc_t alphaFunc, float alphaRef) override
     {
         g_ShadowBuilder.AlphaFunc(alphaFunc, alphaRef);
+    }
+
+    virtual void EnablePolyOffset(PolygonOffsetMode_t nOffsetMode) override
+    {
+        g_ShadowBuilder.EnablePolyOffset(nOffsetMode);
     }
 
     virtual void EnableCulling(bool bEnable) override

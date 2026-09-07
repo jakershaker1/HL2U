@@ -252,13 +252,23 @@ namespace gx2
               kAttribsPosUvCol, 3 },
             { "wiiu_world3d_vs", kAnyStaticIndex, kAnyDynamicIndex, BUILTIN_SHADER_TEX_VERTEXCOLOR,
               kAttribsPosUvCol, 3 },
-            { "wiiu_lightmapped_vs", kAnyStaticIndex, kAnyDynamicIndex, BUILTIN_SHADER_LIGHTMAPPED,
+            // Static index 0 is the plain surface, 1 adds a detail texture.
+            // The static index is the right axis for this: whether a material
+            // has a $detail is fixed when it is compiled, not per draw.
+            { "wiiu_lightmapped_vs", 0, kAnyDynamicIndex, BUILTIN_SHADER_LIGHTMAPPED,
               kAttribsPosUv2Col, 4 },
+            { "wiiu_lightmapped_vs", 1, kAnyDynamicIndex,
+              BUILTIN_SHADER_LIGHTMAPPED_DETAIL, kAttribsPosUv2Col, 4 },
             { "wiiu_worldvertextransition_vs", kAnyStaticIndex, kAnyDynamicIndex,
               BUILTIN_SHADER_WORLDVERTEXTRANSITION, kAttribsPosUv2Col, 4 },
             // Two combos of one shader, selected per draw. Dynamic index 1
             // is what VertexLitGenericWiiU asks for when the draw has bones.
-            { "wiiu_vertexlit_vs", kAnyStaticIndex, 0, BUILTIN_SHADER_VERTEXLIT,
+            { "wiiu_vertexlit_vs", 0, 0, BUILTIN_SHADER_VERTEXLIT,
+              kAttribsPosNrmUvCol, 4 },
+            // Static 1 adds a cubemap reflection. Same attributes as the plain
+            // model shader - the reflection is computed from the normal and
+            // the eye, both of which it already had.
+            { "wiiu_vertexlit_vs", 1, 0, BUILTIN_SHADER_VERTEXLIT_ENVMAP,
               kAttribsPosNrmUvCol, 4 },
             { "wiiu_vertexlit_vs", kAnyStaticIndex, 1,
               BUILTIN_SHADER_VERTEXLIT_SKINNED, kAttribsPosNrmUvColBone, 5 },

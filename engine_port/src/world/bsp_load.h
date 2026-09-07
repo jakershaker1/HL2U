@@ -1,0 +1,165 @@
+//=============================================================================
+// bsp_load.h - BSP file -> worldbrushdata_t.
+//
+// This builds *Valve's* in-memory world structure, not a port-owned one. That
+// is the whole design decision of docs/WORLD.md section 1: every MSurf_*
+// accessor, every SURFDRAW_* flag and every piece of surface math in
+// gl_rsurf.cpp / matsys_interface.cpp / gl_matsysiface.cpp operates on
+// worldbrushdata_t, so producing one keeps the eventual handoff to the real
+// engine a link-time question rather than a rewrite.
+//
+// It is deliberately not modelloader.cpp. That file reaches host_state, cl,
+// g_ClientDLL, EngineVGui(), g_pQueuedLoader, g_pMDLCache and OverlayMgr() and
+// takes its lumps through CMapLoadHelper, which needs the engine's filesystem
+// and Host_Error. This reads the same lumps in the same order and produces the
+// same structures, following modelloader.cpp function by function - the order
+// is load-bearing and the comments here say where.
+//
+// Two things modelloader.cpp gets from the collision BSP rather than the file
+// (Mod_LoadPlanes and Mod_LoadTexdata are one-liners that alias
+// GetCollisionBSPData()) are loaded here directly, following
+// CollisionBSPData_LoadPlanes and CollisionBSPData_LoadTextures instead.
+//
+// See docs/WORLD.md section 3.
+//=============================================================================
+
+#ifndef HL2U_WORLD_BSP_LOAD_H
+#define HL2U_WORLD_BSP_LOAD_H
+
+class IFileSystem;
+struct worldbrushdata_t;
+
+namespace world
+{
+
+//-----------------------------------------------------------------------------
+// Load maps/<pszMapName>.bsp into a worldbrushdata_t and publish it as
+// host_state.worldbrush, which is where every MSurf_* accessor looks by
+// default.
+//
+// Mounts the map's own pak lump at the head of the GAME search path first, the
+// way sv_main.cpp:2581 does, so map-specific content resolves.
+//
+// Returns false and leaves nothing loaded if the file is missing, is not a
+// readable BSP, or fails one of the structural checks. Loading a second map
+// unloads the first.
+//-----------------------------------------------------------------------------
+bool LoadBsp( IFileSystem *pFileSystem, const char *pszMapName );
+
+//-----------------------------------------------------------------------------
+// Resolve every texinfo's material and report what happened.
+//
+// Split out from LoadBsp on purpose. Loading needs only the filesystem, so it
+// runs before the material system comes up and a fault in it is unambiguously
+// a BSP fault. This needs a live material system and is where content problems
+// surface instead.
+//
+// Follows GL_LoadMaterial (gl_draw.cpp:65): FindMaterial *and*
+// IncrementReferenceCount. The increment is not optional - FindMaterial hands
+// back a material at refcount zero and CMatRenderContext::Bind silently
+// substitutes the error material for anything at zero, so skipping it looks
+// exactly like a broken shader.
+//
+// Returns false only if there is no loaded world or no material system;
+// unresolved individual materials are reported, not fatal.
+//-----------------------------------------------------------------------------
+bool ResolveMaterials();
+
+//-----------------------------------------------------------------------------
+// Register every surface's lightmap with the material system.
+//
+// Mirrors MaterialSystem_RegisterLightmapSurfaces (gl_matsysiface.cpp:304).
+// Sorts the whole world first - that order is part of the packing algorithm,
+// not tidiness, because AllocateLightmap hands back sort ids in call order and
+// surfaces sharing a material must land in a contiguous run of them or the
+// world cannot be batched by material at all.
+//
+// Fills materialSortInfoArray, which is the sort-id -> lightmap-page mapping
+// every later phase reads.
+//
+// Requires ResolveMaterials to have run: the sort is by material enumeration
+// id, and whether a surface needs bumped lightmaps is a property of its
+// material.
+//-----------------------------------------------------------------------------
+bool AllocateLightmaps();
+
+//-----------------------------------------------------------------------------
+// Convert each lit surface's samples into its lightmap page rectangle.
+//
+// bFullbright writes flat white instead of reading the samples, which is the
+// two-step docs/WORLD.md section 5.4 asks for: "the level is there but unlit"
+// is a far better place to debug from than "the level is not there".
+//
+// Requires AllocateLightmaps.
+//-----------------------------------------------------------------------------
+bool UploadLightmaps( bool bFullbright );
+
+//-----------------------------------------------------------------------------
+// Free everything and clear host_state.worldbrush.
+//-----------------------------------------------------------------------------
+void UnloadBsp();
+
+//-----------------------------------------------------------------------------
+// The loaded world, or NULL. Same pointer as host_state.worldbrush.
+//-----------------------------------------------------------------------------
+worldbrushdata_t *WorldBrush();
+
+//-----------------------------------------------------------------------------
+// The bare name of the loaded map ("credits"), or "".
+//-----------------------------------------------------------------------------
+const char *LoadedMapName();
+
+//-----------------------------------------------------------------------------
+// Which texdata a texinfo names, and that texdata's material name.
+//
+// mtexinfo_t has nowhere to keep the texdata index - the engine consumes it
+// during load to resolve the material and then discards it - but Phase 2 needs
+// it to do the same job separately, and a census needs it to say which
+// materials a map actually references. So the loader keeps its own array.
+//
+// Returns -1 / NULL for an out-of-range index.
+//-----------------------------------------------------------------------------
+int         TexdataForTexinfo( int nTexinfo );
+const char *TexdataName( int nTexdata );
+
+//-----------------------------------------------------------------------------
+// The entity lump as a NUL-terminated string, or NULL.
+//
+// Nothing here spawns entities. It is loaded so the camera can start at the
+// map's own info_player_start rather than the middle of the world bounding
+// box, which on a real map is usually inside solid geometry.
+//-----------------------------------------------------------------------------
+const char *EntityText();
+
+//-----------------------------------------------------------------------------
+// Visibility.
+//
+// NumClusters() is 0 when the map has no vis, in which case DecompressVis
+// writes all-visible. Kept module-side rather than on worldbrushdata_t because
+// upstream it lives on the collision BSP, which this port does not build.
+//
+// pOut must hold at least (NumClusters() + 7) / 8 bytes; one bit per cluster,
+// set if that cluster is potentially visible from nCluster.
+//-----------------------------------------------------------------------------
+int  NumClusters();
+void DecompressVis( int nCluster, unsigned char *pOut, int nOutBytes );
+
+//-----------------------------------------------------------------------------
+// Bytes currently held by the loaded world, for reporting.
+//-----------------------------------------------------------------------------
+int WorldBytesAllocated();
+
+//-----------------------------------------------------------------------------
+// Size of LUMP_LIGHTING in bytes.
+//
+// Every byte of it should be accounted for by the surfaces: each lit surface
+// owns (smax * tmax) samples per lightstyle, preceded by one average light
+// colour per lightstyle. If that sum does not equal this, either the lightmap
+// extents are wrong or a surface's samples were not found - and Phase 3 packs
+// pages straight from those extents, so it is worth knowing before then.
+//-----------------------------------------------------------------------------
+int LightDataBytes();
+
+} // namespace world
+
+#endif // HL2U_WORLD_BSP_LOAD_H

@@ -432,7 +432,8 @@ namespace gx2
     // Upload a single mip level.
     //------------------------------------------------------------------------
     void CGX2TextureManager::UploadTextureLevel(uint32_t nID, uint32_t nLevel,
-                                                const void* pData, uint32_t nDataSize)
+                                                const void* pData, uint32_t nDataSize,
+                                                uint32_t nFace)
     {
         const TextureHandle* pHandle = FindTexture(nID);
         if (!pHandle || !pHandle->IsValid() || !pData || nDataSize == 0)
@@ -494,11 +495,38 @@ namespace gx2
         scratch.mipmaps = NULL;
         GX2CalcSurfaceSizeAndAlignment(&scratch);
 
-        const uint32_t nDstSize = scratch.imageSize;
-        if (nDstSize == 0 || scratch.height == 0)
+        // For a cube this level spans six slices, so its size is the whole set
+        // and one face sits at a stride into it.
+        const uint32_t nSlices = (pTexture->surface.depth > 0)
+                                     ? pTexture->surface.depth : 1u;
+        if (nFace >= nSlices)
         {
             return;
         }
+
+        // One slice of the same level, which is what a face's bytes actually
+        // describe. It also has to be what CopyLevelIntoSurface is given:
+        // that derives bytes-per-texel by dividing imageSize by pitch times
+        // height, which on a six-slice surface comes out six times too large.
+        GX2Surface face = scratch;
+        face.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+        face.depth = 1;
+        face.image = NULL;
+        face.mipmaps = NULL;
+        GX2CalcSurfaceSizeAndAlignment(&face);
+
+        const uint32_t nSliceStride = scratch.imageSize / nSlices;
+        const uint32_t nDstSize = face.imageSize;
+        if (nDstSize == 0 || face.height == 0 || nDstSize > nSliceStride)
+        {
+            WHBLogPrintf("HL2U: texture %u level %u: a %u-byte face does not fit "
+                         "a %u-byte slice - refused",
+                         nID, nLevel, nDstSize, nSliceStride);
+            return;
+        }
+
+        nOffset += nFace * nSliceStride;
+        pDst += nFace * nSliceStride;
 
         // Refuse a write that would leave the allocation. This is the guard the
         // offset bug above walked straight past, and an out-of-bounds texture
@@ -511,7 +539,7 @@ namespace gx2
             return;
         }
 
-        CopyLevelIntoSurface(pDst, scratch, pData, nDataSize);
+        CopyLevelIntoSurface(pDst, face, pData, nDataSize);
 
         // The GPU does not see the CPU's cache.
         GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, pDst, nDstSize);

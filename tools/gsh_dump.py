@@ -174,13 +174,35 @@ def disassemble_cf(payload):
     # the words are ALU instructions, which this encoding does not describe -
     # decoding them as CF produces convincing nonsense.
     slots = len(payload) // 8
+
+    # Walk the CF program forward rather than scanning every word for something
+    # that looks like a CF instruction. Clause bodies are ALU words, and an ALU
+    # word can easily decode as a clause instruction pointing at address zero -
+    # which collapses the range to nothing and reports a shader as having no CF
+    # program at all. That is a bad failure for a tool whose whole job is to say
+    # whether a shader assembled into what was intended.
+    #
+    # The CF program is self-delimiting: it ends at the instruction carrying
+    # END_OF_PROGRAM, and no clause body can start before the last CF slot.
     cf_end = slots
-    for i in range(slots):
+    i = 0
+    while i < cf_end:
         w0, w1 = struct.unpack("<2I", payload[8 * i:8 * i + 8])
-        if ((w1 >> 26) & 0xF) in ALU_CF_INST:
+
+        # An ALU clause word lays its fields out differently from every other
+        # CF instruction and carries no END_OF_PROGRAM - bit 21 there belongs
+        # to the ALU encoding, so testing it ends the walk on the first ALU
+        # clause of most shaders.
+        is_alu = ((w1 >> 26) & 0xF) in ALU_CF_INST
+        if is_alu or ((w1 >> 23) & 0x7F) in (0x01, 0x02, 0x03):
+            # Where the clause bodies begin - which is what the CF listing
+            # runs up to, since the slots between are NOP padding worth seeing.
             cf_end = min(cf_end, w0 & 0x3FFFFF)
-        elif ((w1 >> 23) & 0x7F) in (0x01, 0x02, 0x03):   # TEX / VTX clauses
-            cf_end = min(cf_end, w0 & 0x3FFFFF)
+        elif (w1 >> 21) & 1:                              # END_OF_PROGRAM
+            break
+        i += 1
+        if i >= cf_end:
+            break
 
     nops = 0
     for i in range(0, min(cf_end * 8, len(payload) - 7), 8):

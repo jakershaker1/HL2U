@@ -24,6 +24,11 @@
 
 namespace gx2
 {
+    // A cube surface is six slices of one allocation, in GX2's face order:
+    // +X, -X, +Y, -Y, +Z, -Z. VTF stores its faces in the same order, so a
+    // face index passes straight through without remapping.
+    static const uint32_t MAX_CUBE_FACES = 6;
+
     //------------------------------------------------------------------------
     // Texture handle wrapper.
     //------------------------------------------------------------------------
@@ -83,8 +88,15 @@ namespace gx2
         // with a mip chain has to have every level written - a level left
         // zeroed is not invisible, it is sampled as black once the texture is
         // far enough away for the mip filter to reach it.
+        //
+        // nFace selects a slice of a cubemap. A cube surface holds its six
+        // faces as slices of one allocation, so a level's size covers all of
+        // them and each face has to be addressed inside it - writing every
+        // face to offset zero would leave five of them black and stack six
+        // images on top of each other in the sixth.
         void UploadTextureLevel(uint32_t nID, uint32_t nLevel,
-                                const void* pData, uint32_t nDataSize);
+                                const void* pData, uint32_t nDataSize,
+                                uint32_t nFace = 0);
 
         // Blit a sub-rectangle into mip level 0. This is how vgui fills a font
         // page: the page is allocated once and each glyph is written into it

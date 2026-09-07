@@ -17,6 +17,8 @@
 #include "shaders/vertexlit_gsh.h"
 #include "shaders/vertexlitskinned_gsh.h"
 #include "shaders/vertexlitweighted_gsh.h"
+#include "shaders/lightmapped_detail_gsh.h"
+#include "shaders/vertexlitenvmap_gsh.h"
 #include "shaders/debug_magenta_gsh.h"
 
 #include <whb/log.h>
@@ -41,11 +43,15 @@ namespace gx2
             { "lightmapped",     g_LightmappedShader,    g_LightmappedShaderSize    },
             { "worldvertextransition", g_WorldVertexTransitionShader,
               g_WorldVertexTransitionShaderSize },
+            { "lightmapped_detail", g_LightmappedDetailShader,
+              g_LightmappedDetailShaderSize },
             { "vertexlit",       g_VertexLitShader,      g_VertexLitShaderSize      },
             { "vertexlitskinned", g_VertexLitSkinnedShader,
               g_VertexLitSkinnedShaderSize },
             { "vertexlitweighted", g_VertexLitWeightedShader,
               g_VertexLitWeightedShaderSize },
+            { "vertexlitenvmap", g_VertexLitEnvMapShader,
+              g_VertexLitEnvMapShaderSize },
             { "debug_magenta",   g_DebugMagentaShader,   g_DebugMagentaShaderSize   },
         };
     }

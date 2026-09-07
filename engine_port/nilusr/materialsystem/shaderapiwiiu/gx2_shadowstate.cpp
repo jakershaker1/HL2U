@@ -164,6 +164,7 @@ namespace gx2
         GX2SetBlendControlReg(&m_Blend);
         GX2SetColorControlReg(&m_ColorControl);
         GX2SetPolygonControlReg(&m_PolyControl);
+        GX2SetPolygonOffsetReg(&m_PolyOffset);
         GX2SetTargetChannelMasksReg(&m_ChannelMask);
         GX2SetAlphaTestReg(&m_AlphaTest);
     }
@@ -191,6 +192,7 @@ namespace gx2
         m_flAlphaRef = 0.0f;
 
         m_bCull     = true;
+        m_PolyOffsetMode = SHADER_POLYOFFSET_DISABLE;
         m_PolyMode  = SHADER_POLYMODE_FILL;
 
         m_VertexShader.m_nNameHash = 0;
@@ -312,6 +314,8 @@ namespace gx2
         // drawn, so a solid object renders as its own interior. On a cube that
         // reads as seeing four faces at once, which is impossible from
         // outside; on a level it would look like the world inside out.
+        const bool bPolyOffset = (m_PolyOffsetMode != SHADER_POLYOFFSET_DISABLE);
+
         GX2InitPolygonControlReg(
             &out.m_PolyControl,
             GX2_FRONT_FACE_CW,
@@ -320,7 +324,38 @@ namespace gx2
             TRUE,                           // use polygon mode
             ToGX2PolyMode(m_PolyMode),
             ToGX2PolyMode(m_PolyMode),
-            FALSE, FALSE, FALSE);
+            bPolyOffset ? TRUE : FALSE,     // offset front-facing
+            bPolyOffset ? TRUE : FALSE,     // offset back-facing
+            FALSE);                         // offset para (points/lines)
+
+        // Source names the intent and leaves the magnitude to the backend, so
+        // these are this depth buffer's numbers rather than ported constants.
+        //
+        // The scale term is in units of the depth slope, which is what makes a
+        // bias work on a surface viewed at a glancing angle - a flat offset
+        // alone is either too small head-on or too large edge-on. The offset
+        // term is in depth units and covers the coplanar case where the slope
+        // is zero.
+        float flOffset = 0.0f;
+        float flScale = 0.0f;
+        if (m_PolyOffsetMode == SHADER_POLYOFFSET_DECAL)
+        {
+            flOffset = -1.0f;
+            flScale = -1.0f;
+        }
+        else if (m_PolyOffsetMode == SHADER_POLYOFFSET_SHADOW_BIAS)
+        {
+            // Pushed away from the viewer instead of towards it: a shadow
+            // volume wants to lose the depth comparison against the surface
+            // casting it, where a decal wants to win it.
+            flOffset = 1.0f;
+            flScale = 1.0f;
+        }
+
+        GX2InitPolygonOffsetReg(&out.m_PolyOffset,
+                                flOffset, flScale,   // front
+                                flOffset, flScale,   // back
+                                0.0f);               // no clamp
 
         // Channel mask is per render target; only target 0 exists here.
         GX2ChannelMask mask = static_cast<GX2ChannelMask>(0);

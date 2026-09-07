@@ -69,6 +69,7 @@ namespace gx2
         GX2BlendControlReg        m_Blend;
         GX2ColorControlReg        m_ColorControl;
         GX2PolygonControlReg      m_PolyControl;
+        GX2PolygonOffsetReg       m_PolyOffset;
         GX2TargetChannelMaskReg   m_ChannelMask;
         GX2AlphaTestReg           m_AlphaTest;
 
@@ -118,6 +119,13 @@ namespace gx2
         }
 
         void EnableCulling(bool bEnable) { m_bCull = bEnable; }
+
+        // A decal is coplanar with the surface it sits on, so it z-fights
+        // without a depth bias - which does not look like a missing feature,
+        // it looks like the decal is flickering or half-buried. Source asks
+        // for the bias by intent (decal, shadow) rather than by magnitude and
+        // leaves the size to the backend.
+        void EnablePolyOffset(PolygonOffsetMode_t mode) { m_PolyOffsetMode = mode; }
         void PolyMode(ShaderPolyMode_t mode) { m_PolyMode = mode; }
 
         void SetVertexShader(const char* pszName, int nStaticIndex);
@@ -153,6 +161,7 @@ namespace gx2
         float m_flAlphaRef;
 
         bool m_bCull;
+        PolygonOffsetMode_t m_PolyOffsetMode;
         ShaderPolyMode_t m_PolyMode;
 
         ShaderKey_t m_VertexShader;
