@@ -41,6 +41,11 @@
 #include "world/bsp_probe.h"
 #include "world/bsp_load.h"
 #include "world/bsp_render.h"
+#include "world/mdl_load.h"
+
+// The menu. Not Valve's gameui - see engine_port/src/ui/menu.h for why,
+// and for what has to be true underneath it before gameui can replace it.
+#include "ui/menu.h"
 
 #include <whb/sdcard.h>
 
@@ -1301,7 +1306,111 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
 //     out; vgui's own IVGui::Start() does not create one.
 //
 // Returns the root panel, or 0 if the stack did not come up.
-vgui::VPANEL BringUpVGui() {
+//-----------------------------------------------------------------------------
+// Everything about a loaded map that takes a live material system.
+//
+// Split out from the load itself, and that split is deliberate: world::LoadBsp
+// needs nothing but the filesystem, so a fault inside it is unambiguously a
+// BSP fault. This half needs materials, textures and lightmap pages, and is
+// where content problems surface instead. Keeping them apart is what makes
+// "the map is broken" and "the content is missing" different log lines.
+//
+// Shared by the boot path and by the menu, so a map loaded from the menu goes
+// through exactly the same sequence as the one loaded at startup - a menu that
+// loaded maps a slightly different way would be a second thing to debug.
+//
+// bReloadTextures is false at boot only, where the caller reloads once for the
+// whole image a few lines later; a second full reload there costs seconds and
+// buys nothing.
+//-----------------------------------------------------------------------------
+void FinishMapLoad(IFileSystem* pFileSystem, IMaterialSystem* pMaterialSystem,
+                   bool bReloadTextures) {
+    if (!pMaterialSystem || !world::WorldBrush()) {
+        return;
+    }
+
+    // Phase 2: resolve the world's materials and report what they resolved to.
+    world::ResolveMaterials();
+
+    // Static prop models. Loading is filesystem-only, but the material resolve
+    // needs a live material system, so both happen here rather than during the
+    // BSP load.
+    int nLoaded = 0, nFailed = 0;
+    for (int i = 0; i < world::StaticPropModelCount(); ++i) {
+        const char* pszModel = world::StaticPropModelName(i);
+        if (!pszModel || !pszModel[0]) {
+            continue;
+        }
+        if (world::LoadModel(pFileSystem, pszModel)) {
+            ++nLoaded;
+        } else {
+            ++nFailed;
+        }
+    }
+    Msg("HL2U: world: prop models %d loaded, %d failed\n", nLoaded, nFailed);
+    world::ResolveModelMaterials();
+
+    // Phase 3: the world's lightmaps.
+    //
+    // Fullbright first, deliberately, when bringing a new map up.
+    // docs/WORLD.md section 5.4: "the level is there but unlit" is a far
+    // better place to debug from than "the level is not there", and the two
+    // differ by one argument.
+    static const bool kWorldFullbright = false;
+    if (world::AllocateLightmaps()) {
+        world::UploadLightmaps(kWorldFullbright);
+    }
+
+    if (bReloadTextures) {
+        // See the boot-path call for why ReloadTextures and not
+        // CacheUsedMaterials: a material that has already precached will not
+        // precache again, and a file-backed texture never uploads itself.
+        Msg("HL2U: reloading textures...\n");
+        pMaterialSystem->ReloadTextures();
+        Msg("HL2U: reloading textures ok\n");
+    }
+}
+
+//-----------------------------------------------------------------------------
+// Tear down whatever map is loaded and bring up another one.
+//
+// Only ever called between frames. A map change frees every surface, vertex
+// and lightmap page the renderer is holding and allocates a new set; doing
+// that from inside a vgui command handler would do it in the middle of a frame
+// the material system has already opened, and the draw that followed would be
+// reading freed memory. That is why the menu posts a request instead of
+// calling this.
+//-----------------------------------------------------------------------------
+bool ChangeMap(IFileSystem* pFileSystem, IMaterialSystem* pMaterialSystem,
+               const char* pszMapName) {
+    if (!pFileSystem || !pszMapName || !pszMapName[0]) {
+        return false;
+    }
+
+    Msg("HL2U: world: changing map to '%s'\n", pszMapName);
+
+    // Models first: they hold no reference to the BSP, but the prop list they
+    // were loaded for does, and unloading in the other order would leave the
+    // model cache keyed to instances that no longer exist.
+    world::UnloadModels();
+    world::UnloadBsp();
+
+    if (!world::LoadBsp(pFileSystem, pszMapName)) {
+        Warning("HL2U: world: load of '%s' FAILED\n", pszMapName);
+        return false;
+    }
+
+    world::BspValidateWorld();
+    FinishMapLoad(pFileSystem, pMaterialSystem, true);
+
+    // The camera is placed once per map and remembers that it was placed, so
+    // a new map needs it said again - otherwise the view stays wherever the
+    // previous map left it, which is usually inside a wall.
+    world::ResetCameraToPlayerStart();
+    return true;
+}
+
+vgui::VPANEL BringUpVGui(IFileSystem* pFileSystem) {
     CreateInterfaceFn factory = Sys_GetFactoryThis();
 
     // One factory serves every subsystem in this image.
@@ -1362,6 +1471,15 @@ vgui::VPANEL BringUpVGui() {
     pRoot->SetVisible(true);
     g_pVGuiSurface->SetEmbeddedPanel(pRoot->GetVPanel());
 
+    // The embedded panel is what vgui *paints*; this is what vgui
+    // *navigates*. They are separate settings, and only the first was ever
+    // made - which is why no panel in this port has ever held key focus.
+    // CInputSystem::CalculateNewKeyFocus() walks down from the input
+    // context's root panel, and with no root there it returns NULL every
+    // time; every button press then reached PostKeyMessage(), found no
+    // focus, and deleted the message. Nothing logs that.
+    g_pVGuiSurface->SetPanelForInput(pRoot->GetVPanel());
+
     Msg("HL2U: vgui up, root panel %dx%d\n", nWidth, nHeight);
 
     // Scheme drives fonts and colours. SourceScheme.res lives in the game
@@ -1372,9 +1490,22 @@ vgui::VPANEL BringUpVGui() {
     Msg("HL2U: LoadSchemeFromFile(resource/SourceScheme.res) -> %s\n",
         scheme ? "ok" : "FAILED (content not mounted?)");
 
-    // Give VGUI something to paint. Parented to the root, so
-    // PaintTraverseEx reaches it without any extra plumbing.
-    new CHL2UTestPanel(pRoot, scheme);
+    // The vgui bring-up panel: three overlapping rectangles and a line of
+    // text, which is how the scheme, the font rasteriser and the surface's
+    // draw path were first proved.
+    //
+    // Off now that the menu draws through the same path and says more.
+    // Kept and gated rather than deleted, on the same reasoning as the
+    // bring-up triangle: when vgui next paints nothing, this answers "is
+    // the surface working at all" in one build, with no dependency on
+    // scheme fonts, content, or input.
+    static const bool kDrawVGuiTestPanel = false;
+    if (kDrawVGuiTestPanel) {
+        new CHL2UTestPanel(pRoot, scheme);
+    }
+
+    // The menu. Built last, so it sits in front of anything above it.
+    ui::CreateMainMenu(pRoot->GetVPanel(), scheme, pFileSystem);
 
     g_pVGui->Start();
     return pRoot->GetVPanel();
@@ -1524,18 +1655,7 @@ int main(int argc, char** argv) {
         // falls back to the platform clear rather than driving a dead device.
         pMaterialSystem = BringUpMaterialSystem(pFileSystem);
         if (pMaterialSystem) {
-            vguiRoot = BringUpVGui();
-
-            // Phase 2: now that there is a material system, resolve the
-            // world's materials and report what they resolved to.
-            //
-            // Deliberately after the load rather than part of it. Loading
-            // needs only the filesystem, so a fault there is unambiguously a
-            // BSP fault; this needs a live material system and is where
-            // content problems surface instead.
-            if (world::WorldBrush()) {
-                world::ResolveMaterials();
-            }
+            vguiRoot = BringUpVGui(pFileSystem);
         }
     }
 
@@ -1867,21 +1987,17 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Phase 3: the world's lightmaps.
+    // Phase 2 and 3 for the map loaded above, now that there is a material
+    // system to resolve materials and allocate lightmap pages against.
     //
-    // Runs after the test allocation above rather than instead of it so the
-    // two stay independent - with no map on the card the test path still
-    // exercises the same plumbing.
+    // After the test allocation above rather than instead of it, so the two
+    // stay independent - with no map on the card the test path still exercises
+    // the same plumbing. The world's allocation supersedes the test one, which
+    // is why this order and not the other.
     //
-    // Fullbright first, deliberately. docs/WORLD.md section 5.4: "the level is
-    // there but unlit" is a far better place to debug from than "the level is
-    // not there", and the two differ by one argument.
-    if (pMaterialSystem && world::WorldBrush()) {
-        static const bool kWorldFullbright = false;
-        if (world::AllocateLightmaps()) {
-            world::UploadLightmaps(kWorldFullbright);
-        }
-    }
+    // No texture reload here: the whole-image ReloadTextures a few lines down
+    // covers it, and doing it twice at boot costs seconds.
+    FinishMapLoad(pFileSystem, pMaterialSystem, false);
 
     // Pull the bits of every referenced material's textures onto the GPU.
     //
@@ -1947,6 +2063,33 @@ int main(int argc, char** argv) {
         // consumes input, which now includes the world camera.
         if (g_pInputSystem) {
             g_pInputSystem->PollInputState();
+        }
+
+        // The menu's own frame: the START toggle, which belongs to no panel,
+        // and the live input readout. Everything else the menu does arrives
+        // through vgui in the ordinary way, from ISurface::RunFrame below.
+        ui::RunFrame();
+
+        // A map change, if one was asked for. Here and not in the command
+        // handler: this frees and reallocates everything the renderer holds,
+        // and the material system has no frame open yet at this point. See
+        // ChangeMap.
+        if (const char* pszRequestedMap = ui::PendingMapRequest()) {
+            char szMap[64];
+            V_strncpy(szMap, pszRequestedMap, sizeof(szMap));
+            ui::ClearMapRequest();
+
+            if (ChangeMap(pFileSystem, pMaterialSystem, szMap)) {
+                char szStatus[128];
+                V_snprintf(szStatus, sizeof(szStatus), "loaded: %s", szMap);
+                ui::SetStatusText(szStatus);
+                ui::SetMenuVisible(false);
+            } else {
+                char szStatus[128];
+                V_snprintf(szStatus, sizeof(szStatus),
+                           "FAILED to load %s - see the log", szMap);
+                ui::SetStatusText(szStatus);
+            }
         }
 
         wiiu::beginFrame();
@@ -2050,8 +2193,14 @@ int main(int argc, char** argv) {
                 // both would make "is the world right" impossible to answer
                 // by looking.
                 if (world::WorldBrush()) {
-                    world::UpdateCamera(1.0f / 60.0f);
+                    // The menu owns the GamePad while it is up. Driving the
+                    // camera from the same stick that is walking the menu
+                    // would make both look broken.
+                    if (!ui::IsMenuVisible()) {
+                        world::UpdateCamera(1.0f / 60.0f);
+                    }
                     world::DrawWorld(pRC);
+                    world::DrawStaticProps(pRC);
                     if (!bLoggedStages) {
                         world::ReportLastFrame();
                     }
@@ -2155,11 +2304,24 @@ int main(int argc, char** argv) {
                 // surface paints the panel tree. PaintTraverse walks from the
                 // embedded panel down, so this draws the whole UI.
                 if (vguiRoot) {
-                    // CMatSystemSurface::RunFrame() early-returns unless the
-                    // input system's poll count has advanced. That poll now
-                    // happens once at the top of the frame, before anything
-                    // reads input - polling again here would consume the
-                    // event queue a second time and hand vgui an empty one.
+                    // This is the line that makes vgui receive input at all.
+                    //
+                    // CMatSystemSurface::RunFrame() is what drains
+                    // IInputSystem's event queue and turns each event into
+                    // InternalKeyCodePressed / InternalMousePressed. Nothing
+                    // called it, so every GamePad press this port has ever
+                    // produced was queued, overwritten by the next poll, and
+                    // never seen - with no warning, because an unread queue is
+                    // not an error.
+                    //
+                    // It early-returns unless the poll count has advanced,
+                    // which is why the poll happens once at the top of the
+                    // frame; polling again here would take the count out of
+                    // step and trip its own "losing input messages" check.
+                    g_pVGuiSurface->RunFrame();
+
+                    // Then vgui's own frame, which dispatches the messages
+                    // the line above posted.
                     g_pVGui->RunFrame();
                     if (!bLoggedStages) Msg("HL2U: [frame] vgui paint...\n");
                     g_pVGuiSurface->PaintTraverseEx(vguiRoot, true);

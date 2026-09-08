@@ -12,6 +12,7 @@
 
 #include "bsp_render.h"
 #include "bsp_load.h"
+#include "mdl_load.h"
 
 #include "inputsystem/iinputsystem.h"
 #include "tier2/tier2.h"
@@ -46,6 +47,8 @@ int g_nSurfacesSkippedTooBig = 0;
 int g_nTrianglesDrawn = 0;
 int g_nBatches = 0;
 int g_nLeavesVisited = 0;
+int g_nPropsDrawn = 0;
+int g_nPropTriangles = 0;
 
 //-----------------------------------------------------------------------------
 // Mirrors SortInfoToLightmapPage (gl_matsysiface.cpp).
@@ -869,6 +872,142 @@ void DrawWorld( IMatRenderContext *pRenderContext )
 }
 
 //-----------------------------------------------------------------------------
+void DrawStaticProps( IMatRenderContext *pRenderContext )
+{
+    g_nPropsDrawn = 0;
+    g_nPropTriangles = 0;
+
+    const int nProps = StaticPropCount();
+    if ( !pRenderContext || nProps <= 0 )
+        return;
+
+    int nWidth = 0, nHeight = 0;
+    pRenderContext->GetRenderTargetDimensions( nWidth, nHeight );
+    if ( nWidth <= 0 || nHeight <= 0 )
+        return;
+
+    Frustum_t frustum;
+    if ( g_bFrustumEnabled )
+    {
+        GeneratePerspectiveFrustum( g_vecCameraOrigin, g_angCameraAngles,
+                                    8.0f, 16384.0f, 75.0f,
+                                    (float)nWidth / (float)nHeight, frustum );
+    }
+
+    // Props are VertexLitGeneric: they have no lightmap and are shaded by an
+    // ambient cube plus directional lights. A flat neutral cube is a stand-in -
+    // the real value comes from the leaf ambient samples the loader already
+    // reads (m_pAmbientSamples), which is the obvious next step and is why the
+    // loader keeps them.
+    Vector4D ambientCube[6];
+    for ( int i = 0; i < 6; ++i )
+        ambientCube[i].Init( 0.55f, 0.55f, 0.55f, 1.0f );
+    pRenderContext->SetAmbientLightCube( ambientCube );
+
+    LightDesc_t off;
+    memset( &off, 0, sizeof( off ) );
+    off.m_Type = MATERIAL_LIGHT_DISABLE;
+    for ( int i = 0; i < 4; ++i )
+        pRenderContext->SetLight( i, off );
+
+    const int nMaxVerts = pRenderContext->GetMaxVerticesToRender( NULL );
+    const int nMaxIndices = pRenderContext->GetMaxIndicesToRender();
+
+    for ( int p = 0; p < nProps; ++p )
+    {
+        const StaticProp_t *pProp = StaticProp( p );
+        if ( !pProp )
+            continue;
+
+        const char *pszModel = StaticPropModelName( pProp->m_nModelIndex );
+        if ( !pszModel )
+            continue;
+
+        const CStudioModel *pModel = LoadModel( NULL, pszModel );
+        if ( !pModel || !pModel->m_bValid )
+            continue;
+
+        // Cull by the model's bounds moved to the prop's origin. Not rotated:
+        // an axis-aligned box around a rotated model is conservative in the
+        // right direction, and a prop wrongly kept is invisible while one
+        // wrongly culled is a hole.
+        if ( g_bFrustumEnabled )
+        {
+            const Vector vMins = pProp->m_vOrigin + pModel->m_vMins;
+            const Vector vMaxs = pProp->m_vOrigin + pModel->m_vMaxs;
+            if ( R_CullBox( vMins, vMaxs, frustum ) )
+                continue;
+        }
+
+        // Place it. AngleMatrix gives Source's rotation for a QAngle; the
+        // model matrix carries it, so the vertices go up unmodified and the
+        // same model's buffer serves every instance.
+        matrix3x4_t rot;
+        AngleMatrix( pProp->m_angAngles, pProp->m_vOrigin, rot );
+
+        VMatrix model;
+        model.Init( rot );
+
+        pRenderContext->MatrixMode( MATERIAL_MODEL );
+        pRenderContext->PushMatrix();
+        pRenderContext->LoadMatrix( model );
+
+        for ( int m = 0; m < pModel->m_Meshes.Count(); ++m )
+        {
+            const ModelMesh_t &mesh = pModel->m_Meshes[m];
+            if ( mesh.m_nMaterial < 0 ||
+                 mesh.m_nMaterial >= pModel->m_Materials.Count() )
+                continue;
+
+            IMaterial *pMat = pModel->m_Materials[mesh.m_nMaterial];
+            if ( !pMat )
+                continue;
+
+            // Only this mesh's own vertices. Uploading the whole model per
+            // mesh multiplied the cost by the mesh count and blew the
+            // per-frame dynamic budget - 1219 "geometry dropped" refusals in
+            // one frame, with the props that fell off simply absent.
+            const int nVerts = mesh.m_nVertexCount;
+            if ( nVerts <= 0 || nVerts > nMaxVerts ||
+                 mesh.m_nIndexCount > nMaxIndices )
+                continue;
+            if ( mesh.m_nFirstVertex + nVerts > pModel->m_Vertices.Count() )
+                continue;
+
+            pRenderContext->Bind( pMat );
+
+            IMesh *pMesh = pRenderContext->GetDynamicMesh();
+            CMeshBuilder builder;
+            builder.Begin( pMesh, MATERIAL_TRIANGLES, nVerts, mesh.m_nIndexCount );
+
+            for ( int v = 0; v < nVerts; ++v )
+            {
+                const ModelVertex_t &src =
+                    pModel->m_Vertices[mesh.m_nFirstVertex + v];
+                builder.Position3fv( src.m_vPos.Base() );
+                builder.Normal3fv( src.m_vNormal.Base() );
+                builder.TexCoord2fv( 0, src.m_vTexCoord.Base() );
+                builder.Color4ub( 255, 255, 255, 255 );
+                builder.AdvanceVertex();
+            }
+
+            for ( int i = 0; i < mesh.m_nIndexCount; ++i )
+                builder.FastIndex( pModel->m_Indices[mesh.m_nFirstIndex + i] );
+
+            builder.End();
+            pMesh->Draw();
+
+            g_nPropTriangles += mesh.m_nIndexCount / 3;
+        }
+
+        pRenderContext->MatrixMode( MATERIAL_MODEL );
+        pRenderContext->PopMatrix();
+
+        ++g_nPropsDrawn;
+    }
+}
+
+//-----------------------------------------------------------------------------
 void ReportLastFrame()
 {
     worldbrushdata_t *pWorld = WorldBrush();
@@ -882,6 +1021,8 @@ void ReportLastFrame()
     Msg( "HL2U: world: skipped %d disp, %d no-material, %d too-big\n",
          g_nSurfacesSkippedDisp, g_nSurfacesSkippedNoMaterial,
          g_nSurfacesSkippedTooBig );
+    Msg( "HL2U: world: %d of %d static prop(s) drawn, %d triangle(s)\n",
+         g_nPropsDrawn, StaticPropCount(), g_nPropTriangles );
 
     Msg( "HL2U: world: camera (%.0f %.0f %.0f) angles (%.0f %.0f %.0f)\n",
          g_vecCameraOrigin.x, g_vecCameraOrigin.y, g_vecCameraOrigin.z,

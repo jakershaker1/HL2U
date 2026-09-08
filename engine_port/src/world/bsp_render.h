@@ -73,6 +73,16 @@ void SetCameraFrozen( bool bFrozen );
 void DrawWorld( IMatRenderContext *pRenderContext );
 
 //-----------------------------------------------------------------------------
+// Draw the map's static props.
+//
+// Separate from DrawWorld because they are a different kind of geometry:
+// world surfaces are lightmapped brush faces in world space, props are
+// studiomodels placed by a matrix and lit by an ambient cube. They share only
+// the frustum.
+//-----------------------------------------------------------------------------
+void DrawStaticProps( IMatRenderContext *pRenderContext );
+
+//-----------------------------------------------------------------------------
 // Counters from the last DrawWorld, for reporting once rather than per frame.
 //-----------------------------------------------------------------------------
 void ReportLastFrame();

@@ -50,7 +50,31 @@ BEGIN_SHADER( VertexLitGenericWiiU,
 
         if ( params[ENVMAP]->IsDefined() )
         {
-            LoadCubeMap( ENVMAP );
+            // "env_cubemap" is not a texture name. It is a placeholder meaning
+            // "the nearest cubemap the map baked at my position", and the
+            // engine substitutes the real one per instance - CMaterial flags it
+            // with MATERIAL_VAR2_USES_ENV_CUBEMAP and the render path binds
+            // TEXTURE_LOCAL_ENV_CUBEMAP for that draw.
+            //
+            // This port has no per-instance cubemap machinery, and LoadCubeMap
+            // on the literal string produces a texture that samples as flat
+            // magenta - which is what every reflective HL2 prop rendered as:
+            // benches, lamp posts, barricades and awnings all solid magenta
+            // while the plain ones (a bollard, the trees) were correct.
+            //
+            // Treat it as absent until the real thing exists. A prop that
+            // renders unreflective is wrong in a way you have to know the
+            // material to notice; one that renders magenta is wrong in a way
+            // that hides everything else about it.
+            const char *pszEnvMap = params[ENVMAP]->GetStringValue();
+            if ( pszEnvMap && !Q_strnicmp( pszEnvMap, "env_cubemap", 11 ) )
+            {
+                params[ENVMAP]->SetUndefined();
+            }
+            else
+            {
+                LoadCubeMap( ENVMAP );
+            }
         }
     }
 

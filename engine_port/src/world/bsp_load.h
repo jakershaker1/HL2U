@@ -26,11 +26,36 @@
 #ifndef HL2U_WORLD_BSP_LOAD_H
 #define HL2U_WORLD_BSP_LOAD_H
 
+#include "mathlib/vector.h"
+#include "tier1/utlstring.h"
+#include "tier1/utlvector.h"
+
 class IFileSystem;
 struct worldbrushdata_t;
 
 namespace world
 {
+
+//-----------------------------------------------------------------------------
+// One placed static prop.
+//
+// Geometry only - a model, a placement, and the leaves it touches. Deliberately
+// the port's own struct rather than StaticPropLumpV4_t/V5_t: those differ by
+// version and carry fields (fade scale, DX level) that mean nothing here, and
+// unlike worldbrushdata_t there is no engine code waiting to consume them.
+//-----------------------------------------------------------------------------
+struct StaticProp_t
+{
+    Vector          m_vOrigin;
+    QAngle          m_angAngles;
+    unsigned short  m_nModelIndex;      // into StaticPropModelName()
+    unsigned short  m_nFirstLeaf;
+    unsigned short  m_nLeafCount;
+    int             m_nSkin;
+    unsigned char   m_nFlags;
+    float           m_flFadeMinDist;
+    float           m_flFadeMaxDist;
+};
 
 //-----------------------------------------------------------------------------
 // Load maps/<pszMapName>.bsp into a worldbrushdata_t and publish it as
@@ -130,6 +155,14 @@ const char *TexdataName( int nTexdata );
 // box, which on a real map is usually inside solid geometry.
 //-----------------------------------------------------------------------------
 const char *EntityText();
+
+//-----------------------------------------------------------------------------
+// Static props: the model dictionary and the placed instances.
+//-----------------------------------------------------------------------------
+int                 StaticPropModelCount();
+const char         *StaticPropModelName( int nIndex );
+int                 StaticPropCount();
+const StaticProp_t *StaticProp( int nIndex );
 
 //-----------------------------------------------------------------------------
 // Visibility.

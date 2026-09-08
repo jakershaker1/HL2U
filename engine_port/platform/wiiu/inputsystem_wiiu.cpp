@@ -61,8 +61,15 @@ private:
 
     void QueueButton( ButtonCode_t code, bool bDown );
     void QueueAnalog( AnalogCode_t code, int nValue );
+    void QueueStickAsButtons( int nValue, ButtonCode_t negative,
+                              ButtonCode_t positive );
 
-    int m_nPollCount = 1;   // starts at 1 so the first RunFrame() does work
+    // Advanced by PollInputState, which runs once at the top of every frame,
+    // before ISurface::RunFrame reads it. Starting at 0 keeps those exactly
+    // one apart: CMatSystemSurface::RunFrame warns "Vgui is losing input
+    // messages" whenever the gap is anything else, and a spurious version of
+    // that warning is worse than none, because the real one matters.
+    int m_nPollCount = 0;
     int m_nCursorX = 0;
     int m_nCursorY = 0;
 
@@ -192,6 +199,38 @@ void CInputSystemWiiU::QueueAnalog( AnalogCode_t code, int nValue )
 }
 
 //-----------------------------------------------------------------------------
+// One stick axis reported a second time as a pair of buttons.
+//
+// Source does this too, and every menu in the game depends on it: vgui
+// navigates on KEY_XSTICK1_UP / _DOWN (Panel::OnKeyCodePressed), which are
+// button codes, not axis values. Without this the stick moves the camera and
+// does nothing at all in a menu, which reads as "the menu ignores the stick"
+// rather than as a missing translation.
+//
+// Two thresholds rather than one. A single threshold chatters: a stick held
+// near it emits press/release every frame, and vgui would step through a menu
+// several times per second from a thumb that had not moved. The release
+// threshold is well below the press one, so leaving the detent takes a
+// deliberate return towards centre.
+//-----------------------------------------------------------------------------
+void CInputSystemWiiU::QueueStickAsButtons( int nValue, ButtonCode_t negative,
+                                            ButtonCode_t positive )
+{
+    // Of full scale: press past 60%, release back inside 40%.
+    const int kPress   = (int)( 32767 * 0.60f );
+    const int kRelease = (int)( 32767 * 0.40f );
+
+    const bool bWasNeg = m_bButtonDown[negative];
+    const bool bWasPos = m_bButtonDown[positive];
+
+    const bool bNeg = bWasNeg ? ( nValue < -kRelease ) : ( nValue < -kPress );
+    const bool bPos = bWasPos ? ( nValue >  kRelease ) : ( nValue >  kPress );
+
+    QueueButton( negative, bNeg );
+    QueueButton( positive, bPos );
+}
+
+//-----------------------------------------------------------------------------
 // Read the GamePad and turn it into Source input.
 //-----------------------------------------------------------------------------
 void CInputSystemWiiU::PollInputState()
@@ -259,10 +298,26 @@ void CInputSystemWiiU::PollInputState()
     // would silently compose with it - the player would set a deadzone and get
     // a larger one, with nothing to explain the difference.
     const float kScale = 32767.0f;
-    QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_X ), (int)(  status.leftStick.x  * kScale ) );
-    QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_Y ), (int)( -status.leftStick.y  * kScale ) );
-    QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_U ), (int)(  status.rightStick.x * kScale ) );
-    QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_R ), (int)( -status.rightStick.y * kScale ) );
+    const int nLeftX  = (int)(  status.leftStick.x  * kScale );
+    const int nLeftY  = (int)( -status.leftStick.y  * kScale );
+    const int nRightX = (int)(  status.rightStick.x * kScale );
+    const int nRightY = (int)( -status.rightStick.y * kScale );
+
+    QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_X ), nLeftX );
+    QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_Y ), nLeftY );
+    QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_U ), nRightX );
+    QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_R ), nRightY );
+
+    // The same four axes again, as the button codes vgui navigates on.
+    // Both reports are correct and both are wanted: the camera reads the
+    // axis, the menu reads the button.
+    //
+    // Y is already screen-style above, so a stick pushed forward is
+    // negative - which is why forward pairs with _UP and not _DOWN.
+    QueueStickAsButtons( nLeftX,  KEY_XSTICK1_LEFT, KEY_XSTICK1_RIGHT );
+    QueueStickAsButtons( nLeftY,  KEY_XSTICK1_UP,   KEY_XSTICK1_DOWN );
+    QueueStickAsButtons( nRightX, KEY_XSTICK2_LEFT, KEY_XSTICK2_RIGHT );
+    QueueStickAsButtons( nRightY, KEY_XSTICK2_UP,   KEY_XSTICK2_DOWN );
 }
 
 static CInputSystemWiiU g_InputSystemWiiU;

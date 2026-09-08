@@ -13,6 +13,7 @@
 
 #include "gl_model_private.h"
 #include "bspfile.h"
+#include "gamebspfile.h"
 #include "filesystem.h"
 #include "tier0/dbg.h"
 #include "tier1/strtools.h"
@@ -211,6 +212,41 @@ public:
     const dheader_t &Header() const { return m_Header; }
     int LumpSize( int nLumpId ) const { return m_Header.lumps[nLumpId].filelen; }
     int LumpVersion( int nLumpId ) const { return m_Header.lumps[nLumpId].version; }
+    int LumpOffset( int nLumpId ) const { return m_Header.lumps[nLumpId].fileofs; }
+
+    //-------------------------------------------------------------------------
+    // Read a lump WITHOUT swapping it.
+    //
+    // For lumps whose contents are versioned or sub-structured - the game lump
+    // is both - where the caller has to interpret the layout before it knows
+    // what to swap. Returns the byte count, or -1.
+    //-------------------------------------------------------------------------
+    int ReadRaw( int nLumpId, CUtlVector< unsigned char > &buf )
+    {
+        buf.RemoveAll();
+
+        const lump_t &lump = m_Header.lumps[nLumpId];
+        if ( lump.filelen <= 0 )
+            return 0;
+
+        if ( lump.fileofs < 0 ||
+             (int64)lump.fileofs + lump.filelen > m_nFileSize )
+        {
+            Warning( "HL2U: bsp: %s lies outside the file\n",
+                     world::BspLumpName( nLumpId ) );
+            return -1;
+        }
+
+        buf.SetCount( lump.filelen );
+        m_pFileSystem->Seek( m_hFile, lump.fileofs, FILESYSTEM_SEEK_HEAD );
+        if ( m_pFileSystem->Read( buf.Base(), lump.filelen, m_hFile ) != lump.filelen )
+        {
+            Warning( "HL2U: bsp: short read on %s\n",
+                     world::BspLumpName( nLumpId ) );
+            return -1;
+        }
+        return lump.filelen;
+    }
 
     //-------------------------------------------------------------------------
     // Read a lump into buf and swap it into native order.
@@ -291,6 +327,10 @@ int                        g_nSortIDs = 0;
 
 // The entity lump, as text. See LoadEntities.
 char                      *g_pEntityText = NULL;
+
+// Static props.
+CUtlVector< CUtlString >   g_PropModels;
+CUtlVector< world::StaticProp_t > g_Props;
 
 // The visibility lump, compressed, and the cluster count from its header.
 unsigned char             *g_pVis = NULL;
@@ -1474,6 +1514,115 @@ bool LoadVisibility( CLumpReader &lump )
 }
 
 //-----------------------------------------------------------------------------
+// Static props, from the 'sprp' game lump.
+//
+// Geometry only: a model name, a placement, and which leaves it touches. The
+// models themselves are MDL/VVD/VTX and are loaded separately - this is the
+// list of what to load and where to put it.
+//
+// The one structural trap: dgamelump_t::fileofs is absolute within the BSP
+// file, not relative to LUMP_GAME_LUMP. In practice every sub-lump lies inside
+// the game lump anyway, so the data is indexed by (fileofs - gameLumpOfs) -
+// but reading it as relative would land in the wrong place on any map where
+// that stops being true.
+//-----------------------------------------------------------------------------
+bool LoadStaticProps( CLumpReader &lump )
+{
+    CUtlVector< unsigned char > buf;
+    // Read raw: SwapBspLump reports LUMP_GAME_LUMP as unsupported by design,
+    // because its contents are per-sub-lump and versioned.
+    if ( lump.ReadRaw( LUMP_GAME_LUMP, buf ) < 0 )
+        return false;
+
+    const int nBytes = buf.Count();
+    if ( nBytes <= 0 )
+        return true;
+
+    const int nGameLumpOfs = lump.LumpOffset( LUMP_GAME_LUMP );
+
+    const int nEntries = world::SwapGameLumpDirectory( buf.Base(), nBytes );
+    if ( nEntries < 0 )
+        return true;    // not fatal; the map just has no usable game lumps
+
+    const dgamelumpheader_t *pHeader = (const dgamelumpheader_t *)buf.Base();
+    const dgamelump_t *pLumps = (const dgamelump_t *)( pHeader + 1 );
+
+    for ( int i = 0; i < nEntries; ++i )
+    {
+        if ( pLumps[i].id != GAMELUMP_STATIC_PROPS )
+            continue;
+
+        const int nRel = pLumps[i].fileofs - nGameLumpOfs;
+        const int nLen = pLumps[i].filelen;
+        if ( nRel < 0 || nLen <= 0 || nRel + nLen > nBytes )
+        {
+            Warning( "HL2U: bsp: sprp at %d+%d lies outside the game lump "
+                     "(%d bytes)\n", nRel, nLen, nBytes );
+            return true;
+        }
+
+        unsigned char *pProps = (unsigned char *)buf.Base() + nRel;
+        if ( !world::SwapStaticPropLump( pProps, nLen, pLumps[i].version ) )
+            return true;
+
+        // Model dictionary.
+        const int nDict = *(const int *)pProps;
+        const StaticPropDictLump_t *pDict =
+            (const StaticPropDictLump_t *)( pProps + sizeof( int ) );
+
+        g_PropModels.SetCount( nDict );
+        for ( int d = 0; d < nDict; ++d )
+        {
+            // The name is a fixed 128-byte field and is not guaranteed to be
+            // terminated when it fills the field.
+            char szName[STATIC_PROP_NAME_LENGTH + 1];
+            memcpy( szName, pDict[d].m_Name, STATIC_PROP_NAME_LENGTH );
+            szName[STATIC_PROP_NAME_LENGTH] = '\0';
+            g_PropModels[d].Set( szName );
+        }
+
+        // Leaf list, then the instances.
+        const unsigned char *q =
+            pProps + sizeof( int ) + nDict * sizeof( StaticPropDictLump_t );
+        const int nLeaf = *(const int *)q;
+        q += sizeof( int ) + nLeaf * sizeof( StaticPropLeafLump_t );
+
+        const int nProps = *(const int *)q;
+        q += sizeof( int );
+
+        const int nStride = ( pLumps[i].version == 4 )
+                                ? (int)sizeof( StaticPropLumpV4_t )
+                                : (int)sizeof( StaticPropLumpV5_t );
+
+        g_Props.SetCount( nProps );
+        for ( int n = 0; n < nProps; ++n )
+        {
+            // V5 only appends a field, so the V4 prefix reads identically out
+            // of either - which is why one cast covers both.
+            const StaticPropLumpV4_t *in =
+                (const StaticPropLumpV4_t *)( q + n * nStride );
+
+            world::StaticProp_t &out = g_Props[n];
+            out.m_vOrigin = in->m_Origin;
+            out.m_angAngles = in->m_Angles;
+            out.m_nModelIndex = in->m_PropType;
+            out.m_nFirstLeaf = in->m_FirstLeaf;
+            out.m_nLeafCount = in->m_LeafCount;
+            out.m_nSkin = in->m_Skin;
+            out.m_nFlags = in->m_Flags;
+            out.m_flFadeMinDist = in->m_FadeMinDist;
+            out.m_flFadeMaxDist = in->m_FadeMaxDist;
+        }
+
+        Msg( "HL2U: world: static props v%d - %d model(s), %d instance(s)\n",
+             pLumps[i].version, nDict, nProps );
+        return true;
+    }
+
+    return true;
+}
+
+//-----------------------------------------------------------------------------
 // The entity lump, kept as text.
 //
 // Not a Mod_Load* - the engine hands this to the server, which spawns from it.
@@ -2017,6 +2166,9 @@ void UnloadBsp()
     g_nTexdataNamesSize = 0;
     g_nLightDataBytes = 0;
 
+    g_PropModels.Purge();
+    g_Props.Purge();
+
     g_pEntityText = NULL;
     g_pVis = NULL;
     g_nVisBytes = 0;
@@ -2064,6 +2216,31 @@ const char *TexdataName( int nTexdata )
 const char *EntityText()
 {
     return g_bLoaded ? g_pEntityText : NULL;
+}
+
+//-----------------------------------------------------------------------------
+int StaticPropModelCount()
+{
+    return g_bLoaded ? g_PropModels.Count() : 0;
+}
+
+const char *StaticPropModelName( int nIndex )
+{
+    if ( !g_bLoaded || nIndex < 0 || nIndex >= g_PropModels.Count() )
+        return NULL;
+    return g_PropModels[nIndex].Get();
+}
+
+int StaticPropCount()
+{
+    return g_bLoaded ? g_Props.Count() : 0;
+}
+
+const StaticProp_t *StaticProp( int nIndex )
+{
+    if ( !g_bLoaded || nIndex < 0 || nIndex >= g_Props.Count() )
+        return NULL;
+    return &g_Props[nIndex];
 }
 
 //-----------------------------------------------------------------------------
@@ -2185,6 +2362,7 @@ bool LoadBsp( IFileSystem *pFileSystem, const char *pszMapName )
         LoadNodes( lump ) &&             // needs leafs to point at
         LoadSubmodels( lump ) &&
         LoadVisibility( lump ) &&        // PVS; nothing depends on it
+        LoadStaticProps( lump ) &&       // game lump; nothing depends on it
         LoadEntities( lump );            // text; nothing depends on it
 
     if ( !bOk )

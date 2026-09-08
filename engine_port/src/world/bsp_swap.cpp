@@ -28,6 +28,7 @@
 #include "bsp_swap.h"
 
 #include "bspfile.h"
+#include "gamebspfile.h"
 #include "tier1/byteswap.h"
 #include "tier0/dbg.h"
 
@@ -399,6 +400,53 @@ END_BYTESWAP_DATADESC()
 // End of the lifted block.
 //=============================================================================
 
+//=============================================================================
+// Game lump structures, from bsplib.cpp's "From gamebspfile.h" block.
+//
+// Phase 0 deliberately stopped at that boundary: game lumps are not BSP lumps,
+// and static props needed MDL/VVD/VTX before they meant anything. They do now.
+//
+// Only the static prop tables are brought over. Detail props (dprp) are grass
+// and litter sprites - a separate system with its own lump and its own
+// renderer - and they stay out until something needs them.
+//=============================================================================
+BEGIN_BYTESWAP_DATADESC( StaticPropDictLump_t )
+	DEFINE_ARRAY( m_Name, FIELD_CHARACTER, STATIC_PROP_NAME_LENGTH ),
+END_BYTESWAP_DATADESC()
+
+BEGIN_BYTESWAP_DATADESC( StaticPropLeafLump_t )
+	DEFINE_FIELD( m_Leaf, FIELD_SHORT ),
+END_BYTESWAP_DATADESC()
+
+BEGIN_BYTESWAP_DATADESC( StaticPropLumpV4_t )
+	DEFINE_FIELD( m_Origin, FIELD_VECTOR ),
+	DEFINE_FIELD( m_Angles, FIELD_VECTOR ),	// QAngle
+	DEFINE_FIELD( m_PropType, FIELD_SHORT ),
+	DEFINE_FIELD( m_FirstLeaf, FIELD_SHORT ),
+	DEFINE_FIELD( m_LeafCount, FIELD_SHORT ),
+	DEFINE_FIELD( m_Solid, FIELD_CHARACTER ),
+	DEFINE_FIELD( m_Flags, FIELD_CHARACTER ),
+	DEFINE_FIELD( m_Skin, FIELD_INTEGER ),
+	DEFINE_FIELD( m_FadeMinDist, FIELD_FLOAT ),
+	DEFINE_FIELD( m_FadeMaxDist, FIELD_FLOAT ),
+	DEFINE_FIELD( m_LightingOrigin, FIELD_VECTOR ),
+END_BYTESWAP_DATADESC()
+
+BEGIN_BYTESWAP_DATADESC( StaticPropLumpV5_t )
+	DEFINE_FIELD( m_Origin, FIELD_VECTOR ),
+	DEFINE_FIELD( m_Angles, FIELD_VECTOR ),	// QAngle
+	DEFINE_FIELD( m_PropType, FIELD_SHORT ),
+	DEFINE_FIELD( m_FirstLeaf, FIELD_SHORT ),
+	DEFINE_FIELD( m_LeafCount, FIELD_SHORT ),
+	DEFINE_FIELD( m_Solid, FIELD_CHARACTER ),
+	DEFINE_FIELD( m_Flags, FIELD_CHARACTER ),
+	DEFINE_FIELD( m_Skin, FIELD_INTEGER ),
+	DEFINE_FIELD( m_FadeMinDist, FIELD_FLOAT ),
+	DEFINE_FIELD( m_FadeMaxDist, FIELD_FLOAT ),
+	DEFINE_FIELD( m_LightingOrigin, FIELD_VECTOR ),
+	DEFINE_FIELD( m_flForcedFadeScale, FIELD_FLOAT ),
+END_BYTESWAP_DATADESC()
+
 //-----------------------------------------------------------------------------
 // Not in bsplib.cpp at all: LUMP_WORLDLIGHTS version 0.
 //
@@ -619,6 +667,99 @@ inline bool LumpIdValid( int nLumpId )
 
 namespace world
 {
+
+//-----------------------------------------------------------------------------
+int SwapGameLumpDirectory( void *pData, int nSize )
+{
+    if ( !pData || nSize < (int)sizeof( dgamelumpheader_t ) )
+        return -1;
+
+    dgamelumpheader_t *pHeader = (dgamelumpheader_t *)pData;
+    BspSwapper().SwapFieldsToTargetEndian< dgamelumpheader_t >( pHeader );
+
+    const int nCount = pHeader->lumpCount;
+    const int nNeeded = (int)sizeof( dgamelumpheader_t ) +
+                        nCount * (int)sizeof( dgamelump_t );
+    if ( nCount < 0 || nNeeded > nSize )
+    {
+        Warning( "BSP: game lump directory claims %d entries, needing %d of %d "
+                 "bytes\n", nCount, nNeeded, nSize );
+        return -1;
+    }
+
+    dgamelump_t *pLumps = (dgamelump_t *)( pHeader + 1 );
+    BspSwapper().SwapFieldsToTargetEndian< dgamelump_t >( pLumps,
+                                                          (unsigned int)nCount );
+    return nCount;
+}
+
+//-----------------------------------------------------------------------------
+bool SwapStaticPropLump( void *pData, int nSize, int nVersion )
+{
+    // Versions 4 and 5 are what stock HL2 ships: background maps and the early
+    // chapters are v4, the later ones v5. The struct only grows, so a newer
+    // version would be readable as far as v5 and then wrong - which is why
+    // this refuses rather than guessing.
+    if ( nVersion != 4 && nVersion != 5 )
+    {
+        Warning( "BSP: static prop lump version %d is not supported "
+                 "(4 and 5 are)\n", nVersion );
+        return false;
+    }
+
+    unsigned char *p = (unsigned char *)pData;
+    int nRemaining = nSize;
+
+    // Three counted arrays back to back. Each count is an int that must be
+    // swapped before it can be used to step over its own array.
+    #define SWAP_COUNT( outVar )                                        \
+        if ( nRemaining < (int)sizeof( int ) ) return false;            \
+        BspSwapper().SwapBufferToTargetEndian< int >( (int *)p );       \
+        const int outVar = *(int *)p;                                   \
+        p += sizeof( int ); nRemaining -= (int)sizeof( int );           \
+        if ( outVar < 0 ) return false;
+
+    SWAP_COUNT( nDict )
+    if ( nRemaining < nDict * (int)sizeof( StaticPropDictLump_t ) )
+        return false;
+    BspSwapper().SwapFieldsToTargetEndian< StaticPropDictLump_t >(
+        (StaticPropDictLump_t *)p, (unsigned int)nDict );
+    p += nDict * sizeof( StaticPropDictLump_t );
+    nRemaining -= nDict * (int)sizeof( StaticPropDictLump_t );
+
+    SWAP_COUNT( nLeaf )
+    if ( nRemaining < nLeaf * (int)sizeof( StaticPropLeafLump_t ) )
+        return false;
+    BspSwapper().SwapFieldsToTargetEndian< StaticPropLeafLump_t >(
+        (StaticPropLeafLump_t *)p, (unsigned int)nLeaf );
+    p += nLeaf * sizeof( StaticPropLeafLump_t );
+    nRemaining -= nLeaf * (int)sizeof( StaticPropLeafLump_t );
+
+    SWAP_COUNT( nProps )
+    #undef SWAP_COUNT
+
+    const int nStride = ( nVersion == 4 ) ? (int)sizeof( StaticPropLumpV4_t )
+                                          : (int)sizeof( StaticPropLumpV5_t );
+    if ( nRemaining < nProps * nStride )
+    {
+        Warning( "BSP: static prop lump has %d props at %d bytes but only %d "
+                 "bytes left\n", nProps, nStride, nRemaining );
+        return false;
+    }
+
+    if ( nVersion == 4 )
+    {
+        BspSwapper().SwapFieldsToTargetEndian< StaticPropLumpV4_t >(
+            (StaticPropLumpV4_t *)p, (unsigned int)nProps );
+    }
+    else
+    {
+        BspSwapper().SwapFieldsToTargetEndian< StaticPropLumpV5_t >(
+            (StaticPropLumpV5_t *)p, (unsigned int)nProps );
+    }
+
+    return true;
+}
 
 //-----------------------------------------------------------------------------
 const char *BspLumpName( int nLumpId )

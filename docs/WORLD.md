@@ -826,6 +826,89 @@ bug.
 
 ---
 
+## 8.5 Phase 8 — Static props
+
+**Prop list done, verified under Cemu. Models not yet loaded.**
+
+Static props are the geometry that makes a map look finished — lamps, awnings,
+benches, the utility poles along a street. They are not brush geometry and are
+not in `worldbrushdata_t`: they live in the `sprp` **game lump**, which Phase 0
+deliberately left unswapped at the "From gamebspfile.h" boundary because they
+needed MDL/VVD/VTX before they meant anything.
+
+`world::LoadStaticProps` now reads them. Measured:
+
+| map | sprp version | models | instances |
+|---|---|---|---|
+| `background01` | 4 | 32 | 118 |
+| `d1_trainstation_01` | 5 | 86 | 298 |
+
+Only **versions 4 and 5** are implemented, and that is not a shortcut — those
+are what stock HL2 ships. The instance struct only ever grows between versions,
+so a v6+ lump would read correctly as far as the v5 fields and then be
+silently wrong; `SwapStaticPropLump` refuses an unknown version rather than
+guessing. v5 appends one float to v4, which is why one cast over the v4 prefix
+serves both.
+
+Two structural notes:
+
+- **`dgamelump_t::fileofs` is absolute within the BSP file**, not relative to
+  `LUMP_GAME_LUMP`. Every sub-lump happens to lie inside the game lump on stock
+  content, so reading it as relative appears to work — until a map where it
+  does not. The loader indexes by `fileofs - gameLumpOffset`.
+- The lump is three counted arrays back to back (dictionary, leaf list,
+  instances) and each count must be swapped before it can be used to step over
+  its own array. `CLumpReader::ReadRaw` exists for exactly this shape: a lump
+  whose layout has to be interpreted before anything can know what to swap.
+
+Detail props (`dprp`, the grass and litter sprites) are a separate system with
+their own lump and renderer, and stay out until something needs them.
+
+### 8.5.1 The models — done, verified under Cemu
+
+`engine_port/src/world/mdl_load.cpp`. On `background01`: **32 models loaded, 0
+failed; 58 materials resolved, 0 unresolved; 49 of 118 props drawn, 29627
+triangles, zero dropped geometry.**
+
+A Source model is three files and none is sufficient alone: the **MDL** has the
+material list and the bodypart→model→mesh tree, the **VVD** has vertices but no
+indices, the **VTX** has indices that address vertices through a per-mesh
+indirection meaningless without the other two. The checksum is the only thing
+tying them together, and a mismatch means the three came from different
+compiles — the loader refuses rather than drawing plausible nonsense.
+
+Four bugs, each with a distinct signature:
+
+- **The VVD fixup table is not optional at LOD 0.** The header comment in this
+  file said fixups matter, and then the code assumed LOD 0 could read the first
+  `numLODVertexes[0]` straight through. It cannot: a fixup table means the
+  vertices on disk are a *permutation*, and LOD 0 takes every run. The symptom
+  was exact — simple props (a bollard, a bench) perfect, while others were dark
+  spiky masses, because only models carrying fixups were affected. Reading
+  straight through gets the right count and the wrong vertices.
+- **`origMeshVertID` is mesh-relative, not global.** It indexes the mesh's own
+  vertex run, which begins at `model->vertexindex/sizeof + mesh->vertexoffset`.
+- **`$envmap` is often the literal `env_cubemap`**, a placeholder meaning "the
+  cubemap the map baked at my position". The engine substitutes it per instance
+  (`MATERIAL_VAR2_USES_ENV_CUBEMAP`); this port has no such machinery, and
+  `LoadCubeMap` on the literal string yields a texture that samples flat
+  magenta. Every reflective prop — benches, lamp posts, barricades, awnings —
+  rendered solid magenta while the plain ones were correct. Now treated as
+  absent: a prop that renders unreflective is wrong in a way you need the
+  material to notice, one that renders magenta hides everything else about it.
+- **Upload per mesh, not per model.** Uploading the whole model's vertices for
+  each of its meshes multiplied the cost by the mesh count and produced 1219
+  `geometry dropped` refusals in one frame. `ModelMesh_t` now carries its own
+  vertex range and indices are stored relative to it.
+
+**Still to do:** props are lit by a flat ambient cube. The real value is in the
+leaf ambient samples the loader already reads (`m_pAmbientSamples`) — that is
+why they are loaded, and it is the obvious next step. Static meshes would also
+help more here than for the world, since a model's buffer is identical across
+every instance.
+
+---
+
 ## 9. Phase 7 — Displacements
 
 Deferred deliberately, and the largest remaining chunk of world geometry:
@@ -926,7 +1009,9 @@ Phase 2  materials                         <- DONE, verified
 Phase 3  lightmaps (fullbright, then lit)  <- DONE, verified
 Phase 4  first draw, unculled              <- DONE, verified (M4 MET)
 Phase 5  culling, sorting, batching        <- DONE, verified (static meshes deferred, 7.3)
-Phase 6  camera                            <- BUILT (stick response unverified, 8)
+Phase 6  camera (via IInputSystem)         <- BUILT (stick response unverified, 8)
+Phase 8  static props: list                <- DONE, verified (8.5)
+Phase 8  static props: MDL/VVD/VTX models  <- DONE, verified (8.5.1)
 Phase 7  displacements
 ```
 

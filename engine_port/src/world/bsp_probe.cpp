@@ -522,22 +522,34 @@ bool BspValidateWorld()
 }
 
 //-----------------------------------------------------------------------------
-int BspListMaps( IFileSystem *pFileSystem, int nMaxToPrint,
-                 char *pszSmallestOut, int nSmallestOutLen )
+namespace
 {
-    if ( pszSmallestOut && nSmallestOutLen > 0 )
-        pszSmallestOut[0] = '\0';
 
+struct MapEntry_t
+{
+    char m_szName[64];
+    int  m_nSize;
+};
+
+// A file too small to hold a header is not a map. Cards accumulate these from
+// interrupted copies - a stock install has a zero-byte d2_coast_02.bsp often
+// enough to be worth naming - and anything that picks a map on the user's
+// behalf would otherwise pick one of these every time.
+inline int MinPlausibleMapBytes()
+{
+    return (int)sizeof( dheader_t );
+}
+
+//-----------------------------------------------------------------------------
+// Every .bsp under maps/, smallest first.
+//
+// Shared by the printed listing and by the list the menu enumerates, so what
+// the log says and what the menu offers cannot drift apart.
+//-----------------------------------------------------------------------------
+void GatherMaps( IFileSystem *pFileSystem, CUtlVector< MapEntry_t > &maps )
+{
     if ( !pFileSystem )
-        return 0;
-
-    struct MapEntry_t
-    {
-        char m_szName[64];
-        int  m_nSize;
-    };
-
-    CUtlVector< MapEntry_t > maps;
+        return;
 
     FileFindHandle_t hFind;
     const char *pszFile = pFileSystem->FindFirstEx( "maps/*.bsp", "GAME", &hFind );
@@ -555,13 +567,6 @@ int BspListMaps( IFileSystem *pFileSystem, int nMaxToPrint,
     }
     pFileSystem->FindClose( hFind );
 
-    if ( maps.Count() == 0 )
-    {
-        Warning( "HL2U: bsp: no maps found under maps/. Check that the SD card "
-                 "carries the contents of Steam's hl2/ directory.\n" );
-        return 0;
-    }
-
     // Smallest first: docs/WORLD.md section 11 says start from the smallest
     // lit map rather than a story level, and this is how you find it.
     qsort( maps.Base(), maps.Count(), sizeof( MapEntry_t ),
@@ -571,12 +576,28 @@ int BspListMaps( IFileSystem *pFileSystem, int nMaxToPrint,
                const int nB = ( (const MapEntry_t *)b )->m_nSize;
                return ( nA > nB ) - ( nA < nB );
            } );
+}
 
-    // A file too small to hold a header is not a map. Cards accumulate these
-    // from interrupted copies - a stock install has a zero-byte
-    // d2_coast_02.bsp often enough to be worth naming - and "smallest" would
-    // otherwise pick one every time.
-    const int nMinPlausible = (int)sizeof( dheader_t );
+} // namespace
+
+//-----------------------------------------------------------------------------
+int BspListMaps( IFileSystem *pFileSystem, int nMaxToPrint,
+                 char *pszSmallestOut, int nSmallestOutLen )
+{
+    if ( pszSmallestOut && nSmallestOutLen > 0 )
+        pszSmallestOut[0] = '\0';
+
+    CUtlVector< MapEntry_t > maps;
+    GatherMaps( pFileSystem, maps );
+
+    if ( maps.Count() == 0 )
+    {
+        Warning( "HL2U: bsp: no maps found under maps/. Check that the SD card "
+                 "carries the contents of Steam's hl2/ directory.\n" );
+        return 0;
+    }
+
+    const int nMinPlausible = MinPlausibleMapBytes();
 
     Msg( "HL2U: bsp: %d map(s), smallest first:\n", maps.Count() );
     const int nPrint = ( nMaxToPrint > 0 && nMaxToPrint < maps.Count() )
@@ -602,6 +623,31 @@ int BspListMaps( IFileSystem *pFileSystem, int nMaxToPrint,
     }
 
     return maps.Count();
+}
+
+//-----------------------------------------------------------------------------
+int BspCollectMapNames( IFileSystem *pFileSystem, CUtlVector< CUtlString > &names )
+{
+    CUtlVector< MapEntry_t > maps;
+    GatherMaps( pFileSystem, maps );
+
+    const int nMinPlausible = MinPlausibleMapBytes();
+
+    int nAdded = 0;
+    for ( int i = 0; i < maps.Count(); ++i )
+    {
+        if ( maps[i].m_nSize < nMinPlausible )
+            continue;
+
+        char szBare[ 64 ];
+        V_strncpy( szBare, maps[i].m_szName, sizeof( szBare ) );
+        V_StripExtension( szBare, szBare, sizeof( szBare ) );
+
+        names.AddToTail( CUtlString( szBare ) );
+        ++nAdded;
+    }
+
+    return nAdded;
 }
 
 } // namespace world

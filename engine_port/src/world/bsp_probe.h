@@ -13,6 +13,9 @@
 #ifndef HL2U_WORLD_BSP_PROBE_H
 #define HL2U_WORLD_BSP_PROBE_H
 
+#include "tier1/utlstring.h"
+#include "tier1/utlvector.h"
+
 class IFileSystem;
 
 namespace world
@@ -58,6 +61,20 @@ bool BspValidateWorld();
 //-----------------------------------------------------------------------------
 int BspListMaps( IFileSystem *pFileSystem, int nMaxToPrint,
                  char *pszSmallestOut = 0, int nSmallestOutLen = 0 );
+
+//-----------------------------------------------------------------------------
+// The same enumeration as BspListMaps, handed back instead of printed.
+//
+// Bare map names ("d1_trainstation_01"), smallest first, with the truncated
+// files a card accumulates from interrupted copies already dropped - the menu
+// should not offer a map that cannot open. Same order as the printed list, so
+// what the log says and what the menu shows are the same thing in the same
+// sequence.
+//
+// Returns the number of names appended.
+//-----------------------------------------------------------------------------
+int BspCollectMapNames( IFileSystem *pFileSystem,
+                        CUtlVector< CUtlString > &names );
 
 } // namespace world
 

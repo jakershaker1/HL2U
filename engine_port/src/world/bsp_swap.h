@@ -59,6 +59,28 @@ bool SwapBspHeader( dheader_t *pHeader );
 SwapResult_t SwapBspLump( int nLumpId, void *pData, int nSize, int nVersion );
 
 //-----------------------------------------------------------------------------
+// Swap a game lump directory in place: the dgamelumpheader_t count followed by
+// that many dgamelump_t entries.
+//
+// Game lumps are lumps within LUMP_GAME_LUMP, each with its own id, version
+// and - importantly - a fileofs that is absolute within the BSP, not relative
+// to the game lump. Returns the entry count, or -1 if the directory does not
+// fit in nSize.
+//-----------------------------------------------------------------------------
+int SwapGameLumpDirectory( void *pData, int nSize );
+
+//-----------------------------------------------------------------------------
+// Swap the contents of the 'sprp' game lump in place, for versions 4 and 5.
+//
+// Layout is three counted arrays back to back: the model dictionary, the leaf
+// list, then the prop instances. The instance struct grows with the version,
+// which is why the version has to be passed rather than inferred.
+//
+// Returns false for a version this does not know, leaving the data untouched.
+//-----------------------------------------------------------------------------
+bool SwapStaticPropLump( void *pData, int nSize, int nVersion );
+
+//-----------------------------------------------------------------------------
 // "LUMP_FACES" etc, or "UNKNOWN". Diagnostics only.
 //-----------------------------------------------------------------------------
 const char *BspLumpName( int nLumpId );

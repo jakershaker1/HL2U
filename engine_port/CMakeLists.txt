@@ -40,6 +40,11 @@ if(HL2U_USE_VENDORED_NILUSR)
             src/world/bsp_probe.cpp
             src/world/bsp_load.cpp
             src/world/bsp_render.cpp
+            src/world/mdl_load.cpp
+
+            # The menu, on the same terms: vgui_controls headers reach
+            # the vendored tree, and it exposes no interface either.
+            src/ui/menu.cpp
         )
         target_include_directories(hl2u PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/src"
