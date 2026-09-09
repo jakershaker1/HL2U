@@ -26,6 +26,7 @@
 #include "inputsystem/iinputsystem.h"
 #include "tier1/interface.h"
 #include "tier2/tier2.h"
+#include "tier0/dbg.h"
 
 #include <vpad/input.h>
 
@@ -104,7 +105,38 @@ public:
     { return ( code >= 0 && code < ANALOG_CODE_LAST ) ? m_nAnalogValue[code] : 0; }
     virtual int GetAnalogDelta(AnalogCode_t code) const override
     { return ( code >= 0 && code < ANALOG_CODE_LAST ) ? m_nAnalogDelta[code] : 0; }
-    virtual void PostUserEvent(const InputEvent_t &event) override { }
+    // Inject an event as though the pad had produced it.
+    //
+    // Source's own inputsystem implements this, and it is what makes the menu
+    // testable without a controller in hand: a scripted press goes through the
+    // same queue, the same ISurface::RunFrame, the same focus lookup and the
+    // same Button::DoClick as a real one. Anything it proves, it proves about
+    // the real path - only the VPAD read itself is left out.
+    virtual void PostUserEvent(const InputEvent_t &event) override
+    {
+        if ( m_nEventCount >= MAX_EVENTS )
+            return;
+
+        m_Events[m_nEventCount++] = event;
+
+        // Keep the polled state in step with the queue. Without this,
+        // IsButtonDown and the event stream would disagree, and the on-screen
+        // readout - whose whole job is to be believed - would be the one
+        // that was wrong.
+        if ( event.m_nType == IE_ButtonPressed || event.m_nType == IE_ButtonReleased )
+        {
+            const ButtonCode_t code = (ButtonCode_t)event.m_nData2;
+            if ( code > 0 && code < BUTTON_CODE_LAST )
+            {
+                const bool bDown = ( event.m_nType == IE_ButtonPressed );
+                m_bButtonDown[code] = bDown;
+                if ( bDown )
+                    m_nButtonPressedTick[code] = m_nPollCount;
+                else
+                    m_nButtonReleasedTick[code] = m_nPollCount;
+            }
+        }
+    }
     virtual int GetJoystickCount() const override { return 1; }
     virtual void EnableJoystickInput(int nJoystick, bool bEnable) override
     { m_bJoystickEnabled = bEnable; }
@@ -176,6 +208,7 @@ void CInputSystemWiiU::QueueButton( ButtonCode_t code, bool bDown )
     e.m_nData = code;
     e.m_nData2 = code;      // the "virtual key"; no keyboard here
     e.m_nData3 = 0;
+
 }
 
 //-----------------------------------------------------------------------------
@@ -242,6 +275,41 @@ void CInputSystemWiiU::PollInputState()
     VPADReadError err = VPAD_READ_SUCCESS;
 
     const int32_t nRead = VPADRead( VPAD_CHAN_0, &status, 1, &err );
+
+    // Say once whether there is a pad at all.
+    //
+    // Everything downstream reports a pad that reads successfully and is not
+    // being touched exactly the same as no pad: zero on every axis, nothing
+    // held. Those need different fixes - one is a controller that is not bound,
+    // the other is a translation that is not working - and without this line
+    // there is nothing anywhere that tells them apart.
+    //
+    // VPAD_CHAN_0 is the GamePad specifically. Under Cemu that means the
+    // emulated controller 1 has to be set to "Wii U GamePad"; with it set to a
+    // Pro Controller or a Classic Controller this read fails every frame and
+    // the port sees no input at all, which is not obvious from anything on
+    // screen.
+    static bool s_bReportedRead = false;
+    if ( !s_bReportedRead )
+    {
+        if ( nRead > 0 && err == VPAD_READ_SUCCESS )
+        {
+            Msg( "HL2U: input: GamePad on VPAD_CHAN_0 reading ok\n" );
+            s_bReportedRead = true;
+        }
+        else if ( err != VPAD_READ_NO_SAMPLES )
+        {
+            // NO_SAMPLES is ordinary at startup - the pad has been found but
+            // has not produced a sample yet - so only a real error is worth
+            // a line, and only the first one.
+            Warning( "HL2U: input: VPADRead(VPAD_CHAN_0) failed, err=%d, "
+                     "read=%d. No GamePad input will reach anything. Under "
+                     "Cemu, set emulated controller 1 to 'Wii U GamePad'.\n",
+                     (int)err, (int)nRead );
+            s_bReportedRead = true;
+        }
+    }
+
     if ( nRead <= 0 || err != VPAD_READ_SUCCESS || !m_bJoystickEnabled )
     {
         // No pad this frame. Release anything that was held rather than

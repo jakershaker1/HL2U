@@ -385,7 +385,36 @@ bool InputHandleInputEvent( const InputEvent_t &event )
 			if ( IsKeyCode( code ) || IsJoystickCode( code ) )
 			{
 				vgui::KeyCode keyCode = ButtonCodeToKeyCode( code );
+#ifdef __WIIU__
+				// HL2U: a press is also a "typed" here.
+				//
+				// IE_KeyCodeTyped is normally synthesised by the platform's
+				// window message pump - WM_KEYDOWN above for Windows,
+				// WM_XCONTROLLER_KEY for the 360 - and posted back through
+				// IInputSystem::PostUserEvent. The Wii U has no window messages
+				// at all, so nothing generates them and vgui never sees a typed
+				// key.
+				//
+				// That matters more than it sounds. Pressed and Typed go to
+				// different vgui entry points: Panel::OnKeyCodePressed and
+				// Button use Pressed, but vgui::Menu handles KEY_XBUTTON_UP,
+				// KEY_XBUTTON_DOWN and KEY_XBUTTON_A only in OnKeyCodeTyped
+				// (Menu.cpp:1248). Half-Life 2's main menu is a vgui::Menu, so
+				// without this it draws correctly, takes focus, and cannot be
+				// navigated - while a plain vgui_controls Button in the same
+				// panel tree responds normally. The input path is not broken,
+				// it is half-connected, and that is a hard thing to see.
+				//
+				// Synthesised here rather than in the Wii U input system
+				// because IE_KeyCodeTyped is private to this file's own enum;
+				// mirroring its value elsewhere would drift silently the moment
+				// upstream inserts an entry.
+				const bool bFiltered = g_pIInput->InternalKeyCodePressed( keyCode );
+				g_pIInput->InternalKeyCodeTyped( keyCode );
+				return bFiltered;
+#else
 				return g_pIInput->InternalKeyCodePressed( keyCode );
+#endif
 			}
 
 			if ( IsJoystickCode( code ) )

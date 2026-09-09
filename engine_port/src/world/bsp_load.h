@@ -33,6 +33,12 @@
 class IFileSystem;
 struct worldbrushdata_t;
 
+// From public/bspfile.h. Forward-declared rather than including it: this
+// header is included by main.cpp and the render path, and bspfile.h drags
+// the whole lump zoo along with it.
+class ddispinfo_t;
+class CDispVert;
+
 namespace world
 {
 
@@ -155,6 +161,21 @@ const char *TexdataName( int nTexdata );
 // box, which on a real map is usually inside solid geometry.
 //-----------------------------------------------------------------------------
 const char *EntityText();
+
+//-----------------------------------------------------------------------------
+// The displacement lumps, raw.
+//
+// A displacement is a base face quad plus a grid of per-vertex offsets, giving
+// terrain, cliffs and most outdoor geometry. These are the arrays as read;
+// tessellating them into drawable geometry needs a material system and happens
+// separately (disp_build).
+//
+// Grid size is (2^power + 1) per side, so a displacement owns
+// (2^power + 1)^2 consecutive entries starting at its m_iDispVertStart.
+//-----------------------------------------------------------------------------
+int                 DispInfoCount();
+const ddispinfo_t  *DispInfo( int nIndex );
+const CDispVert    *DispVert( int nIndex );
 
 //-----------------------------------------------------------------------------
 // Static props: the model dictionary and the placed instances.

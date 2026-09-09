@@ -287,10 +287,24 @@ public:
             //
             // This costs real memory, and it is where RENDERER.md section 6's
             // note about the 160-byte superset vertex stops being tidiness:
-            // 65536 x 160 x DYNAMIC_FRAME_SLICES is ~31 MB of staging for
-            // ~32 bytes of actual world vertex. Mapping VertexFormat_t to real
-            // GX2 attribute streams would cut this by 5x.
-            m_pDynamicMesh = new gx2::CGX2Mesh(true, 65536, 196608);
+            // 16384 x 160 x DYNAMIC_FRAME_SLICES is ~7.9 MB of staging.
+            //
+            // It was 65536 (~31 MB), sized when EVERY mesh in the frame came
+            // through here and a real level still exhausted it - 25,057
+            // refusals on d1_trainstation_01, which showed up as the screen
+            // flashing because a different set of objects was refused each
+            // frame.
+            //
+            // Static meshes fixed that at the source: prop and entity geometry
+            // is uploaded once and drawn from the GPU, so the measured demand
+            // on this pool fell from 59,992 vertices per frame to 2,879 - only
+            // world batches now. 16384 leaves better than 5x headroom over
+            // that and hands ~24 MB back, which matters because audio and
+            // gameplay have to fit in the same memory.
+            //
+            // Raise it if the world draw ever reports skipped meshes; the
+            // frame report prints the high-water mark every map load.
+            m_pDynamicMesh = new gx2::CGX2Mesh(true, 16384, 49152);
         }
     }
 
@@ -2147,7 +2161,13 @@ private:
     // Bones the shader can index. Source supports 53 on DX9 and the
     // registers are reserved through 216; the cap here is what the port has
     // reason to upload, and raising it costs only constant file space.
-    static const int MAX_BONE_MATRICES = 16;
+    // 53, not 16, and the number is not arbitrary: VERTEX_SHADER_MODEL is
+    // register 58 and VERTEX_SHADER_SHADER_SPECIFIC_CONST_13 is 217, which is
+    // 159 registers at three per matrix. Source's NUM_MODEL_TRANSFORMS is the
+    // same 53, and studiomdl compiled every shipped .dx90.vtx against it -
+    // maxBonesPerStrip reads 53 in all of them. So a strip always fits, and
+    //16 was simply the bring-up value from before anything was skinned.
+    static const int MAX_BONE_MATRICES = 53;
 
     int m_nNumBoneWeights = 0;
     int m_nVertexShaderIndex = 0;

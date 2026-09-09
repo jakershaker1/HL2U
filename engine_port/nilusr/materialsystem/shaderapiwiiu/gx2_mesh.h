@@ -32,7 +32,27 @@ namespace gx2
         VTX_OFFSET_COLOR            = VTX_OFFSET_NORMAL + 12,             // ubyte4
         VTX_OFFSET_SPECULAR         = VTX_OFFSET_COLOR + 4,               // ubyte4
         VTX_OFFSET_TEXCOORD         = VTX_OFFSET_SPECULAR + 4,            // 8 x float2
-        VTX_OFFSET_TANGENT_S        = VTX_OFFSET_TEXCOORD + (8 * 8),      // float4
+        // HL2U: 2 texcoord slots, not VERTEX_MAX_TEXTURE_COORDINATES (8).
+        //
+        // The superset used to carry all eight, which at 8 bytes each was 64
+        // bytes - 40% of a 160-byte vertex - to serve two that are ever
+        // written: 0 (base texture) and 1 (lightmap). Narrowing takes the
+        // stride to 128 and cuts every vertex buffer in the port by 20%, both
+        // the static model meshes and the per-frame dynamic pool, and cuts the
+        // upload bandwidth by the same fraction.
+        //
+        // Nothing compiled here writes past slot 1. Things in the vendored
+        // tree DO - engine/disp.cpp, studiorender, the matsys asset browsers -
+        // and none of those are built. engine/disp.cpp is the one to watch:
+        // displacements are still to come, and they write texcoord 2.
+        //
+        // Which is why BuildVertexDesc points the unsupported slots at a
+        // discard scratch and says so once, rather than letting a future
+        // writer run off the end of a texcoord and into TANGENT_S. Raise this
+        // number when something needs the slot; the log will say when.
+        VTX_SUPPORTED_TEXCOORDS     = 2,
+
+        VTX_OFFSET_TANGENT_S        = VTX_OFFSET_TEXCOORD + (VTX_SUPPORTED_TEXCOORDS * 8), // float4
         VTX_OFFSET_TANGENT_T        = VTX_OFFSET_TANGENT_S + 16,          // float4
         VTX_OFFSET_BONE_WEIGHT      = VTX_OFFSET_TANGENT_T + 16,          // float2
         VTX_OFFSET_BONE_INDEX       = VTX_OFFSET_BONE_WEIGHT + 8,         // ubyte4

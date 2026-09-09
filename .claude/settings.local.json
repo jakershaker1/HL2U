@@ -1,7 +1,10 @@
 {
   "permissions": {
     "allow": [
-      "PowerShell(& \"C:\\\\devkitPro\\\\msys2\\\\usr\\\\bin\\\\bash.exe\" -lc \"pacman -S --noconfirm wut wut-tools 2>&1\")"
+      "PowerShell(& \"C:\\\\devkitPro\\\\msys2\\\\usr\\\\bin\\\\bash.exe\" -lc \"pacman -S --noconfirm wut wut-tools 2>&1\")",
+      "Bash(xargs -n1 basename)",
+      "Bash(python -)",
+      "Bash(sed 's/.*OSConsole. //')"
     ]
   }
 }

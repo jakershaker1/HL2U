@@ -41,10 +41,20 @@ if(HL2U_USE_VENDORED_NILUSR)
             src/world/bsp_load.cpp
             src/world/bsp_render.cpp
             src/world/mdl_load.cpp
+            src/world/mdl_anim.cpp
+            src/world/ent_load.cpp
+            src/world/sky_draw.cpp
 
-            # The menu, on the same terms: vgui_controls headers reach
-            # the vendored tree, and it exposes no interface either.
-            src/ui/menu.cpp
+            # The engine-side interfaces Valve's gameui is written against.
+            # These DO expose interfaces through InterfaceReg (IVEngineClient,
+            # IEngineVGui, IGameUIFuncs, IXboxSystem, IEngineSound,
+            # IMatchmaking), but they compile into hl2u itself rather than a
+            # static library, so there is no whole-archive question: the
+            # executable's own objects are always linked.
+            src/engine/engine_client.cpp
+            src/engine/engine_vgui.cpp
+            src/engine/engine_misc.cpp
+            src/engine/gameui_host.cpp
         )
         target_include_directories(hl2u PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -520,7 +530,8 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_worldvertextransition.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_vertexlit.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_modulate.cpp
-            nilusr/materialsystem/shaderwiiu/wiiu_water.cpp)
+            nilusr/materialsystem/shaderwiiu/wiiu_water.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_character.cpp)
         target_include_directories(nilusr_shaderwiiu PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
         )
@@ -894,6 +905,75 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_materialsystem nilusr_tier2 nilusr_mathlib
             nilusr_build_settings)
 
+        # Valve's gameui: the real Half-Life 2 main menu.
+        #
+        # The source list is upstream's GameUI.vpc, verbatim, including the two
+        # files it marks [!$POSIX] and therefore excludes here:
+        #   LogoFile.cpp        Win32 spray/logo file handling
+        #   ChangeGameDialog.cpp Win32-only mod switching
+        # Neither compiles against POSIX headers upstream either, so excluding
+        # them is following the vpc rather than working around a port problem.
+        #
+        # Everything else in the module compiles unmodified against this
+        # port's flags. That is worth stating plainly because it was not
+        # expected: 67 of the 70 files built clean on the first attempt, and
+        # the third only needed jpeglib.h on the include path. gameui is not
+        # Windows-coupled - GameUI_Interface.cpp has a POSIX branch, and POSIX
+        # is already defined here.
+        file(GLOB HL2U_NILUSR_GAMEUI_SOURCES
+            "${HL2U_VENDORED_NILUSR_DIR}/gameui/*.cpp"
+            "${HL2U_VENDORED_NILUSR_DIR}/gameui/matchmaking/*.cpp")
+        list(REMOVE_ITEM HL2U_NILUSR_GAMEUI_SOURCES
+            "${HL2U_VENDORED_NILUSR_DIR}/gameui/LogoFile.cpp"
+            "${HL2U_VENDORED_NILUSR_DIR}/gameui/ChangeGameDialog.cpp")
+
+        # common/imageutils.cpp decodes JPEG through libjpeg, which devkitPro
+        # ships as a portlib. Found the same way freetype's static deps are -
+        # there is no shared-library loader here, so it has to be explicit.
+        find_library(HL2U_LIB_JPEG jpeg REQUIRED)
+        # jpeglib.h sits directly in portlibs/ppc/include, which nothing else
+        # in this build needs - freetype brings its own subdirectory along via
+        # its imported target, so this one has to be asked for by name.
+        find_path(HL2U_JPEG_INCLUDE jpeglib.h REQUIRED)
+
+        add_library(nilusr_gameui STATIC
+            ${HL2U_NILUSR_GAMEUI_SOURCES}
+            # Shared GameUI support code that lives outside gameui/ upstream.
+            nilusr/common/GameUI/ObjectList.cpp
+            nilusr/common/GameUI/scriptobject.cpp
+            nilusr/common/GameUI/cvarslider.cpp
+            nilusr/common/language.cpp
+            # Spray/logo image conversion for OptionsSubMultiplayer. Needs
+            # libjpeg, which devkitPro ships as a portlib.
+            nilusr/common/imageutils.cpp
+            # matsyscontrols.cpp only - the rest of vgui2/matsys_controls is
+            # the asset browser and model viewer for the Source tools, none of
+            # which gameui references. VGui_InitMatSysInterfacesList, which
+            # CGameUI::Initialize calls, is in this one file.
+            nilusr/vgui2/matsys_controls/matsyscontrols.cpp
+            # There is no Steam client here. CGameUI::Initialize calls
+            # steamapicontext->Init() unconditionally, so the stub has to
+            # resolve or the link fails on the whole CSteamAPIContext surface.
+            nilusr/stub_steam/steam_api.cpp
+        )
+        target_include_directories(nilusr_gameui PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/gameui"
+            "${HL2U_VENDORED_NILUSR_DIR}/common/GameUI"
+        )
+        target_include_directories(nilusr_gameui PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/vgui2/src"
+            "${HL2U_JPEG_INCLUDE}"
+        )
+        target_compile_definitions(nilusr_gameui PRIVATE
+            GAMEUI_EXPORTS=1
+            VERSION_SAFE_STEAM_API_INTERFACES=1
+            DONT_PROTECT_FILEIO_FUNCTIONS=1)
+        target_link_libraries(nilusr_gameui PUBLIC
+            nilusr_vguimatsurface nilusr_vgui_controls nilusr_vgui2
+            nilusr_materialsystem nilusr_bitmap nilusr_tier3 nilusr_tier2
+            nilusr_mathlib nilusr_build_settings
+            ${HL2U_LIB_JPEG})
+
         # Every library here publishes itself through
         # EXPOSE_SINGLE_INTERFACE_GLOBALVAR, registering into the
         # InterfaceReg list from a static initializer. Callers reach those
@@ -929,6 +1009,12 @@ if(HL2U_USE_VENDORED_NILUSR)
             # initializers, all resolved by version string.
             nilusr_vgui2
             nilusr_vguimatsurface
+            # gameui registers IGameUI under GAMEUI_INTERFACE_VERSION from a
+            # static initializer, and enginehost::StartGameUI reaches it by
+            # that string alone - so a normal static link drops the whole
+            # module and CreateInterface returns NULL at runtime while the
+            # build still succeeds.
+            nilusr_gameui
         )
         target_link_libraries(hl2u PRIVATE
             -Wl,--whole-archive

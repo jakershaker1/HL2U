@@ -328,6 +328,11 @@ int                        g_nSortIDs = 0;
 // The entity lump, as text. See LoadEntities.
 char                      *g_pEntityText = NULL;
 
+ddispinfo_t               *g_pDispInfo = NULL;
+int                        g_nDispInfos = 0;
+CDispVert                 *g_pDispVerts = NULL;
+int                        g_nDispVerts = 0;
+
 // Static props.
 CUtlVector< CUtlString >   g_PropModels;
 CUtlVector< world::StaticProp_t > g_Props;
@@ -1147,6 +1152,91 @@ bool LoadVertNormals( CLumpReader &lump )
 // Version 0 carries the ambient light cube inline; version 1 moved it out to
 // its own lump. Stock HL2 is version 0 - see docs/WORLD.md section 2.4, where
 // this same split bites the byteswap.
+//-----------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
+// The three displacement lumps.
+//
+// A displacement is a subdivided quad: a base face with four corners, plus a
+// grid of per-vertex offsets that push each grid point off that quad. Terrain,
+// cliffs and most outdoor surfaces in HL2 are displacements, so a map without
+// them rendered has holes exactly where the ground should be.
+//
+// Nothing is tessellated here. This reads the three arrays and stops - the
+// geometry is built later, once there is a material system, for the same
+// reason surface materials are resolved separately from loading them.
+//
+// Byteswapping is already covered: bsp_swap carries datadescs for all three
+// (ddispinfo_t, CDispVert, CDispTri) from Phase 0, which did the whole lump
+// table rather than only the lumps then in use.
+//-----------------------------------------------------------------------------
+bool LoadDisplacements( CLumpReader &lump )
+{
+    g_pDispInfo = NULL;
+    g_nDispInfos = 0;
+    g_pDispVerts = NULL;
+    g_nDispVerts = 0;
+
+    CUtlVector< unsigned char > infoBuf;
+    const int nInfos = lump.Read( LUMP_DISPINFO, infoBuf );
+    if ( nInfos <= 0 )
+    {
+        // Not an error. Indoor maps legitimately have none - background01 has
+        // zero, d1_trainstation_01 has three, d2_coast_01 has 179.
+        return true;
+    }
+
+    CUtlVector< unsigned char > vertBuf;
+    const int nVerts = lump.Read( LUMP_DISP_VERTS, vertBuf );
+    if ( nVerts <= 0 )
+    {
+        Warning( "HL2U: bsp: %d displacement(s) but no displacement vertices\n",
+                 nInfos );
+        return true;
+    }
+
+    ddispinfo_t *pInfos = g_Arena.AllocArray< ddispinfo_t >( nInfos );
+    CDispVert *pVerts = g_Arena.AllocArray< CDispVert >( nVerts );
+    if ( !pInfos || !pVerts )
+        return false;
+
+    memcpy( pInfos, infoBuf.Base(), (size_t)nInfos * sizeof( ddispinfo_t ) );
+    memcpy( pVerts, vertBuf.Base(), (size_t)nVerts * sizeof( CDispVert ) );
+
+    g_pDispInfo = pInfos;
+    g_nDispInfos = nInfos;
+    g_pDispVerts = pVerts;
+    g_nDispVerts = nVerts;
+
+    // Cross-check the vertex count against what the powers say they need. A
+    // power is 2, 3 or 4, giving a (2^power + 1) square grid, so the totals are
+    // strongly constrained - a mismatch means the swap or the element size is
+    // wrong, and that is much easier to see here than as bent terrain.
+    int nExpected = 0;
+    for ( int i = 0; i < nInfos; ++i )
+    {
+        const int nPower = pInfos[i].power;
+        if ( nPower < 2 || nPower > 4 )
+        {
+            Warning( "HL2U: bsp: displacement %d has implausible power %d - "
+                     "the lump is probably mis-swapped\n", i, nPower );
+            return true;
+        }
+        const int nSide = ( 1 << nPower ) + 1;
+        nExpected += nSide * nSide;
+    }
+
+    Msg( "HL2U: bsp: %d displacement(s), %d vert(s) (%d expected from powers)\n",
+         nInfos, nVerts, nExpected );
+
+    if ( nExpected != nVerts )
+    {
+        Warning( "HL2U: bsp: displacement vertex count disagrees with the "
+                 "powers - tessellation would read the wrong rows\n" );
+    }
+
+    return true;
+}
+
 //-----------------------------------------------------------------------------
 bool LoadLeafs( CLumpReader &lump )
 {
@@ -2170,6 +2260,10 @@ void UnloadBsp()
     g_Props.Purge();
 
     g_pEntityText = NULL;
+    g_pDispInfo = NULL;
+    g_nDispInfos = 0;
+    g_pDispVerts = NULL;
+    g_nDispVerts = 0;
     g_pVis = NULL;
     g_nVisBytes = 0;
     g_nClusters = 0;
@@ -2210,6 +2304,26 @@ const char *TexdataName( int nTexdata )
     if ( !g_bLoaded || nTexdata < 0 || nTexdata >= g_World.numtexdata )
         return NULL;
     return g_World.texdata[nTexdata].name;
+}
+
+//-----------------------------------------------------------------------------
+int DispInfoCount()
+{
+    return g_bLoaded ? g_nDispInfos : 0;
+}
+
+const ddispinfo_t *DispInfo( int nIndex )
+{
+    if ( !g_bLoaded || nIndex < 0 || nIndex >= g_nDispInfos )
+        return NULL;
+    return &g_pDispInfo[nIndex];
+}
+
+const CDispVert *DispVert( int nIndex )
+{
+    if ( !g_bLoaded || nIndex < 0 || nIndex >= g_nDispVerts )
+        return NULL;
+    return &g_pDispVerts[nIndex];
 }
 
 //-----------------------------------------------------------------------------
@@ -2357,6 +2471,7 @@ bool LoadBsp( IFileSystem *pFileSystem, const char *pszMapName )
         LoadPrimitives( lump ) &&        // must precede faces (prim flags)
         LoadFaces( lump, nLightDataBytes ) &&  // must precede vertnormals
         LoadVertNormals( lump ) &&       // walks surfaces
+        LoadDisplacements( lump ) &&     // needs nothing; built later
         LoadLeafs( lump ) &&             // must precede marksurfaces and nodes
         LoadMarksurfaces( lump ) &&      // rewrites leaf first/count
         LoadNodes( lump ) &&             // needs leafs to point at

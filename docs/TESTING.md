@@ -63,9 +63,12 @@ powerpc-eabi-nm -C build/engine_port/hl2u.elf | grep '_reg$' | sort
 powerpc-eabi-nm -C -u build/engine_port/hl2u.elf
 ```
 
-**26 registrations** is current and correct, and each version *string* must
+**36 registrations** is current and correct, and each version *string* must
 appear exactly once. Two registrations of one string means the winner depends
 on static-initialiser order — that is a real bug, not a style issue.
+
+(It was 26 until the port started supplying the engine interfaces gameui is
+written against — see WORLD.md §8.7.1.)
 
 Spot-checks worth knowing:
 
@@ -76,6 +79,9 @@ Spot-checks worth knowing:
   hard-fails; it requires `IShaderShadow` to resolve.
 - `__g_CreateCInputSystemWiiUIInputSystem_reg` missing → vgui crashes every
   frame in `CMatSystemSurface::RunFrame`.
+- `__g_CreateCGameUIIGameUI_reg` missing → `nilusr_gameui` fell out of the
+  whole-archive list, so its static initialiser never ran; `StartGameUI` then
+  finds nothing and the port boots to a bare world with no menu.
 
 ---
 
@@ -134,6 +140,42 @@ Cemu run is evidence, not proof.
    `platform_wiiu.cpp` calls both `WHBLogCafeInit()` (OSReport — Cemu only)
    and `WHBLogUdpInit()` (port 4405). On hardware the UDP sink is the only way
    to see any output; OSReport goes nowhere without a debugger.
+
+### 4.1 `hl2u_map.txt` — the only runtime switch there is
+
+There is no usable command line on hardware: the Homebrew Launcher passes a path
+and nothing else. So a one-line file on the card does the job instead —
+**`sd:/wiiu/hl2u/hl2u_map.txt`** (under Cemu:
+`%APPDATA%\Cemu\sdcard\wiiu\hl2u\hl2u_map.txt`).
+
+The first token is a bare map name; the rest are flags, in any order:
+
+```
+background01 nopvs freeze
+```
+
+> **Write it without a BOM.** PowerShell's `Set-Content -Encoding utf8` (5.1)
+> and most Windows editors prepend `EF BB BF`, and the failure is silent: the
+> map name becomes three invisible bytes followed by the name, the open fails,
+> and the port falls back to the smallest map on the card. The port skips a BOM
+> now, but `[System.IO.File]::WriteAllText($p, $s, (New-Object
+> System.Text.UTF8Encoding($false)))` is the reliable way to write it.
+
+| Word | Effect |
+|---|---|
+| *(first token)* | Map to load at boot, without the `maps/` or `.bsp`. Omit the file entirely and the port loads the smallest map on the card |
+| `nofrustum` | Frustum culling off. The reference half of the culling A/B in WORLD.md §7 |
+| `nopvs` | PVS off. Separate from `nofrustum` on purpose — the 3D skybox makes "draw everything" a different picture from "draw the PVS" |
+| `boneprobe <units>` | Displace bone table slot 0 by this many units in z. The only test that can see a broken per-vertex bone index, because the bind pose makes a wrong slot land in the right place anyway. Part of the model moving means slots are reaching the shader; the whole model moving means they are not (WORLD.md §9.10.5) |
+| `noskin` | Skinning off - skeletal models draw rigid, through the model matrix. The reference half of the bind-pose frame diff in WORLD.md §9.10.5: in the bind pose every skinning matrix is the identity, so on and off must be pixel-identical |
+| `nosky3d` | The 3D skybox pass off. The reference half of the sky A/B in WORLD.md §9.8.2 - what it adds is scenery at the horizon, which is where miniature and world are hardest to tell apart by eye |
+| `freeze` | Camera does not move, so two runs are comparable pixel for pixel |
+| `uitest` | Runs a scripted GamePad sequence into the menu (WORLD.md §8.6.5) - currently one D-pad down then A, which should open gameui's chapter picker. Proves the whole input path with no controller bound |
+| `lookat <substring>[,<dist>[,<aim>]]` | Park the camera in front of the first model whose path *or classname* contains the substring, and freeze it. `dist` scales the standoff (0.28 for a close-up) and `aim` picks the height to look at as a fraction of the model - 0.5 is the middle, 0.93 is a head. A third number turns the approach direction: characters need `-90` because their bind pose faces -y, not +x (WORLD.md §9.9.6). Packed with commas because the tokeniser splits on whitespace. A substring that matches nothing lists every model in the map. See WORLD.md §8.7.10 |
+| `vguimessages` | Turns on vgui's own message trace. Loud, and the only practical way to find a message loop — it is what found the `vgui_nav_lock` hang |
+
+The port echoes each flag it recognised at startup, so a typo is visible in the
+log rather than silently doing nothing.
 
 ---
 

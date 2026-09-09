@@ -50,7 +50,14 @@ struct RatioToAspectMode_t
 	int anamorphic;
 	float aspectRatio;
 };
-RatioToAspectMode_t g_RatioToAspectModes[] =
+// HL2U: static. materialsystem/cmaterialsystem.cpp declares its own
+// g_RatioToAspectModes and GetScreenAspectMode at file scope too.
+// Upstream these are separate DLLs so the two never meet; this port links
+// both into one image, where they are a duplicate-symbol link error.
+// Neither copy is used outside its own .cpp - and they are not even the
+// same struct, the fields are named differently - so internal linkage is
+// what they should have had all along.
+static RatioToAspectMode_t g_RatioToAspectModes[] =
 {
 	{	0,		4.0f / 3.0f },
 	{	1,		16.0f / 9.0f },
@@ -97,7 +104,7 @@ void GetNameForDXLevel( int dxlevel, char *name, int bufferSize)
 //-----------------------------------------------------------------------------
 // Purpose: returns the aspect ratio mode number for the given resolution
 //-----------------------------------------------------------------------------
-int GetScreenAspectMode( int width, int height )
+static int GetScreenAspectMode( int width, int height )   // HL2U: static, see above
 {
 	float aspectRatio = (float)width / (float)height;
 

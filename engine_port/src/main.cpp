@@ -41,11 +41,14 @@
 #include "world/bsp_probe.h"
 #include "world/bsp_load.h"
 #include "world/bsp_render.h"
+#include "world/mdl_anim.h"
 #include "world/mdl_load.h"
+#include "world/ent_load.h"
+#include "world/sky_draw.h"
 
-// The menu. Not Valve's gameui - see engine_port/src/ui/menu.h for why,
-// and for what has to be true underneath it before gameui can replace it.
-#include "ui/menu.h"
+// Valve's gameui - the real Half-Life 2 main menu - and the slice of
+// "engine" it has to be hosted by. See engine_port/src/engine/engine_host.h.
+#include "engine/engine_host.h"
 
 #include <whb/sdcard.h>
 
@@ -1307,6 +1310,132 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
 //
 // Returns the root panel, or 0 if the stack did not come up.
 //-----------------------------------------------------------------------------
+// A scripted GamePad sequence, for proving the menu with no controller bound.
+//
+// Enabled by the word "uitest" in hl2u_map.txt. What it exercises is the whole
+// real path: PostUserEvent puts the press in the same queue PollInputState
+// fills, ISurface::RunFrame drains it, vgui resolves focus, Button::DoClick
+// fires, and the map request comes back out at the top of the next frame. The
+// only link it does not cover is the VPAD read itself, and the log line in
+// inputsystem_wiiu.cpp covers that one.
+//
+// Two down-presses then A: from the first item that lands on the third map in
+// the list, which is a different map from the one loaded at boot - so "the
+// menu loaded a map" and "the boot map is still up" cannot be confused.
+//
+// The frame numbers are spaced so each step is visible in a screenshot and so
+// a press and its release are never in the same frame; a button that goes down
+// and up within one poll produces two events vgui sees in one RunFrame, which
+// is not what a real press looks like.
+//-----------------------------------------------------------------------------
+bool g_bUiSelfTest = false;
+
+void RunUiSelfTest(uint32_t frame) {
+    if (!g_bUiSelfTest || !g_pInputSystem) {
+        return;
+    }
+
+    struct Step_t { uint32_t frame; ButtonCode_t code; bool bDown; };
+    static const Step_t kScript[] = {
+        // One step down from the top item, then A. On the stock HL2 menu that
+        // is NEW GAME, and activating it should open gameui's chapter picker -
+        // which is the useful thing to prove, because a dialog opening
+        // exercises the whole chain: focus, activation, the dialog's own .res
+        // file, its fonts, and its layout.
+        //
+        // Deliberately stops there. Anything after would move the selection
+        // again before there is a chance to look at it.
+        { 150, KEY_XBUTTON_DOWN, true  },
+        { 158, KEY_XBUTTON_DOWN, false },
+        { 210, KEY_XBUTTON_A,    true  },
+        { 218, KEY_XBUTTON_A,    false },
+
+        // A again, now inside the chapter picker. CNewGameDialog handles
+        // KEY_XBUTTON_A as its Play command, which on PC runs
+        // "disconnect / deathmatch 0 / progress_enable / exec chapter1.cfg" -
+        // and that config is what carries the actual map change.
+        { 330, KEY_XBUTTON_A,    true  },
+        { 338, KEY_XBUTTON_A,    false },
+    };
+
+    for (int i = 0; i < (int)(sizeof(kScript) / sizeof(kScript[0])); ++i) {
+        if (kScript[i].frame != frame) {
+            continue;
+        }
+
+        InputEvent_t e;
+        memset(&e, 0, sizeof(e));
+        e.m_nType = kScript[i].bDown ? IE_ButtonPressed : IE_ButtonReleased;
+        e.m_nTick = g_pInputSystem->GetPollTick();
+        e.m_nData = kScript[i].code;
+        e.m_nData2 = kScript[i].code;   // the virtual key; what vgui reads
+        g_pInputSystem->PostUserEvent(e);
+
+        Msg("HL2U: uitest: frame %u, code %d %s\n", frame,
+            (int)kScript[i].code, kScript[i].bDown ? "down" : "up");
+    }
+}
+
+// Ask the world renderer to print its per-frame stats once, a little after a
+// map change.
+//
+// Two corrections live in this counter. The stats used to be gated on the same
+// one-shot flag as the startup breadcrumbs, so they were only ever printed for
+// whatever map booted - a map loaded from the menu reported nothing, and the
+// numbers on screen belonged to a different level.
+//
+// And it is a delay, not "next frame", because the frame straight after a load
+// is not representative: it carries the first upload of every texture and the
+// first build of every dynamic mesh. Measured on that frame, background01
+// reported 36 ms of world+prop work while actually running at 60 FPS - a
+// number that cannot be true, and that would send anyone reading it after the
+// wrong thing.
+// Model-name substring from hl2u_map.txt's "lookat", applied once the map
+// is loaded and its props are known.
+char g_szLookAtProp[128] = { 0 };
+
+int g_nReportFrameCountdown = 0;
+const int kReportAfterFrames = 120;
+
+//-----------------------------------------------------------------------------
+// Where the frame actually goes.
+//
+// The world renderer's own timers account for under 4 ms of a 100 ms frame on
+// a real level (docs/WORLD.md 8.7.8), so the cost is in a stage nothing was
+// measuring. This brackets the rest of the loop: the clear, the vgui paint,
+// the material system's EndFrame, and the present.
+//
+// Averaged over a window rather than sampled once. A single frame is the
+// mistake that produced the 36 ms figure that could not be true - one sample
+// catches whatever one-time work happened to land in it.
+//-----------------------------------------------------------------------------
+struct FrameProfile_t {
+    double m_flClear   = 0.0;
+    double m_flWorld   = 0.0;
+    double m_flVGui    = 0.0;
+    double m_flMatEnd  = 0.0;
+    double m_flPresent = 0.0;
+    double m_flTotal   = 0.0;
+    int    m_nFrames   = 0;
+
+    void Reset() { *this = FrameProfile_t(); }
+
+    void Report(const char* pszWhen) {
+        if (m_nFrames <= 0) {
+            return;
+        }
+        const double k = 1000.0 / (double)m_nFrames;
+        Msg("HL2U: frame [%s] over %d frames, ms/frame:\n", pszWhen, m_nFrames);
+        Msg("HL2U: frame   clear %.2f  world %.2f  vgui %.2f\n",
+            m_flClear * k, m_flWorld * k, m_flVGui * k);
+        Msg("HL2U: frame   matEndFrame %.2f  present %.2f  TOTAL %.2f\n",
+            m_flMatEnd * k, m_flPresent * k, m_flTotal * k);
+    }
+};
+
+FrameProfile_t g_FrameProfile;
+
+//-----------------------------------------------------------------------------
 // Everything about a loaded map that takes a live material system.
 //
 // Split out from the load itself, and that split is deliberate: world::LoadBsp
@@ -1350,6 +1479,51 @@ void FinishMapLoad(IFileSystem* pFileSystem, IMaterialSystem* pMaterialSystem,
     Msg("HL2U: world: prop models %d loaded, %d failed\n", nLoaded, nFailed);
     world::ResolveModelMaterials();
 
+    // Resolve each prop's model pointer once. Without this the draw path looks
+    // every prop's model up by name every frame.
+    world::BuildPropModelCache();
+
+    // The other half of what a map places: entities. Static props are the
+    // scenery that never moves; doors, physics props and every NPC live in
+    // the entity lump instead, and none of them are in worldbrushdata_t.
+    world::ParseEntities();
+    world::ReportEntities();
+
+    // The map names its own sky in worldspawn, so this needs the entity
+    // lump parsed first.
+    world::LoadSky(world::SkyName());
+    world::BuildEntityModelCache(pFileSystem);
+
+    // Pose the skeletons BEFORE the geometry is uploaded.
+    //
+    // Not because the upload depends on it - the pose changes no vertex data,
+    // only what the bone matrices mean - but because doing it here keeps the
+    // direction of travel one-way: models load, then pose, then upload, then
+    // draw. A pose applied later would be a mutation of something already
+    // considered finished.
+    world::ApplyIdlePose(pFileSystem);
+    world::ReportPoses();
+
+    // Upload every model's geometry once, now that they are all loaded. This
+    // is what takes props and entity models out of the per-frame dynamic
+    // budget entirely.
+    if (IMatRenderContext* pStaticRC = pMaterialSystem->GetRenderContext()) {
+        world::BuildStaticMeshes(pStaticRC);
+
+    }
+
+    // Entity models resolve through the same cache the props use, so their
+    // materials come up in the same pass.
+    world::ResolveModelMaterials();
+
+    // Report AFTER the entity models are in, not before.
+    //
+    // Reporting between the props and the entities said "0 models with a
+    // skeleton" on a map full of citizens, because every static prop is rigid
+    // and the skeletal models had not loaded yet. A summary that runs halfway
+    // through loading describes half the models and reads as a finding.
+    world::ReportModelGeometry();
+
     // Phase 3: the world's lightmaps.
     //
     // Fullbright first, deliberately, when bringing a new map up.
@@ -1361,6 +1535,26 @@ void FinishMapLoad(IFileSystem* pFileSystem, IMaterialSystem* pMaterialSystem,
         world::UploadLightmaps(kWorldFullbright);
     }
 
+    // Terrain, tessellated once. Deliberately AFTER the lightmaps: the
+    // tessellation bakes each grid vertex's lightmap coordinate from its base
+    // surface, and those coordinates do not exist until AllocateLightmaps has
+    // assigned the surface a page and an offset. Built before, every
+    // displacement gets coordinates into a page that had not been decided yet
+    // - terrain that is lit, but lit wrongly, which reads as a lightmap bug
+    // rather than an ordering one.
+    if (IMatRenderContext* pDispRC = pMaterialSystem
+            ? pMaterialSystem->GetRenderContext() : NULL) {
+        world::BuildDisplacements(pDispRC);
+    }
+
+    // Place the camera here rather than leaving it to the first UpdateCamera.
+    // UpdateCamera does place it when it has not been placed, but the menu now
+    // suppresses UpdateCamera while it is up - so a map loaded with the menu
+    // open would render from the origin, which in background01 is outside the
+    // level and draws nothing at all. "The map loaded and nothing appeared" is
+    // exactly the symptom that sends you looking at the loader.
+    world::ResetCameraToPlayerStart();
+
     if (bReloadTextures) {
         // See the boot-path call for why ReloadTextures and not
         // CacheUsedMaterials: a material that has already precached will not
@@ -1369,6 +1563,36 @@ void FinishMapLoad(IFileSystem* pFileSystem, IMaterialSystem* pMaterialSystem,
         pMaterialSystem->ReloadTextures();
         Msg("HL2U: reloading textures ok\n");
     }
+
+    // Measure a settled frame of whatever just loaded. Armed here rather than
+    // in ChangeMap so the boot map is profiled identically - comparing one map
+    // that was measured against another that was not is not a comparison.
+    wiiu::reportMemory("after map load");
+
+    g_nReportFrameCountdown = kReportAfterFrames;
+    g_FrameProfile.Reset();
+
+    // Park the camera on a named prop, if one was asked for. After the load,
+    // because it needs the prop list.
+    if (g_szLookAtProp[0]) {
+        world::PointCameraAtProp(g_szLookAtProp);
+    }
+}
+
+//-----------------------------------------------------------------------------
+// Is this one of the maps the main menu runs behind itself?
+//
+// HL2 ships background01..background07 for exactly this. The distinction is
+// not cosmetic: gameui asks IsLevelMainMenuBackground() to decide whether it
+// is a menu over scenery or a menu over a running game, and it builds a
+// different menu for each - New Game versus Resume/Save/Disconnect. Getting it
+// wrong shows the in-game menu at the main menu, which reads as a gameui bug
+// rather than a wrong answer from the engine side.
+//-----------------------------------------------------------------------------
+
+//-----------------------------------------------------------------------------
+bool IsBackgroundMap(const char* pszMapName) {
+    return pszMapName && !V_strnicmp(pszMapName, "background", 10);
 }
 
 //-----------------------------------------------------------------------------
@@ -1401,13 +1625,129 @@ bool ChangeMap(IFileSystem* pFileSystem, IMaterialSystem* pMaterialSystem,
     }
 
     world::BspValidateWorld();
+
+    // Places the camera as well, which a map change needs: the camera
+    // remembers that it was placed, so without it the view stays wherever the
+    // previous map left it - usually inside a wall.
     FinishMapLoad(pFileSystem, pMaterialSystem, true);
 
-    // The camera is placed once per map and remembers that it was placed, so
-    // a new map needs it said again - otherwise the view stays wherever the
-    // previous map left it, which is usually inside a wall.
-    world::ResetCameraToPlayerStart();
+    // Tell the engine side what is running. gameui reads this back through
+    // IVEngineClient::IsConnected and IsLevelMainMenuBackground, and those two
+    // decide which menu it shows: a background map means "main menu over
+    // scenery", anything else means "in a game", with Resume and Disconnect
+    // instead of New Game.
+    enginehost::SetLoadedMap(pszMapName, IsBackgroundMap(pszMapName));
+
     return true;
+}
+
+//-----------------------------------------------------------------------------
+// Run one console command from gameui.
+//
+// This is the port's stand-in for the engine's command dispatch, and it is
+// deliberately a short list: gameui issues a lot of commands, and silently
+// swallowing the ones that are not implemented would make a dead menu button
+// indistinguishable from a working one. Anything not handled says so.
+//-----------------------------------------------------------------------------
+void RunEngineCommand(IFileSystem* pFileSystem, IMaterialSystem* pMaterialSystem,
+                      const char* pszCommand) {
+    if (!pszCommand || !pszCommand[0]) {
+        return;
+    }
+
+    // "map <name>" and "maps <name>" - the New Game / chapter buttons and the
+    // background-map switch both come through here.
+    if (!V_strnicmp(pszCommand, "map ", 4)) {
+        const char* pszMap = pszCommand + 4;
+        while (*pszMap == ' ') ++pszMap;
+
+        char szMap[64];
+        V_strncpy(szMap, pszMap, sizeof(szMap));
+
+        // The command may carry arguments after the map name; the name ends
+        // at the first whitespace. Compared against ' ' rather than spelled
+        // out as tab/CR/LF so there is nothing here for an escape to get
+        // wrong - every control character sorts below space.
+        for (char* p = szMap; *p; ++p) {
+            if ((unsigned char)*p <= ' ') { *p = 0; break; }
+        }
+
+        if (szMap[0]) {
+            ChangeMap(pFileSystem, pMaterialSystem, szMap);
+            enginehost::HideGameUI();
+        }
+        return;
+    }
+
+    // "exec <file>" - run a config file from cfg/.
+    //
+    // This is the whole New Game path, and it is not obvious: on PC,
+    // CNewGameDialog::StartGame does NOT issue "map". It builds
+    // "disconnect / deathmatch 0 / progress_enable / exec chapter1.cfg", and
+    // cfg/chapter1.cfg is what holds "map d1_trainstation_01". Without exec,
+    // New Game runs three no-ops and stops, with nothing to say why.
+    //
+    // The contents go back through the queue rather than being run here, so a
+    // config that execs another config, or that changes map, takes exactly the
+    // same between-frames path as anything else.
+    if (!V_strnicmp(pszCommand, "exec ", 5)) {
+        const char* pszFile = pszCommand + 5;
+        while (*pszFile == ' ') ++pszFile;
+
+        char szPath[MAX_PATH];
+        V_snprintf(szPath, sizeof(szPath), "cfg/%s", pszFile);
+
+        CUtlBuffer buf(0, 0, CUtlBuffer::TEXT_BUFFER);
+        if (pFileSystem && pFileSystem->ReadFile(szPath, "GAME", buf)) {
+            // ReadFile does not null-terminate for us.
+            buf.PutChar(0);
+            Msg("HL2U: enginehost: exec %s (%d bytes)\n", szPath,
+                buf.TellPut() - 1);
+            enginehost::QueueCommandText((const char*)buf.Base());
+        } else {
+            Warning("HL2U: enginehost: exec %s - not found\n", szPath);
+        }
+        return;
+    }
+
+    // Convar-ish commands gameui issues around a map change. There is no game
+    // sim and no multiplayer, so these have nothing to do - handled explicitly
+    // rather than falling through to the "not implemented" warning, which they
+    // would print on every New Game.
+    if (!V_strnicmp(pszCommand, "deathmatch", 10) ||
+        !V_strnicmp(pszCommand, "progress_enable", 15) ||
+        !V_strnicmp(pszCommand, "sv_cheats", 9) ||
+        !V_strnicmp(pszCommand, "commentary", 10)) {
+        return;
+    }
+
+    // The engine pauses the game sim while the menu is up. There is no game
+    // sim yet, so these are genuinely nothing to do - but they are handled
+    // explicitly rather than falling through to the "not implemented" warning,
+    // which they would print on every menu open and close.
+    if (!V_stricmp(pszCommand, "setpause") || !V_stricmp(pszCommand, "unpause")) {
+        return;
+    }
+
+    if (!V_stricmp(pszCommand, "disconnect")) {
+        // No game session to end yet; the world stays up as menu scenery.
+        enginehost::SetLoadedMap(world::LoadedMapName(), true);
+        enginehost::ActivateGameUI();
+        return;
+    }
+
+    if (!V_stricmp(pszCommand, "quit") || !V_stricmp(pszCommand, "quit_x360")) {
+        Msg("HL2U: enginehost: quit requested\n");
+        wiiu::requestExit();
+        return;
+    }
+
+    if (!V_stricmp(pszCommand, "gamemenucommand OpenGameMenu")) {
+        enginehost::ActivateGameUI();
+        return;
+    }
+
+    Msg("HL2U: enginehost: command '%s' is not implemented\n", pszCommand);
 }
 
 vgui::VPANEL BringUpVGui(IFileSystem* pFileSystem) {
@@ -1504,8 +1844,15 @@ vgui::VPANEL BringUpVGui(IFileSystem* pFileSystem) {
         new CHL2UTestPanel(pRoot, scheme);
     }
 
-    // The menu. Built last, so it sits in front of anything above it.
-    ui::CreateMainMenu(pRoot->GetVPanel(), scheme, pFileSystem);
+    // The engine's panel layer tree, then Valve's gameui inside it.
+    //
+    // Order matters and is not obvious: gameui parents its CBasePanel into the
+    // layer it gets back from IEngineVGui::GetPanel(PANEL_GAMEUIDLL) during
+    // Initialize, so the layers have to exist before gameui starts. A layer
+    // that is not there yet yields a panel parented to nothing, which lays out
+    // at 0x0 and never draws - with nothing anywhere to say why.
+    enginehost::CreatePanelLayers(nWidth, nHeight);
+    enginehost::StartGameUI(pFileSystem);
 
     g_pVGui->Start();
     return pRoot->GetVPanel();
@@ -1566,6 +1913,7 @@ int main(int argc, char** argv) {
     // which is the first thing in the port to register ConVars in bulk.
     BringUpCvarSystem(Sys_GetFactoryThis());
 
+    wiiu::reportMemory("before filesystem");
     IFileSystem* pFileSystem = BringUpFileSystem();
 
     // World bring-up, phase 0: prove the BSP byteswap before anything depends
@@ -1600,7 +1948,21 @@ int main(int argc, char** argv) {
         if (!pszProbeMap) {
             CUtlBuffer buf(0, 0, CUtlBuffer::TEXT_BUFFER);
             if (pFileSystem->ReadFile("hl2u_map.txt", "GAME", buf)) {
-                V_strncpy(szFromFile, (const char*)buf.Base(), sizeof(szFromFile));
+                const char* pszRaw = (const char*)buf.Base();
+
+                // Skip a UTF-8 BOM. Every Windows text editor and PowerShell's
+                // own -Encoding utf8 writes one, and it is invisible: the file
+                // reads as "d2_coast_01" and the map name becomes three bytes
+                // of nothing followed by d2_coast_01, so the open fails and
+                // the port silently falls back to the smallest map on the
+                // card. That cost a full run to spot.
+                if ((unsigned char)pszRaw[0] == 0xEF &&
+                    (unsigned char)pszRaw[1] == 0xBB &&
+                    (unsigned char)pszRaw[2] == 0xBF) {
+                    pszRaw += 3;
+                }
+
+                V_strncpy(szFromFile, pszRaw, sizeof(szFromFile));
 
                 if (Q_stristr(szFromFile, "nofrustum")) {
                     world::SetFrustumCullEnabled(false);
@@ -1610,9 +1972,46 @@ int main(int argc, char** argv) {
                     world::SetPvsEnabled(false);
                     Msg("HL2U: bsp: PVS DISABLED\n");
                 }
+                if (const char* pszProbe = Q_stristr(szFromFile, "boneprobe ")) {
+                    const float flUnits = (float)atof(pszProbe + 10);
+                    world::SetBoneProbe(flUnits);
+                    Msg("HL2U: bsp: bone probe %.1f units on table slot 0\n",
+                        flUnits);
+                }
+                if (Q_stristr(szFromFile, "nopose")) {
+                    world::SetPoseEnabled(false);
+                    Msg("HL2U: bsp: idle posing DISABLED (bind pose)\n");
+                }
+                if (Q_stristr(szFromFile, "noskin")) {
+                    world::SetSkinningEnabled(false);
+                    Msg("HL2U: bsp: skinning DISABLED (rigid reference)\n");
+                }
+                if (Q_stristr(szFromFile, "nosky3d")) {
+                    world::SetSky3DEnabled(false);
+                    Msg("HL2U: bsp: 3D skybox pass DISABLED\n");
+                }
                 if (Q_stristr(szFromFile, "freeze")) {
                     world::SetCameraFrozen(true);
                     Msg("HL2U: bsp: camera frozen\n");
+                }
+                if (const char* pszLook = Q_stristr(szFromFile, "lookat ")) {
+                    V_strncpy(g_szLookAtProp, pszLook + 7, sizeof(g_szLookAtProp));
+                    // The keyword takes one word; stop at the next separator.
+                    for (char* q = g_szLookAtProp; *q; ++q) {
+                        if ((unsigned char)*q <= ' ') { *q = 0; break; }
+                    }
+                    Msg("HL2U: bsp: lookat '%s'\n", g_szLookAtProp);
+                }
+                if (Q_stristr(szFromFile, "uitest")) {
+                    g_bUiSelfTest = true;
+                    Msg("HL2U: bsp: menu self-test ARMED\n");
+                }
+                if (Q_stristr(szFromFile, "vguimessages")) {
+                    // vgui's own message trace, which prints every message as
+                    // it is dispatched. CVGui reads this parm in Init(), which
+                    // has not run yet - BringUpVGui is below.
+                    CommandLine()->AppendParm("-vguimessages", "");
+                    Msg("HL2U: bsp: vgui message trace ON\n");
                 }
 
                 // The map name is the first token.
@@ -1644,6 +2043,11 @@ int main(int argc, char** argv) {
             // materials it needs are Phase 2 and the draw is Phase 4.
             if (world::LoadBsp(pFileSystem, pszProbeMap)) {
                 world::BspValidateWorld();
+
+                // Before gameui starts, so the first menu it builds is the
+                // right one: a background map means the main menu, anything
+                // else means the in-game menu with Resume and Disconnect.
+                enginehost::SetLoadedMap(pszProbeMap, IsBackgroundMap(pszProbeMap));
             }
         }
     }
@@ -1653,7 +2057,9 @@ int main(int argc, char** argv) {
     if (pFileSystem) {
         // Null unless the device actually came up, so the render loop below
         // falls back to the platform clear rather than driving a dead device.
+        wiiu::reportMemory("before material system");
         pMaterialSystem = BringUpMaterialSystem(pFileSystem);
+        wiiu::reportMemory("after material system (dynamic mesh allocated)");
         if (pMaterialSystem) {
             vguiRoot = BringUpVGui(pFileSystem);
         }
@@ -2065,33 +2471,56 @@ int main(int argc, char** argv) {
             g_pInputSystem->PollInputState();
         }
 
-        // The menu's own frame: the START toggle, which belongs to no panel,
-        // and the live input readout. Everything else the menu does arrives
-        // through vgui in the ordinary way, from ISurface::RunFrame below.
-        ui::RunFrame();
+        // Stage trace, armed with the self-test and confined to the frames
+        // around a scripted press. A hang inside the vgui frame and a hang
+        // inside the world draw look identical from outside - the log simply
+        // stops - and this is what tells them apart.
+        const bool bTrace = g_bUiSelfTest && frame >= 118 && frame <= 132;
+        auto HL2U_TRACE = [&](const char* pszStage) { if (bTrace) { Msg("HL2U: trace %u %s\n", frame, pszStage); } };
 
-        // A map change, if one was asked for. Here and not in the command
-        // handler: this frees and reallocates everything the renderer holds,
-        // and the material system has no frame open yet at this point. See
-        // ChangeMap.
-        if (const char* pszRequestedMap = ui::PendingMapRequest()) {
-            char szMap[64];
-            V_strncpy(szMap, pszRequestedMap, sizeof(szMap));
-            ui::ClearMapRequest();
+        HL2U_TRACE("poll done");
 
-            if (ChangeMap(pFileSystem, pMaterialSystem, szMap)) {
-                char szStatus[128];
-                V_snprintf(szStatus, sizeof(szStatus), "loaded: %s", szMap);
-                ui::SetStatusText(szStatus);
-                ui::SetMenuVisible(false);
-            } else {
-                char szStatus[128];
-                V_snprintf(szStatus, sizeof(szStatus),
-                           "FAILED to load %s - see the log", szMap);
-                ui::SetStatusText(szStatus);
+        // Scripted input, when armed. Has to land after PollInputState (which
+        // clears the queue) and before anything reads it.
+        RunUiSelfTest(frame);
+        HL2U_TRACE("selftest done");
+
+        // gameui's own frame. Advances its animations and its notion of what
+        // should be visible, and decays the vgui navigation latches.
+        enginehost::RunFrame();
+
+        // START toggles the menu. This is the one binding handled outside
+        // vgui: it has to work while the menu is hidden, and a hidden panel
+        // receives nothing.
+        if (g_pInputSystem) {
+            const int nEvents = g_pInputSystem->GetEventCount();
+            const InputEvent_t* pEvents = g_pInputSystem->GetEventData();
+            for (int i = 0; i < nEvents; ++i) {
+                if (pEvents[i].m_nType != IE_ButtonPressed) continue;
+                if (pEvents[i].m_nData2 != KEY_XBUTTON_START) continue;
+                if (enginehost::IsGameUIVisible()) {
+                    enginehost::HideGameUI();
+                } else {
+                    enginehost::ActivateGameUI();
+                }
+                break;
             }
         }
 
+        // Console commands gameui issued this frame. Drained here and not
+        // where they were issued: a map change frees and reallocates
+        // everything the renderer holds, and the material system has no frame
+        // open at this point. See engine_host.h and ChangeMap.
+        while (const char* pszCommand = enginehost::NextCommand()) {
+            char szCommand[256];
+            V_strncpy(szCommand, pszCommand, sizeof(szCommand));
+            enginehost::PopCommand();
+            RunEngineCommand(pFileSystem, pMaterialSystem, szCommand);
+        }
+
+        HL2U_TRACE("map request done");
+
+        const double flFrameT0 = Plat_FloatTime();
         wiiu::beginFrame();
 
         // Drive the frame through the material system when the device came
@@ -2127,6 +2556,8 @@ int main(int argc, char** argv) {
                 );
                 pRC->ClearBuffers(true, true, false);
                 bRenderedViaMaterialSystem = true;
+                const double flAfterClear = Plat_FloatTime();
+                g_FrameProfile.m_flClear += flAfterClear - flFrameT0;
 
                 // Fog, set per frame the way the engine does at the start of a
                 // view. Latte has no fixed-function fog, so this is state the
@@ -2196,12 +2627,39 @@ int main(int argc, char** argv) {
                     // The menu owns the GamePad while it is up. Driving the
                     // camera from the same stick that is walking the menu
                     // would make both look broken.
-                    if (!ui::IsMenuVisible()) {
+                    if (!enginehost::IsGameUIVisible()) {
                         world::UpdateCamera(1.0f / 60.0f);
                     }
+                    HL2U_TRACE("camera done");
+
+                    // One reset for the frame, not one per DrawWorld - the
+                    // 3D skybox pass below calls DrawWorld a second time and
+                    // shares its dynamic vertex budget.
+                    world::BeginWorldFrame();
+
+                    // Sky first: it writes no depth and tests none, so
+                    // everything after it covers it. Drawing it last would put
+                    // a box around the camera on top of the level.
+                    world::DrawSky(pRC);
+
+                    // Then the miniature, over the 2D box and under the world.
+                    // Clears depth on its way out, so nothing it drew can
+                    // occlude the real level.
+                    world::DrawSky3D(pRC);
+                    HL2U_TRACE("sky done");
+
                     world::DrawWorld(pRC);
+                    world::DrawDisplacements(pRC);
+                    HL2U_TRACE("world done");
                     world::DrawStaticProps(pRC);
-                    if (!bLoggedStages) {
+                    g_FrameProfile.m_flWorld += Plat_FloatTime() - flAfterClear;
+                    HL2U_TRACE("props done");
+                    if (g_nReportFrameCountdown > 0 &&
+                        --g_nReportFrameCountdown == 0) {
+                        world::ReportLastFrame();
+                        g_FrameProfile.Report(world::LoadedMapName());
+                        g_FrameProfile.Reset();
+                    } else if (!bLoggedStages) {
                         world::ReportLastFrame();
                     }
                 }
@@ -2304,27 +2762,25 @@ int main(int argc, char** argv) {
                 // surface paints the panel tree. PaintTraverse walks from the
                 // embedded panel down, so this draws the whole UI.
                 if (vguiRoot) {
-                    // This is the line that makes vgui receive input at all.
+                    // One call, not two. CVGui::RunFrame calls
+                    // ISurface::RunFrame itself - that is what drains
+                    // IInputSystem's event queue into
+                    // InternalKeyCodePressed - and then dispatches the
+                    // messages it posted. Calling the surface separately
+                    // first is redundant.
                     //
-                    // CMatSystemSurface::RunFrame() is what drains
-                    // IInputSystem's event queue and turns each event into
-                    // InternalKeyCodePressed / InternalMousePressed. Nothing
-                    // called it, so every GamePad press this port has ever
-                    // produced was queued, overwritten by the next poll, and
-                    // never seen - with no warning, because an unread queue is
-                    // not an error.
-                    //
-                    // It early-returns unless the poll count has advanced,
-                    // which is why the poll happens once at the top of the
-                    // frame; polling again here would take the count out of
-                    // step and trip its own "losing input messages" check.
-                    g_pVGuiSurface->RunFrame();
-
-                    // Then vgui's own frame, which dispatches the messages
-                    // the line above posted.
+                    // It early-returns unless the input system's poll count
+                    // has advanced, which is why the poll happens once at the
+                    // top of the frame; polling again here would take the
+                    // count out of step and trip its own "Vgui is losing input
+                    // messages" check.
+                    const double flVGuiT0 = Plat_FloatTime();
                     g_pVGui->RunFrame();
+                    HL2U_TRACE("vgui runframe ok");
                     if (!bLoggedStages) Msg("HL2U: [frame] vgui paint...\n");
                     g_pVGuiSurface->PaintTraverseEx(vguiRoot, true);
+                    g_FrameProfile.m_flVGui += Plat_FloatTime() - flVGuiT0;
+                    HL2U_TRACE("vgui paint ok");
                     if (!bLoggedStages) Msg("HL2U: [frame] vgui paint ok\n");
                 }
             }
@@ -2334,7 +2790,9 @@ int main(int argc, char** argv) {
                 bLoggedStages = true;
             }
 
+            const double flMatEndT0 = Plat_FloatTime();
             pMaterialSystem->EndFrame();
+            g_FrameProfile.m_flMatEnd += Plat_FloatTime() - flMatEndT0;
         }
 
         if (!bRenderedViaMaterialSystem)
@@ -2342,7 +2800,13 @@ int main(int argc, char** argv) {
             wiiu::clearScreens(color.x, color.y, color.z, 1.0f);
         }
 
+        const double flPresentT0 = Plat_FloatTime();
         wiiu::endFrame();
+        const double flFrameEnd = Plat_FloatTime();
+        g_FrameProfile.m_flPresent += flFrameEnd - flPresentT0;
+        g_FrameProfile.m_flTotal   += flFrameEnd - flFrameT0;
+        ++g_FrameProfile.m_nFrames;
+        HL2U_TRACE("frame end");
 
         ++frame;
     }

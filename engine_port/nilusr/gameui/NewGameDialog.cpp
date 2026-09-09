@@ -280,6 +280,16 @@ public:
 	}
 };
 
+// HL2U: compiled out on Wii U. materialsystem/shadersystem.cpp defines a
+// byte-for-byte identical COM_GetModDirectory, and this port links gameui
+// and materialsystem into one image where upstream had two DLLs - so the
+// two definitions collide at link time. This one cannot be made static:
+// BasePanel.cpp, BonusMapsDatabase.cpp and BonusMapsDialog.cpp all declare
+// it extern and call it, so gameui needs the symbol to have external
+// linkage - it just must not be defined twice. Kept rather than deleted so
+// a vendored re-sync surfaces here as a conflict instead of quietly
+// reintroducing the duplicate.
+#ifndef __WIIU__
 const char *COM_GetModDirectory()
 {
 	static char modDir[MAX_PATH];
@@ -297,6 +307,12 @@ const char *COM_GetModDirectory()
 
 	return modDir;
 }
+#else
+// The symbol still has to be visible here: this file calls it too.
+// BasePanel.cpp, BonusMapsDatabase.cpp and BonusMapsDialog.cpp already
+// declare it exactly this way.
+extern const char *COM_GetModDirectory( void );
+#endif // __WIIU__
 
 //-----------------------------------------------------------------------------
 // Purpose: new game chapter selection

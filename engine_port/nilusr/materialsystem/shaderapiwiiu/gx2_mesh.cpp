@@ -231,9 +231,39 @@ namespace gx2
         desc.m_pBoneMatrixIndex = pBase + VTX_OFFSET_BONE_INDEX;
         desc.m_pWrinkle = (float*)(pBase + VTX_OFFSET_WRINKLE);
         desc.m_pUserData = (float*)(pBase + VTX_OFFSET_USER_DATA);
+        // Say what the layout is, once. Deliberately NOT phrased as a warning
+        // about discarded writes: this runs when the descriptor is built, not
+        // when anything writes through it, so it cannot know whether a high
+        // slot was ever touched. An earlier version claimed a discard here and
+        // fired on the first lock of every run - a message that always appears
+        // and means nothing is worse than no message, because it teaches you
+        // to skip that line.
+        static bool s_bLoggedLayout = false;
+        if (!s_bLoggedLayout)
+        {
+            WHBLogPrintf("HL2U: vertex layout: stride %d, %d texcoord slot(s); "
+                         "slots %d+ are discard-only (gx2_mesh.h)",
+                         (int)GX2_VERTEX_STRIDE, (int)VTX_SUPPORTED_TEXCOORDS,
+                         (int)VTX_SUPPORTED_TEXCOORDS);
+            s_bLoggedLayout = true;
+        }
+
+        // Only the slots the layout actually carries point at real memory.
+        // The rest get a discard target: a real, writable address with a zero
+        // stride, so a write lands somewhere harmless instead of running past
+        // the end of the texcoord block and into TANGENT_S. Same trick the
+        // out-of-range locks use.
+        static float s_TexCoordScratch[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         for (int i = 0; i < VERTEX_MAX_TEXTURE_COORDINATES; ++i)
         {
-            desc.m_pTexCoord[i] = (float*)(pBase + VTX_OFFSET_TEXCOORD + (i * 8));
+            if (i < VTX_SUPPORTED_TEXCOORDS)
+            {
+                desc.m_pTexCoord[i] = (float*)(pBase + VTX_OFFSET_TEXCOORD + (i * 8));
+            }
+            else
+            {
+                desc.m_pTexCoord[i] = s_TexCoordScratch;
+            }
         }
 
         desc.m_VertexSize_Position = nStride;
@@ -284,6 +314,23 @@ namespace gx2
     bool CGX2Mesh::Lock(int nVertexCount, bool bAppend, VertexDesc_t& desc)
     {
         (void)bAppend;
+
+        // A static mesh sizes itself to its contents.
+        //
+        // CreateStaticMesh has no idea how big the mesh will be - the count
+        // only arrives here, at the lock - so it allocates a default and this
+        // grows it on demand. Safe precisely because the mesh is static: it is
+        // filled once at load with no draw in flight, which is exactly the
+        // condition the dynamic path cannot assume and why that one refuses
+        // instead of reallocating.
+        if (!m_bIsDynamic && nVertexCount > 0 &&
+            (uint32_t)nVertexCount > m_nFrameVertexCapacity)
+        {
+            delete m_pVertexBuffer;
+            m_pVertexBuffer = new CGX2VertexBuffer((uint32_t)nVertexCount, m_Format);
+            m_nFrameVertexCapacity = (uint32_t)nVertexCount;
+            m_nVertexBump = 0;
+        }
 
         const uint32_t nRemaining = m_nFrameVertexCapacity - m_nVertexBump;
         const bool bFits = (nVertexCount >= 0) &&
@@ -360,6 +407,18 @@ namespace gx2
     bool CGX2Mesh::Lock(int nMaxIndexCount, bool bAppend, IndexDesc_t& desc)
     {
         (void)bAppend;
+
+        // Grow on demand for a static mesh, for the same reason as the vertex
+        // side: the size only becomes known at the lock, and a static mesh has
+        // no draw in flight to alias against.
+        if (!m_bIsDynamic && nMaxIndexCount > 0 &&
+            (uint32_t)nMaxIndexCount > m_nFrameIndexCapacity)
+        {
+            delete m_pIndexBuffer;
+            m_pIndexBuffer = new CGX2IndexBuffer((uint32_t)nMaxIndexCount);
+            m_nFrameIndexCapacity = (uint32_t)nMaxIndexCount;
+            m_nIndexBump = 0;
+        }
 
         const uint32_t nRemaining = m_nFrameIndexCapacity - m_nIndexBump;
         const bool bFits = (nMaxIndexCount >= 0) &&
