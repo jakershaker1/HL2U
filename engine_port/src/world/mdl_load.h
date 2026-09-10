@@ -16,8 +16,10 @@
 // addresses vertices through a per-mesh indirection that only makes sense
 // alongside the other two.
 //
-// All three are little-endian on every platform Valve shipped, so this is
-// docs/WORLD.md section 2's problem again at a larger scale.
+// All three are little-endian on every platform Valve shipped. That is handled
+// once, up front, by StudioByteSwap (see studio_glue.h) rather than field by
+// field on read - which is what lets Valve's own studio.cpp / bone_setup.cpp
+// read the same headers afterwards. docs/WORLD.md section 9.10.8.
 //
 // See docs/WORLD.md section 8.5.
 //=============================================================================

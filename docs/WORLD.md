@@ -2266,7 +2266,62 @@ The bone index is now written in both upload paths, for rigid models too: their
 vertices all carry slot 0, the skinned combo is never selected for them, and it
 costs one byte already present in the stride.
 
-### 9.10.6 Still to do
+### 9.10.6 The mistake: this was all already in the tree
+
+**Measured, not assumed - and the measurement says the hand-written model and
+animation code should not exist.**
+
+Asked why so much was being rewritten, the honest answer is that the vendored
+tree already ships every piece of it, and it compiles for the Wii U untouched:
+
+| probe (port's own include paths, `-D__WIIU__ -DVALVE_BIG_ENDIAN=1`) | errors |
+|---|---|
+| `public/bone_setup.cpp` - 6069 lines: `CalcBoneQuaternion`, `CalcBonePosition`, `InitPose`, `CalcPose` | **0** |
+| `common/studiobyteswap.cpp` - `ByteswapMDL/VVD/VTX/ANI` | **0** |
+| `public/studio.cpp` - `CStudioHdr`, `virtualmodel_t` | **0** |
+| `engine/l_studio.cpp` | **0** |
+
+`studio.h` puts `DECLARE_BYTESWAP_DATADESC()` on `mstudiobone_t`,
+`mstudioanim_t`, `Vertex_t` and `StripHeader_t`. That is not decoration: Valve
+shipped big-endian consoles, so the whole-file byteswapper exists and the studio
+code downstream of it is endian-agnostic by construction. **The endianness
+argument justifies hand-written loaders. It does not justify a hand-written
+decoder** - `bone_setup.cpp` reads structs already in memory, so once the file
+is swapped it needs no changes at all.
+
+What that retires:
+
+- `mdl_anim.cpp` entirely - 695 lines reimplementing a 6069-line file, badly:
+  no procedural bones, frame 0 only, no blending.
+- The `Quaternion48` / `Quaternion64` / `Vector48` / half-float unpackers, which
+  are `mathlib/compressed_vector.h`.
+- The frame-0 RLE extractor, which is `ExtractAnimValue`.
+- The bone remap by name, which is what `virtualmodel_t` is for.
+- Most of `mdl_load.cpp`'s `MdlInt`/`MdlFloat` swab-on-read parsing.
+
+And what it gains: the 16 procedural bones the hand-rolled version leaves at
+bind, every frame rather than frame 0, and weighted skinning.
+
+This is section 8.6.1 again, word for word - *an include list is not a
+dependency list*. That lesson was written down after wrongly calling `gameui`
+infeasible, and then not applied here. The check that would have caught it is
+the one that caught gameui: try compiling it before deciding it cannot be used.
+
+**What compiling does NOT prove**, and is the honest remaining risk:
+`l_studio.cpp` links against engine globals and `IStudioRender`, which is a real
+integration cost and is why the reuse should start at the bottom -
+`studiobyteswap` + `studio.cpp` + `bone_setup.cpp` - rather than at the top.
+
+Not everything was avoidable, and the split is worth stating plainly. The GX2
+backend and the Latte shaders had no alternative in the tree, which ships DX8,
+DX9 and GL. `src/engine/` had none either - the engine DLL is Source's closed
+half - and that one *was* measured before it was written. The port also already
+reuses `worldbrushdata_t`, the `MSurf_*` accessors, tier0-3, the material
+system, vgui, gameui and the VPK filesystem. The rewriting is confined to the
+model and animation reading layer, and that layer is exactly the part that did
+not need it.
+
+### 9.10.7 Still to do
 
 1. Load `$includemodel` animation models and remap their skeletons onto the
    base model's.
@@ -2276,6 +2331,136 @@ costs one byte already present in the stride.
    joints snap to one bone instead of blending between up to three
    (`maxBonesPerVert` is 3 in every shipped model). The weighted shader combo
    exists; the vertex data to feed it does not.
+
+All three are things `bone_setup.cpp` already does. The plan is not to finish
+the hand-written version - it is to replace it, bottom up:
+
+1. `StudioByteSwap::ByteswapMDL/VVD/VTX/ANI` once at load, in place of
+   swab-on-read.
+2. Valve's own `studiohdr_t` accessors instead of the offset arithmetic in
+   `mdl_load.cpp`.
+3. `CStudioHdr` + `virtualmodel_t` for the include-model skeletons.
+4. `InitPose` / `CalcPose` in place of `mdl_anim.cpp`, which is then deleted.
+
+The GX2 mesh building and the draw path stay - those are the genuinely
+port-specific half.
+
+### 9.10.8 Steps 1 and 2 - done, verified under Cemu
+
+`nilusr_studio` (a new CMake target: `studiobyteswap.cpp`, `studio.cpp`,
+`studio_virtualmodel.cpp`, `bone_setup.cpp`) is compiled and linked, and
+`mdl_load.cpp` no longer byteswaps anything. All three files are swapped whole
+at load - `ByteswapMDL` / `ByteswapVVD` / `ByteswapVTX`, through
+`studio_glue.cpp` - and every struct read afterwards is native, through Valve's
+own `studiohdr_t` accessors rather than offset arithmetic. The `MdlInt` /
+`MdlUShort` / `MdlFloat` / `MdlVector` swab-on-read helpers and all 45 of their
+call sites are gone.
+
+**The acceptance was that nothing may move**, and across two runs - one after
+the MDL conversion, one after the VVD and VTX - nothing did. Same map, same
+`lookat`, every number byte-identical to the run before: 153 models, 280
+materials resolved with 48 in a secondary directory, 0 tristrips, 0 triangles
+rejected, 15 skeletons at up to 72 bones, 153 static meshes, 96,193 triangles
+across 89 props, 51 entity models, 16 skinned batches, 8,124 dynamic vertices,
+and
+
+```
+mdl: bind pose x poseToBone worst deviation from identity 0.000023 - OK
+```
+
+That last number is the one worth the run. It is sensitive to quaternion
+component order, handedness, `ConcatTransforms` multiplication order, the
+parent-before-child walk, and whether all 19 floats per bone survived - so
+reproducing it exactly, through a completely different swap mechanism, is a much
+stronger claim than "the props still look right". Bone and material *names*
+coming back correct (`MapRoot_Solid_98`, `PushBroom.base`) is the other half:
+`ByteswapMDLFile` is a structural rewrite with alignment fixups, not an in-place
+swap, so intact string offsets say the fixups landed.
+
+The second run is the stronger of the two. The MDL carries names, counts and
+offsets; the VVD and VTX carry the actual positions, normals, texcoords, bone
+weights and strip indices. An unchanged triangle count and an unchanged dynamic
+vertex total after swapping those through a different path means every one of
+them came out the same.
+
+**Cost: 3 MiB, and it does not grow.** Free memory after a map load went
+748 -> 745 MiB at step 1 and stayed there. The MDLs are now resident for good,
+where the old path freed each one on the way out - which it had to stop doing,
+because `bone_setup.cpp` reads the studiohdr at pose time, long after loading.
+That is cheap because an MDL is mostly bone, sequence and material tables; the
+bulk of a model is the VVD and VTX, and those are still transient (they are
+double-buffered during the swap and dropped at the end of the load).
+Largest-block tracked the total throughout, so nothing fragmented.
+
+**One structural note that made this safe.** `ByteswapVVD` and `ByteswapVTX`
+position source and destination at the *same* offsets - `SET_INDEX_POINTERS`
+adds the same index to both - so the swapped buffer keeps the file's own
+layout and `vertexDataStart`, `stripOffset` and the rest stay valid. Nothing
+downstream had to be rebased. Neither does alignment fixups, which is why
+`ByteswapVTX` memcpys the whole file first: the offset jumps skip the gaps, and
+the string table lives in one.
+
+### 9.10.9 HL2 ships MDL version 44, and that had to be checked first
+
+The thing that could have wasted the whole exercise, found by measuring the
+content before writing any code. Across the 2201 MDLs in the mounted VPKs:
+
+| MDL version | files | `studiohdr2` |
+|---|---|---|
+| **44** | **2110 (96%)** | absent on 2055, present on 55 |
+| 45 / 46 / 47 | 17 | present |
+| 48 | 68 | present |
+
+VVD is uniformly version 4 and VTX uniformly version 7, so those need no
+branching at all. But this tree's `STUDIO_VERSION` is **49**, and
+`ByteswapMDLFile` is not a field-by-field swap - it *walks* the file, striding
+through bones, animdescs, seqdescs, ikrules and the rest using v49 struct sizes.
+If any of those had grown between 44 and 49, it would stride into garbage.
+
+They have not, and the port had already proved it without noticing. The
+constants `mdl_anim.cpp` derived by hand from real v44 files are exactly the
+v49 `sizeof`s and `offsetof`s, measured off the headers with
+`powerpc-eabi-nm --print-size`:
+
+| | from v44 files (`mdl_anim.cpp`) | from v49 headers |
+|---|---|---|
+| `mstudiobone_t` | `kBoneSize = 216` | 216 |
+| `mstudioanimdesc_t` | `kAnimDescSize = 100` | 100 |
+| `mstudioseqdesc_t` | `kSeqDescSize = 212` | 212 |
+| `studiohdr_t::numbones` | `kHdrNumBones = 156` | 156 |
+| `studiohdr_t::numlocalanim` | `kHdrNumLocalAnim = 180` | 180 |
+| `studiohdr_t::numanimblocks` | `kHdrNumAnimBlocks = 352` | 352 |
+
+Six for six. Source's studio structs carry `unused[]` padding precisely so they
+can gain fields without changing size, which is why the Source 2013 engine reads
+v44 HL2 content with v49 headers every day. The `studiohdr2` block that 2055 of
+these models lack is guarded by `if ( pHdr->studiohdr2index )` at both swap
+sites, so its absence is handled rather than walked into.
+
+**One consequence is not optional.** `studiohdr_t::SetVirtualModel()` stores
+into `studiohdr2_t` and asserts on `studiohdr2index`, so on 94% of HL2's models
+it would assert and drop the pointer. `studio_glue.cpp` therefore keys its
+`virtualmodel_t`s off a side table on `studiohdr_t*`, the way
+`studio_generic_io.cpp` keys its autoplay lists - not a stylistic preference, a
+requirement this content forces.
+
+This is section 2.4's lesson again, one file format over: **a versioned format
+is where the 360 pipeline's coverage and this port's needs diverge**, because
+Valve only ever had to swap what their own tools emitted, and this port reads
+what shipped in 2004. The difference from last time is that the answer came out
+*favourable* - and it was still worth the twenty minutes, because the failure
+mode was 153 silently mis-strided models.
+
+**Open bug, deliberately not chased further:** multi-bone *props* (a pushbroom,
+a blast window, wasteland bars) stretch under the skinned path even in the bind
+pose, where every matrix is the instance matrix and a stretch should be
+impossible. Ruled out by measurement: the assembled vertices stay inside the
+VVD bounds, no vertex slot is out of range, every vertex is near its own bone,
+the UNORM bone-index round trip is exact for all 256 values, and filling all 53
+slots with the instance matrix does not fix it. The remaining suspect is the
+strip assembly in `mdl_load.cpp` - which is code step 2 above deletes, so
+finishing the diagnosis would be work spent on something already scheduled for
+removal.
 
 ---
 

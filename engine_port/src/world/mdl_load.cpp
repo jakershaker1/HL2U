@@ -1,6 +1,17 @@
 //=============================================================================
 // mdl_load.cpp - studiomodel loading for static props.
 //
+// What this file is NOT, any more: a byteswapper. All three files are swapped
+// whole at load by StudioByteSwap (via studio_glue.cpp), so every struct read
+// below is native and reads like the PC code it came from. The port used to
+// swab each field on read - which worked, but meant nothing could hold on to a
+// header afterwards, and that is exactly what Valve's own decoder needs to do.
+// See docs/WORLD.md section 9.10.8.
+//
+// What remains here is the genuinely port-specific half: turning Valve's
+// bodypart -> model -> mesh -> stripgroup -> strip tree into GX2 meshes, and
+// resolving materials.
+//
 // The three-file dance, and the two indirections that make it awkward:
 //
 //   1. The VTX addresses vertices per *mesh*, not globally. A strip group's
@@ -19,6 +30,7 @@
 //=============================================================================
 
 #include "mdl_load.h"
+#include "studio_glue.h"
 
 #include "studio.h"
 #include "optimize.h"
@@ -28,15 +40,8 @@
 #include "materialsystem/imesh.h"
 #include "tier0/dbg.h"
 #include "tier1/strtools.h"
-#include "tier1/byteswap.h"
 
 #include <string.h>
-
-// The MDL magic. studio.h defines MODEL_VERTEX_FILE_ID for the VVD but names
-// no constant for the MDL itself, so it is written out here in the same shape:
-// 'IDST' read as a little-endian int.
-#define HL2U_STUDIO_FILE_ID  ( ( 'T' << 24 ) + ( 'S' << 16 ) + ( 'D' << 8 ) + 'I' )
-
 
 namespace
 {
@@ -48,23 +53,6 @@ int g_nTriStripsSeen = 0;
 int g_nTrianglesRejected = 0;
 
 CUtlVector< world::CStudioModel * > g_Models;
-
-//-----------------------------------------------------------------------------
-// Same construction as bsp_swap.cpp: the file is little-endian, the machine is
-// whatever it is, so this is a no-op on a little-endian host and a swap on
-// Espresso with no platform gate.
-//-----------------------------------------------------------------------------
-CByteswap &MdlSwapper()
-{
-    static CByteswap s_Swap;
-    static bool s_bInit = false;
-    if ( !s_bInit )
-    {
-        s_Swap.SetTargetBigEndian( false );
-        s_bInit = true;
-    }
-    return s_Swap;
-}
 
 // What the vertex shader constant file holds: VERTEX_SHADER_MODEL is register
 // 58 and VERTEX_SHADER_SHADER_SPECIFIC_CONST_13 is 217, so 159 registers at
@@ -79,68 +67,6 @@ CUtlVector< int > g_VertRemap;
 // Strips whose distinct bone count exceeded the batch limit. Should stay
 // zero for any file studiomdl produced.
 int g_nBoneTableOverflow = 0;
-
-// Named Mdl* rather than Swap*: tier0/platform.h already defines SwapShort
-// and SwapFloat as macros, and a function with the same name is quietly
-// replaced by the macro rather than shadowing it.
-inline int MdlInt( int v )
-{
-    MdlSwapper().SwapBufferToTargetEndian< int >( &v );
-    return v;
-}
-
-inline short MdlShort( short v )
-{
-    MdlSwapper().SwapBufferToTargetEndian< short >( &v );
-    return v;
-}
-
-inline unsigned short MdlUShort( unsigned short v )
-{
-    short s = (short)v;
-    MdlSwapper().SwapBufferToTargetEndian< short >( &s );
-    return (unsigned short)s;
-}
-
-inline float MdlFloat( float v )
-{
-    MdlSwapper().SwapBufferToTargetEndian< float >( &v );
-    return v;
-}
-
-inline Vector MdlVector( const Vector &v )
-{
-    return Vector( MdlFloat( v.x ), MdlFloat( v.y ), MdlFloat( v.z ) );
-}
-
-//-----------------------------------------------------------------------------
-// Read a whole file into a buffer.
-//
-// Models are read whole rather than streamed because every structure in all
-// three files addresses the others by byte offset from its own base - there is
-// no seekable record layout to walk.
-//-----------------------------------------------------------------------------
-bool ReadWholeFile( IFileSystem *pFS, const char *pszPath,
-                    CUtlVector< unsigned char > &buf )
-{
-    buf.RemoveAll();
-
-    FileHandle_t h = pFS->Open( pszPath, "rb", "GAME" );
-    if ( h == FILESYSTEM_INVALID_HANDLE )
-        return false;
-
-    const int nSize = (int)pFS->Size( h );
-    if ( nSize <= 0 )
-    {
-        pFS->Close( h );
-        return false;
-    }
-
-    buf.SetCount( nSize );
-    const bool bOk = ( pFS->Read( buf.Base(), nSize, h ) == nSize );
-    pFS->Close( h );
-    return bOk;
-}
 
 } // anonymous namespace
 
@@ -170,6 +96,11 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
     if ( !pFileSystem )
         return NULL;
 
+    // The glue loads $includemodel skeletons and .ani blocks lazily, from deep
+    // inside virtualmodel_t where there is no filesystem argument in reach, so
+    // it has to be handed one up front. Idempotent.
+    world::SetStudioFileSystem( pFileSystem );
+
     CStudioModel *pModel = new CStudioModel;
     pModel->m_Name.Set( pszPath );
     g_Models.AddToTail( pModel );
@@ -185,45 +116,48 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
     V_snprintf( szVvd, sizeof( szVvd ), "%s.vvd", szBase );
     V_snprintf( szVtx, sizeof( szVtx ), "%s.dx90.vtx", szBase );
 
-    CUtlVector< unsigned char > mdlBuf, vvdBuf, vtxBuf;
-    if ( !ReadWholeFile( pFileSystem, pszPath, mdlBuf ) )
-    {
-        Warning( "HL2U: mdl: could not open %s\n", pszPath );
+    // Swapped whole and up front, the same way the MDL is. Both keep the file's
+    // own offsets, so everything below walks them exactly as it did when each
+    // field was swapped on read. ReadAndSwap* reports its own failures.
+    CUtlVector< unsigned char > vvdBuf, vtxBuf;
+    if ( !ReadAndSwapVVD( pFileSystem, szVvd, vvdBuf ) )
         return NULL;
-    }
-    if ( !ReadWholeFile( pFileSystem, szVvd, vvdBuf ) )
-    {
-        Warning( "HL2U: mdl: could not open %s\n", szVvd );
+    if ( !ReadAndSwapVTX( pFileSystem, szVtx, vtxBuf ) )
         return NULL;
-    }
-    if ( !ReadWholeFile( pFileSystem, szVtx, vtxBuf ) )
+
+    //-------------------------------------------------------------------------
+    // The MDL, through studio_glue: read whole, run through
+    // StudioByteSwap::ByteswapMDL into native order, and kept RESIDENT.
+    //
+    // Resident is the point. The old path swapped fields one at a time on read
+    // and freed the buffer on the way out, which meant nothing downstream could
+    // ever look at the header again - and Valve's own decoder (bone_setup.cpp)
+    // reads the studiohdr at pose time, long after loading. Swapping the whole
+    // file once up front is what the DECLARE_BYTESWAP_DATADESC()s in studio.h
+    // exist for, and it is what makes the vendored decoder usable at all.
+    //
+    // Verified against the mounted content before relying on it: HL2 ships MDL
+    // version 44 for 96% of its models against this tree's STUDIO_VERSION 49,
+    // but every struct the swapper strides through is size-stable across that
+    // range (mstudiobone_t 216, mstudioanimdesc_t 100, mstudioseqdesc_t 212 -
+    // the same numbers the hand-rolled reader had derived from v44 files), and
+    // the studiohdr2 block that v44 lacks is guarded by studiohdr2index.
+    //-------------------------------------------------------------------------
+    const studiohdr_t *pStudio = world::FindOrLoadGroupFile( pszPath );
+    if ( !pStudio )
     {
-        Warning( "HL2U: mdl: could not open %s\n", szVtx );
+        // FindOrLoadGroupFile has already said which of "missing", "swap
+        // failed" or "not a studiomodel" it was.
         return NULL;
     }
 
-    //-------------------------------------------------------------------------
-    // Headers. Read fields through Swap* rather than swapping the structs in
-    // place: studiohdr_t is enormous, most of it is animation and flex data
-    // this does not touch, and a datadesc for all of it would be a large
-    // surface to get wrong for no benefit.
-    //-------------------------------------------------------------------------
-    const studiohdr_t *pStudio = (const studiohdr_t *)mdlBuf.Base();
-    const int nStudioId  = MdlInt( pStudio->id );
-    const int nStudioVer = MdlInt( pStudio->version );
-    const int nChecksum  = MdlInt( pStudio->checksum );
-
-    if ( nStudioId != HL2U_STUDIO_FILE_ID )
-    {
-        Warning( "HL2U: mdl: %s is not a studiomodel (id 0x%08x)\n",
-                 pszPath, nStudioId );
-        return NULL;
-    }
+    const int nStudioVer = pStudio->version;
+    const int nChecksum  = pStudio->checksum;
 
     const vertexFileHeader_t *pVvd = (const vertexFileHeader_t *)vvdBuf.Base();
-    const int nVvdId  = MdlInt( pVvd->id );
-    const int nVvdVer = MdlInt( pVvd->version );
-    const int nVvdSum = MdlInt( pVvd->checksum );
+    const int nVvdId  = pVvd->id;
+    const int nVvdVer = pVvd->version;
+    const int nVvdSum = pVvd->checksum;
 
     if ( nVvdId != MODEL_VERTEX_FILE_ID )
     {
@@ -233,8 +167,8 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
 
     const OptimizedModel::FileHeader_t *pVtx =
         (const OptimizedModel::FileHeader_t *)vtxBuf.Base();
-    const int nVtxVer = MdlInt( pVtx->version );
-    const int nVtxSum = MdlInt( pVtx->checkSum );
+    const int nVtxVer = pVtx->version;
+    const int nVtxSum = pVtx->checkSum;
 
     // The checksum is the only thing tying the three files together. A
     // mismatch means they came from different compiles of the model, and the
@@ -272,44 +206,34 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
     // convention error is most obvious.
     //-------------------------------------------------------------------------
     {
-        const int nBones = MdlInt( pStudio->numbones );
-        const int nBoneIndex = MdlInt( pStudio->boneindex );
+        const int nBones = pStudio->numbones;
 
         if ( nBones > 0 && nBones <= 256 &&
-             nBoneIndex + nBones * (int)sizeof( mstudiobone_t ) <= mdlBuf.Count() )
+             pStudio->boneindex + nBones * (int)sizeof( mstudiobone_t ) <=
+                 pStudio->length )
         {
             pModel->m_Bones.SetCount( nBones );
 
             for ( int b = 0; b < nBones; ++b )
             {
-                const mstudiobone_t *pSrc =
-                    (const mstudiobone_t *)( mdlBuf.Base() + nBoneIndex ) + b;
+                const mstudiobone_t *pSrc = pStudio->pBone( b );
                 ModelBone_t &dst = pModel->m_Bones[b];
 
-                dst.m_nParent = MdlInt( pSrc->parent );
-                dst.m_vPos = MdlVector( pSrc->pos );
-                dst.m_Quat.Init( MdlFloat( pSrc->quat.x ), MdlFloat( pSrc->quat.y ),
-                                 MdlFloat( pSrc->quat.z ), MdlFloat( pSrc->quat.w ) );
+                dst.m_nParent = pSrc->parent;
+                dst.m_vPos = pSrc->pos;
+                dst.m_Quat = pSrc->quat;
 
-                const int nBoneName = MdlInt( pSrc->sznameindex );
-                if ( nBoneName != 0 )
-                {
-                    dst.m_Name.Set(
-                        (const char *)( (const unsigned char *)pSrc + nBoneName ) );
-                }
+                if ( pSrc->sznameindex != 0 )
+                    dst.m_Name.Set( pSrc->pszName() );
 
-                dst.m_vRot.Init( MdlFloat( pSrc->rot.x ), MdlFloat( pSrc->rot.y ),
-                                 MdlFloat( pSrc->rot.z ) );
-                dst.m_vPosScale = MdlVector( pSrc->posscale );
-                dst.m_vRotScale = MdlVector( pSrc->rotscale );
+                dst.m_vRot.Init( pSrc->rot.x, pSrc->rot.y, pSrc->rot.z );
+                dst.m_vPosScale = pSrc->posscale;
+                dst.m_vRotScale = pSrc->rotscale;
 
                 for ( int r = 0; r < 3; ++r )
                 {
                     for ( int col = 0; col < 4; ++col )
-                    {
-                        dst.m_PoseToBone[r][col] =
-                            MdlFloat( pSrc->poseToBone[r][col] );
-                    }
+                        dst.m_PoseToBone[r][col] = pSrc->poseToBone[r][col];
                 }
             }
 
@@ -384,32 +308,26 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
     // $includemodel, captured now because the MDL buffer is freed on the way
     // out of this function and posing happens much later.
     {
-        const int nInc = MdlInt( pStudio->numincludemodels );
-        const int nIncIdx = MdlInt( pStudio->includemodelindex );
+        const int nInc = pStudio->numincludemodels;
 
         if ( nInc > 0 && nInc < 64 &&
-             nIncIdx + nInc * (int)sizeof( mstudiomodelgroup_t ) <= mdlBuf.Count() )
+             pStudio->includemodelindex +
+                 nInc * (int)sizeof( mstudiomodelgroup_t ) <= pStudio->length )
         {
             for ( int i = 0; i < nInc; ++i )
             {
-                const mstudiomodelgroup_t *pGroup =
-                    (const mstudiomodelgroup_t *)( mdlBuf.Base() + nIncIdx ) + i;
-                const int nNameOfs = MdlInt( pGroup->sznameindex );
-                if ( nNameOfs == 0 )
+                const mstudiomodelgroup_t *pGroup = pStudio->pModelGroup( i );
+                if ( pGroup->sznameindex == 0 )
                     continue;
 
-                pModel->m_IncludeModels.AddToTail( CUtlString(
-                    (const char *)( (const unsigned char *)pGroup + nNameOfs ) ) );
+                pModel->m_IncludeModels.AddToTail(
+                    CUtlString( pGroup->pszName() ) );
             }
         }
     }
 
-    const int nTextures = MdlInt( pStudio->numtextures );
-    const int nTexIndex = MdlInt( pStudio->textureindex );
-    const int nCdTextures = MdlInt( pStudio->numcdtextures );
-    const int nCdIndex = MdlInt( pStudio->cdtextureindex );
-
-    const unsigned char *pMdlBase = mdlBuf.Base();
+    const int nTextures = pStudio->numtextures;
+    const int nCdTextures = pStudio->numcdtextures;
 
     // The search directories, all of them.
     //
@@ -420,19 +338,11 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
     // the female citizen heads are exactly that shape: group01/ holds the face
     // maps, and the eyes, mouth and glint sit one level up.
     for ( int c = 0; c < nCdTextures; ++c )
-    {
-        const int nCdOfs = MdlInt( *( (const int *)( pMdlBase + nCdIndex ) + c ) );
-        const char *pszCd = (const char *)( pMdlBase + nCdOfs );
-        pModel->m_TextureDirs.AddToTail( CUtlString( pszCd ) );
-    }
+        pModel->m_TextureDirs.AddToTail( CUtlString( pStudio->pCdtexture( c ) ) );
 
     for ( int t = 0; t < nTextures; ++t )
     {
-        const mstudiotexture_t *pTex =
-            (const mstudiotexture_t *)( pMdlBase + nTexIndex ) + t;
-        const int nNameOfs = MdlInt( pTex->sznameindex );
-        const char *pszTexName =
-            (const char *)( (const unsigned char *)pTex + nNameOfs );
+        const char *pszTexName = pStudio->pTexture( t )->pszName();
 
         pModel->m_TextureNames.AddToTail( CUtlString( pszTexName ) );
 
@@ -467,9 +377,9 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
     // block, not a prefix of it. Reading the first numLODVertexes[0] straight
     // through gets the right COUNT and the wrong vertices.
     //-------------------------------------------------------------------------
-    const int nVertDataStart = MdlInt( pVvd->vertexDataStart );
-    const int nNumLODVerts = MdlInt( pVvd->numLODVertexes[0] );
-    const int nNumFixups = MdlInt( pVvd->numFixups );
+    const int nVertDataStart = pVvd->vertexDataStart;
+    const int nNumLODVerts = pVvd->numLODVertexes[0];
+    const int nNumFixups = pVvd->numFixups;
 
     if ( nNumLODVerts <= 0 ||
          nVertDataStart + nNumLODVerts * (int)sizeof( mstudiovertex_t ) > vvdBuf.Count() )
@@ -492,16 +402,18 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
         static void Append( CStudioModel *pM, const mstudiovertex_t *pSrc )
         {
             ModelVertex_t out;
-            out.m_vPos = MdlVector( pSrc->m_vecPosition );
-            out.m_vNormal = MdlVector( pSrc->m_vecNormal );
-            out.m_vTexCoord.x = MdlFloat( pSrc->m_vecTexCoord.x );
-            out.m_vTexCoord.y = MdlFloat( pSrc->m_vecTexCoord.y );
+            out.m_vPos = pSrc->m_vecPosition;
+            out.m_vNormal = pSrc->m_vecNormal;
+            out.m_vTexCoord.x = pSrc->m_vecTexCoord.x;
+            out.m_vTexCoord.y = pSrc->m_vecTexCoord.y;
 
             // The dominant bone: the one carrying the most weight.
             //
-            // Weights are floats and need no byteswap decision of their own,
-            // but the bone indices are single bytes and the count is a byte,
-            // so none of this needs MdlFloat except the comparison itself.
+            // Only the dominant one is kept, which is what a rigid one-bone
+            // shader can use. At a joint, where a vertex genuinely belongs to
+            // up to three bones, it snaps to one of them - a real quality loss
+            // with a real fix (the weighted combo, which exists), recorded here
+            // rather than discovered at an elbow later.
             out.m_nBone = 0;
             {
                 const mstudioboneweight_t &w = pSrc->m_BoneWeights;
@@ -510,7 +422,7 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
                 float flBest = -1.0f;
                 for ( int i = 0; i < nCount; ++i )
                 {
-                    const float flW = MdlFloat( w.weight[i] );
+                    const float flW = w.weight[i];
                     if ( flW > flBest )
                     {
                         flBest = flW;
@@ -527,7 +439,7 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
 
     if ( nNumFixups > 0 )
     {
-        const int nFixupStart = MdlInt( pVvd->fixupTableStart );
+        const int nFixupStart = pVvd->fixupTableStart;
         if ( nFixupStart + nNumFixups * (int)sizeof( vertexFileFixup_t ) >
              vvdBuf.Count() )
         {
@@ -542,12 +454,12 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
         {
             // LOD 0 takes every run; the test is kept in this form because it
             // is what selects a lower LOD when one is eventually wanted.
-            const int nLod = MdlInt( pFixups[f].lod );
+            const int nLod = pFixups[f].lod;
             if ( nLod < 0 )
                 continue;
 
-            const int nSrc = MdlInt( pFixups[f].sourceVertexID );
-            const int nCount = MdlInt( pFixups[f].numVertexes );
+            const int nSrc = pFixups[f].sourceVertexID;
+            const int nCount = pFixups[f].numVertexes;
             if ( nSrc < 0 || nCount <= 0 )
                 continue;
 
@@ -586,11 +498,11 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
     // single bone matrix could, for less. Every static prop is this.
     const bool bSkinned = ( pModel->m_Bones.Count() > 1 );
 
+    // Every field below is native: all three files were swapped whole at load.
     const unsigned char *pVtxBase = vtxBuf.Base();
-    const int nVtxBodyParts = MdlInt( pVtx->numBodyParts );
-    const int nVtxBodyOfs = MdlInt( pVtx->bodyPartOffset );
-    const int nMdlBodyParts = MdlInt( pStudio->numbodyparts );
-    const int nMdlBodyOfs = MdlInt( pStudio->bodypartindex );
+    const int nVtxBodyParts = pVtx->numBodyParts;
+    const int nVtxBodyOfs = pVtx->bodyPartOffset;
+    const int nMdlBodyParts = pStudio->numbodyparts;
 
     if ( nVtxBodyParts != nMdlBodyParts )
     {
@@ -601,55 +513,50 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
 
     for ( int b = 0; b < nMdlBodyParts; ++b )
     {
-        const mstudiobodyparts_t *pMdlBody =
-            (const mstudiobodyparts_t *)( pMdlBase + nMdlBodyOfs ) + b;
+        const mstudiobodyparts_t *pMdlBody = pStudio->pBodypart( b );
         const OptimizedModel::BodyPartHeader_t *pVtxBody =
             (const OptimizedModel::BodyPartHeader_t *)( pVtxBase + nVtxBodyOfs ) + b;
 
-        const int nMdlModels = MdlInt( pMdlBody->nummodels );
-        const int nMdlModelOfs = MdlInt( pMdlBody->modelindex );
-        const int nVtxModels = MdlInt( pVtxBody->numModels );
-        const int nVtxModelOfs = MdlInt( pVtxBody->modelOffset );
+        const int nMdlModels = pMdlBody->nummodels;
+        const int nVtxModels = pVtxBody->numModels;
+        const int nVtxModelOfs = pVtxBody->modelOffset;
 
         for ( int m = 0; m < nMdlModels && m < nVtxModels; ++m )
         {
-            const mstudiomodel_t *pMdlModel =
-                (const mstudiomodel_t *)( (const unsigned char *)pMdlBody + nMdlModelOfs ) + m;
+            const mstudiomodel_t *pMdlModel = pMdlBody->pModel( m );
             const OptimizedModel::ModelHeader_t *pVtxModel =
                 (const OptimizedModel::ModelHeader_t *)( (const unsigned char *)pVtxBody + nVtxModelOfs ) + m;
 
             // LOD 0.
-            const int nVtxLods = MdlInt( pVtxModel->numLODs );
+            const int nVtxLods = pVtxModel->numLODs;
             if ( nVtxLods <= 0 )
                 continue;
-            const int nLodOfs = MdlInt( pVtxModel->lodOffset );
+            const int nLodOfs = pVtxModel->lodOffset;
             const OptimizedModel::ModelLODHeader_t *pLod =
                 (const OptimizedModel::ModelLODHeader_t *)( (const unsigned char *)pVtxModel + nLodOfs );
 
-            const int nMdlMeshes = MdlInt( pMdlModel->nummeshes );
-            const int nMdlMeshOfs = MdlInt( pMdlModel->meshindex );
-            const int nVtxMeshes = MdlInt( pLod->numMeshes );
-            const int nVtxMeshOfs = MdlInt( pLod->meshOffset );
+            const int nMdlMeshes = pMdlModel->nummeshes;
+            const int nVtxMeshes = pLod->numMeshes;
+            const int nVtxMeshOfs = pLod->meshOffset;
 
             // Where this model's vertices start inside the VVD's flat array.
             const int nModelVertexBase =
-                MdlInt( pMdlModel->vertexindex ) / (int)sizeof( mstudiovertex_t );
+                pMdlModel->vertexindex / (int)sizeof( mstudiovertex_t );
 
             for ( int e = 0; e < nMdlMeshes && e < nVtxMeshes; ++e )
             {
-                const mstudiomesh_t *pMdlMesh =
-                    (const mstudiomesh_t *)( (const unsigned char *)pMdlModel + nMdlMeshOfs ) + e;
+                const mstudiomesh_t *pMdlMesh = pMdlModel->pMesh( e );
                 const OptimizedModel::MeshHeader_t *pVtxMesh =
                     (const OptimizedModel::MeshHeader_t *)( (const unsigned char *)pLod + nVtxMeshOfs ) + e;
 
-                const int nMaterial = MdlInt( pMdlMesh->material );
+                const int nMaterial = pMdlMesh->material;
 
                 // THE indirection. origMeshVertID is relative to this mesh's
                 // own run of vertices, which begins at the model's base plus
                 // the mesh's own offset. Using it as a global index gives
                 // every mesh after the first the wrong geometry.
                 const int nMeshVertBase =
-                    nModelVertexBase + MdlInt( pMdlMesh->vertexoffset );
+                    nModelVertexBase + pMdlMesh->vertexoffset;
 
                 ModelMesh_t out;
                 out.m_nFirstBone = 0;
@@ -658,10 +565,10 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
                 out.m_nFirstIndex = pModel->m_Indices.Count();
                 out.m_nIndexCount = 0;
                 out.m_nFirstVertex = nMeshVertBase;
-                out.m_nVertexCount = MdlInt( pMdlMesh->numvertices );
+                out.m_nVertexCount = pMdlMesh->numvertices;
 
-                const int nGroups = MdlInt( pVtxMesh->numStripGroups );
-                const int nGroupOfs = MdlInt( pVtxMesh->stripGroupHeaderOffset );
+                const int nGroups = pVtxMesh->numStripGroups;
+                const int nGroupOfs = pVtxMesh->stripGroupHeaderOffset;
 
                 for ( int g = 0; g < nGroups; ++g )
                 {
@@ -669,12 +576,12 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
                         (const OptimizedModel::StripGroupHeader_t *)
                             ( (const unsigned char *)pVtxMesh + nGroupOfs ) + g;
 
-                    const int nGroupVerts = MdlInt( pGroup->numVerts );
-                    const int nGroupVertOfs = MdlInt( pGroup->vertOffset );
-                    const int nGroupIndices = MdlInt( pGroup->numIndices );
-                    const int nGroupIndexOfs = MdlInt( pGroup->indexOffset );
-                    const int nStrips = MdlInt( pGroup->numStrips );
-                    const int nStripOfs = MdlInt( pGroup->stripOffset );
+                    const int nGroupVerts = pGroup->numVerts;
+                    const int nGroupVertOfs = pGroup->vertOffset;
+                    const int nGroupIndices = pGroup->numIndices;
+                    const int nGroupIndexOfs = pGroup->indexOffset;
+                    const int nStrips = pGroup->numStrips;
+                    const int nStripOfs = pGroup->stripOffset;
 
                     const OptimizedModel::Vertex_t *pGroupVerts =
                         (const OptimizedModel::Vertex_t *)
@@ -703,8 +610,8 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
                                 ( (const unsigned char *)pGroup + nStripOfs
                                   + t * nStripStride );
 
-                        const int nStripIndices = MdlInt( pStrip->numIndices );
-                        const int nStripFirst = MdlInt( pStrip->indexOffset );
+                        const int nStripIndices = pStrip->numIndices;
+                        const int nStripFirst = pStrip->indexOffset;
                         const unsigned char nStripFlags = pStrip->flags;
 
                         const bool bTriStrip =
@@ -791,7 +698,7 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
                                     }
 
                                     const int nGroupVert =
-                                        MdlUShort( pGroupIndices[nIdx] );
+                                        pGroupIndices[nIdx];
                                     if ( nGroupVert < 0 || nGroupVert >= nGroupVerts )
                                     {
                                         bOk = false;
@@ -808,7 +715,7 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
                                         pGroupVerts[nGroupVert];
 
                                     const int nMeshVert =
-                                        MdlUShort( gv.origMeshVertID );
+                                        gv.origMeshVertID;
                                     if ( nMeshVert < 0 ||
                                          nMeshVert >= out.m_nVertexCount ||
                                          nMeshVertBase + nMeshVert >=
@@ -924,7 +831,7 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
                                     break;
                                 }
 
-                                const int nGroupVert = MdlUShort( pGroupIndices[nIdx] );
+                                const int nGroupVert = pGroupIndices[nIdx];
                                 if ( nGroupVert < 0 || nGroupVert >= nGroupVerts )
                                 {
                                     bOk = false;
@@ -934,7 +841,7 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
                                 // THE indirection: origMeshVertID is relative
                                 // to this mesh's own run of vertices.
                                 const int nMeshVert =
-                                    MdlUShort( pGroupVerts[nGroupVert].origMeshVertID );
+                                    pGroupVerts[nGroupVert].origMeshVertID;
                                 if ( nMeshVert < 0 || nMeshVert >= out.m_nVertexCount ||
                                      nMeshVertBase + nMeshVert >= pModel->m_Vertices.Count() )
                                 {
@@ -1067,6 +974,17 @@ void ReportModelGeometry()
         float flModelWorst = 0.0f;
         int nModelWorstBone = -1;
 
+        // Do the assembled batch vertices still lie inside the bounds the VVD
+        // produced?
+        //
+        // m_vMins/m_vMaxs come from the raw VVD read, before any of the strip
+        // assembly. If a batch vertex is outside them, the assembly copied
+        // from the wrong source vertex - which is a different fault from a
+        // wrong bone, and looks identical on screen.
+        Vector vAsmMins( 1e9f, 1e9f, 1e9f );
+        Vector vAsmMaxs( -1e9f, -1e9f, -1e9f );
+        bool bAnyAsm = false;
+
         for ( int m = 0; m < pModel->m_Meshes.Count(); ++m )
         {
             const ModelMesh_t &mesh = pModel->m_Meshes[m];
@@ -1096,6 +1014,10 @@ void ReportModelGeometry()
                 const float flDist =
                     pModel->m_Vertices[nVert].m_vPos.DistTo( vBone );
 
+                vAsmMins = vAsmMins.Min( pModel->m_Vertices[nVert].m_vPos );
+                vAsmMaxs = vAsmMaxs.Max( pModel->m_Vertices[nVert].m_vPos );
+                bAnyAsm = true;
+
                 const float flSize = pModel->m_vMaxs.DistTo( pModel->m_vMins );
                 const float flFrac = ( flSize > 1.0f ) ? ( flDist / flSize ) : 0.0f;
 
@@ -1117,6 +1039,19 @@ void ReportModelGeometry()
         // naming large multi-part props - a Citadel pod, a two-panel blast
         // window - where one bone legitimately spans most of the model, and
         // said nothing about the characters that were actually broken.
+        if ( bAnyAsm )
+        {
+            const float flOut = MAX(
+                ( pModel->m_vMins - vAsmMins ).Length(),
+                ( vAsmMaxs - pModel->m_vMaxs ).Length() );
+            const float flSize = pModel->m_vMaxs.DistTo( pModel->m_vMins );
+            if ( flSize > 1.0f && flOut > flSize * 0.02f )
+            {
+                Warning( "HL2U: mdl:   %-42s batch verts escape the VVD bounds "
+                         "by %.1f units\n", pModel->m_Name.Get(), flOut );
+            }
+        }
+
         if ( flModelWorst > 0.35f )
         {
             Warning( "HL2U: mdl:   %-42s %3.0f%% (bone %d %s)\n",
@@ -1279,6 +1214,12 @@ void UnloadModels()
     for ( int i = 0; i < g_Models.Count(); ++i )
         delete g_Models[i];
     g_Models.Purge();
+
+    // The resident MDLs, .ani blocks and virtualmodel_t's live in the glue, not
+    // here. Dropped in the same call so a map change frees both halves - a
+    // studiohdr_t outliving the CStudioModel that referenced it would be a
+    // dangling read at the next pose.
+    UnloadStudioGlue();
 }
 
 void BuildStaticMeshes( IMatRenderContext *pRenderContext )

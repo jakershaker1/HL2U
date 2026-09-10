@@ -42,6 +42,13 @@ if(HL2U_USE_VENDORED_NILUSR)
             src/world/bsp_render.cpp
             src/world/mdl_load.cpp
             src/world/mdl_anim.cpp
+            # studiohdr_t::GetVirtualModel / FindModel / GetAnimBlock and
+            # FindOrLoadGroupFile: the resource-plumbing glue that Valve's
+            # studio.cpp / bone_setup.cpp (nilusr_studio) are written to call
+            # into. Every consumer supplies its own - the engine routes through
+            # g_pMDLCache, the tools through a flat file cache. This port has no
+            # datacache, so it does the flat-cache version over its own MDL load.
+            src/world/studio_glue.cpp
             src/world/ent_load.cpp
             src/world/sky_draw.cpp
 
@@ -325,6 +332,43 @@ if(HL2U_USE_VENDORED_NILUSR)
             "${HL2U_VENDORED_NILUSR_DIR}/public/tier2"
         )
         target_link_libraries(nilusr_tier2 PUBLIC
+            nilusr_tier1 nilusr_mathlib nilusr_build_settings)
+
+        # Studio model decode, straight from the vendored tree - the layer the
+        # port used to hand-roll in src/world/mdl_load.cpp + mdl_anim.cpp.
+        #
+        #   studiobyteswap.cpp - StudioByteSwap::ByteswapMDL/VVD/VTX/ANI. The
+        #     DECLARE_BYTESWAP_DATADESC()s on mstudiobone_t, Vertex_t and
+        #     StripHeader_t in studio.h / optimize.h exist for exactly this:
+        #     swap the whole file once, in place, and everything downstream is
+        #     endian-agnostic by construction.
+        #   studio.cpp        - studiohdr_t / CStudioHdr accessors and
+        #     virtualmodel_t::AppendModels (the by-name $includemodel skeleton
+        #     merge the port reimplemented in mdl_anim.cpp).
+        #   bone_setup.cpp    - InitPose / CalcPose / CalcBoneQuaternion /
+        #     ExtractAnimValue: the real frame decode, with procedural bones and
+        #     blending the hand-rolled frame-0 version never had.
+        #
+        # Verified with powerpc-eabi-g++ -fsyntax-only against exactly the
+        # world-module flags: 0 errors. Undefined-symbol analysis: everything
+        # resolves against nilusr_tier1 (datamanager, byteswap, utl) and
+        # nilusr_mathlib (quaternion/matrix), plus src/world/studio_glue.cpp for
+        # the studiohdr_t::GetVirtualModel / FindModel / GetAnimBlock glue that
+        # every consumer of studio.cpp has to supply itself.
+        #
+        # Exposes no InterfaceReg, so it stays out of HL2U_WHOLE_ARCHIVE_LIBS.
+        add_library(nilusr_studio STATIC
+            nilusr/common/studiobyteswap.cpp
+            nilusr/public/studio.cpp
+            # virtualmodel_t::AppendModels/Sequences/Animations - the $includemodel
+            # skeleton/sequence merge. Lives in its own file upstream, not studio.cpp.
+            nilusr/public/studio_virtualmodel.cpp
+            nilusr/public/bone_setup.cpp
+        )
+        target_include_directories(nilusr_studio PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/common"
+        )
+        target_link_libraries(nilusr_studio PUBLIC
             nilusr_tier1 nilusr_mathlib nilusr_build_settings)
 
         # Sixth slice: vpklib + filesystem — VPK archive reading and the
@@ -1024,7 +1068,9 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_vgui_surfacelib
             nilusr_shaderlib
             nilusr_vtf nilusr_bitmap
-            nilusr_vpklib nilusr_tier3 nilusr_tier2 nilusr_mathlib
+            nilusr_vpklib nilusr_tier3 nilusr_tier2
+            nilusr_studio
+            nilusr_mathlib
             nilusr_tier1 nilusr_tier0)
     else()
         message(WARNING "HL2U_USE_VENDORED_NILUSR is ON but engine_port/nilusr is missing")

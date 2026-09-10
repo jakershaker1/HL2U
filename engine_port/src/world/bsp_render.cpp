@@ -1774,6 +1774,27 @@ void DrawModelMeshes( IMatRenderContext *pRenderContext,
 
         if ( bSkinBatch )
         {
+            // Fill EVERY slot the constant file holds, not just the ones this
+            // batch declares.
+            //
+            // A vertex reading a slot past its batch's table would otherwise
+            // pick up whatever the previous batch left in that register - a
+            // different model's instance matrix - and fly across the level to
+            // it. That is invisible in a close-up of one model, where the
+            // stale matrix is that model's own, and obvious in a wide shot,
+            // where it is somebody else's.
+            //
+            // The unused slots get this instance's matrix, so a stray index
+            // lands the vertex in the right place rather than in another
+            // model. Not a substitute for a correct index - it is what makes
+            // a wrong one survivable.
+            {
+                matrix3x4_t fill;
+                fill = rot;
+                for ( int sIdx = mesh.m_nBoneCount; sIdx < 53; ++sIdx )
+                    pRenderContext->LoadBoneMatrix( sIdx, fill );
+            }
+
             for ( int sIdx = 0; sIdx < mesh.m_nBoneCount; ++sIdx )
             {
                 const int nTableIdx = mesh.m_nFirstBone + sIdx;
