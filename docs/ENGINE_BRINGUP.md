@@ -57,14 +57,16 @@ whole mirror.
 that no upstream build target referenced either, and `nilusr_ivp` excludes them
 by name with a reason each.
 
-**Fixed:** `ivp/ivp_compact_builder/ivp_surbuild_q12.cxx` has two byte-swap platform
-gates. The helper functions (`LittleShort`, `BigShort`, etc.) gate on `#ifdef __BIG_ENDIAN__`
-(line 46), which works correctly on PowerPC — the compiler predefines `__BIG_ENDIAN__ 1`
-there, so the big-endian versions are already selected. However, two other gates
-in the same file (the `swap_bsp_data()` function and header swap in `load_q12bsp_file()`)
-test platform-specific defines: `SUN4`, `SUN`, `__MWERKS__+__POWERPC__`, and `GEKKO`.
-Espresso matches none of these, so those gates were taking the little-endian branches
-and would byte-swap backwards. The fix adds `VALVE_BIG_ENDIAN` to both gates.
+**No fix needed:** `ivp/ivp_compact_builder/ivp_surbuild_q12.cxx` is correct as-is.
+The byte-swap helpers gate on `#ifdef __BIG_ENDIAN__` (line 46); GCC predefines
+`__BIG_ENDIAN__ 1` on PowerPC, so the big-endian versions are selected, which
+correctly make `LittleShort`/`LittleLong` perform byte-swaps (converting little-endian
+file data to host order). The platform-name gates at lines 168 and 341 deliberately
+distinguish two asset types: SUN/GEKKO use the `BigLong` identity path for assets
+that were pre-swapped to big-endian, while every other big-endian host (including
+Espresso) takes the `#else` path which calls `LittleLong` to swap little-endian
+files — the right choice for Source's `.phy` files, which ship little-endian on disk.
+(The Q12 builder is unused by vphysics anyway; Source ships pre-built compact ledges.)
 
 ### 1.2 The only vendored file edited
 
