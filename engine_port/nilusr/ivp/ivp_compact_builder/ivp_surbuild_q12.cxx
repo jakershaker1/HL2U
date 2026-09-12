@@ -42,6 +42,10 @@ typedef unsigned char byte;
 #ifdef _SGI_SOURCE
 #define	__BIG_ENDIAN__
 #endif
+// HL2U: Also define __BIG_ENDIAN__ when using VALVE_BIG_ENDIAN (Wii U PowerPC)
+#ifdef VALVE_BIG_ENDIAN
+#define	__BIG_ENDIAN__
+#endif
 
 #ifdef __BIG_ENDIAN__
 
@@ -165,7 +169,8 @@ IVP_FLOAT	LittleFloat (IVP_FLOAT l)
 #define	LUMP_MODELS	14
 
 
-#if defined(SUN4) || defined(SUN) || (defined(__MWERKS__) && defined(__POWERPC__)) || defined(GEKKO)
+// HL2U: Added VALVE_BIG_ENDIAN to the big-endian platforms
+#if defined(SUN4) || defined(SUN) || (defined(__MWERKS__) && defined(__POWERPC__)) || defined(GEKKO) || defined(VALVE_BIG_ENDIAN)
 void IVP_SurfaceBuilder_Q12::swap_bsp_data()
 {
     int      i, j;
@@ -333,7 +338,8 @@ int IVP_SurfaceBuilder_Q12::load_q12bsp_file(char *filename)
     // swap the header
     int i;
     for (i=0 ; i< (int)sizeof(dheader_t)/4 ; i++) {
-#if defined(SUN4) || defined(SUN)
+// HL2U: Added VALVE_BIG_ENDIAN to the big-endian platforms
+#if defined(SUN4) || defined(SUN) || defined(VALVE_BIG_ENDIAN)
 	((int *)header)[i] = BigLong( ((int *)header)[i]);
 #else
 	((int *)header)[i] = LittleLong( ((int *)header)[i]);
