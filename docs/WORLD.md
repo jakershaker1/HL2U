@@ -1899,10 +1899,11 @@ the aperture silhouette. It does neither.
 
 ### 9.8.4 Still open
 
-- **Fog.** `sky_camera` carries `fogstart`, `fogend` and `fogcolor`, and the
-  miniature is meant to be fogged into the sky at its far edge. The port has no
-  fog implementation of any kind, so the miniature's boundary is crisp where it
-  should dissolve.
+- **Fog.** *(Done - see section 9.13.1. The claim below that "the port has no
+  fog implementation of any kind" was wrong when it was written: the backend
+  and every world shader had linear fog the whole time, and nothing was setting
+  it from the map.)* `sky_camera` carries `fogstart`, `fogend` and `fogcolor`,
+  and the miniature is fogged into the sky at its far edge.
 - **`use_angles`.** Parsed, warned about, not applied.
 
 ---
@@ -2451,6 +2452,417 @@ what shipped in 2004. The difference from last time is that the answer came out
 *favourable* - and it was still worth the twenty minutes, because the failure
 mode was 153 silently mis-strided models.
 
+### 9.10.10 A fourth duplicate symbol, and this one had a wrong winner
+
+Linking Valve's `studio.cpp` turned up the same hazard section 8.7.6 records for
+gameui: **`tier3/studiohdrstub.cpp` already defines all four of the
+`studiohdr_t` / `virtualgroup_t` methods** that `studio_glue.cpp` supplies.
+Upstream they never meet - the stub serves tools, which link their own copy -
+but this port is one image, so the linker refused.
+
+What makes this worth writing down rather than just fixing is that **the
+collision had a wrong answer available, and it would not have failed loudly.**
+The stub routes every one of the four through `g_pMDLCache`:
+
+```c
+const studiohdr_t *studiohdr_t::FindModel( void **cache, char const *pModelName ) const
+{
+    MDLHandle_t handle = g_pMDLCache->FindMDL( pModelName );
+    ...
+}
+```
+
+This port has no datacache, so `g_pMDLCache` is NULL. Had the stub won the
+link - which is what would have happened had `studio_glue.cpp` been compiled
+into a static library instead of into `hl2u` directly, since a library only
+contributes the objects a link actually asks for - the first `CStudioHdr` to
+resolve an `$includemodel` would have dereferenced null, deep inside
+`AppendModels`, with a stack that says nothing about the real cause.
+
+`studiohdrstub.cpp` is now out of `nilusr_tier3` with a comment saying why.
+Removing it also removed `GetAutoplayList`, which `studio.cpp` declares, so
+`studio_glue.cpp` supplies that too - answered from the virtual model, and 0
+otherwise, because nothing here calls `CalcAutoplaySequences` and inventing the
+tools' side table would be machinery nothing exercises.
+
+The general shape, now seen four times in this port: **a symbol that was
+one-per-DLL upstream becomes a choice when everything is one image, and the
+linker only tells you there is a choice - not which answer is right.**
+
+### 9.10.11 Where "swap the whole file" stops working: `.ani`
+
+**Step 4 is done and verified under Cemu** - but only after the whole-file `.ani`
+swap turned out to be unusable and had to be replaced with a port-owned one. The
+diagnosis below is kept in full because it took four wrong answers to get to,
+and because the conclusion - *which parts of a file to swap, and when, is a
+property of how the consumer reads it* - is the one genuinely new idea in this
+phase. The outcome is in 9.10.11.3.
+
+Everything up to the decode works, and the trace says so plainly:
+
+```
+anim: trace [85] models/humans/group01/female_07.mdl bones=72 inc=4
+studio: trace loaded models/humans/female_shared.mdl   (333112 bytes)
+studio: trace loaded models/humans/female_ss.mdl        (79540 bytes)
+studio: trace loaded models/humans/female_gestures.mdl (151804 bytes)
+studio: trace loaded models/humans/female_postures.mdl  (64484 bytes)
+anim: trace   hdr ok, seqAvail=1 numseq=597
+anim: trace   seq=2
+anim: trace   setup ok
+anim: trace   initpose ok
+studio: trace GetAnimBlock(1) numanimblocks=47 name='models/Humans\female_shared.ani'
+studio: trace ByteswapANI ENTER models/humans/female_shared.ani (1398248 bytes)
+                        <- 75 seconds of silence, then the run was killed
+```
+
+`CStudioHdr` built, `virtualmodel_t` pulled in all four include models and
+merged them into **597 sequences**, and an idle was found. The glue is right,
+including the part most likely to be wrong: the anim block is named
+`models/Humans\female_shared.ani` - a backslash and a capital in a path that has
+to resolve on a case-sensitive lookup - and it resolved.
+
+**`StudioByteSwap::ByteswapANI` is what does not return**, and *why* is not yet
+known. The first explanation written here was wrong, and it is worth recording
+what it was, because it was extremely plausible: `ByteswapANIFile` loops over
+`pHdr->numlocalanim`, which is **456** for `female_shared`, so "an offline build
+step doing offline-sized work in a load path" looked like the whole answer.
+
+It is not. Measured against the actual content, host-side, off the same files
+the port reads:
+
+| | |
+|---|---|
+| `mstudioanim_t` chains walked | 401 of 401 **terminate cleanly**, 0 cycles |
+| total `mstudioanim_t` records | 12,115 (longest single chain 53) |
+| RLE groups consumed | 12,558 of 12,558 **terminate**, 0 hit `num.total == 0` |
+| groups overrunning the file | 0 |
+| sectioned animations | 55, **393 sections** total, largest 11 |
+
+Two specific non-termination hypotheses were tested and both are dead. The
+`mstudioanim_t` chain is walked through `nextoffset` and never loops. The inner
+RLE loop -
+
+```c
+while ( encodedFrames < totalFrames )
+    ...
+    encodedFrames += pDestAnimvalue->num.total;   // total == 0 spins forever
+```
+
+- never sees a zero `num.total` anywhere in the file. The struct layout is not
+the problem either: `sizeof(mstudioanim_t)` is **4** on this toolchain, matching
+the on-disk record exactly (the `ALIGN16` on its declaration expands to nothing
+here), and `Quaternion48`/`Quaternion64`/`Vector48`/`mstudioanimvalue_t` all
+measure 6/8/6/2 as they should.
+
+So the data is healthy and the work is small - roughly 25,000 short records
+across 1.4 MB. **That is not 75 seconds under any emulation speed.**
+
+### 9.10.11.1 The actual cause: one endianness flag, two operands
+
+Found by instrumenting `ByteswapANIFile` and `ByteswapAnimData` on device.
+
+`StudioByteSwap` carries a single module flag, `g_bNativeSrc`, set by
+`SourceIsNative()`. Everything reads through it:
+
+```c
+T SrcNative( T *idx )
+{
+	T ret = *idx;
+	if ( !g_bNativeSrc )
+		g_Swap.SwapBuffer( &ret, idx );      // swap only when source is foreign
+	return ret;
+}
+```
+
+**`ByteswapANI` is the only swapper that takes an external header**, and that is
+the whole problem. Compare the signatures:
+
+| swapper | where its header comes from | needs `g_bNativeSrc` |
+|---|---|---|
+| `ByteswapMDL( dest, src, size )` | derived from the **foreign** source buffer | `false` |
+| `ByteswapVVD( dest, src, size )` | derived from the **foreign** source buffer | `false` |
+| `ByteswapVTX( dest, src, size )` | derived from the **foreign** source buffer | `false` |
+| **`ByteswapANI( pHdr, dest, src, size )`** | **passed in - already native** | conflicting |
+
+In the ANI path the two operands have *different* byte order: the `.ani`
+payload is foreign, while `pAnimDesc` points into the `.mdl` this port has
+already swapped to native. One flag cannot describe both, and both settings were
+tried on device:
+
+- **`false`** - `SrcNative( &pAnimDesc->numframes )` swaps an already-native
+  value. `numframes` of 1 becomes `0x01000000`, so
+  `while ( encodedFrames < totalFrames )` runs 16 million times over garbage.
+  This is the original hang.
+- **`true`** - `totalFrames` comes back correct (traced at 2 and 31), but
+  `SrcNative( &pAnimation->nextoffset )` becomes a no-op on a *foreign* short,
+  so the `mstudioanim_t` chain advances by a byte-swapped offset. Traced RLE
+  headers degrade exactly as that predicts - `valid=15 total=17`,
+  `valid=1 total=5`, `valid=7 total=9` while still near the real data, then
+  `valid=188 total=244`, `valid=249 total=229`, `valid=184 total=0` once the
+  walk has wandered. Still hangs.
+
+The control case proves the function itself is fine: `ByteswapMDLFile` calls the
+same `ByteswapAnimData` for animations stored inline in a `.mdl`, where both
+operands are foreign and consistent, and it traces clean - `valid=1 total=101`,
+`enc=101/101`, terminating.
+
+**So this is not a bug in `StudioByteSwap`.** It is an assumption: the offline
+pipeline runs on a little-endian PC reading little-endian `.mdl` and `.ani`
+files, so *everything* is host-native, `g_bNativeSrc` is `true` throughout, and
+the question never arises. This port is the case Valve never had - foreign
+source files plus a header it has already converted.
+
+Note this also rules out the obvious workaround. Passing a *foreign* (unswapped)
+header to make both operands consistent does not work either, because
+`ByteswapANIFile` reads `pHdr->numlocalanim`, `pAnimDesc->animblock` and
+`pAnimBlock->datastart` **raw**, without `SrcNative` - so those need the header
+native, while `ByteswapAnimData` needs it foreign. The file is self-consistent
+only when source and host share byte order.
+
+**So `ByteswapANI` cannot be used from this port at all** - not tuned, not
+narrowed, not called differently. What replaces it is a port-owned swap of the
+animation actually being decoded: `pAnimDesc` read from the native `.mdl`, the
+payload treated as little-endian, the `mstudioanim_t` chain walked swapping
+`nextoffset` and the RLE spans explicitly. That is the body of
+`ByteswapAnimData` with its two operands given separate treatment, and
+`ani_rle.py` - the host script that proved the data healthy - was already a
+working reference for the walk.
+
+It is worth being clear about what that costs against section 9.10.6's goal.
+The *decode* still comes from Valve - `ExtractAnimValue`, `CalcBoneQuaternion`,
+`InitPose`, `CalcPose` and the `virtualmodel_t` skeleton merge. What the port
+owns is the **swap schedule** for one file type, because Valve's is expressed in
+a form that assumes something untrue here. That is a far smaller concession than
+the 695-line decoder it retires.
+
+### 9.10.11.2 Four wrong answers, and what actually found the right one
+
+Worth recording, because the failures were all of one kind:
+
+| # | hypothesis | killed by |
+|---|---|---|
+| 1 | memory exhaustion from resident include models | measuring the closure: 3.16 MiB |
+| 2 | inherently too expensive - offline tool, offline-sized work | host walk: 401/401 chains and 12,558/12,558 RLE groups terminate |
+| 3 | v44 vs v49 struct incompatibility | `sizeof(mstudioanim_t)` == 4, and every related type measures correctly |
+| 4 | `SourceIsNative` was set wrong and just needs flipping | device trace: flipping it fixes `totalFrames` and breaks `nextoffset` |
+
+Every one was plausible, and **#2 was written into this document as established
+fact before it was checked** - which is the failure worth naming, because the
+document is what a later reader trusts. It survived one revision before the
+measurement that killed it.
+
+What found the answer was not a better hypothesis. It was instrumenting the two
+functions and reading the numbers they actually produce - and even that took two
+passes, because the first trace was capped by a static counter that
+`ByteswapMDLFile` exhausted during normal model loading before the call under
+test ever ran. A diagnostic shared with an unrelated caller measures the wrong
+thing silently; gating it on `SetVerbose` fixed that.
+
+Section 8.7.9 already says *finding a plausible bug is not the same as finding
+the bug*. The addition here: **when vendored code has a default you are
+overriding, the burden of proof is on the override.** `ActivateByteSwapping()`
+sets `SourceIsNative( IsPC() )` on its own, and `EnsureStudioSwapConfigured`
+overrode it with a confident comment claiming that was wrong. It was right for
+three of the four swappers, and the fourth cannot be satisfied by either value.
+
+---
+
+### 9.10.11.3 The outcome: step 4 lands, and every bone poses
+
+`studio_glue.cpp` swaps animation data itself, a block at a time, on demand.
+`GetAnimBlock` keeps each `.ani` resident, swaps only the blocks asked for, and
+marks them so a block is never swapped twice - swapping is done in place, so
+doing it twice would undo it. `mdl_anim.cpp` is now ~200 lines that pick a
+sequence and call `InitPose` / `AccumulatePose` / `Studio_BuildMatrices`.
+
+Measured on `d1_trainstation_01`, against the hand-rolled decoder on the same
+map and camera:
+
+| model | hand-rolled | via `bone_setup` |
+|---|---|---|
+| `female_07` | `idle_subtle` **50/72** | `idle_subtle` **72/72** |
+| `male_02`, `male_03` | `idle_subtle` **50/56** | `idle_subtle` **56/56** |
+| `breen_monitor` | `idle_subtle` **51/68** | `idle_subtle` **68/68** |
+| `vortigaunt_slave` | `Idle01` **41/54** | `Idle01` **54/54** |
+| `pushbroom`, `woodwall..._bars` | left in bind pose | `idle`, posed |
+| **totals** | **11 posed, 4 bind** | **15 posed, 0 bind** |
+
+**The bone counts are the result.** The hand-rolled version matched bones by
+name against the include model's smaller skeleton and silently left every miss
+at bind - 22 of a citizen's 72. Those are the procedural bones section 9.10.6
+predicted would be gained, and they are gained. Nothing was refused as
+malformed, which says the transcription of the chain and RLE walks agrees with
+the data `ani_rle.py` had validated host-side.
+
+Four `.ani` libraries load for this map - `female_shared` (1365 KiB, 47 blocks),
+`male_shared` (1784 KiB, 62), `breen_anims` (314 KiB, 12), `vortigaunt_anims`
+(842 KiB, 31). **Cost: 7 MiB** (745 -> 738 MiB free after a map load). Frame
+time unchanged at ~17.9 ms, and the whole `mdl:` census - 153 models, 280
+materials, 48 in a secondary directory, 0 tristrips, bind deviation 0.000023 -
+is byte-identical to before, which is what says the loader was not disturbed.
+
+Two things this did *not* fix, both pre-existing and now more visible: the
+multi-bone props below stretch under the skinned path, and they are now posed
+rather than sitting at bind, so whatever that fault is has a real pose behind it
+for the first time. And this is still one frame of one sequence baked at load -
+`AccumulatePose` can decode any cycle, but nothing advances one.
+
+### 9.10.13 Section 1's option B, re-measured
+
+Section 1 rejected the "vendored world slice" - compiling `gl_rsurf.cpp`,
+`matsys_interface.cpp` and `gl_matsysiface.cpp` - on the grounds that "every one
+of those files includes `client.h`, `server.h`, `host.h`, `cdll_engine_int.h`
+and reaches `host_state`, `cl`, `g_ClientDLL`, `EngineVGui()`,
+`g_pQueuedLoader`, `g_pMDLCache`, `OverlayMgr()`, `StaticPropMgr()`".
+
+That assessment was made by reading includes, which is the method 8.6.1 and
+9.10.6 both record producing confident wrong answers - about `gameui`, and about
+the studio code. So it was worth re-asking with a compiler.
+
+All three **compile with 0 errors**. The meaningful number is what they need
+that the linked image does not already provide:
+
+| file | symbols needed | **missing from the image** |
+|---|---|---|
+| `gl_matsysiface.cpp` | 45 | **17** |
+| `matsys_interface.cpp` | 121 | **51** |
+| `gl_rsurf.cpp` | 107 | **67** |
+
+The raw "undefined" count of a single object is not the cost - most of it
+resolves against tier0, tier1, mathlib and materialsystem, which are linked. And
+the three resolve a great deal of *each other*: `SurfSetupSurfaceContext`,
+`SurfComputeTextureCoordinate`, `BuildMSurfaceVertexArrays` and every
+`CMSurfaceSortList` method show as missing only because they were measured
+separately.
+
+**Section 1 was right about `gl_rsurf.cpp` and wrong about
+`gl_matsysiface.cpp`.** `gl_rsurf.cpp`'s 67 include exactly the subsystems
+section 1 named - `OverlayMgr()`, `DecalSurfaceAdd`, `R_DLightStartView`,
+`DispInfo_RenderList`, `R_MarkLights`, `CM_PointLeafnum`, `cl` - so bringing it
+up really does mean bringing up decals, overlays, dynamic lights and
+displacements. That part of the argument stands.
+
+`gl_matsysiface.cpp` reaches none of them. Its 17 are mostly
+`matsys_interface.cpp`'s own exports plus two view globals, `g_pFileSystem`,
+`developer`, and - startlingly - `g_p4factory`, a Perforce handle. Of
+`matsys_interface.cpp`'s 51, roughly twenty are debug wireframe material
+globals that a port would define as NULL and never use.
+
+**Not attempted, and the reason is specific rather than general.**
+`matsys_interface.cpp` defines `materialSortInfoArray`, which `bsp_load.cpp`
+already defines - the same duplicate-definition collision as
+`studiohdrstub.cpp` in 9.10.10, where the wrong winner would have failed
+silently rather than loudly. Linking it means deciding which copy owns the
+lightmap sort table and unpicking the loader's relationship to it. That is a
+real piece of work, not a drop-in, and it should follow a committed baseline
+rather than ride on top of unmerged changes.
+
+What this does settle is the *shape* of the remaining opportunity: the surface
+math and the sort list are reachable; the surface *renderer* is not, and will
+not be until decals, overlays and dynamic lights exist.
+
+### 9.10.12 The skybox, handed back to `gl_warp.cpp`
+
+`sky_draw.cpp` was 199 lines that drew a textured cube around the camera.
+`engine/gl_warp.cpp` is that, written by Valve, and it compiles for this target
+unmodified - so the port's copy is now a 134-line adapter - about 60 of which are the
+three glue definitions and the notes on why they exist - and the engine file
+is linked.
+
+Measured before attempting it, which is the rule 8.6.1 and 9.10.6 both record
+learning the hard way. It compiles with 0 errors, and of the symbols it needs
+only **three** are not already in the image:
+
+| symbol | owned upstream by | why it is missing |
+|---|---|---|
+| `g_CurrentViewOrigin` | `engine/gl_draw.cpp` | not linked |
+| `g_CurrentViewForward` | `engine/gl_draw.cpp` | not linked |
+| `mat_loadtextures` | `engine/modelloader.cpp` | not linked |
+
+`ConDMsg`, `materials`, `g_pMaterialSystemHardwareConfig` and the
+`Generate*IndexBuffer` helpers all looked missing too, and were not: an
+undefined-symbol dump of a single object says what that object *needs*, not what
+the link lacks. They resolve against tier0, materialsystem and tier2. The three
+above are defined in `sky_draw.cpp`, the same arrangement `bsp_load.cpp` uses for
+`host_state`, and carry the same note to delete them if the owning engine file
+is ever linked.
+
+**What this buys beyond one fewer copy.** Face ordering now comes from
+`gl_warp.cpp`'s own `skytexorder` table rather than a mapping worked out by
+hand. Section 9.8.1 records getting that exactly wrong - "lf" and "rt" swapped -
+and why it was hard to see: the box stays closed and UV-continuous, so the only
+symptom is one vertical brightness step where two images that were never
+adjacent are stitched together. Nobody is choosing which image goes on which
+axis any more, so that class of bug is gone rather than fixed. `R_DrawSkyBox`
+also rejects faces pointing away from the view before binding their material, so
+a frame binds three or four rather than six; the port's version always drew all
+six.
+
+**Verified only at log level, and that is worth stating.** `sky: 'sky_day01_01'
+- 6 of 6 face(s)`, a sky material reaching `DrawMeshInternal`, no new warnings,
+frame time flat at 17.5 ms. What none of that shows is whether the sky *looks*
+right, because `requestFrameDump` reads zeroes under Cemu - and the one bug the
+old implementation ever had was visual. The reason for confidence here is
+structural rather than observational: the decision that was wrong is no longer
+being made.
+
+### 9.10.11.4 The prop "stretch" is not a stretch
+
+The open bug below deferred itself on the grounds that the remaining suspect was
+"the strip assembly in `mdl_load.cpp` - which is code step 2 above deletes".
+Step 2 did **not** delete it; the strip assembly was kept byte-for-byte on
+purpose, so that reason expired and the question was worth reopening.
+
+It cannot be chased by eye - `requestFrameDump` reads zeroes under Cemu, which
+keeps render targets in host GPU memory - so it was measured instead. Every
+vertex is run through the skinning matrix the draw will use,
+`posedToModel * poseToBone`, and compared against the bounds the VVD gave. That
+product is the identity in the bind pose, which is why 9.10.4's pixel diff could
+never see this; with a real pose behind it, a vertex on the wrong bone goes
+somewhere its geometry never goes.
+
+Of 15 skinned models, 2 exceed half their own size:
+
+| model | outside bind | worst bone | root moved | root turned |
+|---|---|---|---|---|
+| `breen_monitor` | 72% | `Bip01_L_Wrist` | 59% | **180 deg** |
+| `props_lab/blastwindow` | 53% | `BlastWindow.Frame` (the root) | 0% | **68 deg** |
+
+**Neither is deformed. Both are displaced by baked root motion**, and the
+citizens - 72 bones each - are clean, as is `pushbroom`, which is one of the
+props the report named. So the strip assembly is exonerated: if it were
+mis-assembling vertices, a 72-bone character would show it long before a
+two-bone broom.
+
+Two things about how that was measured are worth keeping.
+
+**The first version of the discriminator was wrong, and said so itself.** It
+compared only the translation column, reported `blastwindow`'s root as "still",
+and simultaneously named bone 0 as the worst offender - which cannot both be
+true, because if a bone's posed transform equals its bind transform then its
+skinning matrix is the identity and its vertices cannot move at all. A
+self-contradictory reading means the instrument is wrong rather than the data.
+Adding the rotation term resolved it: the root turns 68 degrees without
+translating, and a turn throws every vertex of a wide flat object outside its
+*axis-aligned* bind box while deforming nothing.
+
+**`breen_monitor` was predicted to be a false positive and was not.** The
+reasoning was that a monitor showing a face carries a full ValveBiped rig, so
+its small visible geometry would make any arm swing look enormous - a rerun of
+the flat-40-unit mistake in 9.10.5. Its root had moved 59% and turned 180
+degrees. The prediction was comfortable and wrong, which is the same failure
+9.10.11.2 records four times over.
+
+**What this leaves is a design question rather than a defect**, and it is a real
+one. 9.9.6 states that the reference pose faces an arbitrary direction and that
+it is the *animation's* root bone which turns a character to face their entity
+yaw. So root motion is exactly what a character wants and exactly what a placed
+prop does not: the entity already carries `origin` and `angles`, and baking the
+root applies placement twice. Neutralising bone 0 when baking - rebasing every
+bone by `bind0 * inverse(posed0)` - fixes the props and reintroduces 9.9.6's
+complaint for the characters. Picking one is a decision about what the port
+wants from a pose, not a bug fix, and it is left open deliberately.
+
 **Open bug, deliberately not chased further:** multi-bone *props* (a pushbroom,
 a blast window, wasteland bars) stretch under the skinned path even in the bind
 pose, where every matrix is the instance matrix and a stretch should be
@@ -2479,6 +2891,1024 @@ seams after.
 
 Displacements also want `WorldVertexTransition`, which is already built and
 verified.
+
+---
+
+## 9.11 Phase 15 — Five reported faults, and what each one actually was
+
+Reported together, from a real run: the controller could not work the menu,
+some surfaces ignored depth, most entities never appeared, the sky was a
+multi-coloured test pattern, and there was no sound. They turned out to be five
+separate causes with almost nothing in common, so they are written up
+separately. The one thing they do share is worth saying first: **four of the
+five were invisible to the log**, and the fix for each begins with a line that
+would have named it.
+
+### 9.11.1 The sky: an uninitialised vertex colour
+
+Section 9.10.12 replaced the port's own `sky_draw.cpp` box with Valve's
+`engine/gl_warp.cpp`, and recorded that it could be verified only at log level
+because the frame dump reads zeroes under Cemu. The part that could not be
+verified was the part that was wrong.
+
+`gl_warp.cpp` builds its sky quads with `Position3fv` and `TexCoord2fv` and
+nothing else, which is correct: Valve's real `sky` shader declares exactly
+position and one texture coordinate. The port's `sky` falls back to
+`UnlitGeneric` → `TexturedWiiU`, and `TexturedWiiU` declared
+`VERTEX_POSITION | VERTEX_COLOR` unconditionally, with a pixel shader
+(`tex_vertexcolor.psh`) that multiplies the sampled texel by the interpolated
+colour. Nothing wrote that colour. `CGX2Mesh::Lock` does not initialise the
+vertices it hands out - it only zeroes a buffer when it first allocates it - so
+the sky was modulated by whatever the dynamic vertex buffer happened to hold
+from earlier draws in earlier frames. Different bytes per vertex, interpolated
+across each face: a multi-coloured test pattern.
+
+The port's own retired sky code wrote `Color4ub( 255, 255, 255, 255 )`
+explicitly at every vertex, which is why this appeared exactly when that file
+was replaced and not before. A vendored file was not at fault; a port
+assumption it was handed to was.
+
+The fix follows Valve's own rule rather than adding the colour back.
+`unlitgeneric_dx6.cpp` adds `SHADER_DRAW_COLOR` only when
+`MATERIAL_VAR_VERTEXCOLOR` is set, so `TexturedWiiU` now decides the same way,
+and selects static combo 1 when it is not. Combo 1 is the same microcode with
+the `aColour` attribute fetched through `GX2_SEL_MASK(SEL_1, SEL_1, SEL_1,
+SEL_1)` - a constant opaque white, substituted by the fetch shader. No second
+program, no change to the vertex layout, and the multiply becomes an identity
+instead of a lottery. Every vgui material sets `$vertexcolor` (both
+`MatSystemSurface.cpp` and `TextureDictionary.cpp` do), so the UI is untouched
+and still takes combo 0.
+
+Confirmed in the log: the sky's first draw now resolves
+`program 'wiiu_textured_vs' (static 1, dynamic 0)`, and vgui's resolves
+static 0.
+
+### 9.11.2 Depth: a bring-up assumption that outlived its bring-up
+
+`TexturedWiiU` and `VertexColorWiiU` both opened their shadow state with
+
+```
+pShaderShadow->EnableDepthTest( false );
+pShaderShadow->EnableDepthWrites( false );
+pShaderShadow->EnableCulling( false );
+```
+
+under a comment saying there was no depth buffer for anything else to write to.
+That was true when this shader only ever drew UI. Two things then stopped being
+true at once: the world started writing depth, and `TexturedWiiU` became the
+stand-in for `UnlitGeneric` - which is real world geometry. `Sky`,
+`UnlitTwoTexture` and `Refract` all fall back to it, and about 2% of the map's
+texdata name it outright. Every one of those drew through walls from every
+angle.
+
+The fix is to say nothing. `CBaseShader::SetInitialShadowState()` has already
+run by the time `SHADOW_STATE` does: it resets to depth test on, depth writes
+on and backface culling on, and then turns depth off for `$ignorez`, culling
+off for `$nocull`, and so on. Those are exactly the materials that want it -
+every vgui material sets both, and so do the six sky faces. Overriding it was
+the bug; deleting the override is the fix.
+
+Blending got the same treatment. It was unconditional `SRC_ALPHA` /
+`ONE_MINUS_SRC_ALPHA`, which made an opaque world material whose texture
+happens to carry an alpha channel come out semi-transparent with nothing in the
+material to explain it. It is now conditional on `$translucent`,
+`$vertexalpha`, or `IsAlphaModulating()` (which is `$alpha`, a parameter rather
+than a flag, and would otherwise be missed), and a translucent pass turns its
+own depth writes off.
+
+Visible in the log as a change in kind: every `TexturedWiiU` snapshot used to
+report `db_depth_control=0x...730` (Z_ENABLE 0, Z_WRITE 0). The frame now
+carries a mix of `730` (the sky and the UI, via `$ignorez`), `732` (depth test
+on, writes off) and `736` (both on).
+
+### 9.11.3 Entities: two different populations, both missing
+
+"Not all entities are drawn" was two faults that look identical from the sofa.
+
+**Brush entities were not drawn at all.** A mapper builds a door, a lift, a
+breakable window or a piece of `func_brush` detail out of brushes like the rest
+of the level and then turns it into an entity; vbsp moves those brushes into a
+submodel of their own and leaves the entity referencing it as `"*N"`. The faces
+stay in the same `LUMP_FACES` array - `bspfile.h` says it plainly, "submodels
+just draw faces without walking the bsp tree" - but no leaf's marksurfaces
+point at them any more. `RecurseWorld` visited every leaf it could reach and
+gathered every surface those leaves named, and was complete by its own measure
+while a third of the map's faces sat outside it. Nothing could report that,
+because from inside the traversal there is nothing to notice.
+
+`LoadSubmodels` had thrown the list away, under a comment saying brush models
+need it and the world does not. It keeps it now (`world::Submodel_t`), and
+`DrawBrushEntities` draws each referenced submodel's face run with the entity's
+origin and angles as the model matrix - which is what `R_DrawBrushModel` does
+with `g_BrushToWorldMatrix`. The batching is the world's own: the surface loop
+was lifted out of `DrawWorld` unchanged into `DrawSurfaceList` and both callers
+use it, so a brush entity gets the same material batching, the same lightmap
+pages and the same skip rules for `NODRAW` and `SKY`.
+
+On `background01`: 32 submodels, **237 brush-entity faces** that had never been
+drawn, across 14 `func_brush`, 7 `func_door`, 5 `trigger_multiple`, 3
+`func_monitor` and more.
+
+**Studio-model entities were filtered by classname.** `IsDrawableClass` was a
+whitelist of prefixes - `prop_dynamic`, `prop_physics`, `npc_`, `item_`,
+`weapon_` and a few others. That is the wrong question asked of the wrong
+field. With no game DLL, a classname carries no behaviour worth branching on;
+what decides whether something can be drawn is whether it names a model. The
+whitelist silently dropped every `prop_door_rotating`, `prop_vehicle`,
+`combine_mine`, and anything a mod names differently. It is now
+`NamesStudioModel()`: a `model` key that is not `"*N"` and ends in `.mdl`. That
+also correctly excludes `env_sprite`, whose model is a `.spr` - a real file,
+but not one to hand to the MDL loader.
+
+**A measurement that looked like a third bug and was not.** The default
+`background01` camera reports `0 entity model(s) drawn of 353`, both before
+these changes and after. That number is correct: the map's only three NPCs
+stand 280 units off-axis at 56 units' range, which is outside a 75-degree
+frustum. Pointing at one (`lookat male_01`) gives `2 entity model(s) drawn`
+and `17 skinned batch(es)`. Worth recording because "0 drawn" was read as a
+fault twice, and the entity census - which says how many are drawable, not how
+many are in view - is what settles it.
+
+After the menu loads `d1_trainstation_01`: **20 entity models and 5 brush
+entities (78 surfaces, 46 PVS-culled)**, where both were previously zero.
+
+### 9.11.4 Sound: there was none, and now there is
+
+`IEngineSound` was a stub whose `PrecacheSound` returned true so gameui would
+stop warning about a subsystem that did not exist. There was no audio device,
+no mixer and no decoder, and the sound VPKs were deliberately not mounted.
+
+`src/audio/snd_wiiu.{h,cpp}` is the port's own, because Source's audio stack
+(`engine/audio/private`) is the closed half of the engine and the parts that
+are in this tree only make sense underneath it. It is one AX device at 48 kHz,
+two voices over a pair of looping ring buffers, a 24-channel software mixer,
+and PCM WAV sources resampled per channel.
+
+Three facts shaped it, and all three were measured rather than assumed:
+
+- **Every sampled sound in HL2 is PCM.** Sampling 300 of the 2911 WAVs in the
+  shipped VPKs finds format tag 1 for all of them - 8- or 16-bit, mono or
+  stereo, at 11025/22050/44100 Hz. No codec is needed. The 54 `.mp3` files are
+  the music, and they are refused with one line rather than silently doing
+  nothing.
+- **Mixing belongs in the AX frame callback, not the game frame.** AX runs
+  every 3 ms and the callback mixes exactly one AX frame
+  (`AXGetInputSamplesPerFrame`, 144 samples), so the write cursor stays ahead
+  of the play cursor on its own clock. A game-thread mixer would need a buffer
+  longer than the worst frame hitch - this port renders at ~17 ms and spikes
+  far past that during a load - and would still break on the ones it guessed
+  wrong about.
+- **The sound VPK directories are small.** They were left unmounted as "the
+  largest thing on the card", which is true of the archives and irrelevant to
+  mounting: the directory files are 113 KiB and 97 KiB, a sixth of
+  `hl2_misc`'s. The bulk is read one sound at a time, on demand.
+
+The DSP reads RAM and Espresso's caches are not coherent with it, so every ring
+write is followed by `DCFlushRange` over exactly the range written - the same
+rule the GX2 vertex path follows, and the same class of failure when skipped.
+
+**The menu was silent for a second reason, after the device came up.** vgui
+does not play sounds itself: `Button::SetArmed` and `PlayButtonReleasedSound`
+call `ISurface::PlaySound`, which forwards to a function pointer the host
+installs with `InstallPlaySoundFunc` and *does nothing at all* when that
+pointer is null. In the engine that is `VGui_PlaySound`. Nothing here installed
+one, so gameui's own `CGameMenuItem` - which sets
+`UI/buttonrollover.wav`, `UI/buttonclick.wav` and
+`UI/buttonclickrelease.wav` in its constructor (`BasePanel.cpp:164`) - asked
+for those three sounds several times a second into a null check.
+
+And installing it exposed a third thing: `vguimatsurface` registers only
+`VGUI_SURFACE_INTERFACE_VERSION` through `EXPOSE_SINGLE_INTERFACE_GLOBALVAR`
+and answers for `MatSystemSurface008` from its own `QueryInterface` override
+instead. Asking the factory returns NULL and reads as "the surface is
+missing" rather than "it is registered under one name". Take it off the surface
+(`g_pVGuiSurface->QueryInterface(...)`), which is the route the engine takes.
+
+Verified: `snd: AX up at 48000 Hz, 144 samples/frame, 24 mix channel(s)`, then
+`2 sound(s) resident, 4 started, 0 dropped, 0 refused` across a scripted menu
+navigation - the rollover on arming an item, the click on activating it.
+
+### 9.11.5 The controller and the menu: what is proved and what is not
+
+Two genuine defects were found in the VPAD path.
+
+**`VPADInit()` was never called.** Cemu is forgiving about this and returns
+samples anyway, which is why the log had always said "GamePad on VPAD_CHAN_0
+reading ok". Real hardware reports `VPAD_READ_UNINITIALIZED` forever, and
+downstream that is indistinguishable from a pad that is connected and not being
+touched - the exact confusion the log line in that file exists to prevent.
+
+**`VPAD_READ_NO_SAMPLES` was treated as a full release.** The GamePad produces
+a sample every 1/60 s and the port polls once per rendered frame, which is
+close to but not locked to that rate. `PollInputState` was releasing every held
+joystick button on any read that did not return a fresh sample. A held button
+would then stutter press/release/press at the frame rate - in a vgui menu, one
+tap on the stick walking several items down the list, and an A press activating
+the highlighted item more than once. "No new sample" means the state is
+unchanged, not that everything was let go; it now returns having queued
+nothing.
+
+**How much that second one actually fires is now measured rather than argued
+about.** The frame report carries `input: N poll(s), M with no new sample
+(X%), K event(s) queued`. On Cemu the honest answer is **0%** - Cemu always has
+a sample ready - so this defect is real but was not what the reporter was
+hitting there. It will fire on hardware.
+
+**The vgui half is proved end to end and was not the fault.** The `uitest`
+script drives the same queue a real press fills, and each press now logs the
+panel holding keyboard focus:
+
+```
+input: press code 148 -> vgui focus 'GameMenu'
+input: press code 114 -> vgui focus 'GameMenu'
+input: press code 114 -> vgui focus 'Play'
+```
+
+Focus resolves, the menu navigates, the item arms (and now makes a sound), A
+opens the chapter picker, and its Play button takes focus and loads the map.
+`SetPanelForInput` - the fix for the class of bug where no panel ever holds key
+focus - was already in the tree and is working.
+
+**What is not proved: a real pad press, end to end.** That is the one link a
+scripted event cannot cover, and it cannot be driven from a build script. The
+two log lines above are what close it on the next run with a controller in
+hand, and they split the remaining possibilities cleanly:
+
+- `0 event(s) queued` while buttons are being pressed → nothing is bound on the
+  emulated controller, or it is not set to "Wii U GamePad". No code is
+  involved.
+- events queued but no `press code ... -> vgui focus` line → the queue is not
+  reaching `CMatSystemSurface::RunFrame`.
+- a focus line naming `(none)` → key focus, not input.
+- a focus line naming a panel, and still nothing happens → the panel is
+  receiving the press and ignoring it, which is a `vgui::Menu` question.
+
+---
+
+## 9.12 Phase 16 — The controller that was never read, and the joints that tore
+
+Two follow-ups to §9.11, both reported from a real session: the controller
+still did nothing, and models were still "stretched in weird ways". §9.11.5
+closed by saying the vgui half was proved and a real pad press was not, and
+listed the log lines that would separate the remaining possibilities. This is
+what they separated.
+
+### 9.12.1 The port read one controller and the player was holding another
+
+`VPAD_CHAN_0` is the GamePad. Not "controller one" — the GamePad, the tablet,
+specifically. A Wii U Pro Controller is a different device on a different
+stack: KPAD, over WPAD, with its buttons in `KPADStatus::pro.hold` and its own
+channel numbering. Reading VPAD will never see it, however many times you read
+it.
+
+The port read VPAD and nothing else. `%APPDATA%\Cemu\controllerProfiles\
+controller0.xml` said:
+
+```xml
+<type>Wii U Pro Controller</type>
+```
+
+So every button the player had mapped was being delivered to a device the port
+never opened.
+
+**Why the log said the opposite.** `input: GamePad on VPAD_CHAN_0 reading ok`
+had been printing on every run, and it was true: Cemu always presents a GamePad
+on VPAD channel 0 whether or not anything is routed to it, so `VPADRead`
+succeeds and returns a structure with nothing held. The line proved the call
+worked and was read as proving input worked. This is the failure the file's own
+comment had predicted — "with it set to a Pro Controller or a Classic
+Controller this read fails every frame" — and it was wrong in the one way that
+mattered: the read does not fail, it succeeds and returns silence.
+
+**Why the scripted test passed anyway.** `uitest` injects through
+`IInputSystem::PostUserEvent`, which appends straight to the event queue. It
+enters the path *after* the controller read, so it exercises the queue, the
+poll count, `CMatSystemSurface::RunFrame`, focus resolution and
+`Button::DoClick` — everything §9.11.5 claimed — and nothing whatsoever about
+reading a controller. The two halves were independently true: the menu worked,
+and the controller was never read. Nothing in the port compared them, and the
+one line that looked like it did was measuring the wrong thing.
+
+**The fix is to read the other devices.** `PollInputState` now merges every
+source into one logical button set before deciding transitions:
+
+- `ReadGamePad` — VPAD, as before.
+- `ReadKPad` — KPAD channels 0..3, dispatching on `extensionType`:
+  `WPAD_EXT_PRO_CONTROLLER`, `WPAD_EXT_CLASSIC` (and the MotionPlus variants),
+  and otherwise a bare Wii Remote held sideways, with the Nunchuk's stick and
+  Z/C when one is attached.
+
+Merging rather than choosing means a player can put the GamePad down and pick
+up a Pro Controller mid-session without the port noticing. Sticks merge by
+magnitude, not by sum, so two devices at rest cannot cancel one in use and two
+pushed the same way cannot double the deflection.
+
+`KPADInit()` and `WPADEnableURCC(TRUE)` are both required and neither was being
+called. The second is the one that is easy to miss: without it a Pro Controller
+connects, is visible, and reports nothing through KPAD.
+
+**The census now names the thing that was invisible.** The frame report carries
+
+```
+HL2U: input: 451 poll(s), 0 with no new sample (0%), 0 with a button held, 3 event(s) queued
+```
+
+`with a button held` is the number that would have found this in one run. Zero
+while the player is pressing buttons means the bits are not arriving, and no
+amount of looking at vgui will explain it.
+
+**Still not verified end to end.** Driving a real press needs synthetic input
+injection into the emulator, which is not available from a build script, so
+what is proved here is that the port now reads KPAD, initialises it correctly,
+and reports what it finds. Whether the player's specific mapping arrives is one
+run away, and `with a button held` answers it.
+
+### 9.12.2 Every vertex had one bone, and joints tear when they do
+
+`SetNumBoneWeights( 1 )`, pinned, in the model draw. And in the loader:
+
+> The dominant bone: the one carrying the most weight. Only the dominant one is
+> kept, which is what a rigid one-bone shader can use. At a joint, where a
+> vertex genuinely belongs to up to three bones, it snaps to one of them - **a
+> real quality loss with a real fix (the weighted combo, which exists)**,
+> recorded here rather than discovered at an elbow later.
+
+It was discovered at an elbow later. That is the stretching: at every joint the
+surface belongs partly to two bones, and giving each vertex wholly to one pulls
+the two halves apart as the joint bends. Shoulders, elbows, hips, waists.
+
+The weighted shader had existed the whole time and was exercised by
+`DrawWeightedStrip` in main.cpp, which is why it looked done. Nothing in the
+model path asked for it.
+
+What changed:
+
+- `ModelVertex_t` carries three bone slots and two weights instead of one bone.
+  The third weight is derived in the shader (`w0 + w1 + w2 == 1`), which is why
+  the two stored have to be the two largest — the loader sorts by weight
+  descending, and renormalises, because a rounded sum slightly under 1 leaves
+  the derived third weight slightly positive on a two-bone vertex and drags it
+  toward a bone it does not belong to.
+- The VTX strip walk assigns a slot to **every** bone a vertex references, not
+  only its dominant one. The batch's bone table has to name every bone any of
+  its vertices blends or a weighted vertex indexes a slot holding somebody
+  else's matrix. The bound is unchanged: studiomdl's `maxBonesPerStrip` counts
+  the bones the whole strip references, which is exactly this set.
+- `SetNumBoneWeights` takes the largest any vertex in the batch needs, per
+  batch. A strip of single-bone vertices still draws through the cheaper rigid
+  combo — on `d1_trainstation_01` that is 11 of 17 batches, which are the doors
+  and the broom.
+
+**And a clamp that would have made the fix worse than the bug.**
+`vertexlitweighted.vsh` clamped the scaled bone index to 45:
+
+```
+; MAX_BONE_MATRICES is 16, so 15 * 3 = 45 is the largest legal scaled index.
+```
+
+That is not what this backend holds. The constant file runs from register 58 to
+217 — 159 registers at three each, so **53** matrices — and
+`shaderapiwiiu.cpp` says `MAX_BONE_MATRICES = 53` outright. The 45 silently
+folded every bone past the sixteenth onto the sixteenth. Harmless for exactly as
+long as nothing drew a real character through the shader, and catastrophic the
+moment something did: `female_07` has 72 bones. Raised to 156.
+
+Verified on `d1_trainstation_01`:
+
+```
+HL2U: world: skinning ON - 17 skinned batch(es), 6 weighted
+HL2U: program 'wiiu_vertexlit_vs' (static 0, dynamic 3) resolved
+```
+
+Frame time unchanged at 16.8 ms.
+
+**What is NOT fixed, and is a decision rather than a bug.** The port's own
+posed-bounds check still reports two models displaced rather than deformed:
+
+```
+anim: models/breen_monitor.mdl   posed 72% outside its bind bounds
+anim:   root 'ValveBiped.Bip01_Pelvis' moved 59% / turned 180 deg -> DISPLACED by baked root motion
+anim: models/props_lab/blastwindow.mdl  posed 53% outside its bind bounds
+anim:   root 'BlastWindow.Frame' moved 0% / turned 68 deg -> DISPLACED by baked root motion
+```
+
+This is §9.10.11.4's open question and it is still open. Neutralising bone 0
+(`bind0 * inverse(posed0)`) puts both back where they belong and reintroduces
+§9.9.6's complaint, because the animation's root bone is also what turns a
+character to face their entity yaw. The two cannot both be satisfied without
+doing what the engine does — extracting root motion with `Studio_SeqMovement`
+and applying it to the entity rather than to the mesh — which needs a movement
+model this port does not have.
+
+Worth noting before anyone "fixes" `breen_monitor`: it is a ValveBiped
+skeleton (its bone 57 is `ValveBiped.Bip01_L_Wrist`), so it is Breen's body
+rigged inside a monitor prop, and a pelvis 59% of the way across the model's
+bounds may well be where that content puts it.
+
+### 9.12.3 A false positive worth not chasing
+
+`mdl: furthest vertex from its own bone 88% of the model's size - MISASSIGNED`
+fires on `d1_trainstation_01`, and the models it names are `blastwindow` (88%),
+`pushbroom` (66%), `door01_left` and `door03_slotted_left` (61%) and
+`woodwall030b_window02a_bars` (52%).
+
+Every one is a single-bone prop whose bone sits at a hinge or a base. A door's
+far edge really is 61% of the model's diagonal from its hinge; that is what a
+door is. The heuristic measures distance from a vertex to its dominant bone's
+origin, which is a good detector of a wrong bone table on a character and a
+poor one on a prop. The bone names it reports are the giveaway that nothing is
+wrong: `bone 0 door` for a door, `bone 0 PushBroom.base` for a broom.
+
+Left as it is, because it earns its keep on characters, but it should be read
+as "look at this" rather than as a verdict - and ideally skipped for models
+whose skeleton is a single bone.
+
+---
+
+## 9.13 Phase 17 — The map's own atmosphere: fog and ambient sound
+
+Two things a level carries that nothing was reading. Both are small, both are
+the map telling the port what it should look and sound like, and in both cases
+the machinery underneath already existed and was idle.
+
+### 9.13.1 Fog: implemented everywhere except where it is decided
+
+§9.8.4 recorded fog as open, saying "the port has no fog implementation of any
+kind". That was stale in both directions. The GX2 backend has `SceneFogMode`,
+`SceneFogColor3ub`, `FogStart`/`FogEnd`, and a `CommitFog` that packs linear
+fog into `VERTEX_SHADER_FOG_PARAMS` and the colour into pixel constant 0 on
+every draw submit; `lightmapped`, `vertexlit`, `vertexlitskinned`,
+`vertexlitweighted`, `vertexlitenvmap` and `worldvertextransition` all read
+them. RENDERER.md §2.1 said so. None of it had ever run, because the only code
+that touched fog was in main.cpp and read:
+
+```c
+if (!world::WorldBrush()) {
+    ... the test scene's green fog ...
+} else {
+    pRC->FogMode(MATERIAL_FOG_NONE);
+}
+```
+
+A map loaded meant fog off. The `else` is now `world::ApplyWorldFog(pRC)`.
+
+**Where the numbers come from.** `env_fog_controller` carries fogenable,
+fogcolor, fogstart, fogend; `sky_camera` carries its own set for the 3D
+skybox. Colour is accepted in both spellings Source accepts, 0..255 and 0..1,
+discriminated the way Valve does it: any component above 1 means the triple is
+in 0..255.
+
+**Which controller.** A level ships several and switches between them as the
+player moves - `d1_trainstation_01` has three, one per area - and switching is
+game-DLL logic. Source picks the one with spawnflag 1 (Master) and falls back
+to the first it finds; none of HL2's early maps sets that flag, so the fallback
+is what actually runs. The port takes **the first with `fogenable 1`**, which
+is the same rule with the switched-out ones skipped - and that matters, because
+two of trainstation's three are disabled and taking the first regardless would
+fog the level with a controller the map has turned off. The choice is logged,
+so a wrong pick is visible rather than mysterious.
+
+**The 3D skybox gets its own, and this is the point of the feature.** The
+miniature's far edge is a model of a horizon, and a horizon ending in a hard
+silhouette against the sky reads as a wall; fogging it to the sky colour is
+what makes it read as distance. `sky_camera`'s range is in miniature units and
+cannot share the world's - background01 asks for **-2300..20000** against the
+world's **512..20000**. A negative start means fog from behind the camera
+outwards, with no clear near band at all, which is not a number anyone arrives
+at by accident.
+
+Implemented as a `g_pActiveFog` pointer that `DrawSky3D` swaps around its own
+pass and restores afterwards, because the 3D skybox calls straight back into
+`DrawWorld` - a second camera AND a second fog, and the two have to move
+together or the miniature is fogged for the playable level's distances.
+
+Verified on background01:
+
+```
+HL2U: ent: fog 512..20000 colour (0.87 0.85 0.68)
+HL2U: ent: 3d sky fog -2300..20000 colour (0.87 0.85 0.68)
+```
+
+(223/255 = 0.874, so the 0..255 path is being taken correctly.) Frame time
+unchanged - fog is two vertex constants and a pixel constant that were being
+committed every draw anyway.
+
+### 9.13.2 Sound: the soundscript layer, taken vendored
+
+§9.11.4 built a mixer and got the menu making noise. The world stayed silent,
+and the reason is that **almost nothing in Half-Life 2 names a wav file**. A
+map says `Trainyard.train_idle`; a soundscript says that means
+`ambient/machines/train_idle.wav` at `VOL_NORM` and `SNDLVL_60dB`. HL2 ships
+**5140** of those across 61 files listed in
+`scripts/game_sounds_manifest.txt`.
+
+Writing a resolver for that was the obvious move and the wrong one. Per the
+rule in this document, the vendored file was compiled first:
+
+- `soundemittersystem/soundemittersystembase.cpp` — **0 errors.**
+- `public/SoundParametersInternal.cpp` (the `VOL_NORM` / `SNDLVL_60dB` /
+  `PITCH_LOW` string parsing) — **0 errors.**
+- `game/shared/interval.cpp` (`ReadInterval`, for the `"0.5,0.8"` range
+  spellings) — **0 errors.**
+
+The only thing that looked like a coupling was `interval.h` living under
+`game/shared`, which usually means the game DLL and `cbase.h` - and which is
+exactly the shape of the objection that §9.10.6 and §9.10.13 record getting
+wrong twice. It is a standalone two-function header. Compiling it settled the
+question in a minute; reading the include line would have got it wrong a third
+time.
+
+So the port now runs Valve's own `CSoundEmitterSystemBase`: the manifest walk,
+the `rndwave` handling, the volume and soundlevel parsing, all of it. Brought
+up lazily on the first soundscript lookup, so a map that never asks does not
+pay the ~1 MiB of script parsing, and it sidesteps any question about whether
+the filesystem's search paths are complete when the mixer starts.
+
+It goes in `HL2U_WHOLE_ARCHIVE_LIBS`, not the plain link line: it registers
+`VSoundEmitter002` from a static initialiser and nothing calls into the library
+by symbol, so an ordinary link drops the object and the factory lookup returns
+NULL. Same trap as `cvar.cpp`.
+
+### 9.13.3 ambient_generic, and two bugs found by one number
+
+An `ambient_generic` is a sound at a place: a train idling, wind over a
+platform, the hum of a shield wall. `message` names the sound, `health` is
+volume 0..10, and the spawnflags decide the rest - bit 16 START_SILENT (the map
+triggers it later, which needs a game DLL), bit 32 NOT_LOOPING, bit 1
+SF_AMBIENT_SOUND_EVERYWHERE (no falloff, no pan).
+
+The port starts the ones the map starts itself and holds the rest. Starting the
+held ones anyway would play every one-shot in the level simultaneously on the
+first frame.
+
+Looping went into the mixer for this: a looping channel wraps `m_flPos` back by
+the source length rather than stopping, **keeping the fractional part**, so the
+loop does not gain or lose a sample per pass and drift against the source rate.
+
+**The first run said `1 started, 19 held, 1 failed, of 21`, and the 1 was
+mine.** `ambience/wind1.wav` exists and decodes; what failed was the design.
+Gains were computed once, at `Play` time, from the listener position - and
+ambients are started during `FinishMapLoad`, before any frame has positioned
+the listener. So a sound bed got a volume measured from wherever the camera
+happened to be when the level finished loading, and **held it forever**. A
+train you walked up to never got louder. On top of that, a positioned sound
+whose gain came out zero was *refused*, which is how a perfectly good file
+became a failure.
+
+Both are the same mistake - treating a placed sound's gain as a property of the
+moment it started rather than of where the listener is - and both are fixed by
+keeping the origin, the attenuation and the base volume on the channel and
+re-levelling every positioned channel when the listener moves. That runs once a
+frame over at most 24 channels rather than in the 3 ms mix callback, which
+holds a lock the game thread also wants; a sound bed does not need its gain
+updated at 333 Hz. A positioned sound that is inaudible now is started anyway,
+because the listener moves. A one-shot at zero volume still is not - nothing
+will ever make it audible.
+
+```
+HL2U: snd: soundscripts loaded, 5140 entry(ies)
+HL2U: snd: ambients - 2 started, 19 held for a trigger, 0 failed, of 21
+HL2U: snd: device UP - 3 sound(s) resident, 2 active, 3 started, 0 dropped, 0 refused
+```
+
+Both beds still playing three seconds later, frame time 16.76 ms.
+
+**Still open.** The 19 held ambients need entity I/O to fire, which is the game
+DLL. `.mp3` is still refused, so the game's music does not play. And nothing
+re-evaluates which `env_fog_controller` is active as the camera moves, for the
+same reason.
+
+---
+
+## 9.14 Phase 18 — Lighting models: the ambient cube and the map's own lights
+
+A lightmap lights world surfaces and does nothing for a model. A prop has no
+lightmap coordinates and never did; Source shades one from a six-sided ambient
+cube sampled at the leaf it stands in, plus up to four local lights. The port
+had neither. `DrawStaticProps` set a flat 0.55 grey cube once per frame and
+`MATERIAL_LIGHT_DISABLE` on all four light slots, with a comment saying the real
+cube "is the obvious next step and is why the loader keeps them".
+
+It was the obvious next step, and it took four separate mistakes to land.
+
+### 9.14.1 The cube: right data, wrong conversion, wrong sample point
+
+The leaf ambient cubes were already loaded - `worldbrushdata_t::m_pAmbientSamples`
+has had them since the leaf lump was first read - and background01 is leaf
+version 0, which carries a cube inline in every one of its 1140 leaves. Nothing
+read them.
+
+**Mistake one: the conversion.** The obvious consistent choice is the one the
+lightmap upload uses, `TexLightToLinear`. That is wrong here by a factor of 255.
+The two conversions target different spaces: a lightmap goes into an 8-bit
+texture where 1.0 means fully lit, so it uses `c * 2^e / 255`; an ambient cube
+is a light value in the same units as a `LightDesc_t` colour, so Source uses
+`ColorRGBExp32ToVector`, which is the same expression times 255. (Its own source
+carries the comment `// FIXME: Why is there a factor of 255 built into this?`,
+which is fair.)
+
+The first run reported `model ambient - 52 sampled, luminance 0.00..0.00` -
+every prop black, worse than the grey it replaced. The census line was added in
+the same change purely to make that visible, and it earned itself on the first
+run: one number cannot say whether a cube is *right*, but a spread of exactly
+zero says every prop is getting the same light, which is what the flat stand-in
+did and what a silently failing lookup does again.
+
+**Mistake two: the sample point.** A prop's origin is at its base, which is on
+the floor, and `PointInLeaf` at floor level lands in the solid leaf below about
+as often as in the room above. vrad does not light the inside of the world, so
+those leaves have no sample. Sampling at the model's bounds centre - which is
+also what the engine does - lifts the point into the open leaf. A solid-leaf
+result is now rejected explicitly rather than returning whatever is in the
+struct.
+
+With both fixed: `luminance 0.037..0.550` across 52 props. The 0.550 is the grey
+fallback, so a few props do still land somewhere without a sample; the rest
+vary by more than a factor of ten, which is the point.
+
+### 9.14.2 The lights: a struct that is two structs
+
+An ambient cube alone would have been a regression. It is the indirect term -
+bounce - and on an outdoor map most of what lights a prop is the sun. So
+`LUMP_WORLDLIGHTS` had to come with it, and it was not being read at all.
+
+**Mistake three, and the interesting one: `dworldlight_t` is versioned.**
+Version 1 carries `shadow_cast_offset` and is 100 bytes; version 0 predates it
+and is 88. Reading one at the other's stride puts every field after `normal`
+twelve bytes out of step. background01's lump is 528 bytes over 6 entries - 88
+each, version 0, as most HL2 maps are.
+
+The symptom was quiet in exactly the way that matters: the lights loaded, the
+count was right, and every model still came out lit by its ambient cube alone,
+because the garbage `type` values matched no branch and every light contributed
+nothing. The first census read
+
+```
+worldlights 6 (2 surface, 0 point, 0 spot, 0 sky, 0 sky-ambient)
+```
+
+Six lights, two of which had a type inside the enum. That "2 of 6" is the whole
+tell, and it is only visible because the histogram was printed. It now warns
+outright when a type falls outside the enum, because that means the stride is
+wrong and nothing else will say so.
+
+bsp_swap.cpp already dispatched on this version for the byteswap - §9.10's note
+records LUMP_WORLDLIGHTS v0 as one of the two upstream bugs fixed there - so the
+loader was the only place that had not learned it. After the same dispatch:
+
+```
+worldlights 6 v0 (0 surface, 0 point, 4 spot, 1 sky, 1 sky-ambient)
+```
+
+Four spotlights, one `emit_skylight` - the sun - and one `emit_skyambient`.
+That is exactly the shape of an outdoor HL2 map.
+
+### 9.14.3 Mistake four: a falloff formula that does not apply
+
+With the lights loading correctly, every model still looked wrong, and the
+census said why: `light cull built - 1273 light(s), 1211 with no cutoff`.
+
+Reading the lump on the host explains it. 1210 of trainstation's 1273 lights
+store constant/linear/quadratic attenuation of **exactly zero** - they are the
+`emit_surface` lights, the patches vrad makes out of every glowing texture.
+Only the 63 point and spot lights carry a real `q = 1.0` inverse-square curve.
+
+So the obvious falloff - `1 / (c + l*d + q*d*d)` for everything - divides by
+zero for 95% of a level's lights. Clamping the denominator, which is what the
+first version did, made every surface light in the map look infinitely bright,
+and "the four brightest lights near this model" became "the first four in the
+lump".
+
+Valve does not use one formula. `Engine_WorldLightDistanceFalloff`
+(engine/l_studio.cpp:447) switches on the type: `emit_surface` is plain
+`InvRSquared`, ignoring the stored coefficients entirely; `emit_skylight`
+returns 1; only `emit_point` and `emit_spotlight` use the c/l/q expression.
+`LightDistanceFalloff` is now a transcription of that function, which is the
+rule this document keeps re-learning: the vendored answer was thirty lines away
+and correct, and the guess was wrong in a way that no amount of staring at the
+output would have explained.
+
+One deliberate divergence, marked in the code: `emit_skyambient` returns 0 here
+where Valve returns 1. The sky's diffuse term is already in the lightmaps and
+in the leaf ambient cubes that light these models; adding it again as a light
+would count it twice. The engine can afford to include it because its ambient
+cube comes from a different path.
+
+Selection is by contribution at the model's position, not by distance: a bright
+lamp across a room beats a dim one beside it, and that is what decides how a
+prop looks.
+
+Surface lights and spotlights are treated as point lights for the *upload*.
+Both really do point somewhere and a point behind one gets nothing, which is
+honoured in the scoring; but `LightDesc_t`'s spot needs stopdot/exponent
+handling in the shader that this backend does not have, so what they get is the
+right light in the right place with slightly too much spill. That is a better
+failure than an unlit prop.
+
+### 9.14.4 The cost, which was real
+
+Scoring 1273 lights against every model, in the draw, cost **11.12 ms a
+frame** - on a 17 ms budget. It hid behind vsync: the frame total stayed at
+17 ms and only the `props` line moved.
+
+Two fixes, both obvious once measured:
+
+- **Choose once per instance, at gather time**, not at draw time. A model is
+  drawn twice, once for its opaque meshes and once for its translucent ones,
+  and the answer cannot change between them. The four `LightDesc_t` now ride on
+  `VisibleModel_t` beside the ambient cube.
+- **A reject radius per light, computed once per map** from the same falloff
+  the scoring uses. The inner loop becomes a squared-distance compare and only
+  the survivors pay for a square root. This is only possible *because* the
+  falloff is now right: with the broken formula, 1211 lights had no computable
+  cutoff and the cull rejected nothing.
+
+```
+before:  light cull built - 1273 light(s), 1211 with no cutoff   props 11.12 ms
+after:   light cull built - 1273 light(s),    2 with no cutoff   props  2.57 ms
+```
+
+The two remaining are the skylight and one spot that states no falloff at all,
+both of which genuinely reach everywhere.
+
+Style 0 only, for the same reason the lightmaps take style 0 only: the others
+are animated and need a lightstyle table ticking every frame.
+
+Both the cube and the lights are resolved **per instance** - the cube at gather
+time, the lights at draw time - because which light reaches a model is a
+property of where it stands. Two crates in the same room but different corners
+are lit differently, and that is what stops a prop reading as a sticker on the
+scene.
+
+```
+background01:        6 world lights, 52 props, luminance 0.037..0.550
+d1_trainstation_01:  1273 world lights, 29 props, luminance 0.147..0.171
+```
+
+### 9.14.5 Still open
+
+- **A few props still fall back to grey** (the 0.550 in the range above). Source
+  searches neighbouring leaves when a leaf has no sample
+  (`Mod_LeafAmbientColorAtPos`); this takes the leaf it lands in or nothing.
+- **Spotlight cones** are spill, per above.
+- **2.57 ms is still 2 ms above the unlit baseline.** The reject is a linear
+  scan with an early out; a per-leaf light list would make it a lookup. Worth
+  doing when a map with more props than trainstation's 29 turns up.
+- **Leaf version 1 maps** store several samples per leaf with positions, and the
+  loader still collapses them to one per leaf. The nearest-sample walk in
+  `SampleAmbientCube` is written for the multi-sample case already, so this is a
+  loader change only. The v1 read also had a stride bug of its own -
+  `dleafambientlighting_t` is 28 bytes, not the cube's 24 - which is fixed here;
+  it had never fired because nothing sampled these and the guard only accepted a
+  one-sample-per-leaf map.
+
+---
+
+## 9.15 Phase 19 — The idle actually plays
+
+§9.10.11.3 replaced the hand-rolled frame-0 decoder with Valve's
+`InitPose`/`AccumulatePose` and recorded the win: 72/72 bones on a citizen
+instead of 50, the procedural bones the name-matcher had silently left at bind.
+What it did not change was the call:
+
+```c
+setup.AccumulatePose( g_Pos, g_Q, nSeq, 0.0f, 1.0f, 0.0f, NULL );
+```
+
+That `0.0f` is the cycle. `ApplyIdlePose` ran once, at map load, and decoded
+exactly one frame of the idle - so every citizen in every level stood in the
+first frame of `idle_subtle` forever. The port had the decoder, the skeleton,
+the sequence table, the weighted skinning from §9.12.2 and 597 merged sequences
+per character, and was using one frame of it.
+
+### 9.15.1 What is per-frame and what is not
+
+Almost nothing in `ApplyIdlePose` is per-frame work. Finding the resident
+header, constructing the `CStudioHdr` - which pulls the `$includemodel` chain
+through `virtualmodel_t` and merges the sequence and bone tables by name - and
+choosing which sequence is the idle are all answers that do not change while
+the map is loaded. What changes is the cycle; what has to be redone is the
+decode and the matrix build.
+
+So `ApplyIdlePose` now keeps a `PosedModel_t` per animated model with the
+`CStudioHdr` heap-allocated and alive, and `AdvancePoses` does only
+`InitPose` + `AccumulatePose(cycle)` + `Studio_BuildMatrices` + the copy into
+`m_PosedToModel`. Constructing the `CStudioHdr` per frame would have put the
+virtual-model merge in the frame loop, which is the expensive half.
+
+Each model runs at its own sequence's rate - `Studio_Duration` - so a fidgety
+idle and a slow breathing one do not share a guessed period. The delta is wall
+clock, clamped to 0.1 s so a map load or a texture-upload storm cannot
+fast-forward the animation by a second, and the first call after a load
+establishes the clock instead of stepping by however long loading took.
+
+```
+HL2U: anim: playing - 17 model(s) animating, 0.50 ms
+HL2U: frame   TOTAL 17.30
+```
+
+Half a millisecond for seventeen skeletons - 56 to 72 bones each, fully decoded
+and rebuilt every frame. Frame time unchanged.
+
+`noanim` in `hl2u_map.txt` freezes it at cycle 0, which is exactly what every
+previous build produced, so the A/B is a frame diff against the old behaviour.
+
+### 9.15.2 The honest limit: one cycle per model, not per instance
+
+The pose is baked into the **shared** `CStudioModel`, so every instance of
+`male_01` animates in lockstep. Giving each its own phase needs per-instance
+bone matrices, which needs a per-instance place to keep them - an entity
+animation state, which this port does not have and cannot have without a game
+DLL.
+
+Recorded rather than hidden, because it is visible if you look for it: two
+citizens standing together breathe in time. That is a much smaller lie than two
+citizens not breathing.
+
+### 9.15.3 Culling a moving model against a still model's box
+
+Animation made an existing bug matter. `GatherModel` culled against
+`m_vMins`/`m_vMaxs`, which come from the VVD - the bounds of the geometry **as
+authored**, in the bind pose. The port's own posed-bounds check has been
+reporting for some time that an idle takes a citizen 24% outside that box, and
+some props much further.
+
+A model whose true extent is outside the box it is culled against pops out at
+the edge of the screen while part of it is still visible. Static, that is a
+latent bug nobody trips over; animated, it is a citizen's arm vanishing as you
+turn.
+
+studiomdl records per-sequence bounds (`mstudioseqdesc_t::bbmin`/`bbmax`) for
+exactly this. `CStudioModel` now carries `m_vCullMins`/`m_vCullMaxs` separately
+from the bind bounds: they start equal, and `ApplyIdlePose` merges the chosen
+sequence's box into them. Merged rather than replaced - a sequence box
+describes where the animated bones go, and a model can carry geometry that no
+bone moves.
+
+Kept separate from `m_vMins`/`m_vMaxs` deliberately. Those are what the
+load-time checks measure against - "furthest vertex from its own bone as a
+fraction of the model's size", "posed bounds vs bind bounds" - and widening
+them would have quietly moved the goalposts on every one of those numbers.
+
+### 9.15.4 Still open
+
+- **One cycle per model**, per above.
+- **No blending.** `AccumulatePose` takes a weight and this passes 1.0 always;
+  there is nothing to blend between without a game DLL choosing sequences.
+- **Sequences are chosen once, by name**, from a preference list. A character
+  with no recognisable idle is still left at bind and reported.
+- The posed-bounds and `mdl:` censuses still measure cycle 0 only, because they
+  run at load. They are load-time integrity checks rather than per-frame ones,
+  so that is the right scope - but it does mean a sequence that misbehaves only
+  at cycle 0.6 would not be caught by them.
+
+---
+
+## 9.16 Phase 20 — Looking at the screen
+
+Every section of this document up to here was verified from the log. §9.10.12
+records the reason: "cannot verify visually, frame dump reads zeroes under
+Cemu". That was true of `wiiu::requestFrameDump()`, which reads host GPU memory
+the emulator does not write back - and it quietly became the reason nothing was
+ever looked at.
+
+There is a much cruder route that works: screenshot the Cemu window off the
+desktop and look at the PNG. It costs nothing, needs no support in the port,
+and it found a regression in the first frame it captured.
+
+### 9.16.1 The sky was full of the word TRIGGER
+
+The first capture of `background01` showed the plaza, the menu, the lighting
+and the props all correct - and the sky replaced by a pale surface tiled with
+mirrored text. Magnified, the text read **TRIGGER**: `tools/toolstrigger`, the
+material Hammer puts on a trigger volume.
+
+§9.11.3 taught the port to draw brush entities, and it drew all of them. Six
+trigger volumes on this map, each a box tens of metres across, sitting between
+the camera and the sky.
+
+The log for that frame read:
+
+```
+HL2U: world: 10 brush entit(ies) drawn, 42 surface(s) (1 PVS-culled)
+```
+
+which is exactly what success looks like. There is no number in that line, or
+any other, that distinguishes a door from a trigger volume. §9.11.3's own text
+recorded the worry - "triggers use the tools texture, which is nodraw in-game"
+- and dismissed it on the assumption that `SURFDRAW_NODRAW` would handle it.
+
+### 9.16.2 Two separate reasons it was not handled
+
+**`SURFDRAW_NODRAW` was checked in three places and set in none.** The face
+loader translates `SURF_NOLIGHT`, `SURF_NOSHADOWS`, `SURF_WARP` and `SURF_SKY`
+into their `SURFDRAW_*` equivalents, and never did `SURF_NODRAW`. It had no
+visible consequence for the world pass, because nodraw faces sit inside solid
+brushes and the leaf walk does not reach them - which is precisely why it
+survived. `DrawBrushEntities` draws a submodel's whole face run with no tree
+between it and the geometry, so it was the first caller that could see the
+omission. Fixed, along with `SURF_SKIP` and `SURF_HINT`, which mean the same
+thing to a renderer.
+
+**And it made no difference, because triggers do not carry that flag.** Reading
+the texinfo lump directly:
+
+```
+TOOLS/TOOLSNODRAW      flags=0x0480 -> NODRAW, NOLIGHT
+TOOLS/TOOLSSKIP        flags=0x0680 -> NODRAW, SKIP, NOLIGHT
+TOOLS/TOOLSSKYBOX      flags=0x0404 -> SKY, NOLIGHT
+TOOLS/TOOLSTRIGGER     flags=0x0400 -> NOLIGHT
+TOOLS/TOOLSAREAPORTAL  flags=0x0400 -> NOLIGHT
+```
+
+A trigger's faces carry **no renderer-visible "do not draw" flag at all**. The
+engine never draws them for a reason that is invisible from inside the BSP:
+`trigger_*` is a server-side entity and the client is never given a renderable
+for one. With no game DLL the classname is the only information there is, so
+`IsNonRenderableVolume` is a list of prefixes - `trigger_`, `func_areaportal`,
+`func_occluder`, `func_ladder`, `env_`, and so on.
+
+That is a classname list, which §9.11.3 deleted one of. The difference is the
+direction. The one that was deleted decided what MAY be drawn, so anything not
+on it was silently lost; this one decides what must NOT be, so anything not on
+it still draws. A list that fails open is a different object from a list that
+fails closed.
+
+```
+before: 10 brush entit(ies) drawn, 42 surface(s)
+after:   6 brush entit(ies) drawn, 12 surface(s); 14 volume-only skipped
+```
+
+And the sky is the sky: the overcast cloud of `sky_day01_01`, with the 3D
+skybox's distant tower behind the catwalk. Confirmed against the VTF, decoded
+from the VPK to a PNG and compared by eye.
+
+### 9.16.3 Two ways the screenshot lied, and how to tell
+
+**Stale captures.** `Graphics.CopyFromScreen` on a Vulkan-rendered window
+sometimes returns the previous composite. One diff of two captures three
+seconds apart came back `changed=0 max=0` - not one pixel, not even the FPS
+counter, which changes every frame by construction. That is the tell: **diff
+the FPS overlay as a liveness control**. If the frame counter is identical, the
+capture is stale and the rest of the image says nothing. Capturing right after
+`ShowWindow`/`SetForegroundWindow` is when it happens; let the window settle
+first and do not touch it between captures.
+
+**"It changed" is not "you can see it".** The animation from §9.15 reported
+`3 model(s) animating, 0.10 ms` and a cycle advancing at 0.108/s, and two
+captures of a citizen were pixel-identical. Adding a pose checksum turned that
+into `pose changed on 346 decode(s), repeated on 11` - so the decode was
+producing a different answer every frame. Both statements were true and neither
+answered the question, because a pose that changes by a micrometre and a statue
+render identically.
+
+What settled it was making the thing bigger: temporarily multiplying the cycle
+rate by twenty. At 20x, two captures 0.7 s apart differ by **114,873 pixels,
+30,234 of them on the citizen**. The decode, the bone matrices, the constant
+upload, the skinned shader and the weighted blend all work end to end. At 1x,
+`idle_subtle` over a 9.3-second cycle moves the mesh less than a pixel in three
+seconds at that zoom, which is what "subtle" means and what HL2 looks like.
+
+The general lesson, which this document has now learned in three different
+shapes: **a counter that says a thing happened is not evidence that the thing
+had its intended effect.** §9.12.1 had it as "the pad is read" vs "vgui acts on
+it"; §9.14 had it as "lights loaded" vs "lights contribute"; this is "the pose
+changed" vs "the mesh moved". Each time the fix was to measure the effect
+rather than the action - and here, to amplify it until it could not be missed.
+
+### 9.16.4 How to do it
+
+No code in the port. From the host:
+
+1. Launch Cemu, wait for a log line that only appears in steady state.
+2. Screenshot the desktop (`CopyFromScreen`), save a PNG.
+3. Read the PNG.
+4. For anything small, crop and magnify with nearest-neighbour first - the
+   TRIGGER text was three pixels tall in the full frame and unreadable until
+   magnified 5x.
+5. For motion, capture twice and diff, with the FPS overlay as the control.
+
+Worth doing after any change that can be seen. The log is still the better
+instrument for counts and costs; it is a very poor one for "is this the right
+picture".
+
+---
+
+
+---
+
+
+---
+
+
+---
+
+
+---
+
+
+---
+
 
 ---
 
@@ -2572,9 +4002,19 @@ Phase 10 Valve's gameui, hosted            <- DONE, verified (8.7)
 Phase 11 map entities + NPCs (bind pose)   <- DONE, verified (8.8)
 Phase 12 static meshes for models           <- DONE, verified (8.9)
 Phase 7  displacements                     <- DONE, verified (9)
-NPC skinning / animation                   <- NOT STARTED (8.8.3)
-2D skybox (six faces)                      <- DONE, verified (9.8)
-3D skybox (sky_camera pass)                <- NOT STARTED (9.8.2)
+NPC skinning / animation                   <- DONE, verified (9.10.11)
+Weighted (multi-bone) skinning             <- DONE, verified (9.12.2)
+Pro Controller / Classic / Wii Remote      <- DONE, log-level only (9.12.1)
+2D skybox (six faces)                      <- DONE, verified (9.8, 9.11.1)
+3D skybox (sky_camera pass)                <- DONE, verified (9.8.2)
+Brush entities (func_door, func_brush...)  <- DONE, verified (9.11.3)
+Sound: AX device + mixer + PCM WAV         <- DONE, verified (9.11.4)
+Soundscripts (Valve's soundemittersystem)  <- DONE, verified (9.13.2)
+ambient_generic beds                       <- DONE, verified (9.13.3)
+Fog (world + 3D skybox)                    <- DONE, verified (9.13.1)
+Per-model ambient cube + world lights      <- DONE, verified (9.14)
+Idle animation playing (not frame 0)       <- DONE, verified (9.15, visually 9.16.3)
+Visual inspection via screenshot            <- DONE (9.16) - the log is not enough
 ```
 
 §10's renderer/engine items are independent of all of it except the two that

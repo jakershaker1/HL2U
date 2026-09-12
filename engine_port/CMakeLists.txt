@@ -16,6 +16,9 @@ set(ENGINE_PORT_SOURCES
         # Minimal IInputSystem. vguimatsurface dereferences g_pInputSystem
         # unconditionally every frame; Source's real one is SDL-based.
         platform/wiiu/inputsystem_wiiu.cpp
+        # Sound. Source's own audio stack is the closed half of the engine, so
+        # this is AX plus a software mixer - see src/audio/snd_wiiu.h.
+        src/audio/snd_wiiu.cpp
 )
 
 add_executable(hl2u ${ENGINE_PORT_SOURCES})
@@ -51,6 +54,18 @@ if(HL2U_USE_VENDORED_NILUSR)
             src/world/studio_glue.cpp
             src/world/ent_load.cpp
             src/world/sky_draw.cpp
+
+            # Valve's own skybox, compiled unmodified. sky_draw.cpp is now the
+            # adapter between the port's camera and this, rather than a second
+            # implementation of the same box - which is what it was, complete
+            # with a face-order bug (docs/WORLD.md 9.8.1) that gl_warp's own
+            # skytexorder table makes impossible.
+            #
+            # Compiles clean against the world-module flags. The three symbols
+            # it needs that no linked library provides - g_CurrentViewOrigin,
+            # g_CurrentViewForward and mat_loadtextures - are defined in
+            # sky_draw.cpp, the same way bsp_load.cpp defines host_state.
+            nilusr/engine/gl_warp.cpp
 
             # The engine-side interfaces Valve's gameui is written against.
             # These DO expose interfaces through InterfaceReg (IVEngineClient,
@@ -369,6 +384,36 @@ if(HL2U_USE_VENDORED_NILUSR)
             "${HL2U_VENDORED_NILUSR_DIR}/common"
         )
         target_link_libraries(nilusr_studio PUBLIC
+            nilusr_tier1 nilusr_mathlib nilusr_build_settings)
+
+        # Valve's soundscript system, unmodified.
+        #
+        # A soundscript is the indirection between a name a map uses
+        # ("Trainyard.train_idle") and the wav, volume, pitch and soundlevel it
+        # means. HL2 ships 5640 of them across 61 files, and almost everything
+        # in the game is referenced this way rather than by filename, so the
+        # port needs the resolver before any of it can be played.
+        #
+        # Taken vendored rather than hand-rolled, per the rule in
+        # docs/WORLD.md: all three files compile for this target untouched. The
+        # only surprise was where interval.h lives - game/shared, which usually
+        # means the game DLL and cbase.h - but it is a standalone two-function
+        # header and interval.cpp compiles on its own. Checked by compiling it,
+        # not by reading the include line, which is the method section 9.10.13
+        # records getting wrong twice.
+        add_library(nilusr_soundemitter STATIC
+            nilusr/soundemittersystem/soundemittersystembase.cpp
+            # CSoundParametersInternal: the volume/pitch/channel/soundlevel
+            # string parsing ("VOL_NORM", "SNDLVL_60dB", "PITCH_LOW").
+            nilusr/public/SoundParametersInternal.cpp
+            # ReadInterval/RandomInterval, for the "0.5,0.8" range spellings.
+            nilusr/game/shared/interval.cpp
+        )
+        target_include_directories(nilusr_soundemitter PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/soundemittersystem"
+            "${HL2U_VENDORED_NILUSR_DIR}/game/shared"
+        )
+        target_link_libraries(nilusr_soundemitter PUBLIC
             nilusr_tier1 nilusr_mathlib nilusr_build_settings)
 
         # Sixth slice: vpklib + filesystem — VPK archive reading and the
@@ -817,7 +862,14 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/tier3/mdlutils.cpp
             nilusr/tier3/choreoutils.cpp
             nilusr/tier3/scenetokenprocessor.cpp
-            nilusr/tier3/studiohdrstub.cpp
+            # studiohdrstub.cpp is deliberately NOT here. It defines the same
+            # four studiohdr_t/virtualgroup_t methods as src/world/studio_glue.cpp
+            # and the linker catches the collision - but which one wins matters,
+            # because the stub routes all four through g_pMDLCache, and this port
+            # has no datacache, so g_pMDLCache is NULL. Linking the stub instead
+            # would null-deref the first time CStudioHdr resolved an $includemodel.
+            # Upstream these never meet: the stub serves tools that DO have a
+            # cache. See docs/WORLD.md section 9.10.10.
         )
         add_library(nilusr_tier3 STATIC ${HL2U_NILUSR_TIER3_SOURCES})
         target_include_directories(nilusr_tier3 PUBLIC
@@ -1032,6 +1084,11 @@ if(HL2U_USE_VENDORED_NILUSR)
         # the generator expression silently expands to nothing, dropping
         # the library from the link line entirely.
         set(HL2U_WHOLE_ARCHIVE_LIBS
+            # CSoundEmitterSystemBase registers VSoundEmitter002 from a static
+            # initializer and nothing calls into the library by symbol, so a
+            # normal link drops the object entirely and the factory lookup
+            # returns NULL - the same trap as cvar.cpp below.
+            nilusr_soundemitter
             nilusr_filesystem
             nilusr_materialsystem
             nilusr_shaderapiwiiu

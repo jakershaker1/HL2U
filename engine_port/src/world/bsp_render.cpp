@@ -78,15 +78,42 @@ int g_nSurfacesSkippedDisp = 0;
 int g_nSurfacesSkippedSky = 0;
 int g_nSurfacesSkippedNoMaterial = 0;
 int g_nSurfacesSkippedTooBig = 0;
+int g_nSurfacesSkippedNoDraw = 0;
 int g_nTrianglesDrawn = 0;
 int g_nBatches = 0;
 int g_nLeavesVisited = 0;
 int g_nPropsDrawn = 0;
 int g_nEntitiesDrawn = 0;
+
+// Brush entities: doors, lifts, glass, func_brush detail. Counted apart
+// from the world because they are not in the world's tree, and apart from
+// entity models because they are surfaces rather than a studio model.
+int g_nBrushEntitiesDrawn = 0;
+int g_nBrushEntitiesCulled = 0;
+int g_nBrushEntitiesVolume = 0;
+int g_nBrushSurfacesDrawn = 0;
+
+// One brush entity's faces, reused between entities so a level full of
+// doors does not allocate once per door per frame.
+CUtlVector< int > g_BrushSurfaces;
 int g_nModelsSkippedPvs = 0;
 int g_nSky3DSurfaces = 0;
 int g_nSky3DModels = 0;
 int g_nSkinnedBatches = 0;
+
+// Of those, the ones blending more than one bone per vertex. The difference
+// between the two is the difference between a character that creases at its
+// joints and one that tears apart there.
+int g_nWeightedBatches = 0;
+
+// The spread of ambient light across this frame's model instances. One number
+// cannot say whether a cube is right, but a spread of exactly zero says every
+// prop is getting the same light - which is what the flat stand-in did, and
+// what a lookup that silently fails would do again.
+float g_flAmbientMin = 0.0f;
+float g_flAmbientMax = 0.0f;
+int   g_nAmbientSampled = 0;
+int   g_nModelLightsSet = 0;
 int g_nDispDrawn = 0;
 int g_nDispSkippedPvs = 0;
 int g_nPropTriangles = 0;
@@ -329,6 +356,8 @@ bool g_bSky3DEnabled = true;
 // be PIXEL-IDENTICAL to the rigid draw it replaces. Turning this off is the
 // reference half of that diff.
 bool g_bSkinningEnabled = true;
+bool g_bDumpSkin = false;
+bool g_bDumpedSkin = false;
 
 // Bone probe: offsets the matrix in table slot 0 by this many units in z.
 //
@@ -557,6 +586,11 @@ void SetSky3DEnabled( bool bEnabled )
 }
 
 //-----------------------------------------------------------------------------
+void SetDumpSkin( bool bEnabled )
+{
+    g_bDumpSkin = bEnabled;
+}
+
 void SetSkinningEnabled( bool bEnabled )
 {
     g_bSkinningEnabled = bEnabled;
@@ -815,6 +849,7 @@ void BeginWorldFrame()
     g_nSurfacesSkippedSky = 0;
     g_nSurfacesSkippedNoMaterial = 0;
     g_nSurfacesSkippedTooBig = 0;
+    g_nSurfacesSkippedNoDraw = 0;
     g_nTrianglesDrawn = 0;
     g_nBatches = 0;
     g_nLeavesVisited = 0;
@@ -829,11 +864,257 @@ void BeginWorldFrame()
     g_nPropTranslucentMeshes = 0;
     g_nPropTranslucentProps = 0;
     g_nEntitiesDrawn = 0;
+    g_nBrushEntitiesDrawn = 0;
+    g_nBrushEntitiesCulled = 0;
+    g_nBrushEntitiesVolume = 0;
+    g_nBrushSurfacesDrawn = 0;
     g_nModelsSkippedPvs = 0;
     g_nSkinnedBatches = 0;
+    g_nWeightedBatches = 0;
+    g_flAmbientMin = 0.0f;
+    g_flAmbientMax = 0.0f;
+    g_nAmbientSampled = 0;
+    g_nModelLightsSet = 0;
 
     g_flWorldDrawMs = 0.0;
     g_flPropDrawMs = 0.0;
+}
+//-----------------------------------------------------------------------------
+// Draw a list of surface indices, batching consecutive ones that share a
+// material and a lightmap page.
+//
+// Lifted out of DrawWorld unchanged so brush entities can use it. They are the
+// same surfaces from the same array drawn with the same state - the only thing
+// that differs is which indices are in the list and what the model matrix is
+// while they are drawn.
+//
+// The caller owns the list and its order: this batches only ADJACENT entries,
+// so an unsorted list still draws correctly but in more batches than it needs.
+//-----------------------------------------------------------------------------
+void DrawSurfaceList( IMatRenderContext *pRenderContext, worldbrushdata_t *pWorld,
+                      const CUtlVector< int > &surfaces, int nMaxVerts,
+                      int nMaxIndices )
+{
+    int i = 0;
+    while ( i < surfaces.Count() )
+    {
+        SurfaceHandle_t surfID = SurfaceHandleFromIndex( surfaces[i], pWorld );
+        const unsigned int nFlags = MSurf_Flags( surfID );
+
+        if ( nFlags & SURFDRAW_HAS_DISP )
+        {
+            ++g_nSurfacesSkippedDisp;
+            ++i;
+            continue;
+        }
+
+        // Sky brushes are not sky. They are the shell the mapper drew to close
+        // the level off, carrying a tools material that exists to tell the
+        // compiler "sky goes here" - drawing it puts the editor's own texture
+        // across the horizon, which is exactly what it used to do. The real
+        // sky is six textures drawn around the camera; see sky_draw.
+        if ( nFlags & SURFDRAW_SKY )
+        {
+            ++g_nSurfacesSkippedSky;
+            ++i;
+            continue;
+        }
+
+        if ( nFlags & SURFDRAW_NODRAW )
+        {
+            ++g_nSurfacesSkippedNoDraw;
+            ++i;
+            continue;
+        }
+
+        mtexinfo_t *pTexInfo = MSurf_TexInfo( surfID, pWorld );
+        if ( !pTexInfo || !pTexInfo->material )
+        {
+            ++g_nSurfacesSkippedNoMaterial;
+            ++i;
+            continue;
+        }
+
+        const int nSortID = MSurf_MaterialSortID( surfID, pWorld );
+
+        // How many consecutive surfaces share this sort id *and* fit in one
+        // dynamic mesh. The vertex and index caps are the backend's
+        // (8192/32768); overrunning them is the "geometry dropped" failure in
+        // TESTING.md, so the batch is closed before it happens rather than
+        // after.
+        int nBatchEnd = i;
+        int nBatchVerts = 0;
+        int nBatchIndices = 0;
+        while ( nBatchEnd < surfaces.Count() )
+        {
+            SurfaceHandle_t s = SurfaceHandleFromIndex( surfaces[nBatchEnd], pWorld );
+            if ( MSurf_MaterialSortID( s, pWorld ) != nSortID )
+                break;
+
+            const unsigned int f = MSurf_Flags( s );
+            if ( ( f & SURFDRAW_HAS_DISP ) || ( f & SURFDRAW_NODRAW ) ||
+                 ( f & SURFDRAW_SKY ) )
+                break;
+            if ( MSurf_TexInfo( s, pWorld )->material != pTexInfo->material )
+                break;
+
+            const int nVerts = MSurf_VertCount( s );
+            if ( nVerts < 3 )
+                break;
+
+            // A polygon fan of N vertices is (N-2) triangles.
+            const int nIndices = ( nVerts - 2 ) * 3;
+            if ( nBatchVerts + nVerts > nMaxVerts ||
+                 nBatchIndices + nIndices > nMaxIndices )
+                break;
+
+            nBatchVerts += nVerts;
+            nBatchIndices += nIndices;
+            ++nBatchEnd;
+        }
+
+        if ( nBatchEnd == i )
+        {
+            // A single surface that does not fit at all.
+            ++g_nSurfacesSkippedTooBig;
+            ++i;
+            continue;
+        }
+
+        const int nPage = SortIDToLightmapPage( nSortID );
+        if ( nPage >= 0 )
+            pRenderContext->BindLightmapPage( nPage );
+
+        pRenderContext->Bind( pTexInfo->material );
+
+        // MATERIAL_TRIANGLES with explicit indices rather than
+        // MATERIAL_POLYGON, because a batch holds many polygons and the fan
+        // has to restart at each one. The index pattern is the fan Source's
+        // own world path builds.
+        // The world spends the same per-frame dynamic budget the props and
+        // entity models do, and it draws first. Accounted here so the models
+        // that follow know what is actually left rather than assuming a full
+        // buffer - otherwise they overcommit and the backend refuses, which is
+        // the flashing this budget exists to stop.
+        g_nFrameVertsUsed += nBatchVerts;
+
+        IMesh *pMesh = pRenderContext->GetDynamicMesh();
+        CMeshBuilder builder;
+        builder.Begin( pMesh, MATERIAL_TRIANGLES, nBatchVerts, nBatchIndices );
+
+        int nBaseVert = 0;
+        for ( int s = i; s < nBatchEnd; ++s )
+        {
+            SurfaceHandle_t sID = SurfaceHandleFromIndex( surfaces[s], pWorld );
+            const int nVertCount = MSurf_VertCount( sID );
+
+            SurfaceCtx_t ctx;
+            SetupSurfaceContext( ctx, sID, pWorld );
+
+            const int nFirstVert = MSurf_FirstVertIndex( sID );
+            const unsigned int nFirstNormal = MSurf_FirstVertNormal( sID, pWorld );
+            const bool bBlend =
+                ( MSurf_TexInfo( sID, pWorld )->texinfoFlags & TEXINFO_USING_BASETEXTURE2 ) != 0;
+
+            for ( int v = 0; v < nVertCount; ++v )
+            {
+                const int nVertIndex = pWorld->vertindices[nFirstVert + v];
+                const Vector &pos = pWorld->vertexes[nVertIndex].position;
+
+                builder.Position3fv( pos.Base() );
+
+                Vector2D uv;
+                ComputeTextureCoordinate( sID, pWorld, pos, uv );
+                builder.TexCoord2fv( 0, uv.Base() );
+
+                ComputeLightmapCoordinate( ctx, sID, pWorld, pos, uv );
+                builder.TexCoord2fv( 1, uv.Base() );
+
+                if ( pWorld->vertnormals && pWorld->vertnormalindices &&
+                     (int)( nFirstNormal + v ) < pWorld->numvertnormalindices )
+                {
+                    const unsigned short nNormal =
+                        pWorld->vertnormalindices[nFirstNormal + v];
+                    if ( (int)nNormal < pWorld->numvertnormals )
+                        builder.Normal3fv( pWorld->vertnormals[nNormal].Base() );
+                }
+
+                if ( bBlend )
+                    builder.Color4ub( 255, 255, 255, 0 );
+                else
+                    builder.Color4ub( 255, 255, 255, 255 );
+
+                builder.AdvanceVertex();
+            }
+
+            for ( int t = 0; t < nVertCount - 2; ++t )
+            {
+                builder.FastIndex( nBaseVert );
+                builder.FastIndex( nBaseVert + t + 1 );
+                builder.FastIndex( nBaseVert + t + 2 );
+            }
+
+            nBaseVert += nVertCount;
+            ++g_nSurfacesDrawn;
+            g_nTrianglesDrawn += nVertCount - 2;
+        }
+
+        builder.End();
+        pMesh->Draw();
+        ++g_nBatches;
+
+        i = nBatchEnd;
+    }
+}
+
+
+//-----------------------------------------------------------------------------
+// Which fog the next world pass uses.
+//
+// A pointer rather than a copy because DrawSky3D swaps it around its own calls
+// and DrawWorld is what applies it - the 3D skybox draws the world a second
+// time with a different camera AND a different fog, and the two have to stay
+// together or the miniature is fogged for the playable level's distances.
+const FogParams_t *g_pActiveFog = NULL;
+
+//-----------------------------------------------------------------------------
+// Hand the fog to the render context.
+//
+// Everything here exists already: the GX2 backend commits linear fog to
+// VERTEX_SHADER_FOG_PARAMS and the colour to pixel constant 0, and the world,
+// model and transition shaders all read them. Nothing was ever setting it from
+// the map, so every surface drew with MATERIAL_FOG_NONE and the 3D skybox's
+// far edge stayed crisp where it is meant to dissolve into the sky.
+//
+// MATERIAL_FOG_NONE rather than a start past the far plane for a disabled
+// controller: the backend saturates the factor high for NONE, which is exactly
+// "no fog" and costs nothing per vertex.
+//-----------------------------------------------------------------------------
+void ApplyFog( IMatRenderContext *pRenderContext, const FogParams_t &fog )
+{
+    if ( !pRenderContext )
+        return;
+
+    // end <= start is a degenerate range the backend would divide by; it also
+    // describes a map that wants no fog, so treat it as one.
+    if ( !fog.m_bEnabled || fog.m_flEnd <= fog.m_flStart )
+    {
+        pRenderContext->FogMode( MATERIAL_FOG_NONE );
+        return;
+    }
+
+    pRenderContext->FogMode( MATERIAL_FOG_LINEAR );
+    pRenderContext->FogStart( fog.m_flStart );
+    pRenderContext->FogEnd( fog.m_flEnd );
+    pRenderContext->FogColor3f( fog.m_vColor.x, fog.m_vColor.y,
+                                fog.m_vColor.z );
+}
+
+//-----------------------------------------------------------------------------
+void ApplyWorldFog( IMatRenderContext *pRenderContext )
+{
+    g_pActiveFog = &WorldFog();
+    ApplyFog( pRenderContext, *g_pActiveFog );
 }
 
 //-----------------------------------------------------------------------------
@@ -866,6 +1147,10 @@ void DrawWorld( IMatRenderContext *pRenderContext )
     pRenderContext->LoadMatrix( view );
     pRenderContext->MatrixMode( MATERIAL_MODEL );
     pRenderContext->LoadMatrix( model );
+
+    // Whichever fog this pass is for. Set here rather than by the caller
+    // because DrawSky3D calls straight back into this function.
+    ApplyFog( pRenderContext, g_pActiveFog ? *g_pActiveFog : WorldFog() );
 
     //-------------------------------------------------------------------------
     // Gather.
@@ -941,175 +1226,8 @@ void DrawWorld( IMatRenderContext *pRenderContext )
     const int nMaxVerts = pRenderContext->GetMaxVerticesToRender( NULL );
     const int nMaxIndices = pRenderContext->GetMaxIndicesToRender();
 
-    int i = 0;
-    while ( i < g_VisibleSurfaces.Count() )
-    {
-        SurfaceHandle_t surfID = SurfaceHandleFromIndex( g_VisibleSurfaces[i], pWorld );
-        const unsigned int nFlags = MSurf_Flags( surfID );
-
-        if ( nFlags & SURFDRAW_HAS_DISP )
-        {
-            ++g_nSurfacesSkippedDisp;
-            ++i;
-            continue;
-        }
-
-        // Sky brushes are not sky. They are the shell the mapper drew to close
-        // the level off, carrying a tools material that exists to tell the
-        // compiler "sky goes here" - drawing it puts the editor's own texture
-        // across the horizon, which is exactly what it used to do. The real
-        // sky is six textures drawn around the camera; see sky_draw.
-        if ( nFlags & SURFDRAW_SKY )
-        {
-            ++g_nSurfacesSkippedSky;
-            ++i;
-            continue;
-        }
-
-        if ( nFlags & SURFDRAW_NODRAW )
-        {
-            ++i;
-            continue;
-        }
-
-        mtexinfo_t *pTexInfo = MSurf_TexInfo( surfID, pWorld );
-        if ( !pTexInfo || !pTexInfo->material )
-        {
-            ++g_nSurfacesSkippedNoMaterial;
-            ++i;
-            continue;
-        }
-
-        const int nSortID = MSurf_MaterialSortID( surfID, pWorld );
-
-        // How many consecutive surfaces share this sort id *and* fit in one
-        // dynamic mesh. The vertex and index caps are the backend's
-        // (8192/32768); overrunning them is the "geometry dropped" failure in
-        // TESTING.md, so the batch is closed before it happens rather than
-        // after.
-        int nBatchEnd = i;
-        int nBatchVerts = 0;
-        int nBatchIndices = 0;
-        while ( nBatchEnd < g_VisibleSurfaces.Count() )
-        {
-            SurfaceHandle_t s = SurfaceHandleFromIndex( g_VisibleSurfaces[nBatchEnd], pWorld );
-            if ( MSurf_MaterialSortID( s, pWorld ) != nSortID )
-                break;
-
-            const unsigned int f = MSurf_Flags( s );
-            if ( ( f & SURFDRAW_HAS_DISP ) || ( f & SURFDRAW_NODRAW ) ||
-                 ( f & SURFDRAW_SKY ) )
-                break;
-            if ( MSurf_TexInfo( s, pWorld )->material != pTexInfo->material )
-                break;
-
-            const int nVerts = MSurf_VertCount( s );
-            if ( nVerts < 3 )
-                break;
-
-            // A polygon fan of N vertices is (N-2) triangles.
-            const int nIndices = ( nVerts - 2 ) * 3;
-            if ( nBatchVerts + nVerts > nMaxVerts ||
-                 nBatchIndices + nIndices > nMaxIndices )
-                break;
-
-            nBatchVerts += nVerts;
-            nBatchIndices += nIndices;
-            ++nBatchEnd;
-        }
-
-        if ( nBatchEnd == i )
-        {
-            // A single surface that does not fit at all.
-            ++g_nSurfacesSkippedTooBig;
-            ++i;
-            continue;
-        }
-
-        const int nPage = SortIDToLightmapPage( nSortID );
-        if ( nPage >= 0 )
-            pRenderContext->BindLightmapPage( nPage );
-
-        pRenderContext->Bind( pTexInfo->material );
-
-        // MATERIAL_TRIANGLES with explicit indices rather than
-        // MATERIAL_POLYGON, because a batch holds many polygons and the fan
-        // has to restart at each one. The index pattern is the fan Source's
-        // own world path builds.
-        // The world spends the same per-frame dynamic budget the props and
-        // entity models do, and it draws first. Accounted here so the models
-        // that follow know what is actually left rather than assuming a full
-        // buffer - otherwise they overcommit and the backend refuses, which is
-        // the flashing this budget exists to stop.
-        g_nFrameVertsUsed += nBatchVerts;
-
-        IMesh *pMesh = pRenderContext->GetDynamicMesh();
-        CMeshBuilder builder;
-        builder.Begin( pMesh, MATERIAL_TRIANGLES, nBatchVerts, nBatchIndices );
-
-        int nBaseVert = 0;
-        for ( int s = i; s < nBatchEnd; ++s )
-        {
-            SurfaceHandle_t sID = SurfaceHandleFromIndex( g_VisibleSurfaces[s], pWorld );
-            const int nVertCount = MSurf_VertCount( sID );
-
-            SurfaceCtx_t ctx;
-            SetupSurfaceContext( ctx, sID, pWorld );
-
-            const int nFirstVert = MSurf_FirstVertIndex( sID );
-            const unsigned int nFirstNormal = MSurf_FirstVertNormal( sID, pWorld );
-            const bool bBlend =
-                ( MSurf_TexInfo( sID, pWorld )->texinfoFlags & TEXINFO_USING_BASETEXTURE2 ) != 0;
-
-            for ( int v = 0; v < nVertCount; ++v )
-            {
-                const int nVertIndex = pWorld->vertindices[nFirstVert + v];
-                const Vector &pos = pWorld->vertexes[nVertIndex].position;
-
-                builder.Position3fv( pos.Base() );
-
-                Vector2D uv;
-                ComputeTextureCoordinate( sID, pWorld, pos, uv );
-                builder.TexCoord2fv( 0, uv.Base() );
-
-                ComputeLightmapCoordinate( ctx, sID, pWorld, pos, uv );
-                builder.TexCoord2fv( 1, uv.Base() );
-
-                if ( pWorld->vertnormals && pWorld->vertnormalindices &&
-                     (int)( nFirstNormal + v ) < pWorld->numvertnormalindices )
-                {
-                    const unsigned short nNormal =
-                        pWorld->vertnormalindices[nFirstNormal + v];
-                    if ( (int)nNormal < pWorld->numvertnormals )
-                        builder.Normal3fv( pWorld->vertnormals[nNormal].Base() );
-                }
-
-                if ( bBlend )
-                    builder.Color4ub( 255, 255, 255, 0 );
-                else
-                    builder.Color4ub( 255, 255, 255, 255 );
-
-                builder.AdvanceVertex();
-            }
-
-            for ( int t = 0; t < nVertCount - 2; ++t )
-            {
-                builder.FastIndex( nBaseVert );
-                builder.FastIndex( nBaseVert + t + 1 );
-                builder.FastIndex( nBaseVert + t + 2 );
-            }
-
-            nBaseVert += nVertCount;
-            ++g_nSurfacesDrawn;
-            g_nTrianglesDrawn += nVertCount - 2;
-        }
-
-        builder.End();
-        pMesh->Draw();
-        ++g_nBatches;
-
-        i = nBatchEnd;
-    }
+    DrawSurfaceList( pRenderContext, pWorld, g_VisibleSurfaces, nMaxVerts,
+                     nMaxIndices );
 
     g_flWorldDrawMs += ( Plat_FloatTime() - flWorldStart ) * 1000.0;
 }
@@ -1662,6 +1780,19 @@ struct VisibleModel_t
     Vector              m_vOrigin;
     QAngle              m_angAngles;
     float               m_flDistSq;
+
+    // The six-sided ambient cube this instance stands in, resolved from the
+    // leaf it occupies. Sampled at gather time rather than at draw time
+    // because a model is drawn twice - once for its opaque meshes and once for
+    // its translucent ones - and the answer cannot change between them.
+    Vector4D            m_AmbientCube[6];
+
+    // The local lights reaching it, chosen the same way and for the same
+    // reason. Choosing them at DRAW time cost 11 ms a frame on
+    // d1_trainstation_01: 1273 world lights scored against every instance, and
+    // then scored again for the translucent pass.
+    LightDesc_t         m_Lights[4];
+    int                 m_nLights;
 };
 
 CUtlVector< VisibleModel_t > g_VisibleModels;
@@ -1682,6 +1813,340 @@ int VisibleModelCompare( const void *a, const void *b )
     if ( flA > flB ) return 1;
     return 0;
 }
+//-----------------------------------------------------------------------------
+// The strongest world lights reaching a point, as LightDesc_t.
+//
+// A model has no lightmap. Source shades it from the ambient cube plus up to
+// four local lights, and the port has been passing MATERIAL_LIGHT_DISABLE for
+// all four since the model path was written - so until now the ambient cube
+// was the entire lighting model. That is the difference between a crate in
+// sunlight and the same crate in shade: the sun on an outdoor map is a single
+// emit_skylight, and nothing was reading it.
+//
+// Selection is by contribution at the point rather than by distance, so a
+// bright lamp across a room beats a dim one beside it, which is what actually
+// decides how a prop looks.
+//-----------------------------------------------------------------------------
+const int kMaxModelLights = 4;
+
+//-----------------------------------------------------------------------------
+// A reject test for each world light, built once per map.
+//
+// d1_trainstation_01 has 1273 of them, 1208 of which are emit_surface - the
+// small patches vrad makes out of every glowing texture in the level. Scoring
+// all of them against every model costs 11 ms a frame, and almost all of that
+// work is spent proving that a light two hundred metres away contributes
+// nothing.
+//
+// So each light gets a radius beyond which it cannot matter, computed once.
+// The inner loop is then a squared-distance compare, and only the handful that
+// survive it pay for a square root and a normalise.
+//-----------------------------------------------------------------------------
+// A reject test for each world light, built once per map.
+//
+// d1_trainstation_01 has 1273 of them, 1208 of which are emit_surface - the
+// small patches vrad makes out of every glowing texture in the level. Scoring
+// all of them against every model cost 11 ms a frame, and almost all of that
+// was spent proving that a light on the far side of the station contributes
+// nothing.
+//
+// So each light gets a distance beyond which it cannot matter, computed once
+// from the same falloff the scoring uses. The inner loop is then a squared
+// distance compare, and only the few that survive pay for a square root.
+//-----------------------------------------------------------------------------
+struct LightCull_t
+{
+    Vector m_vOrigin;
+    float  m_flMaxDistSq;
+    bool   m_bInfinite;     // reaches everywhere: a skylight
+};
+
+CUtlVector< LightCull_t > g_LightCull;
+int g_nLightCullFor = -1;
+
+// Below this a light cannot change a pixel: an ambient cube here is of order
+// 0.1 and colours quantise to 1/255.
+const float kNegligibleLight = 0.002f;
+
+void BuildLightCull()
+{
+    const int nCount = WorldLightCount();
+    if ( g_nLightCullFor == nCount && g_LightCull.Count() == nCount )
+        return;
+
+    g_LightCull.RemoveAll();
+    g_LightCull.EnsureCapacity( nCount );
+
+    int nInfinite = 0;
+
+    for ( int i = 0; i < nCount; ++i )
+    {
+        const dworldlight_t *pLight = WorldLight( i );
+
+        LightCull_t cull;
+        cull.m_vOrigin.Init( 0.0f, 0.0f, 0.0f );
+        cull.m_flMaxDistSq = 0.0f;
+        cull.m_bInfinite = false;
+
+        if ( pLight )
+        {
+            cull.m_vOrigin = pLight->origin;
+
+            const float flIntensity = pLight->intensity.Length();
+            float flMax = 0.0f;
+
+            switch ( pLight->type )
+            {
+            case emit_skylight:
+                // No falloff at all.
+                cull.m_bInfinite = true;
+                break;
+
+            case emit_skyambient:
+                // Contributes nothing here - see LightDistanceFalloff.
+                break;
+
+            case emit_surface:
+                // Inverse square: I / d^2 < e  ->  d > sqrt( I / e ).
+                flMax = FastSqrt( flIntensity / kNegligibleLight );
+                break;
+
+            case emit_quakelight:
+                flMax = pLight->linear_attn;
+                break;
+
+            default:
+            {
+                // I / (c + l*d + q*d^2) < e. Take whichever term the light
+                // actually uses; a light stating none of them has no falloff.
+                if ( pLight->quadratic_attn > 0.0f )
+                    flMax = FastSqrt( flIntensity /
+                                      ( kNegligibleLight * pLight->quadratic_attn ) );
+                else if ( pLight->linear_attn > 0.0f )
+                    flMax = flIntensity / ( kNegligibleLight * pLight->linear_attn );
+                else
+                    cull.m_bInfinite = true;
+                break;
+            }
+            }
+
+            // The map's own cutoff wins when it is tighter.
+            if ( pLight->radius > 0.0f && pLight->radius < flMax )
+                flMax = pLight->radius;
+
+            cull.m_flMaxDistSq = flMax * flMax;
+        }
+
+        if ( cull.m_bInfinite )
+            ++nInfinite;
+
+        g_LightCull.AddToTail( cull );
+    }
+
+    g_nLightCullFor = nCount;
+
+    Msg( "HL2U: world: light cull built - %d light(s), %d with no cutoff\n",
+         nCount, nInfinite );
+}
+
+//-----------------------------------------------------------------------------
+// Distance falloff, transcribed from Engine_WorldLightDistanceFalloff
+// (engine/l_studio.cpp:447).
+//
+// Transcribed rather than guessed at, and the guess was wrong in the way that
+// matters. emit_surface lights - 1208 of d1_trainstation_01's 1273 - store
+// constant/linear/quadratic attenuation of ZERO, because vrad does not give
+// them a runtime falloff curve: the engine uses plain inverse-square for them
+// and reads the coefficients only for point and spot lights. Feeding zeros to
+// the c/l/q formula divides by zero, and clamping that made every surface
+// light in the level look infinitely bright, so "the four brightest lights"
+// came out as "the first four in the lump".
+//-----------------------------------------------------------------------------
+float LightDistanceFalloff( const dworldlight_t &light, const Vector &vDelta )
+{
+    switch ( light.type )
+    {
+    case emit_surface:
+        if ( light.radius != 0.0f )
+        {
+            if ( DotProduct( vDelta, vDelta ) > light.radius * light.radius )
+                return 0.0f;
+        }
+        return InvRSquared( vDelta );
+
+    case emit_skylight:
+        return 1.0f;
+
+    case emit_quakelight:
+    {
+        const float flFalloff =
+            light.linear_attn - FastSqrt( DotProduct( vDelta, vDelta ) );
+        return ( flFalloff < 0.0f ) ? 0.0f : flFalloff;
+    }
+
+    case emit_skyambient:
+        // Valve returns 1 here. This port returns 0 deliberately: the sky's
+        // diffuse term is already in the lightmaps and in the leaf ambient
+        // cubes that light these models, and adding it again as a light would
+        // count it twice. The engine can afford to include it because its
+        // ambient cube comes from a different path.
+        return 0.0f;
+
+    case emit_point:
+    case emit_spotlight:
+    {
+        const float flDistSq = DotProduct( vDelta, vDelta );
+        const float flDist = FastSqrt( flDistSq );
+
+        if ( light.radius != 0.0f && flDist > light.radius )
+            return 0.0f;
+
+        const float flDenom = light.constant_attn +
+                              light.linear_attn * flDist +
+                              light.quadratic_attn * flDistSq;
+        if ( flDenom <= 0.0f )
+            return 0.0f;
+
+        return 1.0f / flDenom;
+    }
+
+    default:
+        break;
+    }
+
+    return 0.0f;
+}
+
+//-----------------------------------------------------------------------------
+// How much of a light reaches a point, as a single number to rank by.
+//-----------------------------------------------------------------------------
+float LightContributionAt( const dworldlight_t &light, const Vector &vPos )
+{
+    const Vector vDelta = light.origin - vPos;
+
+    const float flFalloff = LightDistanceFalloff( light, vDelta );
+    if ( flFalloff <= 0.0f )
+        return 0.0f;
+
+    float flAmount = light.intensity.Length() * flFalloff;
+
+    // A surface light and a spotlight both point somewhere; a point behind one
+    // gets nothing from it.
+    if ( light.type == emit_surface || light.type == emit_spotlight )
+    {
+        const float flDist = vDelta.Length();
+        if ( flDist > 0.001f )
+        {
+            const float flDot = -DotProduct( vDelta * ( 1.0f / flDist ),
+                                             light.normal );
+            if ( flDot <= 0.0f )
+                return 0.0f;
+            flAmount *= flDot;
+        }
+    }
+
+    return flAmount;
+}
+
+//-----------------------------------------------------------------------------
+// Choose the four lights that matter for a model standing at vPos.
+//
+// Called once per instance per frame, from the gather. Not from the draw: a
+// model is drawn twice, and the answer cannot change between the two.
+//-----------------------------------------------------------------------------
+int SelectModelLights( const Vector &vPos, LightDesc_t *pOut )
+{
+    BuildLightCull();
+
+    const int nWorldLights = WorldLightCount();
+
+    int   nBest[kMaxModelLights];
+    float flBest[kMaxModelLights];
+    int   nFound = 0;
+
+    for ( int i = 0; i < nWorldLights; ++i )
+    {
+        // The cheap reject first, before anything takes a square root.
+        if ( i < g_LightCull.Count() )
+        {
+            const LightCull_t &cull = g_LightCull[i];
+            if ( !cull.m_bInfinite &&
+                 ( cull.m_vOrigin - vPos ).LengthSqr() > cull.m_flMaxDistSq )
+                continue;
+        }
+
+        const dworldlight_t *pLight = WorldLight( i );
+        if ( !pLight )
+            continue;
+
+        // Style 0 only, for the same reason the lightmaps take style 0 only:
+        // the others are animated and need a lightstyle table ticking every
+        // frame, which a static map does not have.
+        if ( pLight->style != 0 )
+            continue;
+
+        const float flAmount = LightContributionAt( *pLight, vPos );
+        if ( flAmount <= 0.0f )
+            continue;
+
+        // Insertion sort into the top four.
+        int nAt = ( nFound < kMaxModelLights ) ? nFound : kMaxModelLights - 1;
+        if ( nFound == kMaxModelLights && flAmount <= flBest[nAt] )
+            continue;
+
+        while ( nAt > 0 && flBest[nAt - 1] < flAmount )
+        {
+            flBest[nAt] = flBest[nAt - 1];
+            nBest[nAt] = nBest[nAt - 1];
+            --nAt;
+        }
+        flBest[nAt] = flAmount;
+        nBest[nAt] = i;
+        if ( nFound < kMaxModelLights )
+            ++nFound;
+    }
+
+    for ( int i = 0; i < nFound; ++i )
+    {
+        LightDesc_t &desc = pOut[i];
+        memset( &desc, 0, sizeof( desc ) );
+
+        const dworldlight_t &light = *WorldLight( nBest[i] );
+
+        desc.m_Color = light.intensity;
+        desc.m_Position = light.origin;
+
+        if ( light.type == emit_skylight )
+        {
+            // Directional. Source stores the direction the light TRAVELS,
+            // which is what LightDesc_t wants too - the backend negates it for
+            // the shader (see the test scene's light in main.cpp).
+            desc.m_Type = MATERIAL_LIGHT_DIRECTIONAL;
+            desc.m_Direction = light.normal;
+            VectorNormalize( desc.m_Direction );
+        }
+        else
+        {
+            // Everything else is a point light with vrad's own falloff
+            // coefficients. A surface light really is a 90-degree spot and a
+            // spotlight has a penumbra, but LightDesc_t's spot needs
+            // stopdot/exponent handling in the shader that this backend does
+            // not have; treating them as points puts the light in the right
+            // place with the right colour and slightly too much spill, which
+            // is a better failure than leaving the prop unlit.
+            desc.m_Type = MATERIAL_LIGHT_POINT;
+            desc.m_Attenuation0 = light.constant_attn;
+            desc.m_Attenuation1 = light.linear_attn;
+            desc.m_Attenuation2 = light.quadratic_attn;
+            desc.m_Range = light.radius;
+        }
+
+        ++g_nModelLightsSet;
+    }
+
+    return nFound;
+}
+
 
 //-----------------------------------------------------------------------------
 // Draw one model's meshes, taking either the opaque ones or the translucent
@@ -1739,6 +2204,30 @@ void DrawModelMeshes( IMatRenderContext *pRenderContext,
     pRenderContext->PushMatrix();
     pRenderContext->LoadMatrix( model );
 
+    // What lights this instance. Six constants, per model rather than per
+    // frame - which is the whole point: two crates in the same room but
+    // different corners are lit differently, and that is what stops a prop
+    // reading as a sticker on the scene.
+    pRenderContext->SetAmbientLightCube( const_cast< Vector4D * >( inst.m_AmbientCube ) );
+
+    // And the local lights, chosen at gather time for where this model stands.
+    // Together with the cube above these are the whole of a model's lighting;
+    // the four slots used to be set to MATERIAL_LIGHT_DISABLE once per pass.
+    for ( int i = 0; i < kMaxModelLights; ++i )
+    {
+        if ( i < inst.m_nLights )
+        {
+            pRenderContext->SetLight( i, inst.m_Lights[i] );
+        }
+        else
+        {
+            LightDesc_t off;
+            memset( &off, 0, sizeof( off ) );
+            off.m_Type = MATERIAL_LIGHT_DISABLE;
+            pRenderContext->SetLight( i, off );
+        }
+    }
+
     for ( int m = 0; m < pModel->m_Meshes.Count(); ++m )
     {
         const ModelMesh_t &mesh = pModel->m_Meshes[m];
@@ -1795,6 +2284,24 @@ void DrawModelMeshes( IMatRenderContext *pRenderContext,
                     pRenderContext->LoadBoneMatrix( sIdx, fill );
             }
 
+            // One-shot: what every slot is actually handed, for one batch.
+            //
+            // With `nopose` this must print the SAME translation 53 times -
+            // boneToModel * poseToBone is the identity in the bind pose, so
+            // every slot receives the instance matrix and the skinned draw is
+            // obliged to match the rigid one. It does not, and no CPU-side
+            // census can see which half of that sentence is false.
+            const bool bDumpThis = ( g_bDumpSkin && !g_bDumpedSkin );
+            if ( bDumpThis )
+            {
+                g_bDumpedSkin = true;
+                Msg( "HL2U: skin: %s mesh %d - %d slot(s) from %d, maxweights %d\n",
+                     pModel->m_Name.Get(), m, mesh.m_nBoneCount,
+                     mesh.m_nFirstBone, mesh.m_nMaxBoneWeights );
+                Msg( "HL2U: skin:   instance t (%8.3f %8.3f %8.3f)\n",
+                     rot[0][3], rot[1][3], rot[2][3] );
+            }
+
             for ( int sIdx = 0; sIdx < mesh.m_nBoneCount; ++sIdx )
             {
                 const int nTableIdx = mesh.m_nFirstBone + sIdx;
@@ -1820,11 +2327,34 @@ void DrawModelMeshes( IMatRenderContext *pRenderContext,
                 if ( sIdx == 0 && g_flBoneProbe != 0.0f )
                     skin[2][3] += g_flBoneProbe;
 
+                if ( bDumpThis )
+                {
+                    Msg( "HL2U: skin:   slot %2d bone %2d t (%8.3f %8.3f %8.3f)\n",
+                         sIdx, nBone, skin[0][3], skin[1][3], skin[2][3] );
+                }
+
                 pRenderContext->LoadBoneMatrix( sIdx, skin );
             }
 
-            pRenderContext->SetNumBoneWeights( 1 );
+            // 1 selects the rigid skinned combo (one matrix per vertex); 2
+            // and 3 select the weighted one, which blends up to three.
+            //
+            // This was pinned at 1, which is what made every character stretch
+            // at its joints: a vertex on an elbow belongs partly to the upper
+            // arm and partly to the forearm, and giving it wholly to one pulls
+            // the surface apart as the joint bends. The weighted shader has
+            // existed the whole time (vertexlitweighted.vsh, exercised by
+            // DrawWeightedStrip in main.cpp) - nothing asked for it.
+            //
+            // Taken per batch rather than per model: a strip whose vertices
+            // are all single-bone still draws through the cheaper combo.
+            const int nWeights = ( mesh.m_nMaxBoneWeights >= 1 &&
+                                   mesh.m_nMaxBoneWeights <= 3 )
+                                     ? mesh.m_nMaxBoneWeights : 1;
+            pRenderContext->SetNumBoneWeights( nWeights );
             ++g_nSkinnedBatches;
+            if ( nWeights > 1 )
+                ++g_nWeightedBatches;
         }
 
         // Only this mesh's own vertices. Uploading the whole model per mesh
@@ -1888,7 +2418,18 @@ void DrawModelMeshes( IMatRenderContext *pRenderContext,
             builder.Normal3fv( src.m_vNormal.Base() );
             builder.TexCoord2fv( 0, src.m_vTexCoord.Base() );
             builder.Color4ub( 255, 255, 255, 255 );
-            builder.BoneMatrix( 0, src.m_nBone );
+            // All three bone slots and the two stored weights.
+            //
+            // The third weight is not written: the shader derives it as
+            // 1 - w0 - w1 (vertexlitweighted.vsh), which is also why the two
+            // written here have to be the two largest - mdl_load sorts them.
+            // A single-bone vertex carries w0 = 1, which makes the weighted
+            // shader agree exactly with the rigid one for that vertex.
+            builder.BoneMatrix( 0, src.m_nBone[0] );
+            builder.BoneMatrix( 1, src.m_nBone[1] );
+            builder.BoneMatrix( 2, src.m_nBone[2] );
+            builder.BoneWeight( 0, src.m_flWeight[0] );
+            builder.BoneWeight( 1, src.m_flWeight[1] );
             builder.AdvanceVertex();
         }
 
@@ -1915,6 +2456,110 @@ void DrawModelMeshes( IMatRenderContext *pRenderContext,
 }
 
 //-----------------------------------------------------------------------------
+// The ambient cube at a point in the world.
+//
+// A lightmap lights world surfaces and does nothing for a model: a prop has no
+// lightmap coordinates and never did. Source lights models from a six-sided
+// ambient cube instead - one colour per axis direction, sampled from the leaf
+// the model stands in - which is why a crate in a dark corner is dark on every
+// face and a crate under a sodium lamp is orange on top and brown underneath.
+//
+// vbsp computes those cubes per leaf and the loader has been keeping them
+// since the leaf lump was first read (worldbrushdata_t::m_pAmbientSamples).
+// Nothing read them. Every prop, every NPC and every physics object in every
+// map was lit by a flat 0.55 grey on all six faces, which is why they looked
+// pasted onto the scene rather than standing in it.
+//
+// ColorRGBExp32ToVector, NOT TexLightToLinear. Matching the lightmap upload
+// looked like the consistent choice and is wrong by a factor of 255: the two
+// conversions target different spaces. A lightmap goes into an 8-bit texture
+// where 1.0 means fully lit, so it uses TexLightToLinear (c * 2^e / 255); an
+// ambient cube is a light value in the same units as a LightDesc_t colour, so
+// it uses ColorRGBExp32ToVector, which is the same thing times 255. Using the
+// texture conversion here made every cube come out at a luminance of 0.0002
+// and every prop black - which the census caught on the first run.
+//-----------------------------------------------------------------------------
+void SampleAmbientCube( const Vector &vPos, Vector4D pCubeOut[6] )
+{
+    // Flat grey, as before, for a map with no ambient data at all. Not black:
+    // an unlit model should be visibly unlit rather than invisible, which is
+    // the same choice the loader makes when a leaf has no cube.
+    for ( int i = 0; i < 6; ++i )
+        pCubeOut[i].Init( 0.55f, 0.55f, 0.55f, 1.0f );
+
+    worldbrushdata_t *pWorld = WorldBrush();
+    if ( !pWorld || !pWorld->nodes || !pWorld->m_pLeafAmbient ||
+         !pWorld->m_pAmbientSamples )
+        return;
+
+    const mleaf_t *pLeaf = PointInLeaf( pWorld, vPos );
+
+    // A solid leaf has no ambient sample - vrad does not light the inside of
+    // the world - and a prop's origin sits at its base, which is on the floor
+    // and lands in solid about as often as not. The caller passes the model's
+    // centre for this reason; this is the backstop for the cases where even
+    // that is inside geometry.
+    if ( !pLeaf || pLeaf->cluster < 0 || ( pLeaf->contents & CONTENTS_SOLID ) )
+        return;
+
+    const int nLeaf = (int)( pLeaf - pWorld->leafs );
+    if ( nLeaf < 0 || nLeaf >= pWorld->numleafs )
+        return;
+
+    const mleafambientindex_t &index = pWorld->m_pLeafAmbient[nLeaf];
+    if ( index.ambientSampleCount <= 0 )
+        return;
+
+    // The nearest sample in the leaf. The loader currently stores exactly one
+    // per leaf, at its centre, so this picks that one; walking the list keeps
+    // it correct if per-sample positions are ever filled in, which is what
+    // leaf version 1 maps carry.
+    const int nFirst = index.firstAmbientSample;
+    const mleafambientlighting_t *pBest = NULL;
+
+    if ( index.ambientSampleCount == 1 )
+    {
+        pBest = &pWorld->m_pAmbientSamples[nFirst];
+    }
+    else
+    {
+        const Vector vMins = pLeaf->m_vecCenter - pLeaf->m_vecHalfDiagonal;
+        const Vector vSize = pLeaf->m_vecHalfDiagonal * 2.0f;
+
+        float flBestDistSq = 0.0f;
+        for ( int i = 0; i < index.ambientSampleCount; ++i )
+        {
+            const mleafambientlighting_t &sample =
+                pWorld->m_pAmbientSamples[nFirst + i];
+
+            // x/y/z are the sample's position inside the leaf, as a byte
+            // fraction of its bounds.
+            const Vector vSample(
+                vMins.x + vSize.x * ( sample.x * ( 1.0f / 255.0f ) ),
+                vMins.y + vSize.y * ( sample.y * ( 1.0f / 255.0f ) ),
+                vMins.z + vSize.z * ( sample.z * ( 1.0f / 255.0f ) ) );
+
+            const float flDistSq = ( vSample - vPos ).LengthSqr();
+            if ( !pBest || flDistSq < flBestDistSq )
+            {
+                pBest = &sample;
+                flBestDistSq = flDistSq;
+            }
+        }
+    }
+
+    if ( !pBest )
+        return;
+
+    for ( int i = 0; i < 6; ++i )
+    {
+        Vector vColor;
+        ColorRGBExp32ToVector( pBest->cube.m_Color[i], vColor );
+        pCubeOut[i].Init( vColor.x, vColor.y, vColor.z, 1.0f );
+    }
+}
+
+//-----------------------------------------------------------------------------
 // Add one instance to this frame's list if it survives culling.
 //-----------------------------------------------------------------------------
 void GatherModel( const CStudioModel *pModel, const Vector &vOrigin,
@@ -1927,8 +2572,8 @@ void GatherModel( const CStudioModel *pModel, const Vector &vOrigin,
     // an axis-aligned box around a rotated model is conservative in the right
     // direction, and something wrongly kept is invisible while something
     // wrongly culled is a hole.
-    const Vector vMins = vOrigin + pModel->m_vMins;
-    const Vector vMaxs = vOrigin + pModel->m_vMaxs;
+    const Vector vMins = vOrigin + pModel->m_vCullMins;
+    const Vector vMaxs = vOrigin + pModel->m_vCullMaxs;
 
     if ( g_bFrustumEnabled && R_CullBox( vMins, vMaxs, frustum ) )
         return;
@@ -1949,6 +2594,34 @@ void GatherModel( const CStudioModel *pModel, const Vector &vOrigin,
     inst.m_vOrigin = vOrigin;
     inst.m_angAngles = angAngles;
     inst.m_flDistSq = ( vOrigin - g_vecCameraOrigin ).LengthSqr();
+
+    // Sampled at the model's CENTRE, not its origin. A prop's origin is at its
+    // base, which is on the floor, and PointInLeaf at floor level lands in the
+    // solid leaf below about as often as in the room above it - which returns
+    // no cube at all. The centre is also what the engine samples.
+    const Vector vCentre = vOrigin + ( pModel->m_vMins + pModel->m_vMaxs ) * 0.5f;
+    SampleAmbientCube( vCentre, inst.m_AmbientCube );
+    inst.m_nLights = SelectModelLights( vCentre, inst.m_Lights );
+
+    {
+        // Mean luminance over the six faces, tracked so the log can say
+        // whether the map is actually lighting these.
+        float flLum = 0.0f;
+        for ( int i = 0; i < 6; ++i )
+        {
+            flLum += 0.30f * inst.m_AmbientCube[i].x +
+                     0.59f * inst.m_AmbientCube[i].y +
+                     0.11f * inst.m_AmbientCube[i].z;
+        }
+        flLum *= ( 1.0f / 6.0f );
+
+        if ( g_nAmbientSampled == 0 || flLum < g_flAmbientMin )
+            g_flAmbientMin = flLum;
+        if ( g_nAmbientSampled == 0 || flLum > g_flAmbientMax )
+            g_flAmbientMax = flLum;
+        ++g_nAmbientSampled;
+    }
+
     g_VisibleModels.AddToTail( inst );
 }
 
@@ -1974,21 +2647,14 @@ void DrawStaticProps( IMatRenderContext *pRenderContext )
                                     (float)nWidth / (float)nHeight, frustum );
     }
 
-    // Props are VertexLitGeneric: they have no lightmap and are shaded by an
-    // ambient cube plus directional lights. A flat neutral cube is a stand-in -
-    // the real value comes from the leaf ambient samples the loader already
-    // reads (m_pAmbientSamples), which is the obvious next step and is why the
-    // loader keeps them.
-    Vector4D ambientCube[6];
-    for ( int i = 0; i < 6; ++i )
-        ambientCube[i].Init( 0.55f, 0.55f, 0.55f, 1.0f );
-    pRenderContext->SetAmbientLightCube( ambientCube );
+    // The ambient cube is no longer set here. It is a property of where each
+    // model stands, not of the pass, so it is sampled per instance at gather
+    // time and uploaded in DrawModelMeshes. Setting one value for the whole
+    // frame was the stand-in this replaces.
 
-    LightDesc_t off;
-    memset( &off, 0, sizeof( off ) );
-    off.m_Type = MATERIAL_LIGHT_DISABLE;
-    for ( int i = 0; i < 4; ++i )
-        pRenderContext->SetLight( i, off );
+    // The four light slots are no longer cleared here. They are filled per
+    // instance in DrawModelMeshes from the map's own worldlights, because
+    // which lights reach a model is a property of where it stands.
 
     // Props and entity models are rigid. Pin the bone count rather than
     // inheriting whatever the last draw left set: the vertexlit shader picks
@@ -2089,6 +2755,137 @@ void DrawStaticProps( IMatRenderContext *pRenderContext )
 
     g_flPropDrawMs += ( Plat_FloatTime() - flPropStart ) * 1000.0;
 }
+//-----------------------------------------------------------------------------
+// Brush entities: the half of a map's entities that is made of world geometry.
+//
+// A mapper builds a door, a lift, a breakable window or a piece of func_brush
+// detail out of brushes exactly like the rest of the level, then turns it into
+// an entity. vbsp pulls those brushes out of the world model into a submodel of
+// their own and leaves the entity referencing it as "*N". The faces stay in the
+// same LUMP_FACES array as everything else - they are simply no longer reachable
+// from the world's BSP tree, because no leaf's marksurfaces point at them.
+//
+// That is why nothing here drew them and nothing reported them missing: the
+// tree walk visited every leaf it could and gathered every surface those leaves
+// named, and was complete by its own measure while a third of the map's faces
+// sat outside it. On background01 that is 31 submodels; on a real level it is
+// every door in it.
+//
+// The transform is the entity's, not the submodel's. vbsp writes brush vertices
+// in map coordinates and leaves the entity origin at 0 0 0 for anything that
+// does not rotate, so the common case is an identity matrix and geometry that
+// lands exactly where the world left a hole for it. Rotating entities get an
+// origin brush, vbsp recentres their geometry on it, and the origin/angles keys
+// put it back - which is the same thing R_DrawBrushModel does with
+// g_BrushToWorldMatrix.
+//-----------------------------------------------------------------------------
+void DrawBrushEntities( IMatRenderContext *pRenderContext )
+{
+    worldbrushdata_t *pWorld = WorldBrush();
+    if ( !pRenderContext || !pWorld )
+        return;
+
+    const int nEntities = EntityCount();
+    if ( nEntities <= 0 || SubmodelCount() <= 1 )
+        return;
+
+    const double flStart = Plat_FloatTime();
+
+    int nWidth = 0, nHeight = 0;
+    pRenderContext->GetRenderTargetDimensions( nWidth, nHeight );
+    if ( nWidth <= 0 || nHeight <= 0 )
+        return;
+
+    Frustum_t frustum;
+    if ( g_bFrustumEnabled )
+    {
+        GeneratePerspectiveFrustum( g_vecCameraOrigin, g_angCameraAngles,
+                                    8.0f, 16384.0f, 75.0f,
+                                    (float)nWidth / (float)nHeight, frustum );
+    }
+
+    const int nMaxVerts = pRenderContext->GetMaxVerticesToRender( NULL );
+    const int nMaxIndices = pRenderContext->GetMaxIndicesToRender();
+
+    for ( int e = 0; e < nEntities; ++e )
+    {
+        const MapEntity_t *pEnt = Entity( e );
+        if ( !pEnt || pEnt->m_nBrushModel <= 0 )
+            continue;
+
+        // A trigger's faces are as real as a door's and wear a tools material
+        // that says nothing about being invisible. Only the classname does.
+        if ( pEnt->m_bVolumeOnly )
+        {
+            ++g_nBrushEntitiesVolume;
+            continue;
+        }
+
+        const Submodel_t *pSub = Submodel( pEnt->m_nBrushModel );
+        if ( !pSub || pSub->m_nFaceCount <= 0 )
+            continue;
+
+        // Cull by the submodel's own bounds moved to the entity. Not rotated,
+        // for the same reason GatherModel does not rotate a prop's box: an
+        // axis-aligned box around a rotated thing is conservative in the
+        // direction that keeps it, and something wrongly kept is invisible
+        // while something wrongly culled is a hole in the level.
+        const Vector vMins = pEnt->m_vOrigin + pSub->m_vMins;
+        const Vector vMaxs = pEnt->m_vOrigin + pSub->m_vMaxs;
+
+        if ( g_bFrustumEnabled && R_CullBox( vMins, vMaxs, frustum ) )
+            continue;
+
+        if ( g_pCurrentVis && pWorld->nodes &&
+             !BoxVisibleInPvs( pWorld->nodes, vMins, vMaxs, g_pCurrentVis ) )
+        {
+            ++g_nBrushEntitiesCulled;
+            continue;
+        }
+
+        // Sorted the same way the world's list is, so consecutive faces
+        // sharing a material and a lightmap page still share a batch. A door
+        // is a handful of faces, but a func_detail brush entity can be
+        // hundreds.
+        g_BrushSurfaces.RemoveAll();
+        g_BrushSurfaces.EnsureCapacity( pSub->m_nFaceCount );
+        for ( int f = 0; f < pSub->m_nFaceCount; ++f )
+            g_BrushSurfaces.AddToTail( pSub->m_nFirstFace + f );
+
+        g_pSortWorld = pWorld;
+        if ( g_BrushSurfaces.Count() > 1 )
+        {
+            qsort( g_BrushSurfaces.Base(), g_BrushSurfaces.Count(),
+                   sizeof( int ), VisibleSurfaceCompare );
+        }
+
+        matrix3x4_t rot;
+        AngleMatrix( pEnt->m_angAngles, pEnt->m_vOrigin, rot );
+
+        VMatrix model;
+        model.Init( rot );
+
+        pRenderContext->MatrixMode( MATERIAL_MODEL );
+        pRenderContext->PushMatrix();
+        pRenderContext->LoadMatrix( model );
+
+        const int nBefore = g_nSurfacesDrawn;
+        DrawSurfaceList( pRenderContext, pWorld, g_BrushSurfaces, nMaxVerts,
+                         nMaxIndices );
+
+        pRenderContext->MatrixMode( MATERIAL_MODEL );
+        pRenderContext->PopMatrix();
+
+        if ( g_nSurfacesDrawn > nBefore )
+        {
+            ++g_nBrushEntitiesDrawn;
+            g_nBrushSurfacesDrawn += g_nSurfacesDrawn - nBefore;
+        }
+    }
+
+    g_flWorldDrawMs += ( Plat_FloatTime() - flStart ) * 1000.0;
+}
+
 
 //-----------------------------------------------------------------------------
 // The 3D skybox.
@@ -2132,7 +2929,19 @@ void DrawSky3D( IMatRenderContext *pRenderContext )
     const int nSurfacesBefore = g_nSurfacesDrawn;
     const int nModelsBefore = g_nPropsDrawn + g_nEntitiesDrawn;
 
+    // The miniature's own fog, for the length of this pass only.
+    //
+    // This is what the 3D skybox is for. Its far edge is a model of a horizon,
+    // and a horizon that ends in a hard silhouette against the sky reads as a
+    // wall; fogging it to the sky colour is what makes it read as distance.
+    // sky_camera carries the range in miniature units, which is why it cannot
+    // share the world's - background01 asks for -2300..20000 against the
+    // world's 512..20000.
+    const FogParams_t *pSavedFog = g_pActiveFog;
+    g_pActiveFog = &Sky3DFog();
+
     DrawWorld( pRenderContext );
+    DrawBrushEntities( pRenderContext );
     DrawDisplacements( pRenderContext );
     DrawStaticProps( pRenderContext );
 
@@ -2140,6 +2949,8 @@ void DrawSky3D( IMatRenderContext *pRenderContext )
     g_nSky3DModels = ( g_nPropsDrawn + g_nEntitiesDrawn ) - nModelsBefore;
 
     g_vecCameraOrigin = vSavedOrigin;
+    g_pActiveFog = pSavedFog;
+    ApplyFog( pRenderContext, g_pActiveFog ? *g_pActiveFog : WorldFog() );
 
     // Depth only. The colour is the sky and has to stay; the depth is a
     // miniature's depth and is meaningless to the world about to be drawn on
@@ -2174,14 +2985,25 @@ void ReportLastFrame()
          g_nSurfacesSkippedTooBig );
     Msg( "HL2U: world: %d displacement(s) drawn, %d PVS-culled\n",
          g_nDispDrawn, g_nDispSkippedPvs );
-    Msg( "HL2U: world: skinning %s - %d skinned batch(es)\n",
-         g_bSkinningEnabled ? "ON" : "off", g_nSkinnedBatches );
+    Msg( "HL2U: world: skinning %s - %d skinned batch(es), %d weighted\n",
+         g_bSkinningEnabled ? "ON" : "off", g_nSkinnedBatches,
+         g_nWeightedBatches );
     Msg( "HL2U: world: %d of %d static prop(s) drawn, %d triangle(s) "
          "(%d model(s) PVS-culled)\n",
          g_nPropsDrawn, StaticPropCount(), g_nPropTriangles,
          g_nModelsSkippedPvs );
     Msg( "HL2U: world: %d entity model(s) drawn of %d\n",
          g_nEntitiesDrawn, EntityCount() );
+    Msg( "HL2U: world: %d brush entit(ies) drawn, %d surface(s) (%d PVS-culled)\n",
+         g_nBrushEntitiesDrawn, g_nBrushSurfacesDrawn,
+         g_nBrushEntitiesCulled );
+    Msg( "HL2U: world: %d volume-only brush entit(ies) skipped (triggers, "
+         "areaportals)\n", g_nBrushEntitiesVolume );
+    Msg( "HL2U: world: %d nodraw surface(s) skipped (triggers, hint, skip)\n",
+         g_nSurfacesSkippedNoDraw );
+    Msg( "HL2U: world: model ambient - %d sampled, luminance %.3f..%.3f; %d world light(s), %d slot(s) filled\n",
+         g_nAmbientSampled, g_flAmbientMin, g_flAmbientMax,
+         WorldLightCount(), g_nModelLightsSet );
     Msg( "HL2U: world: prop draw calls %d (%d material bind(s))\n",
          g_nPropDrawCalls, g_nPropMaterialBinds );
     Msg( "HL2U: world: prop meshes %d opaque, %d translucent across %d prop(s), "

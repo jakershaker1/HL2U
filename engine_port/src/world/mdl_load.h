@@ -65,6 +65,12 @@ struct ModelMesh_t
     // into this table, not a real bone index.
     int         m_nFirstBone;
     int         m_nBoneCount;
+
+    // The most bones any one vertex in this batch blends, 1..3. This picks the
+    // shader combo: 1 is the rigid skinned path (one matrix per vertex), 2 and
+    // 3 are the weighted one. A batch whose vertices are all single-bone is
+    // still drawn rigid even on a model that deforms elsewhere.
+    int         m_nMaxBoneWeights;
 };
 
 //-----------------------------------------------------------------------------
@@ -125,11 +131,24 @@ struct ModelVertex_t
     Vector        m_vPos;
     Vector        m_vNormal;
     Vector2D      m_vTexCoord;
-    // For a rigid model: unused. For a skinned one: the SLOT into the owning
-    // batch's bone table, which is what the shader indexes the constant file
-    // with. It holds a real bone index only between the VVD read and the VTX
-    // walk that rewrites it.
-    unsigned char m_nBone;
+    // Up to three bones, ordered by descending weight.
+    //
+    // For a rigid model only slot 0 is meaningful. For a skinned one these are
+    // SLOTS into the owning batch's bone table, which is what the shader
+    // indexes the constant file with; they hold real bone indices only between
+    // the VVD read and the VTX walk that rewrites them.
+    unsigned char m_nBone[3];
+
+    // w0 and w1. The third is not stored: w0 + w1 + w2 == 1 by definition, so
+    // the shader derives it (vertexlitweighted.vsh) and the vertex spends no
+    // bandwidth on it. A one-bone vertex has w0 == 1.
+    float         m_flWeight[2];
+
+    // How many of the three are real, 1..3. Kept per vertex so a mesh can
+    // report the largest its vertices need, which is what picks the shader
+    // combo - a mesh of entirely rigid vertices should not pay for the
+    // weighted one.
+    unsigned char m_nBoneCount;
 };
 
 //-----------------------------------------------------------------------------
@@ -184,8 +203,23 @@ public:
 
     CUtlVector< IMaterial * >   m_Materials;
 
+    // The bind pose's bounds, straight from the VVD. These describe the
+    // geometry as authored and are what the load-time checks measure against.
     Vector                      m_vMins;
     Vector                      m_vMaxs;
+
+    // The bounds to CULL against.
+    //
+    // The same as the bind bounds for anything rigid, and wider for anything
+    // that animates: an idle moves a character outside the box its vertices
+    // were authored in - the posed-bounds check measures 24% on a citizen and
+    // more on some props - and culling a moving model against a still model's
+    // box pops it out at the edge of the screen while part of it is still
+    // visible. studiomdl records per-sequence bounds for exactly this, and
+    // ApplyIdlePose copies them here once the sequence is chosen.
+    Vector                      m_vCullMins;
+    Vector                      m_vCullMaxs;
+
     bool                        m_bValid = false;
 
     // The model's geometry, uploaded once and kept on the GPU.
@@ -225,6 +259,10 @@ void ResolveModelMaterials();
 // without one and keep using the dynamic path; the count of each is logged.
 //-----------------------------------------------------------------------------
 void BuildStaticMeshes( IMatRenderContext *pRenderContext );
+
+// Diagnostic: give every vertex bone slot 0 at full weight, so the skinned
+// shader blends three copies of one matrix. `flatskin` in hl2u_map.txt.
+void SetFlatSkin( bool bBones, bool bWeights );
 
 //-----------------------------------------------------------------------------
 // How many tristrips were assembled and how many triangles were rejected as

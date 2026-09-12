@@ -45,11 +45,83 @@ struct MapEntity_t
     // Index into the loaded model list once resolved, or -1.
     int        m_nModelIndex;
 
-    // Set for classnames the port recognises as drawable. An entity without
-    // this is parsed and counted but never submitted - a logic_relay has an
-    // origin too, and drawing one would be drawing nothing at a place.
+    // The BSP submodel this entity is, for a "*N" model reference, or -1.
+    //
+    // These are the brush entities: doors, lifts, breakable glass, func_brush
+    // detail, the trigger volumes that happen to be visible. Their geometry is
+    // a run of faces in the map's own face array rather than a file on disk,
+    // so they are drawn by a different path from m_nModelIndex - but they are
+    // just as much "an entity that should appear".
+    int        m_nBrushModel;
+
+    // True for a brush entity that is a volume rather than something to look
+    // at: a trigger, an areaportal, an occluder. Its faces are real and wear a
+    // tools material that carries no "do not draw" flag, so nothing in the BSP
+    // says to skip them - only the classname does.
+    bool       m_bVolumeOnly;
+
+    // Set when m_Model names a studio model. An entity without either this or
+    // m_nBrushModel is parsed and counted but never submitted - a logic_relay
+    // has an origin too, and drawing one would be drawing nothing at a place.
     bool       m_bDrawable;
 };
+
+//-----------------------------------------------------------------------------
+// Linear distance fog, as the map asks for it.
+//
+// Two sets, because a map fogs its world and its 3D skybox separately and the
+// second is the point of the first: the miniature is meant to dissolve into
+// the sky at its far edge, which is what hides the seam between a model of a
+// skyline and the sky behind it. The sky_camera carries its own fogstart and
+// fogend for exactly that, in miniature units, and background01's start is
+// NEGATIVE - the miniature is fogged from the camera outwards, with no clear
+// near band at all.
+//
+// Colour is 0..1, ready for IMatRenderContext::FogColor3f.
+//-----------------------------------------------------------------------------
+struct FogParams_t
+{
+    bool   m_bEnabled;
+    Vector m_vColor;
+    float  m_flStart;
+    float  m_flEnd;
+    float  m_flMaxDensity;
+};
+
+const FogParams_t &WorldFog();
+const FogParams_t &Sky3DFog();
+
+//-----------------------------------------------------------------------------
+// An ambient_generic: a sound at a place.
+//
+// Kept apart from MapEntity_t because it is the one entity class that is not
+// drawable and still matters - a station with a train idling in it and wind
+// over the platform is a different place from a silent one, and none of that
+// is geometry.
+//
+// m_Sound is what the map wrote in "message". It is usually a soundscript name
+// ("Trainyard.train_idle") rather than a file, which is what the sound system
+// resolves through Valve's soundemittersystem.
+//-----------------------------------------------------------------------------
+struct MapAmbient_t
+{
+    CUtlString m_Sound;
+    Vector     m_vOrigin;
+    float      m_flVolume;      // 0..1, from "health" (which Source stores 0..10)
+    float      m_flRadius;
+    int        m_nSpawnFlags;
+
+    // Start silent (spawnflag 16) means the map triggers it later, which needs
+    // a game DLL. Not looping (32) means it is a one-shot.
+    bool StartsSilent() const   { return ( m_nSpawnFlags & 16 ) != 0; }
+    bool IsLooping() const      { return ( m_nSpawnFlags & 32 ) == 0; }
+
+    // Spawnflag 1 is SF_AMBIENT_SOUND_EVERYWHERE: no falloff, no pan.
+    bool IsEverywhere() const   { return ( m_nSpawnFlags & 1 ) != 0; }
+};
+
+int                 AmbientCount();
+const MapAmbient_t *Ambient( int nIndex );
 
 //-----------------------------------------------------------------------------
 // Parse the loaded map's entity lump. Safe to call with no map loaded.

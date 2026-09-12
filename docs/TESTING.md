@@ -167,17 +167,66 @@ background01 nopvs freeze
 | `nofrustum` | Frustum culling off. The reference half of the culling A/B in WORLD.md §7 |
 | `nopvs` | PVS off. Separate from `nofrustum` on purpose — the 3D skybox makes "draw everything" a different picture from "draw the PVS" |
 | `boneprobe <units>` | Displace bone table slot 0 by this many units in z. The only test that can see a broken per-vertex bone index, because the bind pose makes a wrong slot land in the right place anyway. Part of the model moving means slots are reaching the shader; the whole model moving means they are not (WORLD.md §9.10.5) |
+| `noanim` | Freezes every idle at cycle 0, which is what every build before WORLD.md §9.15 produced. The reference half of the animation A/B: with it on, a frame should differ from the old behaviour only where a bone actually moves |
 | `noskin` | Skinning off - skeletal models draw rigid, through the model matrix. The reference half of the bind-pose frame diff in WORLD.md §9.10.5: in the bind pose every skinning matrix is the identity, so on and off must be pixel-identical |
 | `nosky3d` | The 3D skybox pass off. The reference half of the sky A/B in WORLD.md §9.8.2 - what it adds is scenery at the horizon, which is where miniature and world are hardest to tell apart by eye |
 | `freeze` | Camera does not move, so two runs are comparable pixel for pixel |
 | `uitest` | Runs a scripted GamePad sequence into the menu (WORLD.md §8.6.5) - currently one D-pad down then A, which should open gameui's chapter picker. Proves the whole input path with no controller bound |
 | `lookat <substring>[,<dist>[,<aim>]]` | Park the camera in front of the first model whose path *or classname* contains the substring, and freeze it. `dist` scales the standoff (0.28 for a close-up) and `aim` picks the height to look at as a fraction of the model - 0.5 is the middle, 0.93 is a head. A third number turns the approach direction: characters need `-90` because their bind pose faces -y, not +x (WORLD.md §9.9.6). Packed with commas because the tokeniser splits on whitespace. A substring that matches nothing lists every model in the map. See WORLD.md §8.7.10 |
+| `uitest` (audio) | The scripted sequence is also the audio test: arming a menu item plays `UI/buttonrollover.wav` and activating it plays `UI/buttonclick.wav`, so `snd:` reporting `started` above zero proves the device, the mixer, the WAV decoder and the vgui sound hook in one run (WORLD.md §9.11.4) |
 | `vguimessages` | Turns on vgui's own message trace. Loud, and the only practical way to find a message loop — it is what found the `vgui_nav_lock` hang |
 
 The port echoes each flag it recognised at startup, so a typo is visible in the
 log rather than silently doing nothing.
 
+Two census lines print with the frame report and are the first thing to read
+when input or sound is suspect, because each one separates a class of fault
+that otherwise looks identical from the sofa (WORLD.md §9.11.5):
+
+```
+HL2U: input: 120 poll(s), 0 with no new sample (0%), 0 with a button held, 0 event(s) queued
+HL2U: snd: device UP - 2 sound(s) resident, 0 active, 4 started, 0 dropped, 0 refused
+```
+
+`with a button held` at zero while buttons are being pressed is the one that
+found WORLD.md §9.12.1: the port was reading only VPAD (the GamePad) while the
+player's controller was a Pro Controller on KPAD. Both are read now, but the
+same line still separates "the bits are not arriving" from everything
+downstream of them. Under Cemu, check
+`%APPDATA%\Cemu\controllerProfiles\controller0.xml` for `<type>`; any of
+GamePad, Pro Controller, Classic Controller or Wii Remote should work.
+`event(s) queued` at zero as well means nothing is bound at all - no code is
+involved. A non-zero count with
+no `input: press code N -> vgui focus '...'` line means the queue is not
+reaching vgui. A focus of `(none)` means key focus, not input. `snd:` with
+`started` at zero means nothing asked for a sound; `refused` counts the ones
+that were asked for and could not be loaded.
+
 ---
+
+### 4.2 Looking at the screen
+
+The log is the wrong instrument for "is this the right picture", and
+`wiiu::requestFrameDump()` reads zeroes under Cemu (host GPU memory). The crude
+route works and needs nothing from the port: screenshot the Cemu window off the
+desktop and look at the PNG. It found trigger volumes filling the sky in the
+first frame ever captured, on a frame whose log line read like success
+(WORLD.md section 9.16).
+
+Two ways it lies, both with a cheap tell:
+
+- **Stale captures.** `Graphics.CopyFromScreen` on a Vulkan window sometimes
+  returns the previous composite - one diff of two captures three seconds apart
+  came back with *zero* pixels different, including the FPS counter, which
+  changes every frame by construction. **Diff the FPS overlay as a liveness
+  control**: identical means the capture is stale and the rest says nothing.
+  It happens when capturing right after `ShowWindow`/`SetForegroundWindow`;
+  let the window settle and do not touch it between captures.
+- **Small things are invisible.** Magnify with nearest-neighbour before
+  concluding anything - the `TRIGGER` text was three pixels tall in the full
+  frame. For motion, amplify the motion: temporarily scaling the animation rate
+  by 20 turned "pixel-identical" into 30,000 changed pixels and settled in one
+  run what three log counters had not.
 
 ## 5. What success looks like
 

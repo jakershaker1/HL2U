@@ -29,9 +29,15 @@
 #include "tier0/dbg.h"
 
 #include <vpad/input.h>
+#include <padscore/kpad.h>
+#include <padscore/wpad.h>
 
 #include <string.h>
 
+
+// What one poll found across every device. Defined below, next to the readers
+// that fill it; named here because the class declares them.
+struct PollState_t;
 
 class CInputSystemWiiU : public IInputSystem
 {
@@ -50,7 +56,32 @@ public:
     virtual bool Connect(CreateInterfaceFn factory) override { return true; }
     virtual void Disconnect() override {}
     virtual void *QueryInterface(const char *pInterfaceName) override { return NULL; }
-    virtual InitReturnVal_t Init() override { return INIT_OK; }
+    virtual InitReturnVal_t Init() override
+    {
+        // VPAD has to be initialised before VPADRead will answer. Cemu is
+        // forgiving about this and returns samples regardless; real hardware
+        // is not, and reports VPAD_READ_UNINITIALIZED forever - which reads
+        // downstream as "the pad is connected but nothing is pressed", the
+        // one failure this file's logging exists to tell apart. Calling it
+        // twice is harmless, so there is no guard.
+        VPADInit();
+
+        // KPAD is a separate stack for a separate set of devices: the Wii U
+        // Pro Controller, the Classic Controller and Wii Remotes. VPAD reads
+        // the GamePad and nothing else, so without this the port is blind to
+        // every controller that is not the tablet - which is the single
+        // reason a mapped Pro Controller did nothing while the scripted menu
+        // test passed.
+        //
+        // WPADEnableURCC is what lets a Pro Controller appear through KPAD at
+        // all; a title that does not call it sees the pad connect and then
+        // report nothing.
+        KPADInit();
+        WPADEnableURCC( TRUE );
+
+        m_bInitialised = true;
+        return INIT_OK;
+    }
     virtual void Shutdown() override {}
 
 private:
@@ -59,6 +90,9 @@ private:
     // from real input - the cap is here so a malformed read cannot run past
     // the array either.
     enum { MAX_EVENTS = 64 };
+
+    void ReadGamePad( PollState_t &state );
+    void ReadKPad( PollState_t &state );
 
     void QueueButton( ButtonCode_t code, bool bDown );
     void QueueAnalog( AnalogCode_t code, int nValue );
@@ -88,6 +122,23 @@ private:
     int m_nAnalogDelta[ANALOG_CODE_LAST] = {};
 
     bool m_bJoystickEnabled = true;
+    bool m_bInitialised = false;
+
+    // Poll census. The no-sample count is the one that matters: it is how
+    // often VPADRead is asked for a state the pad has not produced yet, and
+    // this file used to treat every one of those as "everything was released".
+    // Reported rather than asserted, because the rate depends on how the
+    // frame rate lines up with the pad's own 60 Hz and that is not something
+    // to reason about from a desk.
+    int m_nPolls = 0;
+    int m_nNoSample = 0;
+    int m_nEventsQueued = 0;
+    int m_nPollsWithButton = 0;
+
+    // What the GamePad was holding at its last real sample, so a poll that
+    // finds no new one contributes the state that still applies rather than
+    // nothing (which the merge would read as "released").
+    uint32_t m_nLastGamePadButtons = 0;
 
 public:
     //--- generated inert defaults -----------------------------------------
@@ -180,6 +231,9 @@ public:
     virtual const wchar_t* GetSteamControllerDescriptionForActionOrigin(EControllerActionOrigin origin) override { return NULL; }
     virtual void SetSkipControllerInitialization(bool bSkip) override { }
     virtual void StartTextInput() override { }
+
+    //--- census -----------------------------------------------------------
+    void ReportPolls();
 };
 
 //-----------------------------------------------------------------------------
@@ -264,112 +318,317 @@ void CInputSystemWiiU::QueueStickAsButtons( int nValue, ButtonCode_t negative,
 }
 
 //-----------------------------------------------------------------------------
-// Read the GamePad and turn it into Source input.
+// The logical buttons this port drives, and the Source code each one becomes.
+//
+// Every physical device fills this same small set, so the merge below is a
+// bitwise OR and the transition logic downstream does not know or care which
+// controller a press came from. Adding a device is adding a reader; it is not
+// adding a code path.
 //-----------------------------------------------------------------------------
-void CInputSystemWiiU::PollInputState()
+enum LogicalButton_t
 {
-    ++m_nPollCount;
-    m_nEventCount = 0;
+    LB_A = 0, LB_B, LB_X, LB_Y,
+    LB_L, LB_R, LB_ZL, LB_ZR,
+    LB_START, LB_BACK,
+    LB_STICK1, LB_STICK2,
+    LB_UP, LB_DOWN, LB_LEFT, LB_RIGHT,
+    LB_COUNT
+};
 
+static const ButtonCode_t kLogicalToButtonCode[LB_COUNT] =
+{
+    // Face buttons. Nintendo's A/B and X/Y sit where Xbox's B/A and Y/X do
+    // physically, but Source's KEY_XBUTTON_A means "accept" and on every
+    // Nintendo pad that is A - so this maps by role, not by position, and a
+    // stock joystick binding does the right thing.
+    KEY_XBUTTON_A, KEY_XBUTTON_B, KEY_XBUTTON_X, KEY_XBUTTON_Y,
+    KEY_XBUTTON_LEFT_SHOULDER, KEY_XBUTTON_RIGHT_SHOULDER,
+    // ZL/ZR are digital on this hardware but Source treats the triggers as
+    // axis-buttons; reporting them as such is what lets +attack bind to them.
+    KEY_XBUTTON_LTRIGGER, KEY_XBUTTON_RTRIGGER,
+    KEY_XBUTTON_START, KEY_XBUTTON_BACK,
+    KEY_XBUTTON_STICK1, KEY_XBUTTON_STICK2,
+    KEY_XBUTTON_UP, KEY_XBUTTON_DOWN, KEY_XBUTTON_LEFT, KEY_XBUTTON_RIGHT,
+};
+
+//-----------------------------------------------------------------------------
+// What one poll found, across every device.
+//-----------------------------------------------------------------------------
+struct PollState_t
+{
+    uint32_t m_nButtons;      // bit per LogicalButton_t
+    float    m_flLeftX, m_flLeftY;
+    float    m_flRightX, m_flRightY;
+    bool     m_bAnyDevice;    // at least one controller answered
+
+    void Set( LogicalButton_t b, bool bDown )
+    {
+        if ( bDown )
+            m_nButtons |= ( 1u << b );
+    }
+
+    // Sticks merge by magnitude rather than by sum: two devices pushing the
+    // same way must not produce double deflection, and a device sitting at
+    // rest must not cancel one that is being used.
+    void Stick( float &flOut, float flIn )
+    {
+        if ( ( flIn < 0.0f ? -flIn : flIn ) > ( flOut < 0.0f ? -flOut : flOut ) )
+            flOut = flIn;
+    }
+};
+
+//-----------------------------------------------------------------------------
+// The GamePad, through VPAD.
+//-----------------------------------------------------------------------------
+void CInputSystemWiiU::ReadGamePad( PollState_t &state )
+{
     VPADStatus status;
     VPADReadError err = VPAD_READ_SUCCESS;
 
     const int32_t nRead = VPADRead( VPAD_CHAN_0, &status, 1, &err );
 
-    // Say once whether there is a pad at all.
+    // NO_SAMPLES is not a failure, and treating it as one is a bug this code
+    // had. The GamePad produces a sample every 1/60 s; the game polls once per
+    // rendered frame, which is close to but not locked to that rate, so a
+    // handful of polls every second legitimately find nothing new. "No new
+    // sample" means the pad's state is UNCHANGED, not that everything was let
+    // go - releasing on it turns a held button into a press/release/press
+    // stutter at the frame rate, which in a vgui menu is a single tap on the
+    // stick walking several items down the list. Report the device as present
+    // and contribute the state we already had.
+    if ( nRead <= 0 && err == VPAD_READ_NO_SAMPLES )
+    {
+        ++m_nNoSample;
+        state.m_bAnyDevice = true;
+        state.m_nButtons |= m_nLastGamePadButtons;
+        return;
+    }
+
+    if ( nRead <= 0 || err != VPAD_READ_SUCCESS )
+    {
+        m_nLastGamePadButtons = 0;
+        return;
+    }
+
+    state.m_bAnyDevice = true;
+
+    const uint32_t h = status.hold;
+    uint32_t nBefore = state.m_nButtons;
+
+    state.Set( LB_A,     ( h & VPAD_BUTTON_A ) != 0 );
+    state.Set( LB_B,     ( h & VPAD_BUTTON_B ) != 0 );
+    state.Set( LB_X,     ( h & VPAD_BUTTON_X ) != 0 );
+    state.Set( LB_Y,     ( h & VPAD_BUTTON_Y ) != 0 );
+    state.Set( LB_L,     ( h & VPAD_BUTTON_L ) != 0 );
+    state.Set( LB_R,     ( h & VPAD_BUTTON_R ) != 0 );
+    state.Set( LB_ZL,    ( h & VPAD_BUTTON_ZL ) != 0 );
+    state.Set( LB_ZR,    ( h & VPAD_BUTTON_ZR ) != 0 );
+    state.Set( LB_START, ( h & VPAD_BUTTON_PLUS ) != 0 );
+    state.Set( LB_BACK,  ( h & VPAD_BUTTON_MINUS ) != 0 );
+    state.Set( LB_STICK1, ( h & VPAD_BUTTON_STICK_L ) != 0 );
+    state.Set( LB_STICK2, ( h & VPAD_BUTTON_STICK_R ) != 0 );
+    state.Set( LB_UP,    ( h & VPAD_BUTTON_UP ) != 0 );
+    state.Set( LB_DOWN,  ( h & VPAD_BUTTON_DOWN ) != 0 );
+    state.Set( LB_LEFT,  ( h & VPAD_BUTTON_LEFT ) != 0 );
+    state.Set( LB_RIGHT, ( h & VPAD_BUTTON_RIGHT ) != 0 );
+
+    m_nLastGamePadButtons = state.m_nButtons & ~nBefore;
+
+    state.Stick( state.m_flLeftX,  status.leftStick.x );
+    state.Stick( state.m_flLeftY,  status.leftStick.y );
+    state.Stick( state.m_flRightX, status.rightStick.x );
+    state.Stick( state.m_flRightY, status.rightStick.y );
+}
+
+//-----------------------------------------------------------------------------
+// Pro Controllers, Classic Controllers and Wii Remotes, through KPAD.
+//
+// This is the half that was missing, and it is why "my controller does nothing"
+// and "the scripted menu test passes" were both true at once. VPAD_CHAN_0 is
+// the GamePad and ONLY the GamePad. A Wii U Pro Controller is a different
+// device on a different bus - KPAD/WPAD - and no amount of reading VPAD will
+// ever see it. Under Cemu the failure is especially quiet: the emulator always
+// presents a GamePad on VPAD channel 0, so VPADRead succeeds and reports
+// "reading ok" every time while every button the player mapped is being
+// delivered to the Pro Controller the port never read.
+//
+// Four channels, because KPAD numbers its controllers separately from the
+// GamePad and player one may be on any of them.
+//-----------------------------------------------------------------------------
+void CInputSystemWiiU::ReadKPad( PollState_t &state )
+{
+    for ( int nChan = 0; nChan < 4; ++nChan )
+    {
+        KPADStatus status;
+        KPADError err = KPAD_ERROR_OK;
+
+        const int32_t nRead =
+            (int32_t)KPADReadEx( (KPADChan)nChan, &status, 1, &err );
+
+        if ( nRead <= 0 || err != KPAD_ERROR_OK )
+            continue;
+
+        state.m_bAnyDevice = true;
+
+        switch ( status.extensionType )
+        {
+        case WPAD_EXT_PRO_CONTROLLER:
+        {
+            const uint32_t h = status.pro.hold;
+            state.Set( LB_A,     ( h & WPAD_PRO_BUTTON_A ) != 0 );
+            state.Set( LB_B,     ( h & WPAD_PRO_BUTTON_B ) != 0 );
+            state.Set( LB_X,     ( h & WPAD_PRO_BUTTON_X ) != 0 );
+            state.Set( LB_Y,     ( h & WPAD_PRO_BUTTON_Y ) != 0 );
+            state.Set( LB_L,     ( h & WPAD_PRO_TRIGGER_L ) != 0 );
+            state.Set( LB_R,     ( h & WPAD_PRO_TRIGGER_R ) != 0 );
+            state.Set( LB_ZL,    ( h & WPAD_PRO_TRIGGER_ZL ) != 0 );
+            state.Set( LB_ZR,    ( h & WPAD_PRO_TRIGGER_ZR ) != 0 );
+            state.Set( LB_START, ( h & WPAD_PRO_BUTTON_PLUS ) != 0 );
+            state.Set( LB_BACK,  ( h & WPAD_PRO_BUTTON_MINUS ) != 0 );
+            state.Set( LB_STICK1, ( h & WPAD_PRO_BUTTON_STICK_L ) != 0 );
+            state.Set( LB_STICK2, ( h & WPAD_PRO_BUTTON_STICK_R ) != 0 );
+            state.Set( LB_UP,    ( h & WPAD_PRO_BUTTON_UP ) != 0 );
+            state.Set( LB_DOWN,  ( h & WPAD_PRO_BUTTON_DOWN ) != 0 );
+            state.Set( LB_LEFT,  ( h & WPAD_PRO_BUTTON_LEFT ) != 0 );
+            state.Set( LB_RIGHT, ( h & WPAD_PRO_BUTTON_RIGHT ) != 0 );
+
+            state.Stick( state.m_flLeftX,  status.pro.leftStick.x );
+            state.Stick( state.m_flLeftY,  status.pro.leftStick.y );
+            state.Stick( state.m_flRightX, status.pro.rightStick.x );
+            state.Stick( state.m_flRightY, status.pro.rightStick.y );
+            break;
+        }
+
+        case WPAD_EXT_CLASSIC:
+        case WPAD_EXT_MPLUS_CLASSIC:
+        {
+            const uint32_t h = status.classic.hold;
+            state.Set( LB_A,     ( h & WPAD_CLASSIC_BUTTON_A ) != 0 );
+            state.Set( LB_B,     ( h & WPAD_CLASSIC_BUTTON_B ) != 0 );
+            state.Set( LB_X,     ( h & WPAD_CLASSIC_BUTTON_X ) != 0 );
+            state.Set( LB_Y,     ( h & WPAD_CLASSIC_BUTTON_Y ) != 0 );
+            state.Set( LB_L,     ( h & WPAD_CLASSIC_BUTTON_L ) != 0 );
+            state.Set( LB_R,     ( h & WPAD_CLASSIC_BUTTON_R ) != 0 );
+            state.Set( LB_ZL,    ( h & WPAD_CLASSIC_BUTTON_ZL ) != 0 );
+            state.Set( LB_ZR,    ( h & WPAD_CLASSIC_BUTTON_ZR ) != 0 );
+            state.Set( LB_START, ( h & WPAD_CLASSIC_BUTTON_PLUS ) != 0 );
+            state.Set( LB_BACK,  ( h & WPAD_CLASSIC_BUTTON_MINUS ) != 0 );
+            state.Set( LB_UP,    ( h & WPAD_CLASSIC_BUTTON_UP ) != 0 );
+            state.Set( LB_DOWN,  ( h & WPAD_CLASSIC_BUTTON_DOWN ) != 0 );
+            state.Set( LB_LEFT,  ( h & WPAD_CLASSIC_BUTTON_LEFT ) != 0 );
+            state.Set( LB_RIGHT, ( h & WPAD_CLASSIC_BUTTON_RIGHT ) != 0 );
+
+            state.Stick( state.m_flLeftX,  status.classic.leftStick.x );
+            state.Stick( state.m_flLeftY,  status.classic.leftStick.y );
+            state.Stick( state.m_flRightX, status.classic.rightStick.x );
+            state.Stick( state.m_flRightY, status.classic.rightStick.y );
+            break;
+        }
+
+        default:
+        {
+            // A bare Wii Remote, or one with a Nunchuk. Held sideways, which
+            // is the only way its face buttons make sense for a menu: A and B
+            // are accept and back, 1 and 2 fall where X and Y would, and the
+            // d-pad rotates with the remote. Not a good way to play Half-Life
+            // 2, but a perfectly good way to work a menu, and a player with
+            // nothing else plugged in should not be stuck.
+            const uint32_t h = status.hold;
+            state.Set( LB_A,     ( h & WPAD_BUTTON_A ) != 0 );
+            state.Set( LB_B,     ( h & WPAD_BUTTON_B ) != 0 );
+            state.Set( LB_X,     ( h & WPAD_BUTTON_1 ) != 0 );
+            state.Set( LB_Y,     ( h & WPAD_BUTTON_2 ) != 0 );
+            state.Set( LB_START, ( h & WPAD_BUTTON_PLUS ) != 0 );
+            state.Set( LB_BACK,  ( h & WPAD_BUTTON_MINUS ) != 0 );
+
+            // Sideways: the remote's "up" is the player's left.
+            state.Set( LB_UP,    ( h & WPAD_BUTTON_RIGHT ) != 0 );
+            state.Set( LB_DOWN,  ( h & WPAD_BUTTON_LEFT ) != 0 );
+            state.Set( LB_LEFT,  ( h & WPAD_BUTTON_UP ) != 0 );
+            state.Set( LB_RIGHT, ( h & WPAD_BUTTON_DOWN ) != 0 );
+
+            if ( status.extensionType == WPAD_EXT_NUNCHUK ||
+                 status.extensionType == WPAD_EXT_MPLUS_NUNCHUK )
+            {
+                state.Set( LB_ZL, ( status.nunchuk.hold & WPAD_NUNCHUK_BUTTON_Z ) != 0 );
+                state.Set( LB_ZR, ( status.nunchuk.hold & WPAD_NUNCHUK_BUTTON_C ) != 0 );
+                state.Stick( state.m_flLeftX, status.nunchuk.stick.x );
+                state.Stick( state.m_flLeftY, status.nunchuk.stick.y );
+            }
+            break;
+        }
+        }
+    }
+}
+
+//-----------------------------------------------------------------------------
+// Read every controller and turn the result into Source input.
+//-----------------------------------------------------------------------------
+void CInputSystemWiiU::PollInputState()
+{
+    ++m_nPollCount;
+    m_nEventCount = 0;
+    ++m_nPolls;
+
+    PollState_t state;
+    memset( &state, 0, sizeof( state ) );
+
+    if ( m_bJoystickEnabled )
+    {
+        ReadGamePad( state );
+        ReadKPad( state );
+    }
+
+    // Say once what answered, and what did not.
     //
     // Everything downstream reports a pad that reads successfully and is not
     // being touched exactly the same as no pad: zero on every axis, nothing
-    // held. Those need different fixes - one is a controller that is not bound,
-    // the other is a translation that is not working - and without this line
-    // there is nothing anywhere that tells them apart.
-    //
-    // VPAD_CHAN_0 is the GamePad specifically. Under Cemu that means the
-    // emulated controller 1 has to be set to "Wii U GamePad"; with it set to a
-    // Pro Controller or a Classic Controller this read fails every frame and
-    // the port sees no input at all, which is not obvious from anything on
-    // screen.
+    // held. Those need different fixes - one is a controller that is not
+    // bound, the other is a translation that is not working - and without this
+    // line there is nothing anywhere that tells them apart.
     static bool s_bReportedRead = false;
-    if ( !s_bReportedRead )
+    if ( !s_bReportedRead && state.m_bAnyDevice )
     {
-        if ( nRead > 0 && err == VPAD_READ_SUCCESS )
-        {
-            Msg( "HL2U: input: GamePad on VPAD_CHAN_0 reading ok\n" );
-            s_bReportedRead = true;
-        }
-        else if ( err != VPAD_READ_NO_SAMPLES )
-        {
-            // NO_SAMPLES is ordinary at startup - the pad has been found but
-            // has not produced a sample yet - so only a real error is worth
-            // a line, and only the first one.
-            Warning( "HL2U: input: VPADRead(VPAD_CHAN_0) failed, err=%d, "
-                     "read=%d. No GamePad input will reach anything. Under "
-                     "Cemu, set emulated controller 1 to 'Wii U GamePad'.\n",
-                     (int)err, (int)nRead );
-            s_bReportedRead = true;
-        }
+        Msg( "HL2U: input: controller found (GamePad via VPAD and/or "
+             "Pro/Classic/Remote via KPAD)\n" );
+        s_bReportedRead = true;
     }
 
-    if ( nRead <= 0 || err != VPAD_READ_SUCCESS || !m_bJoystickEnabled )
+    if ( !state.m_bAnyDevice )
     {
-        // No pad this frame. Release anything that was held rather than
-        // leaving it stuck down - a button that never comes up is worse than
-        // one that never goes down, because it keeps firing.
-        for ( int i = JOYSTICK_FIRST; i <= JOYSTICK_LAST; ++i )
+        // No controller at all this frame. Release anything that was held
+        // rather than leaving it stuck down - a button that never comes up is
+        // worse than one that never goes down, because it keeps firing.
+        for ( int i = 0; i < LB_COUNT; ++i )
         {
-            if ( m_bButtonDown[i] )
-                QueueButton( (ButtonCode_t)i, false );
+            if ( m_bButtonDown[kLogicalToButtonCode[i]] )
+                QueueButton( kLogicalToButtonCode[i], false );
         }
         return;
     }
 
-    const uint32_t h = status.hold;
-
-    // Face buttons. Nintendo's A/B and X/Y sit where Xbox's B/A and Y/X do
-    // physically, but Source's KEY_XBUTTON_A means "accept" and on Wii U that
-    // is A - so this maps by role, not by position, and a stock joystick
-    // binding does the right thing.
-    QueueButton( KEY_XBUTTON_A, ( h & VPAD_BUTTON_A ) != 0 );
-    QueueButton( KEY_XBUTTON_B, ( h & VPAD_BUTTON_B ) != 0 );
-    QueueButton( KEY_XBUTTON_X, ( h & VPAD_BUTTON_X ) != 0 );
-    QueueButton( KEY_XBUTTON_Y, ( h & VPAD_BUTTON_Y ) != 0 );
-
-    QueueButton( KEY_XBUTTON_LEFT_SHOULDER,  ( h & VPAD_BUTTON_L ) != 0 );
-    QueueButton( KEY_XBUTTON_RIGHT_SHOULDER, ( h & VPAD_BUTTON_R ) != 0 );
-
-    // ZL/ZR are digital on this hardware but Source treats the triggers as
-    // axis-buttons; reporting them as such is what lets +attack bind to them.
-    QueueButton( KEY_XBUTTON_LTRIGGER, ( h & VPAD_BUTTON_ZL ) != 0 );
-    QueueButton( KEY_XBUTTON_RTRIGGER, ( h & VPAD_BUTTON_ZR ) != 0 );
-
-    QueueButton( KEY_XBUTTON_START, ( h & VPAD_BUTTON_PLUS ) != 0 );
-    QueueButton( KEY_XBUTTON_BACK,  ( h & VPAD_BUTTON_MINUS ) != 0 );
-
-    QueueButton( KEY_XBUTTON_STICK1, ( h & VPAD_BUTTON_STICK_L ) != 0 );
-    QueueButton( KEY_XBUTTON_STICK2, ( h & VPAD_BUTTON_STICK_R ) != 0 );
-
-    // D-pad, as POV buttons.
-    QueueButton( KEY_XBUTTON_UP,    ( h & VPAD_BUTTON_UP ) != 0 );
-    QueueButton( KEY_XBUTTON_DOWN,  ( h & VPAD_BUTTON_DOWN ) != 0 );
-    QueueButton( KEY_XBUTTON_LEFT,  ( h & VPAD_BUTTON_LEFT ) != 0 );
-    QueueButton( KEY_XBUTTON_RIGHT, ( h & VPAD_BUTTON_RIGHT ) != 0 );
+    for ( int i = 0; i < LB_COUNT; ++i )
+    {
+        QueueButton( kLogicalToButtonCode[i],
+                     ( state.m_nButtons & ( 1u << i ) ) != 0 );
+    }
 
     // Sticks.
     //
-    // VPAD gives -1..1 floats; Source's joystick path is written against
-    // DirectInput's -32768..32767, and in_joystick.cpp scales against that
-    // range. The y axes are negated because Source's convention is
-    // screen-style (positive is down/back) while VPAD's is stick-style.
+    // VPAD and KPAD both give -1..1 floats; Source's joystick path is written
+    // against DirectInput's -32768..32767, and in_joystick.cpp scales against
+    // that range. The y axes are negated because Source's convention is
+    // screen-style (positive is down/back) while the pads' is stick-style.
     //
     // The deadzone is deliberately NOT applied here. Source has its own
     // (joy_deadzone / joy_response_curve), and applying one at this level
     // would silently compose with it - the player would set a deadzone and get
     // a larger one, with nothing to explain the difference.
     const float kScale = 32767.0f;
-    const int nLeftX  = (int)(  status.leftStick.x  * kScale );
-    const int nLeftY  = (int)( -status.leftStick.y  * kScale );
-    const int nRightX = (int)(  status.rightStick.x * kScale );
-    const int nRightY = (int)( -status.rightStick.y * kScale );
+    const int nLeftX  = (int)(  state.m_flLeftX  * kScale );
+    const int nLeftY  = (int)( -state.m_flLeftY  * kScale );
+    const int nRightX = (int)(  state.m_flRightX * kScale );
+    const int nRightY = (int)( -state.m_flRightY * kScale );
 
     QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_X ), nLeftX );
     QueueAnalog( JOYSTICK_AXIS( 0, JOY_AXIS_Y ), nLeftY );
@@ -386,8 +645,36 @@ void CInputSystemWiiU::PollInputState()
     QueueStickAsButtons( nLeftY,  KEY_XSTICK1_UP,   KEY_XSTICK1_DOWN );
     QueueStickAsButtons( nRightX, KEY_XSTICK2_LEFT, KEY_XSTICK2_RIGHT );
     QueueStickAsButtons( nRightY, KEY_XSTICK2_UP,   KEY_XSTICK2_DOWN );
+
+    m_nEventsQueued += m_nEventCount;
+    if ( state.m_nButtons != 0 )
+        ++m_nPollsWithButton;
+}
+
+//-----------------------------------------------------------------------------
+void CInputSystemWiiU::ReportPolls()
+{
+    const int nPct = m_nPolls > 0 ? ( m_nNoSample * 100 / m_nPolls ) : 0;
+    Msg( "HL2U: input: %d poll(s), %d with no new sample (%d%%), "
+         "%d with a button held, %d event(s) queued\n",
+         m_nPolls, m_nNoSample, nPct, m_nPollsWithButton, m_nEventsQueued );
 }
 
 static CInputSystemWiiU g_InputSystemWiiU;
+
+//-----------------------------------------------------------------------------
+// The census, reachable without the concrete type.
+//
+// IInputSystem has no method for this and should not grow one - it is a
+// vendored interface, and the count is a property of THIS implementation's
+// relationship with VPAD rather than of input in general. A free function
+// declared where it is called is the same arrangement sky_draw.cpp uses for
+// gl_warp's three entry points.
+//-----------------------------------------------------------------------------
+void HL2U_ReportInputPolls()
+{
+    g_InputSystemWiiU.ReportPolls();
+}
+
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CInputSystemWiiU, IInputSystem,
                                   INPUTSYSTEM_INTERFACE_VERSION, g_InputSystemWiiU)

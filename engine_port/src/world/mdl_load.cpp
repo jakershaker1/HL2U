@@ -407,26 +407,79 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
             out.m_vTexCoord.x = pSrc->m_vecTexCoord.x;
             out.m_vTexCoord.y = pSrc->m_vecTexCoord.y;
 
-            // The dominant bone: the one carrying the most weight.
+            // Up to three bones, ordered by descending weight.
             //
-            // Only the dominant one is kept, which is what a rigid one-bone
-            // shader can use. At a joint, where a vertex genuinely belongs to
-            // up to three bones, it snaps to one of them - a real quality loss
-            // with a real fix (the weighted combo, which exists), recorded here
-            // rather than discovered at an elbow later.
-            out.m_nBone = 0;
+            // This used to keep only the dominant one, which is what a rigid
+            // one-bone shader can use, and the comment here said so and called
+            // it "a real quality loss with a real fix (the weighted combo,
+            // which exists)". That is what the loss looks like on screen: at
+            // every joint the surface belongs partly to two bones, and
+            // snapping each vertex wholly to one tears the two halves apart as
+            // the joint bends. Elbows, shoulders, hips and waists stretch.
+            //
+            // Ordering by weight matters twice. The shader derives the third
+            // weight as 1 - w0 - w1, so the two it is handed have to be the
+            // two that carry the most; and slot 0 stays the dominant bone,
+            // which is what the load-time checks and the rigid fallback below
+            // still read.
+            out.m_nBone[0] = 0;
+            out.m_nBone[1] = 0;
+            out.m_nBone[2] = 0;
+            out.m_flWeight[0] = 1.0f;
+            out.m_flWeight[1] = 0.0f;
+            out.m_nBoneCount = 1;
             {
                 const mstudioboneweight_t &w = pSrc->m_BoneWeights;
                 const int nCount = ( w.numbones > 0 && w.numbones <= 3 )
                                        ? w.numbones : 1;
-                float flBest = -1.0f;
+
+                // Insertion sort over at most three entries, weight
+                // descending. A zero-weight bone is dropped rather than
+                // carried: it would consume a slot in the batch's bone table
+                // and contribute nothing.
+                int   nBone[3] = { 0, 0, 0 };
+                float flWeight[3] = { 0.0f, 0.0f, 0.0f };
+                int   nKept = 0;
+
                 for ( int i = 0; i < nCount; ++i )
                 {
                     const float flW = w.weight[i];
-                    if ( flW > flBest )
+                    if ( flW <= 0.0f )
+                        continue;
+
+                    int nAt = nKept;
+                    while ( nAt > 0 && flWeight[nAt - 1] < flW )
                     {
-                        flBest = flW;
-                        out.m_nBone = (unsigned char)( w.bone[i] & 0xFF );
+                        flWeight[nAt] = flWeight[nAt - 1];
+                        nBone[nAt] = nBone[nAt - 1];
+                        --nAt;
+                    }
+                    flWeight[nAt] = flW;
+                    nBone[nAt] = w.bone[i] & 0xFF;
+                    ++nKept;
+                }
+
+                if ( nKept > 0 )
+                {
+                    out.m_nBoneCount = (unsigned char)nKept;
+                    for ( int i = 0; i < nKept; ++i )
+                        out.m_nBone[i] = (unsigned char)nBone[i];
+
+                    // Renormalise. studiomdl's weights sum to 1 already, but a
+                    // dropped zero cannot change that and a rounded one can:
+                    // a sum slightly under 1 makes the derived w2 slightly
+                    // positive on a two-bone vertex, which pulls it a little
+                    // towards a bone it does not belong to.
+                    float flSum = 0.0f;
+                    for ( int i = 0; i < nKept; ++i )
+                        flSum += flWeight[i];
+
+                    if ( flSum > 0.0f )
+                    {
+                        const float flInv = 1.0f / flSum;
+                        out.m_flWeight[0] = flWeight[0] * flInv;
+                        out.m_flWeight[1] = ( nKept > 1 )
+                                                ? flWeight[1] * flInv : 0.0f;
                     }
                 }
             }
@@ -561,6 +614,7 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
                 ModelMesh_t out;
                 out.m_nFirstBone = 0;
                 out.m_nBoneCount = 0;
+                out.m_nMaxBoneWeights = 1;
                 out.m_nMaterial = nMaterial;
                 out.m_nFirstIndex = pModel->m_Indices.Count();
                 out.m_nIndexCount = 0;
@@ -649,6 +703,7 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
                             stripOut.m_nVertexCount = 0;
                             stripOut.m_nFirstBone = pModel->m_BoneTable.Count();
                             stripOut.m_nBoneCount = 0;
+                            stripOut.m_nMaxBoneWeights = 1;
 
                             // The strip's bone table, built from the REAL
                             // bone indices its vertices carry, filled in as
@@ -673,6 +728,10 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
                             // and the dominant bones are a subset of those.
                             unsigned char slotToBone[kMaxBonesPerBatch];
                             int nSlots = 0;
+
+                            // The most bones any one vertex in this strip
+                            // blends. Picks the shader combo at draw time.
+                            int nMaxVertBones = 1;
 
                             // Group vertex -> our vertex, built as it goes so a
                             // strip carries only the vertices it uses.
@@ -725,39 +784,72 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
                                         break;
                                     }
 
-                                    // Copy the VVD vertex, then replace the
+                                    // Copy the VVD vertex, then replace each
                                     // real bone index it carries with the slot
                                     // this strip gives that bone.
+                                    //
+                                    // All three, not just the dominant one:
+                                    // the batch's bone table has to name every
+                                    // bone any of its vertices blends, or a
+                                    // weighted vertex indexes a slot holding
+                                    // some other bone's matrix. The set is
+                                    // still bounded - studiomdl's
+                                    // maxBonesPerStrip is the count of bones
+                                    // the whole strip references, which is
+                                    // exactly what this collects.
                                     ModelVertex_t v =
                                         pModel->m_Vertices[nMeshVertBase + nMeshVert];
 
-                                    int nSlot = -1;
-                                    for ( int sc = 0; sc < nSlots; ++sc )
+                                    const int nVertBones =
+                                        ( v.m_nBoneCount >= 1 && v.m_nBoneCount <= 3 )
+                                            ? v.m_nBoneCount : 1;
+
+                                    for ( int nb = 0; nb < nVertBones && bOk; ++nb )
                                     {
-                                        if ( slotToBone[sc] == v.m_nBone )
+                                        int nSlot = -1;
+                                        for ( int sc = 0; sc < nSlots; ++sc )
                                         {
-                                            nSlot = sc;
-                                            break;
+                                            if ( slotToBone[sc] == v.m_nBone[nb] )
+                                            {
+                                                nSlot = sc;
+                                                break;
+                                            }
                                         }
+
+                                        if ( nSlot < 0 )
+                                        {
+                                            if ( nSlots >= kMaxBonesPerBatch )
+                                            {
+                                                // Cannot happen for a file
+                                                // studiomdl produced, and is a
+                                                // dropped triangle rather than
+                                                // a silently wrong one if it
+                                                // does.
+                                                ++g_nBoneTableOverflow;
+                                                bOk = false;
+                                                break;
+                                            }
+                                            nSlot = nSlots;
+                                            slotToBone[nSlots++] = v.m_nBone[nb];
+                                        }
+
+                                        v.m_nBone[nb] = (unsigned char)nSlot;
                                     }
 
-                                    if ( nSlot < 0 )
-                                    {
-                                        if ( nSlots >= kMaxBonesPerBatch )
-                                        {
-                                            // Cannot happen for a file
-                                            // studiomdl produced, and is a
-                                            // dropped triangle rather than a
-                                            // silently wrong one if it does.
-                                            ++g_nBoneTableOverflow;
-                                            bOk = false;
-                                            break;
-                                        }
-                                        nSlot = nSlots;
-                                        slotToBone[nSlots++] = v.m_nBone;
-                                    }
+                                    if ( !bOk )
+                                        break;
 
-                                    v.m_nBone = (unsigned char)nSlot;
+                                    // Unused slots point at the dominant bone
+                                    // rather than at whatever byte was there.
+                                    // Their weight is zero so they contribute
+                                    // nothing either way, but a stray index is
+                                    // still an index the shader will clamp and
+                                    // address with.
+                                    for ( int nb = nVertBones; nb < 3; ++nb )
+                                        v.m_nBone[nb] = v.m_nBone[0];
+
+                                    if ( nVertBones > nMaxVertBones )
+                                        nMaxVertBones = nVertBones;
 
                                     const int nNew = pModel->m_Vertices.Count() -
                                                      stripOut.m_nFirstVertex;
@@ -798,6 +890,7 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
                             for ( int sc = 0; sc < nSlots; ++sc )
                                 pModel->m_BoneTable.AddToTail( slotToBone[sc] );
                             stripOut.m_nBoneCount = nSlots;
+                            stripOut.m_nMaxBoneWeights = nMaxVertBones;
 
                             if ( stripOut.m_nIndexCount > 0 && nSlots > 0 )
                                 pModel->m_Meshes.AddToTail( stripOut );
@@ -893,6 +986,12 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
 
     pModel->m_bValid = ( pModel->m_Indices.Count() > 0 );
 
+    // Until a sequence is chosen the model does not move, so the bind bounds
+    // are the right thing to cull against. ApplyIdlePose widens these for
+    // anything it animates.
+    pModel->m_vCullMins = pModel->m_vMins;
+    pModel->m_vCullMaxs = pModel->m_vMaxs;
+
     if ( !pModel->m_bValid )
     {
         Warning( "HL2U: mdl: %s produced no geometry\n", pszPath );
@@ -935,6 +1034,67 @@ void ReportModelGeometry()
 
     Msg( "HL2U: mdl: %d model(s) with a skeleton, most bones %d (limit %d)\n",
          nSkeletal, nMaxBones, 53 );
+
+    // What the skinned vertices actually carry.
+    //
+    // Every check above this one is about the SKELETON. None looks at the two
+    // numbers the shader blends with, and a `nopose` render - where all 53
+    // slots hold the same matrix, so the bone INDEX cannot matter - still came
+    // out torn. That leaves the weights, and leaves them unmeasured: the
+    // shader derives w2 = 1 - w0 - w1, which is a convex combination only
+    // while w0 + w1 <= 1. Past that w2 goes negative and the blend
+    // extrapolates instead of interpolating - the vertex leaves the model.
+    {
+        int nVerts = 0, nOverOne = 0, nSlotOver = 0;
+        float flMaxSum = 0.0f, flMinSum = 2.0f;
+        const CStudioModel *pWorstSum = NULL;
+
+        for ( int i = 0; i < g_Models.Count(); ++i )
+        {
+            const CStudioModel *pModel = g_Models[i];
+            if ( !pModel || pModel->m_Bones.Count() <= 1 )
+                continue;
+
+            for ( int m = 0; m < pModel->m_Meshes.Count(); ++m )
+            {
+                const ModelMesh_t &mesh = pModel->m_Meshes[m];
+                if ( mesh.m_nBoneCount <= 0 )
+                    continue;
+
+                for ( int v = 0; v < mesh.m_nVertexCount; ++v )
+                {
+                    const int nVert = mesh.m_nFirstVertex + v;
+                    if ( !pModel->m_Vertices.IsValidIndex( nVert ) )
+                        break;
+
+                    const ModelVertex_t &vert = pModel->m_Vertices[nVert];
+                    const float flSum = vert.m_flWeight[0] + vert.m_flWeight[1];
+
+                    ++nVerts;
+                    if ( flSum > 1.001f )
+                    {
+                        ++nOverOne;
+                        if ( flSum > flMaxSum )
+                            pWorstSum = pModel;
+                    }
+                    if ( flSum > flMaxSum ) flMaxSum = flSum;
+                    if ( flSum < flMinSum ) flMinSum = flSum;
+
+                    for ( int k = 0; k < 3; ++k )
+                    {
+                        if ( vert.m_nBone[k] >= mesh.m_nBoneCount ||
+                             vert.m_nBone[k] >= 53 )
+                            ++nSlotOver;
+                    }
+                }
+            }
+        }
+
+        Msg( "HL2U: mdl: skin weights - %d vertex(es), w0+w1 in %.4f..%.4f, "
+             "%d over 1.0 (%s); %d slot(s) out of range\n",
+             nVerts, flMinSum, flMaxSum, nOverOne,
+             pWorstSum ? pWorstSum->m_Name.Get() : "-", nSlotOver );
+    }
 
     if ( g_nBoneTableOverflow )
     {
@@ -997,7 +1157,7 @@ void ReportModelGeometry()
                 if ( !pModel->m_Vertices.IsValidIndex( nVert ) )
                     break;
 
-                const int nSlot = pModel->m_Vertices[nVert].m_nBone;
+                const int nSlot = pModel->m_Vertices[nVert].m_nBone[0];
                 if ( nSlot >= mesh.m_nBoneCount )
                 {
                     ++nSlotOutOfRange;
@@ -1222,6 +1382,15 @@ void UnloadModels()
     UnloadStudioGlue();
 }
 
+bool g_bFlatBones = false;
+bool g_bFlatWeights = false;
+
+void SetFlatSkin( bool bBones, bool bWeights )
+{
+    g_bFlatBones = bBones;
+    g_bFlatWeights = bWeights;
+}
+
 void BuildStaticMeshes( IMatRenderContext *pRenderContext )
 {
     if ( !pRenderContext )
@@ -1283,7 +1452,44 @@ void BuildStaticMeshes( IMatRenderContext *pRenderContext )
             // exactly the right place. It only matters once a pose exists,
             // which is the worst time to discover the attribute never reached
             // the buffer.
-            builder.BoneMatrix( 0, src.m_nBone );
+            // All three bone slots and the two stored weights.
+            //
+            // The third weight is not written: the shader derives it as
+            // 1 - w0 - w1 (vertexlitweighted.vsh), which is also why the two
+            // written here have to be the two largest - mdl_load sorts them.
+            // A single-bone vertex carries w0 = 1, which makes the weighted
+            // shader agree exactly with the rigid one for that vertex.
+            // `flatskin` writes slot 0 at full weight for every vertex,
+            // which makes the skinned shader a restatement of the rigid one:
+            // it blends three copies of one matrix. Combined with `nopose`,
+            // where every slot holds the instance matrix, the skinned draw is
+            // then obliged to be pixel-identical to `noskin`. Anything left
+            // over is in the shader or the attribute fetch rather than in the
+            // per-vertex data, which is the one link none of the CPU-side
+            // censuses can see.
+            if ( g_bFlatBones )
+            {
+                builder.BoneMatrix( 0, 0 );
+                builder.BoneMatrix( 1, 0 );
+                builder.BoneMatrix( 2, 0 );
+            }
+            else
+            {
+                builder.BoneMatrix( 0, src.m_nBone[0] );
+                builder.BoneMatrix( 1, src.m_nBone[1] );
+                builder.BoneMatrix( 2, src.m_nBone[2] );
+            }
+
+            if ( g_bFlatWeights )
+            {
+                builder.BoneWeight( 0, 1.0f );
+                builder.BoneWeight( 1, 0.0f );
+            }
+            else
+            {
+                builder.BoneWeight( 0, src.m_flWeight[0] );
+                builder.BoneWeight( 1, src.m_flWeight[1] );
+            }
             builder.AdvanceVertex();
         }
 

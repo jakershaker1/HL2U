@@ -67,6 +67,32 @@ void ApplyIdlePose( IFileSystem *pFileSystem );
 void SetPoseEnabled( bool bEnabled );
 
 //-----------------------------------------------------------------------------
+// Whether the idle plays or stands still at cycle 0.
+//
+// Off is the reference half of an A/B: the pose at cycle 0 is what every
+// earlier build produced, so a frame with this off should look exactly like
+// one from before animation existed.
+//-----------------------------------------------------------------------------
+void SetAnimateEnabled( bool bEnabled );
+
+// Dump the decoded cycle-0 skeleton of the first posed model, once, so it can
+// be diffed against a host-side decode of the same animation. Diagnostic:
+// `dumppose` in hl2u_map.txt.
+void SetDumpPose( bool bEnabled );
+
+//-----------------------------------------------------------------------------
+// Step every posed model's idle and rebuild its bone matrices. Call once per
+// frame, before anything draws, with a wall clock in seconds.
+//-----------------------------------------------------------------------------
+void AdvancePoses( double flCurrentTime );
+
+//-----------------------------------------------------------------------------
+// One line: whether animation is running, over how many models, and what it
+// costs. The cost is the question - this is per-model bone decode every frame.
+//-----------------------------------------------------------------------------
+void ReportAnimation();
+
+//-----------------------------------------------------------------------------
 // What happened: how many models were posed, with which sequence, and how many
 // of each skeleton's bones the animation actually reached.
 //-----------------------------------------------------------------------------

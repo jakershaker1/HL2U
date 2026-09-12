@@ -28,6 +28,14 @@
 #include <vgui/IInput.h>
 #include <vgui_controls/Panel.h>
 #include <vgui_controls/Controls.h>
+
+// From platform/wiiu/inputsystem_wiiu.cpp. Declared rather than included: the
+// input system has no header, and one function does not justify inventing one.
+extern void HL2U_ReportInputPolls();
+
+#include "audio/snd_wiiu.h"
+#include "audio/snd_wiiu.h"
+#include "VGuiMatSurface/IMatSystemSurface.h"
 #include <inputsystem/iinputsystem.h>
 
 // The GX2 backend's bring-up draw path (milestone M1). Called directly rather
@@ -954,8 +962,12 @@ IFileSystem* BringUpFileSystem() {
     // numbered parts alongside it. So the directory file is the right thing to
     // name here, not the basename.
     //
-    // The sound VPKs are deliberately not mounted: there is no audio path, and
-    // they are the largest thing on the card by some margin.
+    // The sound VPKs are mounted now that there is something to play them
+    // through (src/audio/snd_wiiu.h). They used to be left out on the grounds
+    // that they are the largest thing on the card - which is true of the
+    // ARCHIVES and irrelevant here, because mounting reads only the directory
+    // file and those are 113 KiB and 97 KiB, a sixth of hl2_misc's. The bulk
+    // is read one sound at a time, on demand.
     //
     // This is also the first time VPK reading runs at scale on this target.
     // The directory is byte-swapped in place on load (see the endianness notes
@@ -963,9 +975,11 @@ IFileSystem* BringUpFileSystem() {
     // wrong here.
     static const char* const kVPKNames[] =
     {
-        "hl2_misc",       // resource/, materials/vgui, models, scripts
-        "hl2_textures",   // the bulk of the world and model textures
-        "hl2_pak",        // maps' embedded content
+        "hl2_misc",             // resource/, materials/vgui, models, scripts
+        "hl2_textures",         // the bulk of the world and model textures
+        "hl2_pak",              // maps' embedded content
+        "hl2_sound_misc",       // UI, weapons, ambients, physics - and music
+        "hl2_sound_vo_english",  // speech
     };
 
     for (size_t i = 0; i < ARRAYSIZE(kVPKNames); ++i) {
@@ -1489,6 +1503,42 @@ void FinishMapLoad(IFileSystem* pFileSystem, IMaterialSystem* pMaterialSystem,
     world::ParseEntities();
     world::ReportEntities();
 
+    // The map's ambient beds, which is most of what a level sounds like: a
+    // train idling, wind over a platform, the hum of a shield wall.
+    //
+    // Only the ones the map starts itself. Everything else is held behind
+    // spawnflag 16 (START_SILENT) waiting for a trigger, and triggers are game
+    // DLL logic - starting those anyway would play every one-shot in the level
+    // at once, on the first frame.
+    //
+    // Anything still playing from the previous map goes first; the channels
+    // hold pointers into a sound table the next map may reuse.
+    snd::StopAll();
+    {
+        int nStarted = 0, nHeld = 0, nFailed = 0;
+        for (int i = 0; i < world::AmbientCount(); ++i) {
+            const world::MapAmbient_t* pAmb = world::Ambient(i);
+            if (!pAmb) continue;
+
+            if (pAmb->StartsSilent()) { ++nHeld; continue; }
+
+            // SF_AMBIENT_SOUND_EVERYWHERE means no falloff and no pan, which
+            // is attenuation 0 in this mixer's terms. Otherwise let the
+            // soundscript's own soundlevel decide how far it carries - the
+            // map's "radius" is Source's older spelling of the same thing and
+            // the script is the more specific answer.
+            const float flAttn = pAmb->IsEverywhere() ? 0.0f : 1.0f;
+
+            const int nGuid = snd::PlayLooping(pAmb->m_Sound.Get(),
+                                               pAmb->m_flVolume, flAttn,
+                                               pAmb->m_vOrigin);
+            if (nGuid) ++nStarted; else ++nFailed;
+        }
+        Msg("HL2U: snd: ambients - %d started, %d held for a trigger, "
+            "%d failed, of %d\n",
+            nStarted, nHeld, nFailed, world::AmbientCount());
+    }
+
     // The map names its own sky in worldspawn, so this needs the entity
     // lump parsed first.
     world::LoadSky(world::SkyName());
@@ -1822,6 +1872,30 @@ vgui::VPANEL BringUpVGui(IFileSystem* pFileSystem) {
 
     Msg("HL2U: vgui up, root panel %dx%d\n", nWidth, nHeight);
 
+    // Where every menu click, rollover and dialog-open sound comes from.
+    //
+    // vgui does not play sounds itself: Panel::PlayButtonReleasedSound and
+    // friends call ISurface::PlaySound, which forwards to a function
+    // pointer the host installs and does nothing at all when that pointer
+    // is null (MatSystemSurface.cpp). In the engine it is VGui_PlaySound;
+    // here it is the port mixer. Without this the menu is silent even
+    // with a working sound device, and nothing anywhere says so.
+    // Through the surface, not the factory. vguimatsurface registers only
+    // VGUI_SURFACE_INTERFACE_VERSION with EXPOSE_SINGLE_INTERFACE_GLOBALVAR
+    // and answers for MatSystemSurface008 from its own QueryInterface
+    // override instead (MatSystemSurface.cpp), which is the route the
+    // engine takes too. Asking the factory returns NULL and reads as "the
+    // surface is missing" rather than "it is registered under one name".
+    IMatSystemSurface *pMatSurface = (IMatSystemSurface *)
+        g_pVGuiSurface->QueryInterface(MAT_SYSTEM_SURFACE_INTERFACE_VERSION);
+    if (pMatSurface) {
+        pMatSurface->InstallPlaySoundFunc(snd::VGuiPlaySound);
+        Msg("HL2U: vgui sound hook installed\n");
+    } else {
+        Warning("HL2U: %s did not resolve; the menu will be silent\n",
+                MAT_SYSTEM_SURFACE_INTERFACE_VERSION);
+    }
+
     // Scheme drives fonts and colours. SourceScheme.res lives in the game
     // content, so this is expected to fail until content is mounted - report
     // it rather than treating it as fatal.
@@ -1916,6 +1990,15 @@ int main(int argc, char** argv) {
     wiiu::reportMemory("before filesystem");
     IFileSystem* pFileSystem = BringUpFileSystem();
 
+    // Sound, as soon as there is a filesystem for it to read from.
+    //
+    // Before the material system on purpose: AX is a separate piece of
+    // hardware from GX2 and nothing about it depends on the renderer, so
+    // bringing it up first keeps a failure here unambiguously an audio
+    // failure. It is also what lets a sound play during the level load
+    // that follows.
+    snd::Init(pFileSystem);
+
     // World bring-up, phase 0: prove the BSP byteswap before anything depends
     // on it. This reads a header and a single lump; it loads nothing and
     // renders nothing.
@@ -1981,6 +2064,27 @@ int main(int argc, char** argv) {
                 if (Q_stristr(szFromFile, "nopose")) {
                     world::SetPoseEnabled(false);
                     Msg("HL2U: bsp: idle posing DISABLED (bind pose)\n");
+                }
+                if (Q_stristr(szFromFile, "noanim")) {
+                    world::SetAnimateEnabled(false);
+                    Msg("HL2U: bsp: animation FROZEN at cycle 0\n");
+                }
+                if (Q_stristr(szFromFile, "dumppose")) {
+                    world::SetDumpPose(true);
+                    Msg("HL2U: bsp: cycle-0 skeleton dump ENABLED\n");
+                }
+                {
+                    const bool bFlatB = Q_stristr(szFromFile, "flatbones") != NULL;
+                    const bool bFlatW = Q_stristr(szFromFile, "flatweights") != NULL;
+                    if (bFlatB || bFlatW) {
+                        world::SetFlatSkin(bFlatB, bFlatW);
+                        Msg("HL2U: bsp: FLAT skin - bones %s, weights %s\n",
+                            bFlatB ? "slot 0" : "real", bFlatW ? "1,0" : "real");
+                    }
+                }
+                if (Q_stristr(szFromFile, "dumpskin")) {
+                    world::SetDumpSkin(true);
+                    Msg("HL2U: bsp: bone slot dump ENABLED\n");
                 }
                 if (Q_stristr(szFromFile, "noskin")) {
                     world::SetSkinningEnabled(false);
@@ -2497,6 +2601,31 @@ int main(int argc, char** argv) {
             const InputEvent_t* pEvents = g_pInputSystem->GetEventData();
             for (int i = 0; i < nEvents; ++i) {
                 if (pEvents[i].m_nType != IE_ButtonPressed) continue;
+
+                // The first few presses, reported with the one fact that
+                // decides whether they can possibly do anything.
+                //
+                // "The pad is read" and "vgui acts on it" are different
+                // claims, and the port has only ever proved the first one
+                // from a log line. vgui delivers a key press to the panel
+                // holding keyboard focus and to nothing else
+                // (CInputSystem::PostKeyMessage), so a null focus silently
+                // discards every press while the menu still draws, animates
+                // and highlights - indistinguishable from a dead controller
+                // unless the focus is named. Cheap, and it stops after a
+                // handful of presses.
+                static int s_nPressesLogged = 0;
+                if (s_nPressesLogged < 8) {
+                    ++s_nPressesLogged;
+                    vgui::VPANEL hFocus = vgui::input()
+                        ? vgui::input()->GetFocus() : 0;
+                    Msg("HL2U: input: press code %d -> vgui focus '%s'%s\n",
+                        (int)pEvents[i].m_nData2,
+                        (hFocus && g_pVGuiPanel)
+                            ? g_pVGuiPanel->GetName(hFocus) : "(none)",
+                        enginehost::IsGameUIVisible() ? "" : " [menu hidden]");
+                }
+
                 if (pEvents[i].m_nData2 != KEY_XBUTTON_START) continue;
                 if (enginehost::IsGameUIVisible()) {
                     enginehost::HideGameUI();
@@ -2585,7 +2714,12 @@ int main(int argc, char** argv) {
                     pRC->FogEnd(520.0f);
                     pRC->FogColor3f(0.10f, 0.45f, 0.30f);
                 } else {
-                    pRC->FogMode(MATERIAL_FOG_NONE);
+                    // The map's own fog. This used to be FOG_NONE, which is
+                    // why nothing in any level has ever been fogged: the
+                    // backend and every world shader support linear fog and
+                    // always have, and no code read fogstart/fogend/fogcolor
+                    // off the map's env_fog_controller to drive them.
+                    world::ApplyWorldFog(pRC);
                 }
 
                 // First real geometry in the port. Drawn after the clear and
@@ -2648,7 +2782,25 @@ int main(int argc, char** argv) {
                     world::DrawSky3D(pRC);
                     HL2U_TRACE("sky done");
 
+                    // Step the idles. Before anything draws, because the
+                    // bone matrices it writes are what the draw uploads.
+                    world::AdvancePoses(Plat_FloatTime());
+
+                    // Where the listener is, for panning and falloff. The
+                    // camera is the listener: there is no player entity to be
+                    // one, and the two are the same thing in first person
+                    // anyway.
+                    {
+                        Vector vSndOrigin;
+                        QAngle angSndAngles;
+                        world::GetCamera(vSndOrigin, angSndAngles);
+                        Vector vFwd, vRight, vUp;
+                        AngleVectors(angSndAngles, &vFwd, &vRight, &vUp);
+                        snd::SetListener(vSndOrigin, vFwd, vRight);
+                    }
+
                     world::DrawWorld(pRC);
+                    world::DrawBrushEntities(pRC);
                     world::DrawDisplacements(pRC);
                     HL2U_TRACE("world done");
                     world::DrawStaticProps(pRC);
@@ -2657,10 +2809,16 @@ int main(int argc, char** argv) {
                     if (g_nReportFrameCountdown > 0 &&
                         --g_nReportFrameCountdown == 0) {
                         world::ReportLastFrame();
+                        world::ReportAnimation();
+                        HL2U_ReportInputPolls();
+                        snd::Report();
                         g_FrameProfile.Report(world::LoadedMapName());
                         g_FrameProfile.Reset();
                     } else if (!bLoggedStages) {
                         world::ReportLastFrame();
+                        // Also here, so there are two samples of the pose
+                        // checksum at two different cycles to compare.
+                        world::ReportAnimation();
                     }
                 }
 
@@ -2817,6 +2975,7 @@ int main(int argc, char** argv) {
         pFileSystem->Shutdown();
     }
 
+    snd::Shutdown();
     wiiu::shutdown();
     return 0;
 }

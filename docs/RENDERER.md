@@ -103,6 +103,17 @@ declares it. `CullMode` and `FogMode` are stubbed because culling arrives
 through the shadow state's `EnableCulling` and fog through `SceneFogMode` —
 both work.
 
+> **`VertexShaderVertexFormat` doing nothing has a cost worth knowing.** Because
+> every field exists in the layout whether or not a shader declares it, a field
+> the declared format omits is still *fetched* — it just has no defined value,
+> since `CGX2Mesh::Lock` hands out memory it does not initialise. A shader that
+> declares more than its caller writes therefore reads stale bytes from earlier
+> draws rather than getting a zero or a compile error. That is exactly how the
+> sky became a multi-coloured test pattern (WORLD.md §9.11.1). The rule that
+> follows: a shader must declare `VERTEX_COLOR` only when the material actually
+> uses vertex colour, and select a combo whose attribute table substitutes a
+> constant (`GX2_SEL_MASK(SEL_1, ...)`) when it does not.
+
 What is genuinely missing, by feature: render targets and readback (13),
 HDR/sRGB/tonemapping (11), flashlight/shadows/morph/flex (10), clip planes (9),
 stencil (8), occlusion queries (5), plus pixel-shader combos, scissor and

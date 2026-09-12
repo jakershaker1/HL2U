@@ -310,6 +310,14 @@ worldbrushdata_t    g_World;
 bool                g_bLoaded = false;
 char                g_szMapName[64] = { 0 };
 
+// The brush models (submodels). Index 0 is the world; 1..n are what the map's
+// brush entities reference as "*N". Kept here rather than on worldbrushdata_t
+// because upstream it lives on model_t, which this port does not build.
+CUtlVector< world::Submodel_t > g_Submodels;
+
+// The worldlights lump, kept as read. See the note in bsp_load.h.
+CUtlVector< dworldlight_t > g_WorldLights;
+
 // Per-texinfo texdata index. See the note in bsp_load.h - mtexinfo_t has
 // nowhere to keep this and the engine throws it away after resolving the
 // material.
@@ -1052,6 +1060,26 @@ bool LoadFaces( CLumpReader &lump, int nLightDataBytes )
         if ( pTex->flags & SURF_SKY )
             MSurf_Flags( surfID ) |= SURFDRAW_SKY;
 
+        // SURF_NODRAW, which the draw paths have always checked and nothing
+        // ever set.
+        //
+        // vbsp puts this on every face that exists for the compiler's benefit
+        // rather than the player's: trigger volumes, hint and skip brushes,
+        // areaportals, the backs of things. It never mattered for the world
+        // pass because those faces sit inside solid brushes and the leaf walk
+        // does not reach them - which is exactly why it went unnoticed. Brush
+        // entities are different: DrawBrushEntities draws a submodel's whole
+        // face run with no tree between it and the geometry, so a
+        // trigger_multiple drew its `tools/toolstrigger` box at full size in
+        // the middle of the level. On background01 that is six trigger volumes
+        // filling the sky with tiled "TRIGGER" text.
+        //
+        // SKIP and HINT get the same treatment. vbsp normally sets NODRAW on
+        // them too, but they mean the same thing to a renderer either way and
+        // the cost of checking is a bitwise or.
+        if ( pTex->flags & ( SURF_NODRAW | SURF_SKIP | SURF_HINT ) )
+            MSurf_Flags( surfID ) |= SURFDRAW_NODRAW;
+
         out2[surfnum].pDispInfo = NULL;
         if ( pIn->dispinfo != -1 )
         {
@@ -1266,12 +1294,20 @@ bool LoadLeafs( CLumpReader &lump )
     // is absent, upstream fills in flat grey rather than leaving it black, so
     // an unlit model is visibly unlit rather than invisible.
     CUtlVector< unsigned char > ambientBuf;
-    const CompressedLightCube *pInCubes = NULL;
+    const dleafambientlighting_t *pInCubes = NULL;
     if ( nVersion == 1 )
     {
         const int nAmbient = lump.Read( LUMP_LEAF_AMBIENT_LIGHTING, ambientBuf );
+
+        // As dleafambientlighting_t, NOT as CompressedLightCube. The lump's
+        // element is the cube plus the sample's x/y/z position inside its leaf
+        // and a pad byte - 28 bytes, not 24 - and reading it at the cube's
+        // stride walks four bytes further out of step with every entry. It
+        // never bit because the guard below only accepts a one-sample-per-leaf
+        // map and nothing had sampled these at all; both of those just stopped
+        // being true.
         if ( nAmbient == nCount )
-            pInCubes = (const CompressedLightCube *)ambientBuf.Base();
+            pInCubes = (const dleafambientlighting_t *)ambientBuf.Base();
     }
 
     ColorRGBExp32 grayColor;
@@ -1307,7 +1343,7 @@ bool LoadLeafs( CLumpReader &lump )
             numleaffaces = in->numleaffaces;
             leafWaterDataID = in->leafWaterDataID;
             for ( int j = 0; j < 3; ++j ) { mins[j] = in->mins[j]; maxs[j] = in->maxs[j]; }
-            pCube = pInCubes ? &pInCubes[i] : NULL;
+            pCube = pInCubes ? &pInCubes[i].cube : NULL;
         }
 
         Vector vMins( mins[0], mins[1], mins[2] );
@@ -1741,10 +1777,101 @@ bool LoadEntities( CLumpReader &lump )
 //-----------------------------------------------------------------------------
 // Mirrors Mod_LoadSubmodels (modelloader.cpp:1298).
 //
-// Only the count is stored on worldbrushdata_t; the submodel list itself lives
-// on model_t in the engine, which this port does not have yet. Brush models
-// (doors, elevators) need it; the world does not.
+// The list itself used to be thrown away, with a note saying brush models need
+// it and the world does not. That was true only for as long as nothing drew
+// brush models - and nothing did, which is why every door, lift and func_brush
+// in every map was invisible. Index 0 is the world; 1..n are the entities.
 //-----------------------------------------------------------------------------
+bool LoadWorldLights( CLumpReader &lump )
+{
+    g_WorldLights.RemoveAll();
+
+    CUtlVector< unsigned char > buf;
+    const int nCount = lump.Read( LUMP_WORLDLIGHTS, buf );
+
+    // A map with no lights is legal - a fullbright test map has none - so this
+    // is not a failure, only an absence.
+    if ( nCount <= 0 )
+    {
+        Msg( "HL2U: bsp:   worldlights 0\n" );
+        return true;
+    }
+
+    // Version 0 is a different struct, not a different meaning: it predates
+    // shadow_cast_offset and is 88 bytes where version 1 is 100. Reading one
+    // at the other's stride puts every field after `normal` twelve bytes out
+    // of step, which shows up as light types that are not in the enum - and
+    // this map is version 0, as most HL2 maps are. bsp_swap already dispatches
+    // on the version for the byteswap; this is the same dispatch for the read.
+    const int nVersion = lump.LumpVersion( LUMP_WORLDLIGHTS );
+
+    g_WorldLights.EnsureCapacity( nCount );
+
+    for ( int i = 0; i < nCount; ++i )
+    {
+        dworldlight_t out;
+        memset( &out, 0, sizeof( out ) );
+
+        if ( nVersion == 0 )
+        {
+            const dworldlight_version0_t &in =
+                ( (const dworldlight_version0_t *)buf.Base() )[i];
+
+            out.origin          = in.origin;
+            out.intensity       = in.intensity;
+            out.normal          = in.normal;
+            out.shadow_cast_offset.Init( 0.0f, 0.0f, 0.0f );
+            out.cluster         = in.cluster;
+            out.type            = in.type;
+            out.style           = in.style;
+            out.stopdot         = in.stopdot;
+            out.stopdot2        = in.stopdot2;
+            out.exponent        = in.exponent;
+            out.radius          = in.radius;
+            out.constant_attn   = in.constant_attn;
+            out.linear_attn     = in.linear_attn;
+            out.quadratic_attn  = in.quadratic_attn;
+            out.flags           = in.flags;
+            out.texinfo         = in.texinfo;
+            out.owner           = in.owner;
+        }
+        else
+        {
+            out = ( (const dworldlight_t *)buf.Base() )[i];
+        }
+
+        g_WorldLights.AddToTail( out );
+    }
+
+    int nByType[8] = { 0 };
+    int nBadType = 0;
+    for ( int i = 0; i < g_WorldLights.Count(); ++i )
+    {
+        const int nType = (int)g_WorldLights[i].type;
+        if ( nType >= 0 && nType < 8 )
+            ++nByType[nType];
+        else
+            ++nBadType;
+    }
+
+    // A type outside the enum means the stride is wrong, which is silent
+    // otherwise - the lights simply contribute nothing and every model stays
+    // lit by its ambient cube alone.
+    if ( nBadType > 0 )
+    {
+        Warning( "HL2U: bsp: %d of %d worldlight(s) have a type outside the "
+                 "enum - the lump stride is wrong for version %d\n",
+                 nBadType, nCount, nVersion );
+    }
+
+    Msg( "HL2U: bsp:   worldlights %d v%d (%d surface, %d point, %d spot, "
+         "%d sky, %d sky-ambient)\n",
+         nCount, nVersion, nByType[emit_surface], nByType[emit_point],
+         nByType[emit_spotlight], nByType[emit_skylight],
+         nByType[emit_skyambient] );
+    return true;
+}
+
 bool LoadSubmodels( CLumpReader &lump )
 {
     CUtlVector< unsigned char > buf;
@@ -1755,7 +1882,48 @@ bool LoadSubmodels( CLumpReader &lump )
         return false;
     }
 
+    const dmodel_t *in = (const dmodel_t *)buf.Base();
+
+    g_Submodels.RemoveAll();
+    g_Submodels.EnsureCapacity( nCount );
+
+    int nRejected = 0;
+    for ( int i = 0; i < nCount; ++i )
+    {
+        world::Submodel_t m;
+        m.m_vMins      = in[i].mins;
+        m.m_vMaxs      = in[i].maxs;
+        m.m_vOrigin    = in[i].origin;
+        m.m_nFirstFace = in[i].firstface;
+        m.m_nFaceCount = in[i].numfaces;
+
+        // A submodel naming faces outside LUMP_FACES would walk off the end of
+        // the surface array at draw time. Keep the entry so the "*N" indices of
+        // everything after it still line up, but give it no faces.
+        if ( m.m_nFirstFace < 0 || m.m_nFaceCount < 0 ||
+             m.m_nFirstFace + m.m_nFaceCount > g_World.numsurfaces )
+        {
+            Warning( "HL2U: bsp: submodel %d names faces %d..%d of %d\n",
+                     i, m.m_nFirstFace, m.m_nFirstFace + m.m_nFaceCount,
+                     g_World.numsurfaces );
+            m.m_nFirstFace = 0;
+            m.m_nFaceCount = 0;
+            ++nRejected;
+        }
+
+        g_Submodels.AddToTail( m );
+    }
+
     g_World.numsubmodels = nCount;
+
+    // Faces belonging to a brush entity rather than to the world. The world is
+    // submodel 0, so this counts exactly what the tree walk cannot reach.
+    int nBrushFaces = 0;
+    for ( int i = 1; i < g_Submodels.Count(); ++i )
+        nBrushFaces += g_Submodels[i].m_nFaceCount;
+
+    Msg( "HL2U: bsp:   submodels %d (%d brush-entity face(s), %d rejected)\n",
+         nCount, nBrushFaces, nRejected );
     return true;
 }
 
@@ -2258,6 +2426,8 @@ void UnloadBsp()
 
     g_PropModels.Purge();
     g_Props.Purge();
+    g_Submodels.Purge();
+    g_WorldLights.Purge();
 
     g_pEntityText = NULL;
     g_pDispInfo = NULL;
@@ -2343,6 +2513,30 @@ const char *StaticPropModelName( int nIndex )
     if ( !g_bLoaded || nIndex < 0 || nIndex >= g_PropModels.Count() )
         return NULL;
     return g_PropModels[nIndex].Get();
+}
+
+int WorldLightCount()
+{
+    return g_bLoaded ? g_WorldLights.Count() : 0;
+}
+
+const dworldlight_t *WorldLight( int nIndex )
+{
+    if ( !g_bLoaded || nIndex < 0 || nIndex >= g_WorldLights.Count() )
+        return NULL;
+    return &g_WorldLights[nIndex];
+}
+
+int SubmodelCount()
+{
+    return g_bLoaded ? g_Submodels.Count() : 0;
+}
+
+const Submodel_t *Submodel( int nIndex )
+{
+    if ( !g_bLoaded || nIndex < 0 || nIndex >= g_Submodels.Count() )
+        return NULL;
+    return &g_Submodels[nIndex];
 }
 
 int StaticPropCount()
@@ -2476,6 +2670,7 @@ bool LoadBsp( IFileSystem *pFileSystem, const char *pszMapName )
         LoadMarksurfaces( lump ) &&      // rewrites leaf first/count
         LoadNodes( lump ) &&             // needs leafs to point at
         LoadSubmodels( lump ) &&
+        LoadWorldLights( lump ) &&   // models are lit from these; nothing else uses them
         LoadVisibility( lump ) &&        // PVS; nothing depends on it
         LoadStaticProps( lump ) &&       // game lump; nothing depends on it
         LoadEntities( lump );            // text; nothing depends on it

@@ -28,6 +28,9 @@
 
 #include "mathlib/vector.h"
 #include "tier1/utlstring.h"
+
+// For dworldlight_t, which WorldLight() hands back as the lump stores it.
+#include "bspfile.h"
 #include "tier1/utlvector.h"
 
 class IFileSystem;
@@ -184,6 +187,50 @@ int                 StaticPropModelCount();
 const char         *StaticPropModelName( int nIndex );
 int                 StaticPropCount();
 const StaticProp_t *StaticProp( int nIndex );
+
+//-----------------------------------------------------------------------------
+// Brush models (submodels).
+//
+// Index 0 is the world itself, which is what the BSP tree walk draws. Indices
+// 1..n are the brush entities the mapper made out of world geometry: doors,
+// lifts, breakable windows, func_brush detail, the platform a train stops at.
+// Each is a run of faces in the same LUMP_FACES array the world uses, named by
+// firstface/numfaces - "submodels just draw faces without walking the bsp
+// tree", as bspfile.h puts it - and positioned by the entity that references
+// it as "*N".
+//
+// They are not reachable from the world tree: no leaf's marksurfaces point at
+// them, so a renderer that only recurses from node 0 draws none of them and
+// has no way to notice. See docs/WORLD.md section 8.8.
+//-----------------------------------------------------------------------------
+struct Submodel_t
+{
+    Vector m_vMins;
+    Vector m_vMaxs;
+    Vector m_vOrigin;
+    int    m_nFirstFace;
+    int    m_nFaceCount;
+};
+
+//-----------------------------------------------------------------------------
+// The map's light sources, as vrad recorded them.
+//
+// These are what lit the lightmaps. A world surface therefore needs nothing
+// from them at draw time - its light is baked - but a MODEL does: a prop has
+// no lightmap and is shaded from an ambient cube plus whatever local lights
+// reach it, and without these the ambient cube is the only term there is,
+// which is the difference between a crate standing in sunlight and one
+// standing in shade.
+//
+// The lump is kept raw. Turning one into a LightDesc_t is a renderer question
+// (which lights are near this model, how many fit in the shader) and belongs
+// with the renderer.
+//-----------------------------------------------------------------------------
+int                  WorldLightCount();
+const dworldlight_t *WorldLight( int nIndex );
+
+int                SubmodelCount();
+const Submodel_t  *Submodel( int nIndex );
 
 //-----------------------------------------------------------------------------
 // Visibility.

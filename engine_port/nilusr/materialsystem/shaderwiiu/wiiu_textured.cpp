@@ -50,33 +50,85 @@ BEGIN_SHADER( TexturedWiiU,
     {
         SHADOW_STATE
         {
-            // Screen-space for now, as with VertexColorWiiU: there is no depth
-            // buffer anything else writes to.
-            pShaderShadow->EnableDepthTest( false );
-            pShaderShadow->EnableDepthWrites( false );
-            pShaderShadow->EnableCulling( false );
+            // Depth, culling and the near/far function are deliberately NOT
+            // set here.
+            //
+            // They used to be forced off - depth test off, depth writes off,
+            // culling off - from a bring-up where nothing wrote a depth
+            // buffer and this shader only ever drew UI. Both halves of that
+            // stopped being true: the world writes depth now, and this shader
+            // stands in for UnlitGeneric, which is real world geometry
+            // (Refract and UnlitTwoTexture fall back to it, and about 2% of
+            // HL2's materials name it outright). Forcing depth off made every
+            // one of those draw through walls from any angle.
+            //
+            // CBaseShader::SetInitialShadowState has already run by this
+            // point. It resets to depth test on / depth writes on / backface
+            // culling on, then turns depth off for $ignorez and culling off
+            // for $nocull - which is exactly what the materials that want it
+            // ask for. Every vgui material sets both (MatSystemSurface.cpp,
+            // TextureDictionary.cpp) so the UI is unaffected, and so do the
+            // six sky faces, so the sky still draws behind everything.
+            // Saying nothing here is what lets the material decide.
 
-            // Straight alpha blending. UI is mostly translucent, and a texture
-            // with an alpha channel drawn opaque looks like a bug in the
-            // texture rather than in the state.
-            pShaderShadow->EnableBlending( true );
-            pShaderShadow->BlendFunc( SHADER_BLEND_SRC_ALPHA,
-                                      SHADER_BLEND_ONE_MINUS_SRC_ALPHA );
+            // Blend only what asks to be blended. Unconditional SRC_ALPHA
+            // blending was the other half of the UI-only assumption: an opaque
+            // world material whose texture happens to carry an alpha channel
+            // came out semi-transparent, with nothing in the material to
+            // explain why.
+            // IsAlphaModulating is in here alongside the two flags because
+            // $alpha is a parameter rather than a flag: a material that fades
+            // itself by setting $alpha to 0.5 sets neither $translucent nor
+            // $vertexalpha, and would otherwise be drawn fully opaque.
+            const bool bTranslucent = IS_FLAG_SET( MATERIAL_VAR_TRANSLUCENT ) ||
+                                      IS_FLAG_SET( MATERIAL_VAR_VERTEXALPHA ) ||
+                                      IsAlphaModulating();
+
+            pShaderShadow->EnableBlending( bTranslucent );
+            if ( bTranslucent )
+            {
+                pShaderShadow->BlendFunc( SHADER_BLEND_SRC_ALPHA,
+                                          SHADER_BLEND_ONE_MINUS_SRC_ALPHA );
+
+                // A blended surface does not occlude what is behind it.
+                pShaderShadow->EnableDepthWrites( false );
+            }
 
             // The backend keys its program choice off this: a pass with no
             // sampler enabled gets the untextured program.
             pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
 
-            // Position, colour, and one 2D texture coordinate. The colour is
-            // not optional: VGUI puts every fill's colour there and leaves the
-            // texture as a white placeholder, so a format without it draws the
-            // whole UI in one shade.
+            // Vertex colour is optional, and getting that wrong is how the sky
+            // turned into a multi-coloured test pattern.
+            //
+            // The pixel shader multiplies the sampled texel by the
+            // interpolated vertex colour, because that is what VGUI needs:
+            // every fill's colour is in the vertex and the texture is a white
+            // placeholder. But the vertex buffer's colour field is only
+            // meaningful if the caller wrote it. Valve's own sky drawing code
+            // (engine/gl_warp.cpp) writes position and one texture coordinate
+            // and nothing else, because the real `sky` shader declares exactly
+            // that - so the colour it got multiplied by here was whatever the
+            // dynamic vertex buffer happened to hold from earlier draws.
+            //
+            // Valve's UnlitGeneric makes the same choice this now does:
+            // unlitgeneric_dx6.cpp adds SHADER_DRAW_COLOR only when
+            // MATERIAL_VAR_VERTEXCOLOR is set. Static combo 1 is the same
+            // microcode with the colour attribute fetched as a constant white,
+            // so the multiply is an identity rather than a lottery.
+            const bool bVertexColor = IS_FLAG_SET( MATERIAL_VAR_VERTEXCOLOR ) ||
+                                      IS_FLAG_SET( MATERIAL_VAR_VERTEXALPHA );
+
             int nTexCoordDims = 2;
             pShaderShadow->VertexShaderVertexFormat(
-                VERTEX_POSITION | VERTEX_COLOR, 1, &nTexCoordDims, 0 );
+                bVertexColor ? ( VERTEX_POSITION | VERTEX_COLOR )
+                             : VERTEX_POSITION,
+                1, &nTexCoordDims, 0 );
 
-            pShaderShadow->SetVertexShader( "wiiu_textured_vs", 0 );
-            pShaderShadow->SetPixelShader( "wiiu_textured_ps", 0 );
+            pShaderShadow->SetVertexShader( "wiiu_textured_vs",
+                                            bVertexColor ? 0 : 1 );
+            pShaderShadow->SetPixelShader( "wiiu_textured_ps",
+                                           bVertexColor ? 0 : 1 );
         }
 
         DYNAMIC_STATE

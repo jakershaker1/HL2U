@@ -83,6 +83,9 @@ void SetSky3DEnabled( bool bEnabled );
 //-----------------------------------------------------------------------------
 void SetSkinningEnabled( bool bEnabled );
 
+// Dump every bone slot one batch is handed, once. `dumpskin` in hl2u_map.txt.
+void SetDumpSkin( bool bEnabled );
+
 //-----------------------------------------------------------------------------
 // Displace bone table slot 0 by this many units, to prove the per-vertex bone
 // index actually reaches the shader. See the note in the .cpp - the bind pose
@@ -148,6 +151,15 @@ void DrawDisplacements( IMatRenderContext *pRenderContext );
 bool PointCameraAtProp( const char *pszModelSubstring );
 
 //-----------------------------------------------------------------------------
+// Hand the map's own fog to the render context.
+//
+// Call once per frame before the world is drawn. DrawSky3D swaps in the
+// sky_camera's fog for its own pass and puts this one back afterwards, so a
+// caller only ever has to state the world's.
+//-----------------------------------------------------------------------------
+void ApplyWorldFog( IMatRenderContext *pRenderContext );
+
+//-----------------------------------------------------------------------------
 // Draw every visible surface in the map.
 //
 // Sets projection, view and model matrices, then walks surfaces binding the
@@ -177,6 +189,20 @@ void BeginWorldFrame();
 // Does nothing on a map with no sky_camera, which is most indoor maps.
 //-----------------------------------------------------------------------------
 void DrawSky3D( IMatRenderContext *pRenderContext );
+
+//-----------------------------------------------------------------------------
+// Draw the map's brush entities.
+//
+// Doors, lifts, breakable glass and func_brush detail are world geometry that
+// vbsp moved out of the world model into a submodel of its own, referenced by
+// the entity as "*N". Nothing reaches them from the BSP tree, so DrawWorld
+// cannot draw them however complete its traversal is - they need their own
+// pass, with the entity's origin and angles as the model matrix.
+//
+// Call after DrawWorld, with the same camera and the same PVS still current:
+// it reuses the visibility set DrawWorld computed.
+//-----------------------------------------------------------------------------
+void DrawBrushEntities( IMatRenderContext *pRenderContext );
 
 //-----------------------------------------------------------------------------
 // Draw the map's static props.

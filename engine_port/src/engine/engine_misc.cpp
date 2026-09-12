@@ -14,6 +14,8 @@
 #include "engine_host.h"
 #include "engine_stubs.h"
 
+#include "audio/snd_wiiu.h"
+
 #include "IGameUIFuncs.h"
 #include "modes.h"
 
@@ -128,26 +130,131 @@ public:
 static CXboxSystemWiiU g_XboxSystem;
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CXboxSystemWiiU, IXboxSystem,
                                    XBOXSYSTEM_INTERFACE_VERSION, g_XboxSystem );
-
 //-----------------------------------------------------------------------------
-// IEngineSound. There is no sound system in the port yet, so this is silent
-// rather than absent: gameui precaches and plays UI sounds unconditionally on
-// some paths, and a null interface there is a crash rather than a quiet menu.
+// IEngineSound, on the port's own mixer (src/audio/snd_wiiu.h).
+//
+// This used to be silent-but-present: every method inherited from
+// CEngineSoundStubs and did nothing, with PrecacheSound returning true so
+// gameui would stop warning about a subsystem that did not exist. It exists
+// now, so the lie can go and the calls can land.
+//
+// Only the parts that mean something without a game DLL are implemented.
+// Sentences are indices into a table the game DLL owns; DSP presets and
+// soundscapes are the engine's mixer, which this is not. Those stay inherited
+// and inert rather than faked.
 //-----------------------------------------------------------------------------
 class CEngineSoundWiiU : public CEngineSoundStubs
 {
 public:
     virtual ~CEngineSoundWiiU() {}
 
-    // Claiming a precache succeeded is the useful lie here and the only one in
-    // this file: gameui checks the return and warns loudly on failure, and a
-    // warning per UI sound per menu open would bury everything else in the log
-    // for a subsystem that does not exist yet.
     virtual bool PrecacheSound( const char *pSample, bool bPreload,
                                 bool bIsUISound ) override
     {
+        if ( !pSample || !pSample[0] )
+            return false;
+
+        // Preload only when asked. gameui precaches its whole UI sound list at
+        // start-up and most of it is never played; reading every one of those
+        // files off the SD card would add to a boot time that is already the
+        // slowest thing here. Without bPreload this answers "yes, that is a
+        // sound I can play" and loads it on first use.
+        if ( bPreload )
+            return snd::Precache( pSample );
+
         return true;
     }
+
+    virtual bool IsSoundPrecached( const char *pSample ) override
+    {
+        return snd::IsPrecached( pSample );
+    }
+
+    virtual void PrefetchSound( const char *pSample ) override
+    {
+        snd::Precache( pSample );
+    }
+
+    // The two EmitSound overloads differ only in how the caller spells
+    // attenuation: one passes it directly, the other passes a soundlevel in
+    // decibels. Valve's own conversion is in soundflags.h, and using it rather
+    // than a second guess keeps the two paths at the same loudness.
+    virtual void EmitSound( IRecipientFilter &filter, int iEntIndex,
+                            int iChannel, const char *pSample, float flVolume,
+                            float flAttenuation, int iFlags, int iPitch,
+                            int iSpecialDSP, const Vector *pOrigin,
+                            const Vector *pDirection,
+                            CUtlVector< Vector > *pUtlVecOrigins,
+                            bool bUpdatePositions, float soundtime,
+                            int speakerentity ) override
+    {
+        if ( !pSample )
+            return;
+
+        if ( pOrigin )
+            m_nLastGuid = snd::PlayAt( pSample, flVolume, flAttenuation,
+                                       *pOrigin );
+        else
+            m_nLastGuid = snd::Play( pSample, flVolume );
+    }
+
+    virtual void EmitSound( IRecipientFilter &filter, int iEntIndex,
+                            int iChannel, const char *pSample, float flVolume,
+                            soundlevel_t iSoundlevel, int iFlags, int iPitch,
+                            int iSpecialDSP, const Vector *pOrigin,
+                            const Vector *pDirection,
+                            CUtlVector< Vector > *pUtlVecOrigins,
+                            bool bUpdatePositions, float soundtime,
+                            int speakerentity ) override
+    {
+        EmitSound( filter, iEntIndex, iChannel, pSample, flVolume,
+                   SNDLVL_TO_ATTN( iSoundlevel ), iFlags, iPitch, iSpecialDSP,
+                   pOrigin, pDirection, pUtlVecOrigins, bUpdatePositions,
+                   soundtime, speakerentity );
+    }
+
+    virtual void EmitAmbientSound( const char *pSample, float flVolume,
+                                   int iPitch, int flags,
+                                   float soundtime ) override
+    {
+        if ( pSample )
+            m_nLastGuid = snd::Play( pSample, flVolume );
+    }
+
+    virtual void StopSound( int iEntIndex, int iChannel,
+                            const char *pSample ) override
+    {
+        if ( pSample )
+            snd::Stop( pSample );
+    }
+
+    virtual void StopAllSounds( bool bClearBuffers ) override
+    {
+        snd::StopAll();
+    }
+
+    virtual float GetSoundDuration( const char *pSample ) override
+    {
+        return snd::Duration( pSample );
+    }
+
+    virtual int GetGuidForLastSoundEmitted() override
+    {
+        return m_nLastGuid;
+    }
+
+    virtual bool IsSoundStillPlaying( int guid ) override
+    {
+        return snd::IsPlaying( guid );
+    }
+
+    virtual void StopSoundByGuid( int guid ) override
+    {
+        snd::StopByGuid( guid );
+    }
+
+private:
+    int m_nLastGuid = 0;
 };
 
 static CEngineSoundWiiU g_EngineSound;

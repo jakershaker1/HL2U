@@ -28,7 +28,15 @@
 ; would either quietly transform vertices by whatever is in the fog or light
 ; registers or read past the file entirely. The vertex format allows any byte,
 ; so anything the engine or a mesh builder gets wrong arrives here first.
-; MAX_BONE_MATRICES is 16, so 15 * 3 = 45 is the largest legal scaled index.
+;
+; The bound is 52 * 3 = 156, not 45. It said 45 - a MAX_BONE_MATRICES of 16 -
+; which is not what this backend holds: the constant file runs from register 58
+; to 217, which is 159 registers at three each, so 53 matrices, and
+; shaderapiwiiu.cpp says so too. 45 was harmless only for as long as nothing
+; drew a real character through this shader, because it silently folds every
+; bone past the sixteenth onto the sixteenth - which on a 56-bone citizen is
+; most of the skeleton, and looks exactly like the joint tearing this shader
+; exists to prevent. Keep this in step with MAX_BONE_MATRICES.
 ;
 ; MOVA_FLOOR, not MOVA_INT - see vertexlitskinned.vsh, which is where that cost
 ; an afternoon. AR is written in its own group before anything reads it: the
@@ -116,9 +124,9 @@
     2  x: MUL R13.x, R5.x, (0x44415000, 765.0f)
        y: MUL R13.y, R5.y, (0x44415000, 765.0f)
        z: MUL R13.z, R5.z, (0x44415000, 765.0f)
-    3  x: MIN R13.x, R13.x, (0x42340000, 45.0f)
-       y: MIN R13.y, R13.y, (0x42340000, 45.0f)
-       z: MIN R13.z, R13.z, (0x42340000, 45.0f)
+    3  x: MIN R13.x, R13.x, (0x431C0000, 156.0f)
+       y: MIN R13.y, R13.y, (0x431C0000, 156.0f)
+       z: MIN R13.z, R13.z, (0x431C0000, 156.0f)
 
     4  x: MOVA_FLOOR R22.x, R13.x
     5  x: MUL R7.x, C58[AR.x].x, R12.x

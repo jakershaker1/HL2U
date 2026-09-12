@@ -71,6 +71,46 @@ namespace gx2
             },
         };
 
+        // The same program as above, with the colour attribute fetched as a
+        // constant opaque white instead of from the vertex.
+        //
+        // This is for UnlitGeneric materials that do not set $vertexcolor. The
+        // pixel shader multiplies the texel by the interpolated colour
+        // unconditionally, so something has to supply one - and the vertex
+        // buffer cannot, because a caller with no colour in its declared
+        // format never wrote those bytes. Valve's own sky path
+        // (engine/gl_warp.cpp) is exactly that caller: position and one
+        // texcoord, nothing else, which left the sky modulated by whatever the
+        // dynamic buffer held from the previous draw.
+        //
+        // GX2_SQ_SEL_1 substitutes a literal 1.0 per component at fetch time,
+        // the same mechanism the tables above already use to pad unused
+        // components - so this costs no microcode, no second program and no
+        // change to the vertex layout. The offset and format still have to be
+        // stated because the fetch instruction is still issued; only its
+        // destination select changes.
+        const ProgramAttrib_t kAttribsPosUvWhite[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
         // Position, both texture coordinate sets, and colour.
         //
         // Texcoord 1 sits one float2 along from texcoord 0: the superset vertex
@@ -248,8 +288,14 @@ namespace gx2
         {
             { "wiiu_vertexcolor_vs", kAnyStaticIndex, kAnyDynamicIndex, BUILTIN_SHADER_TRANSFORM,
               kAttribsPosCol, 2 },
-            { "wiiu_textured_vs", kAnyStaticIndex, kAnyDynamicIndex, BUILTIN_SHADER_TEX_VERTEXCOLOR,
+            // Static 0 reads the vertex colour, static 1 substitutes white.
+            // TexturedWiiU picks between them on $vertexcolor, the same
+            // condition Valve's unlitgeneric_dx6.cpp uses to decide whether
+            // SHADER_DRAW_COLOR is part of the format at all.
+            { "wiiu_textured_vs", 0, kAnyDynamicIndex, BUILTIN_SHADER_TEX_VERTEXCOLOR,
               kAttribsPosUvCol, 3 },
+            { "wiiu_textured_vs", 1, kAnyDynamicIndex, BUILTIN_SHADER_TEX_VERTEXCOLOR,
+              kAttribsPosUvWhite, 3 },
             { "wiiu_world3d_vs", kAnyStaticIndex, kAnyDynamicIndex, BUILTIN_SHADER_TEX_VERTEXCOLOR,
               kAttribsPosUvCol, 3 },
             // Static index 0 is the plain surface, 1 adds a detail texture.
