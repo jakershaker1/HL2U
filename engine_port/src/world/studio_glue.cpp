@@ -652,8 +652,12 @@ int studiohdr_t::GetAutoplayList( unsigned short **pAutoplayList ) const
 // Map an external .ani animation block. i is 1-based; block 0 means the data is
 // inline in the .mdl and this is not called for it.
 //
-// NOT IMPLEMENTED, deliberately, and this is the one place the "swap the whole
-// file with StudioByteSwap" approach does not reach. See docs/WORLD.md 9.10.11.
+// This is the one place the "swap the whole file with StudioByteSwap" approach
+// does not reach, so the body below is port-owned: read the .ani once, cache it
+// whole, and swap one block's animations in place the first time that block is
+// asked for. See docs/WORLD.md 9.10.11. The rest of this note is why
+// StudioByteSwap could not do it, which is worth keeping because the obvious
+// call is the wrong one and fails slowly rather than loudly.
 //
 // The obvious body is the same shape as FindOrLoadGroupFile: read the .ani,
 // hand it to StudioByteSwap::ByteswapANI, cache it. Measured on device, that
@@ -682,14 +686,15 @@ int studiohdr_t::GetAutoplayList( unsigned short **pAutoplayList ) const
 // ByteswapANIFile reads numlocalanim/animblock/datastart RAW, without
 // SrcNative, so those need it native.
 //
-// Fixing this means a port-owned swap of the one animation being decoded, with
-// the two operands treated separately. Valve's decode (ExtractAnimValue,
-// CalcBoneQuaternion, InitPose/CalcPose) still applies unchanged.
+// So the fix was a port-owned swap of the animations in one block, with the two
+// operands treated separately - SwapAnimationData above. Valve's decode
+// (ExtractAnimValue, CalcBoneQuaternion, InitPose/CalcPose) applies unchanged.
 //
-// So this returns NULL, which is a supported answer: mstudioanimdesc_t::pAnim
-// treats a missing block as "not resident" and the caller falls back. What that
-// costs is external animations, which is all of them for the human set - so
-// posing still goes through mdl_anim.cpp's frame-0 decoder for now.
+// Returning NULL is still a supported answer for a block that will not open:
+// mstudioanimdesc_t::pAnim treats a missing block as "not resident" and walks
+// back to an earlier section. That fallback is quiet, which is worth knowing -
+// a section whose block never arrives does not fail, it decodes as the bind
+// pose, and nothing in the anim census says so. See docs/WORLD.md 9.18.
 //-----------------------------------------------------------------------------
 byte *studiohdr_t::GetAnimBlock( int i ) const
 {

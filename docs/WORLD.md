@@ -4010,18 +4010,42 @@ C61..C63 sitting empty is the cheaper trade.
 ### 9.17.5 A second bug the diagnostic exposed
 
 `forceslot` deleted every static prop in the frame, which it had no business
-doing. `SetNumBoneWeights` was never set back to zero: `VertexLitGenericWiiU`
-picks its combo from `GetCurrentNumBones()` alone, so the first skinned batch of
-a frame left every later draw asking for a skinned combo and reading bone slot 0
-- some other model's matrix - instead of the model matrix. It was invisible
-while every prop vertex carried slot 0 and the matrix in slot 0 was usually
-close enough to the right answer. The model draw now sets the count back to zero
-for a batch with no skeleton, and `CommitModelMatrix`'s "do not write while
-skinning" guard is gone along with the register overlap that needed it.
+doing. What this commit changed is a per-batch `SetNumBoneWeights( 0 )` for a
+batch with no skeleton; `CommitModelMatrix`'s "do not write while skinning"
+guard went with it, along with the register overlap that needed it.
+`VertexLitGenericWiiU` picks its combo from `GetCurrentNumBones()` alone, so a
+stale count really does select a skinned combo for a draw that uploaded no
+bones.
 
-That is §9.16.3's lesson in a third shape: the counter said 17 skinned batches
-and it was true, and it said nothing about the unskinned draws that had quietly
-joined them.
+**The reason first given for that was wrong, and is corrected here.** This
+section used to say `SetNumBoneWeights` "was never set back to zero", so that
+the first skinned batch of a frame left *every later draw in the frame* asking
+for a skinned combo. `bsp_render.cpp` contradicts it, and did so before the
+change: `git show 0c44712:engine_port/src/world/bsp_render.cpp` has the reset
+twice already - once after `DrawModelMeshes`' mesh loop, once more before the
+model pass gathers. The real window was narrower by a lot:
+
+> A batch with **no bone table**, drawn **after a skinned batch of the same
+> model**, kept the skinned combo - because the reset was per model, not per
+> batch.
+
+That is a real fault and the per-batch reset is the right fix for it. It is not
+a frame-wide one, and it cannot reach a static prop, which is its own model and
+so always started from a reset count.
+
+Which leaves the props **unexplained**, and they do not reproduce. Measured on
+`d1_trainstation_01` from one frozen camera, with and without `forceslot 1`:
+**31 of 298 static props drawn, 38,235 triangles, 106 prop draw calls** in both,
+and the 19,893 pixels that differ are all inside the citizen, who deforms
+exactly as the flag intends. Something in this commit fixed it - the register
+overlap is the likelier half - and nothing measured says which, so nothing here
+claims to.
+
+That is §9.16.3's lesson in a third shape, and then in a fourth. The third: the
+counter said 17 skinned batches and it was true, and it said nothing about the
+unskinned draws that had quietly joined them. The fourth is this paragraph's own
+history - a *mechanism* was written down from that counter and from a symptom,
+without reading the file it was a claim about.
 
 ### 9.17.6 What is still open
 
@@ -4034,14 +4058,19 @@ joined them.
   registers and costs the same, so it is not a workaround that has to be undone
   - but the limit itself should be re-measured on device, because if it is
   emulator-only it belongs in the Cemu notes rather than in the design.
-- **Skinned models are darker than the unskinned path**, and that is a different
-  fault. `vertexlit.vsh` evaluates two directional lights (C27/C28 and C32/C33);
-  the two skinned shaders evaluate one. On `background01`, where the second light
-  carries most of the illumination, that is the whole remaining difference
+- ~~**Skinned models are darker than the unskinned path.**~~ **Closed.**
+  `vertexlit.vsh` evaluated two directional lights (C27/C28 and C32/C33) and the
+  two skinned shaders evaluated one. On `background01`, where the second light
+  carries most of the illumination, that was the whole remaining difference
   between the skinned and `noskin` captures: 19,614 pixels over a threshold of
-  16, every one of them inside the citizen's silhouette, **3** outside it. The
-  silhouettes coincide exactly, which is what says the geometry is fixed. The
-  second light is a separate change already in hand.
+  16, every one of them inside the citizen's silhouette, **3** outside it - the
+  silhouettes coinciding exactly is what said the geometry was already fixed.
+  The second light is now in both skinned shaders, and the same A/B
+  (`nopose` against `nopose noskin`) measures **8 pixels**, six of which are a
+  Cemu overlay artefact in the bottom-right corner. Both shaders still assemble
+  inside the 128-slot ALU clause limit with room to spare: `vertexlitweighted`
+  measures two clauses of **54 and 88** slots and `vertexlitskinned` one of
+  **91** (`python tools/gsh_dump.py` on the built `.gsh`).
 
 ---
 
@@ -4060,6 +4089,213 @@ joined them.
 
 ---
 
+
+---
+
+## 9.18 The idle that stopped after two seconds
+
+§9.17's acceptance runs left one result nobody could account for. `nopose` and
+posed differed by **7 pixels** on a threshold of 16, from the same frozen camera
+`(-2623 -1936 140)` angles `(-0 180 0)`, while the animation census reported
+`posing ON - 3 model(s) posed`, `3 model(s) animating`, `pose changed on 348
+decode(s)` and `fastest bone 32.287 units/frame`. A bone moving 32 units per
+frame cannot leave a frame unchanged, so one of those statements was false.
+
+### 9.18.1 The cheap half: it is not the upload
+
+Two captures of the posed run four seconds apart differ by **53 pixels at
+threshold 0** - not 16, *zero*, any difference at all - and every one of them is
+inside the FPS overlay at x 661..667, y 21..30. Nothing in the scene changed by
+a single bit across 43% of the idle's cycle. That is not "subtle", which is what
+§9.16.3 concluded the last time this looked like a still picture. It is stopped.
+
+`dumpskin` on the posed run then eliminated the whole upload path in one run:
+
+```
+skin: models/humans/group01/male_01.mdl m6 - 41 slot(s) from 10, mw 3, ..., worst slot dev 31.282349 (slot 25)
+skin: models/humans/group01/male_01.mdl m0 -  1 slot(s) from  0, mw 1, ..., worst slot dev  3.647461 (slot 0)
+```
+
+`worst slot dev` is how far a slot's uploaded matrix is from the instance
+matrix, and in the bind pose it must be ~2e-5 for every slot (§9.17.2). At 31
+units it is emphatically not the bind pose, so the CPU built posed matrices and
+`LoadBoneMatrix` received them. Whatever was wrong was upstream of the draw, and
+every register, shader and `FlushConstants` question §9.17 had just finished
+answering could be left alone.
+
+### 9.18.2 The instrument that lied, and the one-line fix to it
+
+Every census in `mdl_anim.cpp` was a **running maximum**, kept for the life of
+the run and never reset. `fastest bone 32.287 units/frame` therefore does not
+mean "a bone is moving 32 units per frame". It means "at some point in this run,
+some bone moved 32 units in one frame, once". Those are different sentences and
+only the second is supported.
+
+So the report now carries the decode that just ran, beside the peak:
+
+```
+HL2U: anim:   clock 67.252, ...; pose changed on 348 decode(s), repeated on 9; fastest bone 32.286 units/frame
+HL2U: anim:   last decode: 0 bone(s) moved over 0.01 units, fastest 0.0000 units
+```
+
+**Zero bones, 0.0000 units.** One line, and the contradiction resolves: the
+skeleton was not moving now, it had moved once. The 32-unit peak and the
+`worst drift from bind ... at 36% of the model` are the *same* displacement
+reported twice - one jump, early, and then a statue.
+
+This is §9.16.3's lesson again and it is worth stating in its general form,
+because the port has now paid for it four times: **a maximum answers "did this
+ever happen" and cannot answer "is it happening", and those are not close
+enough to substitute.** The counter was honest; it was read as something it
+never said.
+
+### 9.18.3 Sweeping the cycle
+
+With the decode under suspicion, ask it directly. A temporary probe decoded
+`@idle_subtle` at 21 fixed cycles in one frame, built each into model space, and
+measured every bone against its bind position:
+
+| cycle | anim frame | worst bone from bind | total over 56 bones |
+|---|---|---|---|
+| 0.00 | 0 | 31.293 | 763.317 |
+| 0.10 | 28 | 32.049 | 774.494 |
+| 0.20 | **56** | 32.258 | 780.188 |
+| 0.25 | **70** | **0.000** | **0.001** |
+| 0.50 | 140 | 0.000 | 0.001 |
+| 0.95 | 266 | 0.000 | 0.001 |
+| 1.00 | 280 | 31.293 | 763.317 |
+
+Not a smooth curve and not a dead one: a **step**. The pose decodes through
+anim frame 56 and is *exactly* the bind pose from frame 70 onward, then wraps
+and decodes again. `@idle_subtle` is 280 frames with `sectionframes 30`, so
+section 2 begins at frame 60 - inside the gap. Sections 0 and 1 worked and
+nothing after them did.
+
+Which makes the section table the thing to print:
+
+```
+section  0 -> block 1 index 0
+section  1 -> block 1 index 3696
+section  2 -> block 0 index 0
+...
+section 10 -> block 0 index 0
+```
+
+Nine of the eleven sections read **block 0, index 0**, which is not a section
+descriptor, it is zeroed memory.
+
+### 9.18.4 Two integers read in the wrong byte order
+
+`ByteswapMDLFile` (`common/studiobyteswap.cpp`, the vendored swapper the port
+runs over every `.mdl` at load):
+
+```c
+int numsections = 0;
+if ( pAnimDesc->sectionframes != 0 )
+{
+    numsections = pAnimDesc->numframes / pAnimDesc->sectionframes + 2;
+    SET_INDEX_POINTERS( pData, pAnimDesc, sectionindex )
+    DECLARE_OBJECT_POINTERS( pSection, pData, mstudioanimsections_t )
+    WriteObjects( pSectionDest, pSectionSrc, numsections );
+}
+```
+
+`DECLARE_OBJECT_POINTERS` aliases `pAnimDesc` to `pAnimDesc**Src**`, so those
+two fields are still in the *source* file's byte order - little-endian, on a
+big-endian host. Read raw:
+
+| field | true value | bytes in file | read big-endian |
+|---|---|---|---|
+| `sectionframes` | 30 | `1E 00 00 00` | 503,316,480 |
+| `numframes` | 280 | `18 01 00 00` | 402,718,720 |
+
+`402718720 / 503316480` is **0** in integer arithmetic, so `numsections` comes
+out **2** where it should be 11, and `WriteObjects` copies exactly two section
+entries into the native buffer. Sections 2..10 are never written and stay as the
+destination buffer found them, which is zero.
+
+This is not a bug in Valve's code so much as an assumption in it, the same one
+§9.10.11 hit from the other side: the offline pipeline runs little-endian over
+little-endian files, where the source order *is* the host order and a raw read
+is correct. `ByteswapAnimData` twenty lines away already reads the same field as
+`SrcNative( &pAnimDesc->sectionframes )`, which is what the fix does here.
+
+**Why the failure is silent, and why it is exactly the bind pose.** A zeroed
+section names animblock 0, and block 0 means "inline in the .mdl at this
+offset":
+
+```c
+if (block == 0) { panim = (mstudioanim_t *)(((byte *)this) + index); }
+```
+
+With `index` also zero, `panim` points at the animdesc header itself - not NULL,
+so none of Valve's "block not resident" fallbacks fire. `mstudioanim_t` opens
+with a one-byte bone index, the first byte there belongs to `baseptr`, and it
+reads as 255. `CalcAnimation`'s walk is `while (panim->bone < numbones)`, 255 is
+past a 56-bone citizen, and the loop body never runs. So the decode returns with
+`pos`/`q` exactly as `InitPose` left them: the bind pose, to the bit, every
+frame, with no warning anywhere.
+
+Two reads were corrected, both in `ByteswapMDLFile`:
+
+- `numsections`, through `SrcNative` - this is the one that was measured.
+- `pSection( i )->animblock` / `animindex` in the `animblock == 0` branch below
+  it, which compounds a raw `sectionindex` with a raw `animindex`. Reached only
+  by an animation that is both inline in the `.mdl` and sectioned; the human set
+  keeps sectioned data in the `.ani`, so unlike the first this one is corrected
+  by inspection and has **not** been exercised.
+
+The identical `numsections` expression in `ByteswapANIFile` was left alone: the
+port does not call it, for the reasons in `studio_glue.cpp`'s note above
+`GetAnimBlock`.
+
+### 9.18.5 What it is worth
+
+Same sweep, after:
+
+```
+cycle 0.00 -> frame   0.00, worst bone 31.293 from bind, total 763.317
+cycle 0.25 -> frame  70.00, worst bone 32.357 from bind, total 780.492
+cycle 0.60 -> frame 168.00, worst bone 32.836 from bind, total 776.007
+cycle 0.95 -> frame 266.00, worst bone 31.199 from bind, total 762.011
+```
+
+Continuous across the whole cycle, and `GetAnimBlock(2)` is now asked for and
+mapped where before only block 1 ever was. The per-decode census reads
+`6 bone(s) moved over 0.01 units, fastest 0.0101 units` on `background01` and
+`55 bone(s) moved over 0.01 units, fastest 0.0832` on `d1_trainstation_01` with
+17 citizens posed.
+
+On screen, from the same frozen camera, threshold 16:
+
+| A/B | pixels |
+|---|---|
+| posed, two captures **4 s** apart | **7,494** |
+| posed against `nopose` | **32,648** |
+| `d1_trainstation_01`, two captures 4 s apart | 76,440 |
+
+And it settles a loose end §9.17 left open. An earlier session had a posed
+capture of a citizen facing the camera and an unposed one standing side-on, with
+different backgrounds, so it could not be told whether that was the pose or two
+different shots. It is the pose: same map, same entity 191, same frozen camera,
+the only difference being the flag. A ValveBiped bind pose faces -y (§9.9.6) and
+the idle's root rotation turns the body, so "side-on" *is* the bind pose seen
+from this camera. That is also why the broken build's captures looked like the
+bind pose - taken three seconds in, they were.
+
+### 9.18.6 Still open
+
+- **Bone 51, `ValveBiped.Bip01_R_Finger11`, sits 31-32 units from its bind
+  position at every cycle** - about 35% of the model - and bone 26
+  `L_Finger4` reports a 180° local rotation from its bind local. Both are
+  *constant* across the sweep, so they are the shape of the decoded pose rather
+  than a decode that fails partway, and the fix above does not touch them. A
+  finger a third of a body from where the bind pose puts it is not obviously
+  right; it is also not visible at any camera used here, which is why it has not
+  been chased. The censuses name it on every run.
+- **The check is one-sided.** `mdl_anim.cpp` now warns when a section table
+  reads block 0 / index 0 past section 0, which catches this exact failure
+  loudly. It catches nothing about a section table that is complete and wrong.
 
 ---
 
@@ -4164,7 +4400,7 @@ Soundscripts (Valve's soundemittersystem)  <- DONE, verified (9.13.2)
 ambient_generic beds                       <- DONE, verified (9.13.3)
 Fog (world + 3D skybox)                    <- DONE, verified (9.13.1)
 Per-model ambient cube + world lights      <- DONE, verified (9.14)
-Idle animation playing (not frame 0)       <- DONE, verified (9.15, visually 9.16.3)
+Idle animation playing (not frame 0)       <- DONE, verified (9.15, visually 9.18.5)
 Visual inspection via screenshot            <- DONE (9.16) - the log is not enough
 ```
 

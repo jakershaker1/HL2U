@@ -168,7 +168,7 @@ background01 nopvs freeze
 | `nopvs` | PVS off. Separate from `nofrustum` on purpose — the 3D skybox makes "draw everything" a different picture from "draw the PVS" |
 | `boneprobe <units>` | Displace bone table slot 0 by this many units in z. The only test that can see a broken per-vertex bone index, because the bind pose makes a wrong slot land in the right place anyway. Part of the model moving means slots are reaching the shader; the whole model moving means they are not (WORLD.md §9.10.5). Slot 0 is the one slot a broken relative constant read still resolves, so prefer `slotprobe` |
 | `slotprobe <slot> <units>` | `boneprobe` on any slot, including slots past a batch's own bone table (the draw fills those with the instance matrix, so they are probeable too). Nothing moving means that slot is not reaching the shader — which is how WORLD.md §9.17's address-register limit shows itself. Two numbers, whitespace-separated |
-| `forceslot <slot>` | Write this slot into all three bone index bytes of every vertex, so the whole scene reads one slot. `flatbones` is this pinned at 0. With `nopose` every slot holds the same matrix, so a working read of *any* slot must reproduce the `noskin` picture exactly: the citizen vanishing means that slot reads zero. This is the flag that found WORLD.md §9.17, one bit per run. It also forces static props through the skinned path, so expect them to move |
+| `forceslot <slot>` | Write this slot into all three bone index bytes of every vertex, so the whole scene reads one slot. `flatbones` is this pinned at 0. With `nopose` every slot holds the same matrix, so a working read of *any* slot must reproduce the `noskin` picture exactly: the citizen vanishing means that slot reads zero. This is the flag that found WORLD.md §9.17, one bit per run. It was once noted here as forcing static props through the skinned path too - it does not: a prop with one bone fails `bSkinBatch` whatever its vertices carry, and `d1_trainstation_01` draws the same 31 of 298 props and 38,235 triangles with the flag and without it (WORLD.md §9.17.5) |
 | `noanim` | Freezes every idle at cycle 0, which is what every build before WORLD.md §9.15 produced. The reference half of the animation A/B: with it on, a frame should differ from the old behaviour only where a bone actually moves |
 | `nopose` | Idle posing off - every skeleton stays in the bind pose. With posing off, boneToModel * poseToBone is the identity, so every bone slot the skinned draw uploads receives the instance matrix. A `nopose` frame with skinning ON must be pixel-identical to a `noskin` frame—that is the defining test |
 | `dumppose` | Logs the decoded cycle-0 skeleton (model-space translation, local position, quaternion per bone) for the first posed model, for diffing against a host-side decode |
@@ -209,6 +209,23 @@ reaching vgui. A focus of `(none)` means key focus, not input. `snd:` with
 `started` at zero means nothing asked for a sound; `refused` counts the ones
 that were asked for and could not be loaded.
 
+The animation report has the same shape and one line of it is worth singling
+out, because every other number in it is a **running maximum over the whole
+run** and reads like a rate:
+
+```
+HL2U: anim:   clock 67.252, ...; pose changed on 348 decode(s), repeated on 9; fastest bone 32.286 units/frame
+HL2U: anim:   last decode: 0 bone(s) moved over 0.01 units, fastest 0.0000 units
+```
+
+The second line is the decode that just ran. `fastest bone ... units/frame`
+above it says only that some bone moved that far in some frame at some point -
+which, in WORLD.md §9.18, was one jump at the moment the idle gave up and
+snapped to the bind pose, on a skeleton that had then been motionless for a
+hundred frames. **`last decode` at zero with the cycle advancing is the tell
+that the animation has stopped**, and no other counter in the report
+distinguishes it from an idle that is merely subtle.
+
 ---
 
 ### 4.2 Looking at the screen
@@ -224,11 +241,31 @@ Two ways it lies, both with a cheap tell:
 
 - **Stale captures.** `Graphics.CopyFromScreen` on a Vulkan window sometimes
   returns the previous composite - one diff of two captures three seconds apart
-  came back with *zero* pixels different, including the FPS counter, which
-  changes every frame by construction. **Diff the FPS overlay as a liveness
-  control**: identical means the capture is stale and the rest says nothing.
-  It happens when capturing right after `ShowWindow`/`SetForegroundWindow`;
-  let the window settle and do not touch it between captures.
+  came back with *zero* pixels different, including the FPS counter. It happens
+  when capturing right after `ShowWindow`/`SetForegroundWindow`; let the window
+  settle and do not touch it between captures.
+
+  The FPS overlay was recommended here as the liveness control, on the reasoning
+  that it "changes every frame by construction". **It does not.** Cemu holds the
+  port at a locked 60 and the overlay then reads `FPS: 60.00` for capture after
+  capture - four captures across two runs read 60.00, 60.00, 60.00, 60.50. So a
+  *changed* overlay proves the capture is fresh, and an *identical* one proves
+  nothing either way. For a scene that is meant to be still - `freeze`, `nopose`
+  - there is no in-frame control at all, and the honest move is to take the
+  positive control from a run that has motion in it (a posed citizen) and rely
+  on the fact that each run relaunches Cemu, so a stale composite would have to
+  survive a process restart.
+
+- **The capture can be of the wrong window entirely.** `SetForegroundWindow` is
+  refused when the calling process does not own the foreground, and it returns
+  without complaint; `CopyFromScreen` then reads the screen rectangle where
+  Cemu's client area *would* be and hands back whatever is actually on top. One
+  run of this came back with a frame of an unrelated video player, which is only
+  obvious because it looks nothing like a game. A capture of some *other* 3D
+  window would not have been. So **check**: after fronting, compare
+  `GetForegroundWindow()` against the handle, and if it does not match, retry
+  with `AttachThreadInput` to the current foreground thread, which lifts the
+  restriction. Do not capture until it matches.
 - **Small things are invisible.** Magnify with nearest-neighbour before
   concluding anything - the `TRIGGER` text was three pixels tall in the full
   frame. For motion, amplify the motion: temporarily scaling the animation rate

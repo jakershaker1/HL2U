@@ -106,6 +106,18 @@ bool g_bAnimateEnabled = true;
 double g_flAnimMs = 0.0;
 int g_nPoseChanges = 0;
 float g_flMaxBoneStep = 0.0f;
+
+// The same step, for the MOST RECENT decode pass only.
+//
+// Every census in this file is a running maximum, which answers "did this ever
+// happen" and cannot answer "is it happening now" - and the two readings differ
+// by the whole bug. One bone that jumps 32 units on the first decode and then
+// stands still reports exactly the same peak as a skeleton that moves 32 units
+// every frame, and the run peak was read as the second when it was the first.
+// A per-pass number separates them, and the bone count beside it separates
+// "one bone twitches" from "the skeleton moves".
+float g_flLastStep = 0.0f;
+int   g_nLastMovingBones = 0;
 bool  g_bDumpPose = false;
 float g_flWorstBoneDrift = 0.0f;
 int   g_nWorstBone = -1;
@@ -470,6 +482,29 @@ void ApplyIdlePose( IFileSystem *pFileSystem )
                  "sectionframes %d -> %d section(s)\n",
                  nBase, ad.numframes, ad.fps, ad.animblock,
                  ad.sectionframes, nSections );
+
+            // Which block each section actually lives in.
+            //
+            // Cheap, once per posed model, and it is what section 9.18 was
+            // missing: a section table truncated by the byteswap reads
+            // "block 0 index 0" from the first truncated entry onward, which
+            // is visible here and invisible in every other counter - the
+            // decode still runs, the cycle still advances, and the pose is
+            // silently the bind pose for the second half of the animation.
+            int nZeroSections = 0;
+            for ( int s = 0; s < nSections; ++s )
+            {
+                if ( ad.pSection( s )->animblock == 0 &&
+                     ad.pSection( s )->animindex == 0 && s > 0 )
+                    ++nZeroSections;
+            }
+            if ( nZeroSections > 0 )
+            {
+                Warning( "HL2U: anim:     %d of %d section(s) read block 0 "
+                         "index 0 - the section table is truncated, and every "
+                         "frame in them will decode as the bind pose\n",
+                         nZeroSections, nSections );
+            }
         }
 
         // Does the REFERENCE pose survive the round trip?
@@ -585,6 +620,10 @@ void AdvancePoses( double flCurrentTime )
 
     const double flStart = Plat_FloatTime();
 
+    // Per-pass, not per-run: see g_flLastStep.
+    float flPassStep = 0.0f;
+    int   nPassMoving = 0;
+
     for ( int i = 0; i < g_Posed.Count(); ++i )
     {
         PosedModel_t &posed = g_Posed[i];
@@ -637,9 +676,16 @@ void AdvancePoses( double flCurrentTime )
             const float d = FastSqrt( dx * dx + dy * dy + dz * dz );
             if ( d > flMaxStep )
                 flMaxStep = d;
+            // A hundredth of a unit is well under a pixel at any camera this
+            // port has used, so a bone below it did not move for rendering
+            // purposes whatever the pose checksum says.
+            if ( d > 0.01f )
+                ++nPassMoving;
         }
         if ( flMaxStep > g_flMaxBoneStep )
             g_flMaxBoneStep = flMaxStep;
+        if ( flMaxStep > flPassStep )
+            flPassStep = flMaxStep;
 
         for ( int b = 0; b < nBones; ++b )
             MatrixCopy( g_BoneToModel[b], posed.m_pModel->m_Bones[b].m_PosedToModel );
@@ -699,6 +745,9 @@ void AdvancePoses( double flCurrentTime )
         posed.m_flPoseChecksum = flSum;
     }
 
+    g_flLastStep = flPassStep;
+    g_nLastMovingBones = nPassMoving;
+
     g_flAnimMs = ( Plat_FloatTime() - flStart ) * 1000.0;
 }
 
@@ -726,6 +775,12 @@ void ReportAnimation()
          "decode(s), repeated on %d; fastest bone %.3f units/frame\n",
          Plat_FloatTime(), g_flLastAdvance, g_nPoseChanges, g_nPoseRepeats,
          g_flMaxBoneStep );
+
+    // The line above is a run peak, reached once and kept. This one is the
+    // decode that just ran, and it is the one that says whether anything is
+    // moving on screen now.
+    Msg( "HL2U: anim:   last decode: %d bone(s) moved over 0.01 units, "
+         "fastest %.4f units\n", g_nLastMovingBones, g_flLastStep );
 
     if ( g_pWorstLocalPosModel &&
          g_pWorstLocalPosModel->m_Bones.IsValidIndex( g_nWorstLocalPosBone ) )

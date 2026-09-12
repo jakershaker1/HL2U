@@ -2102,11 +2102,17 @@ private:
         // because the bone table started at VERTEX_SHADER_MODEL and writing
         // here would have overwritten bone zero. The bone table has its own
         // base now (VERTEX_SHADER_BONE_ROW0), so there is nothing to protect
-        // and the skip was doing harm: nothing ever sets the bone count back
-        // to zero, so after the first skinned batch of a frame every later
-        // draw kept a stale model matrix. Unskinned VertexLitGeneric reads
-        // C58..C60 absolutely, so that is a real wrong transform on a prop
-        // drawn after a character.
+        // and the skip can go.
+        //
+        // An earlier version of this note said the bone count was "never set
+        // back to zero". That was wrong, and bsp_render.cpp contradicts it:
+        // DrawModelMeshes has reset it after its mesh loop since before the
+        // section 9.17 work, and the model pass resets it once more before
+        // gathering. The window was narrower - a batch with no bone table
+        // drawn AFTER a skinned batch of the SAME model kept the skinned
+        // combo, because the reset was per model and not per batch. That is
+        // what the per-batch else branch in DrawModelMeshes closed, and it is
+        // bounded to one model rather than to the rest of the frame.
         VMatrix transposed;
         MatrixTranspose(m_Matrices[MATERIAL_MODEL], transposed);
         SetVertexShaderConstant(VERTEX_SHADER_MODEL, transposed.Base(), 3, false);

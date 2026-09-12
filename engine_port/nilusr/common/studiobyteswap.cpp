@@ -1392,9 +1392,24 @@ int ByteswapMDLFile( void *pDestBase, void *pSrcBase, const int fileSize )
 
 		// section data can point to both internal and external blocks
 		int numsections = 0;
-		if ( pAnimDesc->sectionframes != 0 )
+		// HL2U: SrcNative, not a raw read. pAnimDesc aliases pAnimDescSrc (see
+		// DECLARE_OBJECT_POINTERS), so these two fields are still in the SOURCE
+		// file's byte order. Valve's own pipeline runs little-endian over
+		// little-endian files, where source order is host order and the raw read
+		// is correct; this port swaps little-endian assets on a big-endian host,
+		// where it is not. On @idle_subtle - 280 frames, sectionframes 30 - the
+		// raw reads come out 402718720 and 503316480, so numsections computes as
+		// 2 instead of 11 and WriteObjects below copies only the first two
+		// section entries. Sections 2..10 are then left zeroed, pAnim() reads
+		// animblock 0 / animindex 0 for them, pAnimBlock returns the animdesc
+		// header itself, and its first byte is a bone index past numbones - so
+		// CalcAnimation writes nothing and every frame past 59 decodes as the
+		// bind pose. ByteswapAnimData already reads sectionframes this way at
+		// line 888. See docs/WORLD.md section 9.18.
+		const int nSectionFramesSrc = SrcNative( &pAnimDesc->sectionframes );
+		if ( nSectionFramesSrc != 0 )
 		{
-			numsections = pAnimDesc->numframes / pAnimDesc->sectionframes + 2;
+			numsections = SrcNative( &pAnimDesc->numframes ) / nSectionFramesSrc + 2;
 
 			SET_INDEX_POINTERS( pData, pAnimDesc, sectionindex )
 			DECLARE_OBJECT_POINTERS( pSection, pData, mstudioanimsections_t )
@@ -1411,11 +1426,24 @@ int ByteswapMDLFile( void *pDestBase, void *pSrcBase, const int fileSize )
 			}
 			else
 			{
+				// HL2U: the same fault as numsections above, one level down.
+				// pAnimDesc->pSection() adds a RAW sectionindex to a source
+				// pointer, and animindex is then read raw as well, so on a
+				// foreign-endian source both the section array and the offset
+				// into it are wrong. Reached only by an animation whose data is
+				// inline in the .mdl (animblock 0) AND sectioned; the human set
+				// this port loads keeps sectioned data in the .ani, so unlike
+				// the numsections bug this one is corrected by inspection and
+				// has not been exercised. See docs/WORLD.md section 9.18.
+				const mstudioanimsections_t *pSectionSrcArray =
+					(const mstudioanimsections_t *)( (byte *)pAnimDescSrc +
+						SrcNative( &pAnimDescSrc->sectionindex ) );
+
 				for ( int i = 0; i < numsections; ++i )
 				{
-					if ( pAnimDesc->pSection( i )->animblock == 0 )
+					if ( SrcNative( &pSectionSrcArray[i].animblock ) == 0 )
 					{
-						int index = pAnimDesc->pSection( i )->animindex;
+						int index = SrcNative( &pSectionSrcArray[i].animindex );
 
 						// Base address of the animation in the animblock
 						byte *pDataSrcAnim = (byte *)pAnimDescSrc + index;
