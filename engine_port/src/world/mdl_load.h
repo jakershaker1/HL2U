@@ -265,6 +265,27 @@ void BuildStaticMeshes( IMatRenderContext *pRenderContext );
 void SetFlatSkin( bool bBones, bool bWeights );
 
 //-----------------------------------------------------------------------------
+// Diagnostic: give every vertex the SAME bone slot, chosen here rather than
+// pinned at 0 the way `flatbones` does.
+//
+// This is the test `flatbones` cannot do. With `nopose` every one of the 53
+// slots holds the identical instance matrix, so a correct read of ANY slot has
+// to produce the rigid picture. Forcing slot k and looking therefore asks one
+// question with a yes/no answer - "does a read of slot k work?" - for each k in
+// turn, which is what separates "no slot but 0 works" from "slots above some
+// number do not".
+//
+// Negative disables. See docs/WORLD.md section 9.17.
+//-----------------------------------------------------------------------------
+void SetForceSlot( int nSlot );
+int  ForcedSlot();
+
+// Per-batch skin census at load: how many slots each strip declares, how many
+// weights its worst vertex needs, and the range of slots its vertices index.
+// Loud, so it rides on `dumpskin` rather than printing by default.
+void SetSkinCensus( bool bVerbose );
+
+//-----------------------------------------------------------------------------
 // How many tristrips were assembled and how many triangles were rejected as
 // out of range, across every model loaded so far.
 //

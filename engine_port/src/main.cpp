@@ -2061,6 +2061,26 @@ int main(int argc, char** argv) {
                     Msg("HL2U: bsp: bone probe %.1f units on table slot 0\n",
                         flUnits);
                 }
+                // "slotprobe <slot> <units>" - boneprobe on any slot. Parsed
+                // after boneprobe so the more specific word wins if both are
+                // present.
+                if (const char* pszSlotProbe =
+                        Q_stristr(szFromFile, "slotprobe ")) {
+                    const char* p = pszSlotProbe + 10;
+                    const int nSlot = atoi(p);
+                    while (*p && (unsigned char)*p > ' ') ++p;
+                    while (*p && (unsigned char)*p <= ' ') ++p;
+                    const float flUnits = (float)atof(p);
+                    world::SetSlotProbe(nSlot, flUnits);
+                    Msg("HL2U: bsp: slot probe %.1f units on table slot %d\n",
+                        flUnits, nSlot);
+                }
+                if (const char* pszForce = Q_stristr(szFromFile, "forceslot ")) {
+                    const int nSlot = atoi(pszForce + 10);
+                    world::SetForceSlot(nSlot);
+                    Msg("HL2U: bsp: FORCED bone slot %d on every vertex\n",
+                        nSlot);
+                }
                 if (Q_stristr(szFromFile, "nopose")) {
                     world::SetPoseEnabled(false);
                     Msg("HL2U: bsp: idle posing DISABLED (bind pose)\n");
@@ -2084,6 +2104,7 @@ int main(int argc, char** argv) {
                 }
                 if (Q_stristr(szFromFile, "dumpskin")) {
                     world::SetDumpSkin(true);
+                    world::SetSkinCensus(true);
                     Msg("HL2U: bsp: bone slot dump ENABLED\n");
                 }
                 if (Q_stristr(szFromFile, "noskin")) {

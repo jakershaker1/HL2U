@@ -8,9 +8,20 @@
 ; This is rigid skinning - one bone per vertex, no weights. That is the half of
 ; skinning that needs relative constant addressing, which is the part with teeth:
 ;
-;   MOVA_FLOOR loads the address register from the bone index, and C58[AR.x]
-;   then reads register 58 + AR.x. Bone b lives at 58 + 3b, so the index is
-;   scaled by three before it reaches AR.
+;   MOVA_FLOOR loads the address register from the bone index, and C64[AR.x]
+;   then reads register 64 + AR.x.
+;
+; The bone matrices are stored by row, not by matrix: row 0 of every bone at
+; C64..C116, row 1 at C117..C169, row 2 at C170..C222. So AR is the bone index
+; itself, 0..52, and one matrix is three reads at the same AR from three bases.
+;
+; That is not cosmetic. A relative read stops resolving once AR exceeds about
+; 92 under Cemu - measured, AR 90 reads the right register and AR 93 reads zero,
+; relative to the operand's own base rather than to any absolute register. The
+; three-registers-per-matrix layout this shader used to have made AR three
+; times the bone index, so every bone past the thirtieth read zero and threw
+; its vertices at the world origin. See shaderapiwiiu.cpp and docs/WORLD.md
+; section 9.17.
 ;
 ; MOVA_FLOOR, not MOVA_INT. The scaled index is a float here, and MOVA_INT
 ; reinterprets its source's bit pattern as an integer rather than converting it
@@ -20,9 +31,11 @@
 ; bone.
 ;
 ; The bone index arrives as a UNORM byte, so it is 0..1 rather than 0..255.
-; Multiplying by 765 recovers index * 3 in one instruction - the scale by 255 to
-; undo the normalisation and the stride of 3 folded together. Using an integer
-; attribute format instead would need integer multiplies to do the same thing.
+; Multiplying by 255 undoes the normalisation and is the whole conversion, the
+; row-major table having made the stride 1. The multiply is exact in float32
+; for every one of the 256 byte values, so MOVA_FLOOR cannot floor to the bone
+; below. (It was 765 - the same undo folded together with a stride of 3 - which
+; is where the address register limit above came in.)
 ;
 ; AR is written in its own ALU group before anything reads it. The address
 ; register is not forwarded within a group, and a relative read in the same
@@ -75,33 +88,33 @@
 
 00 CALL_FS NO_BARRIER
 01 ALU:
-    0  x: MUL R16.x, R5.x, (0x44415000, 765.0f)
+    0  x: MUL R16.x, R5.x, (0x437F0000, 255.0f)
     1  x: MOVA_FLOOR R16.x, R16.x
-    2  x: DOT4 R6.x, R1.x, C58[AR.x].x
-       y: DOT4 ____, R1.y, C58[AR.x].y
-       z: DOT4 ____, R1.z, C58[AR.x].z
-       w: DOT4 ____, R1.w, C58[AR.x].w
-    3  x: DOT4 R6.y, R1.x, C59[AR.x].x
-       y: DOT4 ____, R1.y, C59[AR.x].y
-       z: DOT4 ____, R1.z, C59[AR.x].z
-       w: DOT4 ____, R1.w, C59[AR.x].w
-    4  x: DOT4 R6.z, R1.x, C60[AR.x].x
-       y: DOT4 ____, R1.y, C60[AR.x].y
-       z: DOT4 ____, R1.z, C60[AR.x].z
-       w: DOT4 ____, R1.w, C60[AR.x].w
+    2  x: DOT4 R6.x, R1.x, C64[AR.x].x
+       y: DOT4 ____, R1.y, C64[AR.x].y
+       z: DOT4 ____, R1.z, C64[AR.x].z
+       w: DOT4 ____, R1.w, C64[AR.x].w
+    3  x: DOT4 R6.y, R1.x, C117[AR.x].x
+       y: DOT4 ____, R1.y, C117[AR.x].y
+       z: DOT4 ____, R1.z, C117[AR.x].z
+       w: DOT4 ____, R1.w, C117[AR.x].w
+    4  x: DOT4 R6.z, R1.x, C170[AR.x].x
+       y: DOT4 ____, R1.y, C170[AR.x].y
+       z: DOT4 ____, R1.z, C170[AR.x].z
+       w: DOT4 ____, R1.w, C170[AR.x].w
     5  x: MOV R6.w, 1.0f
-    6  x: DOT4 R7.x, R2.x, C58[AR.x].x
-       y: DOT4 ____, R2.y, C58[AR.x].y
-       z: DOT4 ____, R2.z, C58[AR.x].z
-       w: DOT4 ____, R2.w, C58[AR.x].w
-    7  x: DOT4 R7.y, R2.x, C59[AR.x].x
-       y: DOT4 ____, R2.y, C59[AR.x].y
-       z: DOT4 ____, R2.z, C59[AR.x].z
-       w: DOT4 ____, R2.w, C59[AR.x].w
-    8  x: DOT4 R7.z, R2.x, C60[AR.x].x
-       y: DOT4 ____, R2.y, C60[AR.x].y
-       z: DOT4 ____, R2.z, C60[AR.x].z
-       w: DOT4 ____, R2.w, C60[AR.x].w
+    6  x: DOT4 R7.x, R2.x, C64[AR.x].x
+       y: DOT4 ____, R2.y, C64[AR.x].y
+       z: DOT4 ____, R2.z, C64[AR.x].z
+       w: DOT4 ____, R2.w, C64[AR.x].w
+    7  x: DOT4 R7.y, R2.x, C117[AR.x].x
+       y: DOT4 ____, R2.y, C117[AR.x].y
+       z: DOT4 ____, R2.z, C117[AR.x].z
+       w: DOT4 ____, R2.w, C117[AR.x].w
+    8  x: DOT4 R7.z, R2.x, C170[AR.x].x
+       y: DOT4 ____, R2.y, C170[AR.x].y
+       z: DOT4 ____, R2.z, C170[AR.x].z
+       w: DOT4 ____, R2.w, C170[AR.x].w
     9  x: DOT4 R8.x, R6.x, C8.x
        y: DOT4 ____, R6.y, C8.y
        z: DOT4 ____, R6.z, C8.z

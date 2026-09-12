@@ -1704,8 +1704,16 @@ public:
         {
             return;
         }
-        SetVertexShaderConstant(VERTEX_SHADER_MODEL + nBoneIndex * 3,
-                                pMatrix, 3, false);
+        // One register per row, in three separate arrays - see the note beside
+        // VERTEX_SHADER_BONE_ROW0. Three one-register writes rather than one
+        // three-register write; the dirty range still ends up covering the
+        // whole table in one upload, so this costs nothing at the GX2 call.
+        SetVertexShaderConstant(VERTEX_SHADER_BONE_ROW0 + nBoneIndex,
+                                pMatrix + 0, 1, false);
+        SetVertexShaderConstant(VERTEX_SHADER_BONE_ROW1 + nBoneIndex,
+                                pMatrix + 4, 1, false);
+        SetVertexShaderConstant(VERTEX_SHADER_BONE_ROW2 + nBoneIndex,
+                                pMatrix + 8, 1, false);
     }
 
     virtual void SetNumBoneWeights(int nBones) override
@@ -2090,23 +2098,15 @@ private:
 
     void CommitModelMatrix()
     {
-        // VERTEX_SHADER_MODEL is register 58, which is also bone matrix slot
-        // zero. Source overlaps them deliberately: an unskinned draw is the
-        // one-bone case, with the model matrix acting as that bone. So a
-        // skinned draw must not write here - the bone matrices are already in
-        // place, and this would overwrite the first of them.
-        //
-        // The failure is quiet and easy to misread. Geometry weighted to bone
-        // 0 gets transformed by the model matrix instead, which for a draw
-        // that sets no model transform is identity - so those vertices land
-        // in raw object space somewhere else entirely, while every other bone
-        // renders correctly. It looks like "some of the mesh is missing",
-        // not like a constant-register conflict.
-        if (m_nNumBoneWeights > 0)
-        {
-            return;
-        }
-
+        // This used to return early while m_nNumBoneWeights was non-zero,
+        // because the bone table started at VERTEX_SHADER_MODEL and writing
+        // here would have overwritten bone zero. The bone table has its own
+        // base now (VERTEX_SHADER_BONE_ROW0), so there is nothing to protect
+        // and the skip was doing harm: nothing ever sets the bone count back
+        // to zero, so after the first skinned batch of a frame every later
+        // draw kept a stale model matrix. Unskinned VertexLitGeneric reads
+        // C58..C60 absolutely, so that is a real wrong transform on a prop
+        // drawn after a character.
         VMatrix transposed;
         MatrixTranspose(m_Matrices[MATERIAL_MODEL], transposed);
         SetVertexShaderConstant(VERTEX_SHADER_MODEL, transposed.Base(), 3, false);
@@ -2161,13 +2161,49 @@ private:
     // Bones the shader can index. Source supports 53 on DX9 and the
     // registers are reserved through 216; the cap here is what the port has
     // reason to upload, and raising it costs only constant file space.
-    // 53, not 16, and the number is not arbitrary: VERTEX_SHADER_MODEL is
-    // register 58 and VERTEX_SHADER_SHADER_SPECIFIC_CONST_13 is 217, which is
-    // 159 registers at three per matrix. Source's NUM_MODEL_TRANSFORMS is the
-    // same 53, and studiomdl compiled every shipped .dx90.vtx against it -
+    // 53, not 16, and the number is not arbitrary: it is 159 registers at
+    // three per matrix, which is what the file has room for above the
+    // per-frame constants (64..222 here - see the row bases below). Source's
+    // NUM_MODEL_TRANSFORMS is the same 53, and studiomdl compiled every
+    // shipped .dx90.vtx against it -
     // maxBonesPerStrip reads 53 in all of them. So a strip always fits, and
     //16 was simply the bring-up value from before anything was skinned.
     static const int MAX_BONE_MATRICES = 53;
+
+    //--------------------------------------------------------------------------
+    // The bone matrices are stored by ROW, not by matrix: all 53 first rows,
+    // then all 53 second rows, then all 53 third rows. Three parallel arrays,
+    // one register per bone in each.
+    //
+    // The obvious layout is the other one - matrix b at 58 + 3b, three
+    // registers together, which is what Source's VERTEX_SHADER_MODEL numbering
+    // implies and what this backend did. It costs the same 159 registers and
+    // it does not work here, for a reason that is nothing to do with the
+    // layout being wrong:
+    //
+    //   a relative constant read, C<base>[AR.x], stops resolving once AR
+    //   exceeds about 92 under Cemu. Measured: AR 90 reads the right register,
+    //   AR 93 reads zero. It is a distance from the operand's own base, not an
+    //   absolute register limit - moving the whole table from 58 to 96 moved
+    //   nothing, the same AR values passed and failed.
+    //
+    // Three registers per matrix makes AR three times the bone index, so bone
+    // 31 asks for AR 93 and every bone past the thirtieth silently reads zero
+    // - which sends its vertices to the world origin and stretches the
+    // triangles that span the boundary into spikes. One register per bone per
+    // row makes AR the bone index itself, 0..52, which is comfortably inside
+    // the limit and would still be inside it if the limit were a third of what
+    // it is. See docs/WORLD.md section 9.17.
+    //
+    // They also no longer sit on VERTEX_SHADER_MODEL. Overlapping the two was
+    // Source's idea and a good one while a matrix was three consecutive
+    // registers; with the rows split it would put bones 0, 1 and 2 on top of
+    // the model matrix, which is a worse trade than 61..63 sitting empty.
+    static const int VERTEX_SHADER_BONE_ROW0 = 64;
+    static const int VERTEX_SHADER_BONE_ROW1 =
+        VERTEX_SHADER_BONE_ROW0 + MAX_BONE_MATRICES;   // 117
+    static const int VERTEX_SHADER_BONE_ROW2 =
+        VERTEX_SHADER_BONE_ROW1 + MAX_BONE_MATRICES;   // 170, last used 222
 
     int m_nNumBoneWeights = 0;
     int m_nVertexShaderIndex = 0;

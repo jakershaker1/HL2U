@@ -1,0 +1,149 @@
+// latte-assembler, assemble-only.
+//
+// Derived from decaf-emu's tools/latte-assembler/src/main.cpp with the
+// `compile` command removed. That path drives AMD's proprietary Shader
+// Analyzer executable to turn GLSL into Latte assembly and links glslang to
+// do it; neither is available here, and neither is needed to assemble Latte
+// assembly (.vsh/.psh) into a GFD .gsh file.
+//
+// Usage:
+//   latte-assembler assemble --vsh <in.vsh> --psh <in.psh> [--align] <out.gsh>
+
+#include "shader_assembler.h"
+#include "gfd_comment_parser.h"
+
+#include <excmd.h>
+#include <fmt/core.h>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <string>
+
+static bool
+readFile(const std::string &path,
+         std::string &buff)
+{
+   std::ifstream ifs { path, std::ios::in | std::ios::binary };
+   if (ifs.fail()) {
+      return false;
+   }
+
+   buff.resize(static_cast<unsigned int>(ifs.seekg(0, std::ios::end).tellg()));
+   if (!buff.empty()) {
+      ifs.seekg(0, std::ios::beg).read(&buff[0], static_cast<std::streamsize>(buff.size()));
+   }
+   return true;
+}
+
+static bool
+assembleFile(Shader &shader,
+             const std::string &path)
+{
+   std::string src;
+
+   if (!readFile(path, src)) {
+      std::cout << "Could not read " << path << std::endl;
+      return false;
+   }
+
+   return assembleShaderCode(shader, src);
+}
+
+int main(int argc, char **argv)
+{
+   excmd::parser parser;
+   excmd::option_state options;
+
+   parser.global_options()
+      .add_option("h,help", excmd::description { "Show the help." })
+      .add_option("vsh",
+                  excmd::description { "Vertex shader input." },
+                  excmd::value<std::string> {})
+      .add_option("psh",
+                  excmd::description { "Pixel shader input." },
+                  excmd::value<std::string> {})
+      .add_option("align",
+                  excmd::description { "Align data in gsh file." });
+
+   parser.add_command("help")
+      .add_argument("command", excmd::value<std::string> { });
+
+   parser.add_command("assemble")
+      .add_argument("gsh", excmd::value<std::string> { });
+
+   try {
+      options = parser.parse(argc, argv);
+   } catch (excmd::exception ex) {
+      std::cout << "Error parsing command line: " << ex.what() << std::endl;
+      return -1;
+   }
+
+   if (argc == 1 || options.has("help")) {
+      if (options.has("command")) {
+         std::cout << parser.format_help("latte-assembler",
+                                         options.get<std::string>("command")) << std::endl;
+      } else {
+         std::cout << parser.format_help("latte-assembler") << std::endl;
+      }
+      return 0;
+   }
+
+   try {
+      if (!options.has("assemble")) {
+         std::cout << "No command given. Try: latte-assembler assemble "
+                      "--vsh shader.vsh --psh shader.psh out.gsh" << std::endl;
+         return -1;
+      }
+
+      auto dst = options.get<std::string>("gsh");
+      gfd::GFDFile gfd;
+
+      if (options.has("vsh")) {
+         auto src = options.get<std::string>("vsh");
+         Shader shader;
+         shader.path = src;
+         shader.type = ShaderType::VertexShader;
+
+         if (!assembleFile(shader, src)) {
+            std::cout << "Failed to assemble vertex shader " << src << std::endl;
+            return -1;
+         }
+
+         if (!gfdAddVertexShader(gfd, shader)) {
+            std::cout << "Failed to add vertex shader to gfd" << std::endl;
+            return -1;
+         }
+      }
+
+      if (options.has("psh")) {
+         auto src = options.get<std::string>("psh");
+         Shader shader;
+         shader.path = src;
+         shader.type = ShaderType::PixelShader;
+
+         if (!assembleFile(shader, src)) {
+            std::cout << "Failed to assemble pixel shader " << src << std::endl;
+            return -1;
+         }
+
+         if (!gfdAddPixelShader(gfd, shader)) {
+            std::cout << "Failed to add pixel shader to gfd" << std::endl;
+            return -1;
+         }
+      }
+
+      if (!gfd::writeFile(gfd, dst, options.has("align"))) {
+         std::cout << "Failed to write gfd " << dst << std::endl;
+         return -1;
+      }
+   } catch (parse_exception e) {
+      std::cout << "Parse exception: " << e.what() << std::endl;
+      return -1;
+   } catch (gfd_header_parse_exception e) {
+      std::cout << "GFD header parse exception: " << e.what() << std::endl;
+      return -1;
+   }
+
+   return 0;
+}

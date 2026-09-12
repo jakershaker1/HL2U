@@ -357,7 +357,7 @@ bool g_bSky3DEnabled = true;
 // reference half of that diff.
 bool g_bSkinningEnabled = true;
 bool g_bDumpSkin = false;
-bool g_bDumpedSkin = false;
+int  g_nDumpedSkinBatches = 0;
 
 // Bone probe: offsets the matrix in table slot 0 by this many units in z.
 //
@@ -370,8 +370,15 @@ bool g_bDumpedSkin = false;
 //   the whole model moves         -> every vertex is reading slot 0, so the
 //                                    bone index attribute never arrived
 //
-// Set by "boneprobe <units>" in hl2u_map.txt.
+// Set by "boneprobe <units>" in hl2u_map.txt, which is "slotprobe 0 <units>".
+//
+// `slotprobe <slot> <units>` generalises it to any slot, which is the half the
+// original could not do: slot 0 is the one value a broken relative constant
+// read still gets right, so probing it proves the least. The displacement is
+// applied whether or not the batch's own bone table reaches that far, so a
+// slot in the filled tail can be probed too.
 float g_flBoneProbe = 0.0f;
+int   g_nProbeSlot = 0;
 
 //-----------------------------------------------------------------------------
 // Walk the BSP tree to the leaf containing a point.
@@ -599,6 +606,13 @@ void SetSkinningEnabled( bool bEnabled )
 //-----------------------------------------------------------------------------
 void SetBoneProbe( float flUnits )
 {
+    g_flBoneProbe = flUnits;
+    g_nProbeSlot = 0;
+}
+
+void SetSlotProbe( int nSlot, float flUnits )
+{
+    g_nProbeSlot = nSlot;
     g_flBoneProbe = flUnits;
 }
 
@@ -2281,25 +2295,39 @@ void DrawModelMeshes( IMatRenderContext *pRenderContext,
                 matrix3x4_t fill;
                 fill = rot;
                 for ( int sIdx = mesh.m_nBoneCount; sIdx < 53; ++sIdx )
-                    pRenderContext->LoadBoneMatrix( sIdx, fill );
+                {
+                    if ( sIdx == g_nProbeSlot && g_flBoneProbe != 0.0f )
+                    {
+                        matrix3x4_t probed = fill;
+                        probed[2][3] += g_flBoneProbe;
+                        pRenderContext->LoadBoneMatrix( sIdx, probed );
+                    }
+                    else
+                    {
+                        pRenderContext->LoadBoneMatrix( sIdx, fill );
+                    }
+                }
             }
 
             // One-shot: what every slot is actually handed, for one batch.
             //
-            // With `nopose` this must print the SAME translation 53 times -
-            // boneToModel * poseToBone is the identity in the bind pose, so
-            // every slot receives the instance matrix and the skinned draw is
-            // obliged to match the rigid one. It does not, and no CPU-side
-            // census can see which half of that sentence is false.
-            const bool bDumpThis = ( g_bDumpSkin && !g_bDumpedSkin );
+            // With `nopose` every slot must receive the SAME matrix -
+            // boneToModel * poseToBone is the identity in the bind pose - so
+            // the skinned draw is obliged to match the rigid one, and one
+            // deviation number per batch says whether the CPU side of that
+            // sentence holds. It did, to 1.5e-5, while the frame was torn:
+            // that is what sent section 9.17 looking at the GPU instead.
+            //
+            // Every batch of the first frame, not just the first batch. One
+            // batch was enough while the suspicion was "the bone table is
+            // wrong"; it was useless for "which of these 41 slots tears",
+            // because the batch it happened to pick declares a single slot.
+            const bool bDumpThis = ( g_bDumpSkin && g_nDumpedSkinBatches < 24 );
+            float flWorstSlotDev = 0.0f;
+            int   nWorstSlot = -1;
             if ( bDumpThis )
             {
-                g_bDumpedSkin = true;
-                Msg( "HL2U: skin: %s mesh %d - %d slot(s) from %d, maxweights %d\n",
-                     pModel->m_Name.Get(), m, mesh.m_nBoneCount,
-                     mesh.m_nFirstBone, mesh.m_nMaxBoneWeights );
-                Msg( "HL2U: skin:   instance t (%8.3f %8.3f %8.3f)\n",
-                     rot[0][3], rot[1][3], rot[2][3] );
+                ++g_nDumpedSkinBatches;
             }
 
             for ( int sIdx = 0; sIdx < mesh.m_nBoneCount; ++sIdx )
@@ -2324,16 +2352,43 @@ void DrawModelMeshes( IMatRenderContext *pRenderContext,
                 // The render context takes a matrix3x4_t; the shaderapi
                 // below it takes the raw rows and writes them straight to the
                 // same registers the model matrix is transposed into.
-                if ( sIdx == 0 && g_flBoneProbe != 0.0f )
+                if ( sIdx == g_nProbeSlot && g_flBoneProbe != 0.0f )
                     skin[2][3] += g_flBoneProbe;
 
                 if ( bDumpThis )
                 {
-                    Msg( "HL2U: skin:   slot %2d bone %2d t (%8.3f %8.3f %8.3f)\n",
-                         sIdx, nBone, skin[0][3], skin[1][3], skin[2][3] );
+                    // How far this slot's matrix is from the instance matrix.
+                    // In the bind pose it must be zero to within the float
+                    // precision of poseToBone (~2e-5), for every slot - so one
+                    // number per batch says whether the CPU handed all 41
+                    // slots the same matrix, which 41 printed translations say
+                    // no more clearly and much more loudly.
+                    for ( int r = 0; r < 3; ++r )
+                    {
+                        for ( int c = 0; c < 4; ++c )
+                        {
+                            const float d = fabsf( skin[r][c] - rot[r][c] );
+                            if ( d > flWorstSlotDev )
+                            {
+                                flWorstSlotDev = d;
+                                nWorstSlot = sIdx;
+                            }
+                        }
+                    }
                 }
 
                 pRenderContext->LoadBoneMatrix( sIdx, skin );
+            }
+
+            if ( bDumpThis )
+            {
+                Msg( "HL2U: skin: %s m%d - %d slot(s) from %d, mw %d, "
+                     "instance t (%.1f %.1f %.1f), worst slot dev %.6f "
+                     "(slot %d)\n",
+                     pModel->m_Name.Get(), m, mesh.m_nBoneCount,
+                     mesh.m_nFirstBone, mesh.m_nMaxBoneWeights,
+                     rot[0][3], rot[1][3], rot[2][3],
+                     flWorstSlotDev, nWorstSlot );
             }
 
             // 1 selects the rigid skinned combo (one matrix per vertex); 2
@@ -2355,6 +2410,18 @@ void DrawModelMeshes( IMatRenderContext *pRenderContext,
             ++g_nSkinnedBatches;
             if ( nWeights > 1 )
                 ++g_nWeightedBatches;
+        }
+        else
+        {
+            // And back to zero for a batch with no skeleton, which nothing did
+            // before. The count is shader-api state, not per-draw state:
+            // VertexLitGenericWiiU picks its combo from GetCurrentNumBones()
+            // alone, so one skinned batch left every later draw in the frame
+            // asking for a skinned combo and reading bone slot 0 - some other
+            // model's matrix - instead of the model matrix. Invisible while
+            // every vertex carried slot 0 and the matrix there was close
+            // enough; `forceslot` made it obvious by deleting every prop.
+            pRenderContext->SetNumBoneWeights( 0 );
         }
 
         // Only this mesh's own vertices. Uploading the whole model per mesh
@@ -2425,9 +2492,14 @@ void DrawModelMeshes( IMatRenderContext *pRenderContext,
             // written here have to be the two largest - mdl_load sorts them.
             // A single-bone vertex carries w0 = 1, which makes the weighted
             // shader agree exactly with the rigid one for that vertex.
-            builder.BoneMatrix( 0, src.m_nBone[0] );
-            builder.BoneMatrix( 1, src.m_nBone[1] );
-            builder.BoneMatrix( 2, src.m_nBone[2] );
+            // `forceslot k` overrides all three, the same way it does on the
+            // static path - the two paths have to agree or the diagnostic
+            // means different things for a model that missed the static
+            // upload.
+            const int nForced = ForcedSlot();
+            builder.BoneMatrix( 0, nForced >= 0 ? nForced : src.m_nBone[0] );
+            builder.BoneMatrix( 1, nForced >= 0 ? nForced : src.m_nBone[1] );
+            builder.BoneMatrix( 2, nForced >= 0 ? nForced : src.m_nBone[2] );
             builder.BoneWeight( 0, src.m_flWeight[0] );
             builder.BoneWeight( 1, src.m_flWeight[1] );
             builder.AdvanceVertex();

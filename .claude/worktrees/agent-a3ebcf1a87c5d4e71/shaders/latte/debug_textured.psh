@@ -1,0 +1,29 @@
+; debug_textured.psh - sample one texture at the interpolated UV.
+;
+; The port's first TEX clause. R0 arrives holding the interpolated PARAM0 the
+; vertex shader exported (semantic 0, mapped by SPI_PS_INPUT_CNTL[0]), and the
+; SAMPLE reads texture unit 0 with sampler 0 back into R0.
+;
+; On the source swizzle: a 2D fetch takes u and v from the first two selected
+; components. R0.xy0x is the conventional spelling - x and y carry the
+; coordinate, the third slot is a constant 0 for the array/face index that a
+; 2D texture does not use.
+;
+; Texture and sampler units are fixed at 0 here; the backend binds them with
+; GX2SetPixelTexture / GX2SetPixelSampler. The $SAMPLER_VARS entry is metadata
+; for a future resolver that looks samplers up by name.
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "sBase"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+
+00 TEX:
+    0  SAMPLE R0.xyzw, R0.xy0x, t0, s0
+01 EXP_DONE: PIX0, R0.xyzw
+END_OF_PROGRAM

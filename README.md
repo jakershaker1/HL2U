@@ -34,31 +34,32 @@ Building and linking into `hl2u.rpx` today:
 | `inputsystem` | Minimal Wii U stub (`platform/wiiu/inputsystem_wiiu.cpp`) — vgui requires it every frame. |
 | `engine bootstrap` | `nilusr_engine_bootstrap` compiles the non-rendering host, filesystem, networking, and system glue for Wii U; it is compile-only until the client/server module boundary is ported. |
 | GX2 Backend | **`shaderapiwiiu`** — active backend. Framebuffer owns the TV render pass; texture manager allocates real `GX2Texture` surfaces including cubemaps; `ImageFormat`→`GX2SurfaceFormat` mapping incl. DXT→BC. Shader loading, fetch shaders, snapshots and draw submission through the material system are all real. Render targets are the main gap — `SetRenderTarget` only ever binds the back buffer. |
+| BSP world rendering | **Loaded and rendered.** Brush geometry, lightmaps, detail textures, displacements, surface lighting from ambient cube and world lights, both 2D and 3D skyboxes, and brush entities, with frustum and PVS culling. |
+| Static props | **Models loaded, rendered, and lit.** Models loaded from MDL/VVD/VTX through Valve's own byteswap and studio code, drawn from static meshes uploaded once per model, lit by the leaf ambient cube plus the map's world lights. |
+| Map entities & NPCs | **Entities parsed and placed.** Entities read from the entity lump, NPC models placed at their origin and angles, brush entities drawn, trigger/areaportal volumes skipped. Their skeletons pose from a chosen idle (see the animation row). |
+| Skeletal animation | **Idle animations playing.** 72-bone characters animating at their own sequence rate. Pose rebuilt every frame at ~0.5 ms per 17 models. Idle only, one cycle shared by all instances of a model. |
+| Controller input | **VPAD and KPAD working.** Free-fly camera controlled via left stick (movement), right stick (look), ZL/ZR (vertical), L or R for 4x speed. Pro Controller, Classic Controller, and Wii Remote via KPAD. |
+| Valve's gameui hosted | **Menu functional.** New Game works end to end. Options and Load Game dialogs unexercised. Game title above the menu not appearing. Input focus and navigation working. |
+| Audio | **AX device, software mixer, soundscripts.** PCM WAV playback, Valve's soundemittersystem for soundscripts, `ambient_generic` beds with distance attenuation re-levelled per frame. |
 | Rendering | **Lit, textured, skinned geometry with real HL2 materials.** The material path — bind, snapshot, pass, submit — is real. Lightmapped world surfaces with detail textures, models with an ambient cube, directional lights, rigid and weighted skinning, and cubemap reflections. 87.6% of the game's 5,205 materials resolve to a real shader. |
 
-**Current milestone (M5, models — verified on device; M4 awaits a map):** the
-port boots to a stable render loop and draws real HL2 materials. Startup runs
-platform → tier0 → tier1 → filesystem (real SD I/O) → material system → GX2
-device → VGUI root panel, then every frame renders a test scene: lightmapped
-world surfaces with detail textures, a reflective lit cube, skinned geometry,
-translucent and fogged quads, and VGUI panels with text.
+**M4 is met:** the port boots to a stable render loop with a real HL2 map loaded
+and a lit frame rendered. A loaded level renders recognisably with correct geometry,
+lighting, and real Valve materials.
 
-Everything in that scene is a test rather than a demo, and each one is designed
-so that the wrong answer looks different from the right one rather than merely
-worse. Skinning is verified by drawing the same strip weighted and rigid side
-by side, where the weighted seam has to move exactly half as far. Detail
-textures and reflections are verified by nulling their contribution and
-measuring the *variance* of the difference, because a sampler stuck on a
-constant would shift a surface uniformly and still look plausible. See
-[docs/TESTING.md](docs/TESTING.md#5-what-success-looks-like) for how to read the
-result, and [docs/RENDERER.md](docs/RENDERER.md) for the milestones and the
-integration surface the engine will need (§10.1).
+Completed phases from [docs/WORLD.md](docs/WORLD.md) §13 (Dependency order):
+BSP loading with endianness swap (Phase 0), material resolution (Phase 2), lightmap
+allocation and upload (Phase 3), unculled geometry draw (Phase 4), frustum and PVS
+culling with batching (Phase 5), VPAD camera control (Phase 6), displacements
+(Phase 7), static prop loading and rendering (Phase 8), controller input through
+gameui (Phase 9), Valve's gameui menu (Phase 10), map entities and NPCs in bind pose
+(Phase 11), animated character idle sequences (Phase 19), 2D and 3D skybox rendering,
+brush entities, fog, ambient lighting, and skeletal animation with weighted skinning.
 
-The renderer has never rendered a BSP: there is no BSP loader yet, so M4's
-acceptance — "a loaded map renders recognisably, lit" — is unmet even though
-the shaders it needs are built and verified against Valve's own content.
-[docs/WORLD.md](docs/WORLD.md) is the plan for closing that: how much of the
-engine to bring up, and the phases from BSP bytes to a lit frame.
+What does not exist: no game DLL (`client.dll` / `server.dll`), so no physics, player
+movement, AI behaviour, or saved games. NPCs play a chosen idle animation only.
+Skinned characters currently show a tearing artifact that is being fixed. See
+[docs/WORLD.md](docs/WORLD.md) §13 for the complete phase table and remaining items.
 
 `materialsystem` now runs on **`shaderapiwiiu`**, a backend implementing
 `IShaderAPI`/`IShaderDevice` that is the foundation for real GX2 rendering.
@@ -89,9 +90,7 @@ described in [docs/RENDERER.md](docs/RENDERER.md) arrives when there are enough
 of them to warrant one. `tools/gsh_dump.py` disassembles an assembled `.gsh`,
 which is the only way to check a shader without a device.
 
-Not started: HL2 content mounting (VPK search paths), retiling textures on
-upload for sampling throughput, real Source shaders, `gameui`,
-engine/client/server.
+Not started: engine/client/server DLLs, physics, player movement, AI, saved games.
 
 ### Endianness (read this before touching asset loading)
 
@@ -237,8 +236,8 @@ with no fonts, no colours and no borders.
 Use the **PC** assets, not the Xbox 360 ones: the port reads stock
 little-endian formats and byte-swaps them itself, and the 360 files are a
 different asset variant (pre-tiled textures, culled mips) that would load
-without complaint and render wrong. The `hl2_sound_*` VPKs are not mounted -
-there is no audio path yet - so they can be left off the card.
+without complaint and render wrong. The `hl2_sound_*` VPKs are mounted and
+required for audio via the AX mixer and soundscript system.
 
 `engine_port/nilusr` is **no longer a pristine mirror** — it carries the port
 patches. `tools/sync_nilusr_vendor.ps1` overwrites it wholesale and now
@@ -249,48 +248,35 @@ Source draw reaches GX2, how snapshots map onto GX2 register objects, how shader
 get authored and packaged without a runtime compiler, and the milestones each of
 those unblocks.
 
-Next steps, in dependency order:
+Open items, from [docs/WORLD.md](docs/WORLD.md):
 
-1. ~~**Write the shaders.**~~ Done for bring-up: `shaders/latte/debug_pos_col.{vsh,psh}`
-   assemble at build time and are embedded in the RPX. Real Source shaders
-   (`UnlitGeneric` first) are milestone M2 — see
-   [docs/RENDERER.md](docs/RENDERER.md) section 5.
-2. **Draw submission through the material system.** `gx2_program.cpp` builds
-   fetch shaders and `gx2_debugdraw.cpp` submits geometry, but only on a direct
-   path. The material system's route — `Bind`/`TakeSnapshot`/`BeginPass`/
-   `RenderPass`, with `CGX2Mesh::Draw` handing control to the material system
-   rather than drawing — is still stubbed. This is the bulk of M2.
-3. **Vertex attribute mapping.** `CGX2Mesh` currently allocates a fixed superset
-   layout (`GX2_VERTEX_STRIDE`) and points every `VertexDesc_t` field at real
-   memory. Map Source's `VertexFormat_t` to real GX2 attribute streams.
-4. **Texture tiling on upload.** Allocation, sizing and format mapping are done;
-   `UploadTextureData` still `memcpy`s linear data into a
-   `GX2_TILE_MODE_DEFAULT` surface. Needs tiling, or a linear tile mode.
-5. **Render state binding.** Convert Source blend/depth/raster state to GX2 and
-   apply it per draw (`gx2_renderstate.cpp` is scaffolded).
-6. **Mount HL2 content.** `LoadSchemeFromFile` fails until then, so vgui has no
-   fonts or colours. This also first exercises VPK mounting and VTF loading at
-   scale — expect the material/texture paths that were routed around during
-   bring-up (see the `ModInit` note in `main.cpp`) to need real fixes.
-7. **`gameui`** and the engine/client/server layers, for an actual menu.
-8. Add HL2 game logic and assets following legal constraints.
+**Renderer (§10, independent of the world):**
+- Render targets (`_rt_fullscreen` / `_rt_camera`) for water reflection/refraction and UI composition.
+- `ComputeVertexFormat` — currently returns `VERTEX_POSITION` regardless of snapshot.
+- Sub-rect clears and stencil-aware clears (engine clears viewports and 3D skybox regions).
+- Reconcile framebuffer resolution (reports 1080p, config hardcodes 720p).
 
-Known deferred issues:
-- `main.cpp` deliberately skips `ModInit()`/`UpdateConfig()`; both funnel into a
-  full material reload that is unsafe with zero content mounted. Revisit at
-  step 6.
-- **The standard textures need forcing into existence.** `white`, `black`,
-  `grey`, flat-normal and the fullbright lightmap come from
-  `CMaterialSystem::AllocateStandardTextures`, which is private and reachable
-  only from the device-restore and config-update paths this port skips. The
-  public route is `EndLightmapAllocation()`, which calls it — that is what the
-  engine does at level load, so `main.cpp` does the same after `SetMode`.
-  Without it `m_WhiteTextureHandle` stays invalid, and a sampler with nothing
-  bound does not read white: GX2 keeps whatever texture that unit last held,
-  so every VGUI fill comes out modulated by a stray texel of an unrelated
-  image.
-- `GX2Framebuffer` reports the real TV surface (1080p under Cemu) while
-  `main.cpp` hardcodes 720p in the config; reconcile before laying out UI.
+**Animation and skinning (§9.15.4, §9.12.2):**
+- Per-instance animation phases — currently all instances of a model animate in lockstep.
+- Animation blending between sequences (currently locked to one idle per character).
+- Sequences chosen from preference list; characters with no recognisable idle stay in bind pose.
+- Props displaced by baked root motion (e.g. breen_monitor, blastwindow) — an open design question.
+
+**Geometry (§9.6, §9.8.4):**
+- Displacement neighbour stitching to eliminate seams between adjacent displacements of differing power.
+- Displacements use one flat normal per displacement rather than per-vertex normals.
+- `sky_camera` `use_angles` parameter (parsed, not yet applied).
+
+**Lighting (§9.14.5):**
+- Per-leaf ambient light lists for props (currently linear scan with early-out).
+- Spotlights light as omnidirectional spill; the cone is not applied.
+- A few props still fall back to grey when their leaf has no ambient sample.
+- Leaf-ambient version 1 maps store multi-sample leaves; currently collapsed to one sample per leaf.
+
+**Menu and host (§8.7.11):**
+- `getcwd` path handling for UI settings persistence.
+- Game title above the menu not displaying.
+- Clear cost has not been split between `wiiu::beginFrame` and `IMaterialSystem::BeginFrame`.
 
 ## Nilusr Integration Layout
 

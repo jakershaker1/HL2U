@@ -29,14 +29,21 @@
 ; registers or read past the file entirely. The vertex format allows any byte,
 ; so anything the engine or a mesh builder gets wrong arrives here first.
 ;
-; The bound is 52 * 3 = 156, not 45. It said 45 - a MAX_BONE_MATRICES of 16 -
-; which is not what this backend holds: the constant file runs from register 58
-; to 217, which is 159 registers at three each, so 53 matrices, and
-; shaderapiwiiu.cpp says so too. 45 was harmless only for as long as nothing
-; drew a real character through this shader, because it silently folds every
-; bone past the sixteenth onto the sixteenth - which on a 56-bone citizen is
-; most of the skeleton, and looks exactly like the joint tearing this shader
-; exists to prevent. Keep this in step with MAX_BONE_MATRICES.
+; The bound is 52, the largest bone index, because the table is now stored by
+; row: row 0 of every bone at C64..C116, row 1 at C117..C169, row 2 at
+; C170..C222, so AR is the bone index rather than three times it and one matrix
+; is three reads at the same AR from three bases. Keep this in step with
+; MAX_BONE_MATRICES in shaderapiwiiu.cpp.
+;
+; It was 156 - 52 * 3, for three consecutive registers per matrix - and before
+; that 45, a MAX_BONE_MATRICES of 16, which silently folded every bone past the
+; sixteenth onto the sixteenth. The 156 was right about the arithmetic and
+; still wrong, because a relative read stops resolving once AR exceeds about 92
+; under Cemu: AR 90 reads the right register, AR 93 reads zero, measured
+; against the operand's own base rather than any absolute register. At three
+; registers per matrix that is bone 31, so the back half of a citizen's
+; skeleton read zero and threw its vertices at the world origin. Row-major
+; addressing keeps AR at 0..52 and never approaches it. docs/WORLD.md 9.17.
 ;
 ; MOVA_FLOOR, not MOVA_INT - see vertexlitskinned.vsh, which is where that cost
 ; an afternoon. AR is written in its own group before anything reads it: the
@@ -71,9 +78,9 @@
 ; here, by group number:
 ;
 ;   0-1    w2 = 1 - w0 - w1. The two stored weights leave the third implied.
-;   2      UNORM byte -> index * 3. The 765 folds the scale by 255 that undoes
-;          the normalisation together with a bone matrix's three-register
-;          stride.
+;   2      UNORM byte -> bone index. The 255 just undoes the normalisation;
+;          the row-major table makes the stride 1, so there is nothing else to
+;          fold in.
 ;   3      Clamp, so a bad index cannot address outside the bone matrices.
 ;   4-7    M  = w0 * M0.
 ;   8-11   M += w1 * M1.
@@ -121,54 +128,54 @@
        z: ADD R12.z, 1.0f, -R6.x
     1  z: ADD R12.z, R12.z, -R6.y
 
-    2  x: MUL R13.x, R5.x, (0x44415000, 765.0f)
-       y: MUL R13.y, R5.y, (0x44415000, 765.0f)
-       z: MUL R13.z, R5.z, (0x44415000, 765.0f)
-    3  x: MIN R13.x, R13.x, (0x431C0000, 156.0f)
-       y: MIN R13.y, R13.y, (0x431C0000, 156.0f)
-       z: MIN R13.z, R13.z, (0x431C0000, 156.0f)
+    2  x: MUL R13.x, R5.x, (0x437F0000, 255.0f)
+       y: MUL R13.y, R5.y, (0x437F0000, 255.0f)
+       z: MUL R13.z, R5.z, (0x437F0000, 255.0f)
+    3  x: MIN R13.x, R13.x, (0x42500000, 52.0f)
+       y: MIN R13.y, R13.y, (0x42500000, 52.0f)
+       z: MIN R13.z, R13.z, (0x42500000, 52.0f)
 
     4  x: MOVA_FLOOR R22.x, R13.x
-    5  x: MUL R7.x, C58[AR.x].x, R12.x
-       y: MUL R7.y, C58[AR.x].y, R12.x
-       z: MUL R7.z, C58[AR.x].z, R12.x
-       w: MUL R7.w, C58[AR.x].w, R12.x
-    6  x: MUL R8.x, C59[AR.x].x, R12.x
-       y: MUL R8.y, C59[AR.x].y, R12.x
-       z: MUL R8.z, C59[AR.x].z, R12.x
-       w: MUL R8.w, C59[AR.x].w, R12.x
-    7  x: MUL R9.x, C60[AR.x].x, R12.x
-       y: MUL R9.y, C60[AR.x].y, R12.x
-       z: MUL R9.z, C60[AR.x].z, R12.x
-       w: MUL R9.w, C60[AR.x].w, R12.x
+    5  x: MUL R7.x, C64[AR.x].x, R12.x
+       y: MUL R7.y, C64[AR.x].y, R12.x
+       z: MUL R7.z, C64[AR.x].z, R12.x
+       w: MUL R7.w, C64[AR.x].w, R12.x
+    6  x: MUL R8.x, C117[AR.x].x, R12.x
+       y: MUL R8.y, C117[AR.x].y, R12.x
+       z: MUL R8.z, C117[AR.x].z, R12.x
+       w: MUL R8.w, C117[AR.x].w, R12.x
+    7  x: MUL R9.x, C170[AR.x].x, R12.x
+       y: MUL R9.y, C170[AR.x].y, R12.x
+       z: MUL R9.z, C170[AR.x].z, R12.x
+       w: MUL R9.w, C170[AR.x].w, R12.x
 
     8  x: MOVA_FLOOR R22.x, R13.y
-    9  x: MULADD R7.x, C58[AR.x].x, R12.y, R7.x
-       y: MULADD R7.y, C58[AR.x].y, R12.y, R7.y
-       z: MULADD R7.z, C58[AR.x].z, R12.y, R7.z
-       w: MULADD R7.w, C58[AR.x].w, R12.y, R7.w
-    10 x: MULADD R8.x, C59[AR.x].x, R12.y, R8.x
-       y: MULADD R8.y, C59[AR.x].y, R12.y, R8.y
-       z: MULADD R8.z, C59[AR.x].z, R12.y, R8.z
-       w: MULADD R8.w, C59[AR.x].w, R12.y, R8.w
-    11 x: MULADD R9.x, C60[AR.x].x, R12.y, R9.x
-       y: MULADD R9.y, C60[AR.x].y, R12.y, R9.y
-       z: MULADD R9.z, C60[AR.x].z, R12.y, R9.z
-       w: MULADD R9.w, C60[AR.x].w, R12.y, R9.w
+    9  x: MULADD R7.x, C64[AR.x].x, R12.y, R7.x
+       y: MULADD R7.y, C64[AR.x].y, R12.y, R7.y
+       z: MULADD R7.z, C64[AR.x].z, R12.y, R7.z
+       w: MULADD R7.w, C64[AR.x].w, R12.y, R7.w
+    10 x: MULADD R8.x, C117[AR.x].x, R12.y, R8.x
+       y: MULADD R8.y, C117[AR.x].y, R12.y, R8.y
+       z: MULADD R8.z, C117[AR.x].z, R12.y, R8.z
+       w: MULADD R8.w, C117[AR.x].w, R12.y, R8.w
+    11 x: MULADD R9.x, C170[AR.x].x, R12.y, R9.x
+       y: MULADD R9.y, C170[AR.x].y, R12.y, R9.y
+       z: MULADD R9.z, C170[AR.x].z, R12.y, R9.z
+       w: MULADD R9.w, C170[AR.x].w, R12.y, R9.w
 
     12 x: MOVA_FLOOR R22.x, R13.z
-    13 x: MULADD R7.x, C58[AR.x].x, R12.z, R7.x
-       y: MULADD R7.y, C58[AR.x].y, R12.z, R7.y
-       z: MULADD R7.z, C58[AR.x].z, R12.z, R7.z
-       w: MULADD R7.w, C58[AR.x].w, R12.z, R7.w
-    14 x: MULADD R8.x, C59[AR.x].x, R12.z, R8.x
-       y: MULADD R8.y, C59[AR.x].y, R12.z, R8.y
-       z: MULADD R8.z, C59[AR.x].z, R12.z, R8.z
-       w: MULADD R8.w, C59[AR.x].w, R12.z, R8.w
-    15 x: MULADD R9.x, C60[AR.x].x, R12.z, R9.x
-       y: MULADD R9.y, C60[AR.x].y, R12.z, R9.y
-       z: MULADD R9.z, C60[AR.x].z, R12.z, R9.z
-       w: MULADD R9.w, C60[AR.x].w, R12.z, R9.w
+    13 x: MULADD R7.x, C64[AR.x].x, R12.z, R7.x
+       y: MULADD R7.y, C64[AR.x].y, R12.z, R7.y
+       z: MULADD R7.z, C64[AR.x].z, R12.z, R7.z
+       w: MULADD R7.w, C64[AR.x].w, R12.z, R7.w
+    14 x: MULADD R8.x, C117[AR.x].x, R12.z, R8.x
+       y: MULADD R8.y, C117[AR.x].y, R12.z, R8.y
+       z: MULADD R8.z, C117[AR.x].z, R12.z, R8.z
+       w: MULADD R8.w, C117[AR.x].w, R12.z, R8.w
+    15 x: MULADD R9.x, C170[AR.x].x, R12.z, R9.x
+       y: MULADD R9.y, C170[AR.x].y, R12.z, R9.y
+       z: MULADD R9.z, C170[AR.x].z, R12.z, R9.z
+       w: MULADD R9.w, C170[AR.x].w, R12.z, R9.w
 
 02 ALU:
     16 x: DOT4 R10.x, R1.x, R7.x

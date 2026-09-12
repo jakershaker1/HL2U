@@ -68,6 +68,11 @@ CUtlVector< int > g_VertRemap;
 // zero for any file studiomdl produced.
 int g_nBoneTableOverflow = 0;
 
+// `dumpskin` also turns on the per-batch skin census below. Defined here
+// rather than beside its setter because the census prints at load time, which
+// is earlier in this file than the diagnostic setters are.
+bool g_bSkinCensus = false;
+
 } // anonymous namespace
 
 namespace world
@@ -1096,6 +1101,50 @@ void ReportModelGeometry()
              pWorstSum ? pWorstSum->m_Name.Get() : "-", nSlotOver );
     }
 
+    // Per batch, under `dumpskin`. The aggregate above says every index is in
+    // range and says nothing about WHICH indices exist - and "how high does a
+    // slot number go on this model" is the question a `nopose` tear turns on,
+    // because every slot holds the same matrix and only the number can differ.
+    // `mw` is the shader combo the batch selects: 1 is the rigid one, 2 and 3
+    // the weighted one.
+    if ( g_bSkinCensus )
+    {
+        for ( int i = 0; i < g_Models.Count(); ++i )
+        {
+            const CStudioModel *pModel = g_Models[i];
+            if ( !pModel || pModel->m_Bones.Count() <= 1 )
+                continue;
+
+            for ( int m = 0; m < pModel->m_Meshes.Count(); ++m )
+            {
+                const ModelMesh_t &mesh = pModel->m_Meshes[m];
+                if ( mesh.m_nBoneCount <= 0 )
+                    continue;
+
+                int nLo = 255, nHi = -1;
+                for ( int v = 0; v < mesh.m_nVertexCount; ++v )
+                {
+                    const int nVert = mesh.m_nFirstVertex + v;
+                    if ( !pModel->m_Vertices.IsValidIndex( nVert ) )
+                        break;
+                    const ModelVertex_t &vert = pModel->m_Vertices[nVert];
+                    for ( int k = 0; k < 3; ++k )
+                    {
+                        const int s = (int)vert.m_nBone[k];
+                        if ( s < nLo ) nLo = s;
+                        if ( s > nHi ) nHi = s;
+                    }
+                }
+
+                Msg( "HL2U: mdl: skinmesh %s m%d - %d slot(s) from %d, mw %d, "
+                     "%d vert(s), idx %d..%d\n",
+                     pModel->m_Name.Get(), m, mesh.m_nBoneCount,
+                     mesh.m_nFirstBone, mesh.m_nMaxBoneWeights,
+                     mesh.m_nVertexCount, nLo, nHi );
+            }
+        }
+    }
+
     if ( g_nBoneTableOverflow )
     {
         Warning( "HL2U: mdl: %d strip(s) needed more than %d bones\n",
@@ -1384,11 +1433,27 @@ void UnloadModels()
 
 bool g_bFlatBones = false;
 bool g_bFlatWeights = false;
+int  g_nForceSlot = -1;
 
 void SetFlatSkin( bool bBones, bool bWeights )
 {
     g_bFlatBones = bBones;
     g_bFlatWeights = bWeights;
+}
+
+void SetForceSlot( int nSlot )
+{
+    g_nForceSlot = nSlot;
+}
+
+void SetSkinCensus( bool bVerbose )
+{
+    g_bSkinCensus = bVerbose;
+}
+
+int ForcedSlot()
+{
+    return g_nForceSlot;
 }
 
 void BuildStaticMeshes( IMatRenderContext *pRenderContext )
@@ -1467,7 +1532,17 @@ void BuildStaticMeshes( IMatRenderContext *pRenderContext )
             // over is in the shader or the attribute fetch rather than in the
             // per-vertex data, which is the one link none of the CPU-side
             // censuses can see.
-            if ( g_bFlatBones )
+            if ( g_nForceSlot >= 0 )
+            {
+                // `forceslot k` - every vertex reads slot k. `flatbones` is
+                // this with k pinned at 0, which is exactly the value that
+                // cannot distinguish a working relative read from a broken
+                // one.
+                builder.BoneMatrix( 0, g_nForceSlot );
+                builder.BoneMatrix( 1, g_nForceSlot );
+                builder.BoneMatrix( 2, g_nForceSlot );
+            }
+            else if ( g_bFlatBones )
             {
                 builder.BoneMatrix( 0, 0 );
                 builder.BoneMatrix( 1, 0 );

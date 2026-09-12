@@ -1,0 +1,13 @@
+build/
+# Scratch checkout + build dir for host tools (see tools/latte-assembler).
+build_tools/
+*.obj
+*.o
+*.exe
+*.dll
+*.lib
+*.pdb
+/.vscode/
+
+# Python bytecode from tools/*.py
+__pycache__/

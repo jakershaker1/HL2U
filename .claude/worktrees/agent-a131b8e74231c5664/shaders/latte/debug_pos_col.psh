@@ -1,0 +1,18 @@
+; debug_pos_col.psh - HL2U bring-up pixel shader (milestone M1).
+;
+; Writes the interpolated vertex colour straight out. The interpolated
+; parameter arrives in R0 because SPI_PS_INPUT_CNTL[0] maps semantic 0 - the
+; colour the vertex shader exported as PARAM0 - to the first GPR.
+;
+; NUM_GPRS and SPI_PS_IN_CONTROL_0.NUM_INTERP are derived by the assembler
+; (from the program, and from NUM_SPI_PS_INPUT_CNTL respectively), so they are
+; not stated here. See the note in debug_pos_col.vsh.
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+00 EXP_DONE: PIX0, R0.xyzw
+END_OF_PROGRAM

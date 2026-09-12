@@ -3894,6 +3894,157 @@ picture".
 
 ---
 
+## 9.17 The spikes: a relative constant read that stops at AR 92
+
+Citizens tore. Long black triangles reached out of the shoulder, the hand, the
+knee and the heel and converged on one point far off the bottom-right of the
+frame - three or four ribbons, on an otherwise intact and correctly shaded
+model.
+
+### 9.17.1 Why `nopose` makes this a one-bit question
+
+The whole investigation turns on one property of `nopose`, and it is worth
+stating before any of the evidence. **With the bind pose, all 53 slots hold the
+identical instance matrix**, so a vertex that reads the *wrong* slot lands in
+exactly the right place. §9.10.5 recorded that as the hole a bind-pose test
+cannot cover. It is also what makes a bind-pose test decisive once something
+does tear:
+
+> A `nopose` frame can only tear if a read lands **outside** the table
+> altogether. "The bone index is wrong" is not on the list of possible causes,
+> because no in-range index is distinguishable from any other.
+
+That retires the whole class of suspects the CPU-side censuses were built for,
+before running anything.
+
+### 9.17.2 What was eliminated, and with what number
+
+| Hypothesis | Test | Result |
+|---|---|---|
+| The per-vertex data is wrong | load census | `9541 vertex(es), w0+w1 in 0.7004..1.0000, 0 over 1.0; 0 slot(s) out of range` |
+| The matrices differ between slots | per-batch dump, every batch | **worst slot deviation from the instance matrix 0.000015**, over every slot of all 17 batches |
+| Something else writes registers 61..216 | read every constant this backend sets | viewproj C8-11, fog C16, ambient cube C21-26, lights C27/28 and C32/33, debug draw C4-7. Nothing above 33 |
+| One 636-dword `GX2SetVertexUniformReg` is too big | chunk `FlushConstants` to **one register per call** - 215 calls per draw | unchanged, still torn |
+| The upload does not reach high registers | rigid shader temporarily reads `C160/C161/C162` *absolutely* | rigid batches drew in exactly the right place - register 160 is written and readable |
+| The bone index attribute is not normalised | the only multi-slot batch on this model is weighted, and the weighted shader clamps | cannot produce the observed picture |
+
+The per-batch dump is the one worth keeping. The old `dumpskin` printed the
+first batch only, and on `male_01` the first batch is a one-slot eyeball. The
+new one prints a deviation per batch, and a slot census at load:
+
+```
+mdl: skinmesh models/humans/group01/male_01.mdl m6 - 41 slot(s) from 10, mw 3, 1684 vert(s), idx 0..40
+skin: models/humans/group01/male_01.mdl m6 - 41 slot(s) from 10, mw 3, ..., worst slot dev 0.000015 (slot 1)
+```
+
+**41 slots, indices 0..40, on one strip** - and that strip is the body. The
+other seven batches are one- and three-slot strips. So one batch was reaching
+high slot numbers and every other batch was not, which is exactly the shape of
+"most of the model is fine and a few ribbons are not".
+
+### 9.17.3 `forceslot`, which asks the question directly
+
+`flatbones` gives every vertex slot 0. Slot 0 is the one slot a broken relative
+read still resolves, so it proves the least of any value that could have been
+chosen. `forceslot <k>` generalises it: every vertex reads slot k, and with
+`nopose` a working read of *any* k has to reproduce the `noskin` picture.
+
+| `forceslot k` | AR = 3k | registers | citizen |
+|---|---|---|---|
+| 1 | 3 | 61..63 | correct |
+| 20 | 60 | 118..120 | correct, pixel-identical to k = 1 |
+| 30 | 90 | 148..150 | correct, pixel-identical to k = 1 |
+| **31** | **93** | 151..153 | **gone** - 23,677 pixels of silhouette absent |
+| 32, 33, 35, 40 | 96..120 | 154..180 | gone, identically |
+
+A sharp boundary between AR 90 and AR 93. That leaves two readings: an absolute
+register limit somewhere at 151, or a limit on the address register itself.
+
+**Moving the table settles it.** The bone base was moved from 58 to 96, in both
+skinned shaders and in `LoadBoneMatrix`, and the same two values run again:
+
+| base | `forceslot 30` (AR 90) | `forceslot 31` (AR 93) |
+|---|---|---|
+| 58 | registers 148..150, correct | registers 151..153, gone |
+| 96 | registers 186..188, **correct** | registers 189..191, **gone** |
+
+Register 186 resolves and register 151 does not, so it is not the register. The
+same two AR values pass and fail from either base, so it **is** the address
+register, measured as a distance from the operand's own base:
+
+> Under Cemu, `C<base>[AR.x]` resolves for AR ≤ 90 and reads **zero** by
+> AR ≥ 93.
+
+A zero matrix puts the vertex at the world origin. Every vertex whose bone
+landed past the limit went to that one point, and the triangles that straddle
+the boundary - one vertex on a low bone, one on a high one - stretched between
+the body and it. That is the spike, and the single convergence point is the map
+origin rather than anything in the scene.
+
+### 9.17.4 The fix: store the table by row, not by matrix
+
+Three registers per matrix makes AR **three times** the bone index, so bone 31
+asks for AR 93 and everything from the thirty-first bone up reads zero. On a
+56-bone citizen whose body strip declares 41 slots, that is the back quarter of
+the skeleton: a shoulder, a hand, a knee, a heel.
+
+The table is now three parallel arrays - row 0 of every bone at C64..C116,
+row 1 at C117..C169, row 2 at C170..C222 - so **AR is the bone index itself,
+0..52**, and one matrix is three reads at the same AR from three different
+bases. Same 159 registers, same single upload, three one-register writes in
+`LoadBoneMatrix` instead of one three-register write. AR now peaks at 52, which
+would still be inside the limit if the limit were a third of what it is.
+
+Two constants in the shaders follow from it. The UNORM byte is scaled by **255**
+rather than 765, the stride of three having gone, and the clamp is **52** rather
+than 156. The scale is exact: `float32(255 * float32(k/255))` floors to exactly
+k for all 256 byte values, so `MOVA_FLOOR` cannot land on the bone below. So did
+765 to 3k - the old scale was never the bug, and that was checked before it was
+replaced rather than after.
+
+The table also stopped sitting on `VERTEX_SHADER_MODEL`. Overlapping them is
+Source's idea and a good one while a matrix is three consecutive registers; with
+the rows split it would put bones 0, 1 and 2 on top of the model matrix.
+C61..C63 sitting empty is the cheaper trade.
+
+### 9.17.5 A second bug the diagnostic exposed
+
+`forceslot` deleted every static prop in the frame, which it had no business
+doing. `SetNumBoneWeights` was never set back to zero: `VertexLitGenericWiiU`
+picks its combo from `GetCurrentNumBones()` alone, so the first skinned batch of
+a frame left every later draw asking for a skinned combo and reading bone slot 0
+- some other model's matrix - instead of the model matrix. It was invisible
+while every prop vertex carried slot 0 and the matrix in slot 0 was usually
+close enough to the right answer. The model draw now sets the count back to zero
+for a batch with no skeleton, and `CommitModelMatrix`'s "do not write while
+skinning" guard is gone along with the register overlap that needed it.
+
+That is §9.16.3's lesson in a third shape: the counter said 17 skinned batches
+and it was true, and it said nothing about the unskinned draws that had quietly
+joined them.
+
+### 9.17.6 What is still open
+
+- **The exact bound is between AR 91 and AR 92.** Only multiples of three were
+  testable while a matrix occupied three registers, and the row-major layout
+  caps AR at 52, so the shader can no longer reach the boundary to measure it.
+  What is measured is AR 90 good, AR 93 zero.
+- **Whether real hardware has the same limit is unknown.** Everything here was
+  measured under Cemu. The row-major layout is correct on either, uses the same
+  registers and costs the same, so it is not a workaround that has to be undone
+  - but the limit itself should be re-measured on device, because if it is
+  emulator-only it belongs in the Cemu notes rather than in the design.
+- **Skinned models are darker than the unskinned path**, and that is a different
+  fault. `vertexlit.vsh` evaluates two directional lights (C27/C28 and C32/C33);
+  the two skinned shaders evaluate one. On `background01`, where the second light
+  carries most of the illumination, that is the whole remaining difference
+  between the skinned and `noskin` captures: 19,614 pixels over a threshold of
+  16, every one of them inside the citizen's silhouette, **3** outside it. The
+  silhouettes coincide exactly, which is what says the geometry is fixed. The
+  second light is a separate change already in hand.
+
+---
+
 
 ---
 

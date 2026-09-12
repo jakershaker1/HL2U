@@ -95,6 +95,16 @@ void SetDumpSkin( bool bEnabled );
 void SetBoneProbe( float flUnits );
 
 //-----------------------------------------------------------------------------
+// The same, on any slot rather than slot 0. `slotprobe <slot> <units>`.
+//
+// Slot 0 is the one slot a broken relative constant read still resolves
+// correctly, so a probe of it cannot tell a working index path from a dead
+// one. This displaces whichever slot is asked for, including slots past the
+// batch's own bone table (which the draw fills with the instance matrix).
+//-----------------------------------------------------------------------------
+void SetSlotProbe( int nSlot, float flUnits );
+
+//-----------------------------------------------------------------------------
 // Stop the automatic camera, so a frame can be captured at a repeatable pose.
 //-----------------------------------------------------------------------------
 void SetCameraFrozen( bool bFrozen );

@@ -1,0 +1,77 @@
+//=============================================================================
+// mdl_anim.h - posing a skeleton from a Half-Life 2 animation.
+//
+// What this is: a way to make a character stand in a real pose instead of the
+// bind pose. What it is NOT: an animation system. One frame is decoded, once,
+// at load, and the result is baked into the model's bones. Nothing plays,
+// nothing blends, nothing is decoded per frame.
+//
+// That is the right scope for what the port is missing. A citizen's reference
+// pose is a T-shape facing an arbitrary direction, because nothing ever
+// displays a reference pose in the real engine - it is the ANIMATION's root
+// bone that turns a character to face their entity yaw. See docs/WORLD.md
+// section 9.9.6. Baking one idle frame fixes both at once, for the cost of a
+// decode at load and no per-frame cost at all.
+//
+// Four file layers stand between a model and one frame of animation, and every
+// one of them is a place to be subtly wrong:
+//
+//   1. The character MDL carries one local animation, "@ragdoll", and a list
+//      of $includemodel paths. Everything useful is in those.
+//   2. The include MDL carries the sequences and animation descriptions - and
+//      its own skeleton, which is NOT the same size as the character's.
+//      female_07 has 72 bones; female_shared has 56. Bones are matched by
+//      name; the 16 left over are procedural helpers driven by rules rather
+//      than by animation data.
+//   3. The frame data is in an external .ani file, addressed through an
+//      animation block table in the include MDL. Not one shipped animation in
+//      the human set is stored in the MDL itself.
+//   4. Long animations are sectioned, and the section overrides the animation
+//      description's own block and offset. Frame 0 is in section 0.
+//
+// The decoder was written and validated on the host first
+// (scratchpad/anim_probe.py) precisely because of that. A wrong guess costs a
+// second there and a three-minute emulator cycle here.
+//
+// See docs/WORLD.md section 9.11.
+//=============================================================================
+
+#ifndef HL2U_WORLD_MDL_ANIM_H
+#define HL2U_WORLD_MDL_ANIM_H
+
+class IFileSystem;
+
+namespace world
+{
+
+//-----------------------------------------------------------------------------
+// Pose every loaded skeletal model in a standing idle, and bake it.
+//
+// Call after all models are loaded and before the static meshes are built -
+// the pose changes no vertex data, but it does change what the bone matrices
+// mean, and doing it before anything draws keeps that one-way.
+//
+// A model that resolves no usable sequence keeps its bind pose and says so.
+// That is a supported outcome, not a failure: the model still draws.
+//-----------------------------------------------------------------------------
+void ApplyIdlePose( IFileSystem *pFileSystem );
+
+//-----------------------------------------------------------------------------
+// Posing off - every skeleton keeps its bind pose. Set by "nopose".
+//
+// The third leg of the A/B, and the one that separates the two halves of this
+// feature. "noskin" says whether the bone path changes the picture at all;
+// this says whether MOVING the bones does. A fault in the animation decoder
+// and a fault in the skinning look the same without it.
+//-----------------------------------------------------------------------------
+void SetPoseEnabled( bool bEnabled );
+
+//-----------------------------------------------------------------------------
+// What happened: how many models were posed, with which sequence, and how many
+// of each skeleton's bones the animation actually reached.
+//-----------------------------------------------------------------------------
+void ReportPoses();
+
+} // namespace world
+
+#endif // HL2U_WORLD_MDL_ANIM_H
