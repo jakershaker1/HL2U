@@ -4,6 +4,14 @@ project(engine_port)
 option(WIIU_BUILD "Enable WiiU-specific build settings" OFF)
 option(HL2U_USE_VENDORED_NILUSR "Use vendored Nilusr tree from engine_port/nilusr" ON)
 
+# Off by default, and deliberately so. These targets compile the rest of the
+# real engine, the HL2 client DLL, IVP/vphysics, studiorender, datacache and
+# soundsystem, and then try to link all of it into one image. That link is
+# expected to fail; hl2u_linkprobe exists to measure how far off it is, not to
+# produce a runnable RPX. Nothing here is on the hl2u link line.
+option(HL2U_FULL_ENGINE
+    "Build the vendored engine/client/physics modules and the link probe" OFF)
+
 set(HL2U_VENDORED_NILUSR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/nilusr")
 
 set(ENGINE_PORT_SOURCES
@@ -1129,6 +1137,412 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_studio
             nilusr_mathlib
             nilusr_tier1 nilusr_tier0)
+
+        # ==================================================================
+        # HL2U_FULL_ENGINE: the rest of the real engine, and the link probe.
+        #
+        # Everything below is off by default and is NOT linked into hl2u.
+        # It exists to answer one question with a number: how far is the
+        # vendored engine + the two game DLLs from linking as a single Wii U
+        # image? The answer is hl2u_linkprobe's undefined-symbol list.
+        # See docs/ENGINE_BRINGUP.md.
+        # ==================================================================
+        if(HL2U_FULL_ENGINE)
+
+        # ---- nilusr_engine ------------------------------------------------
+        #
+        # Every .cpp under engine/ that a per-file -fsyntax-only sweep proved
+        # compiles for Espresso, minus the files another target already owns
+        # and minus the other-platform backends. Globbed-and-subtracted rather
+        # than listed: the exclusions are the interesting part, and each one
+        # carries its reason.
+        file(GLOB HL2U_NILUSR_ENGINE_SOURCES
+            "${HL2U_VENDORED_NILUSR_DIR}/engine/*.cpp"
+            "${HL2U_VENDORED_NILUSR_DIR}/engine/audio/*.cpp"
+            "${HL2U_VENDORED_NILUSR_DIR}/engine/voice_codecs/*/*.cpp")
+
+        set(HL2U_NILUSR_ENGINE_EXCLUDED
+            # --- already compiled by nilusr_engine_bootstrap. Kept there;
+            #     compiling them here too is a duplicate definition the moment
+            #     both archives are on one link line.
+            common.cpp cvar.cpp filesystem_engine.cpp host.cpp host_cmd.cpp
+            host_state.cpp initmathlib.cpp net_chan.cpp net_synctags.cpp
+            net_ws.cpp networkstringtable.cpp networkstringtableclient.cpp
+            networkstringtableserver.cpp quakedef.cpp sys_dll.cpp sys_dll2.cpp
+            sys_engine.cpp sys_stubwind.cpp zone.cpp
+
+            # --- already compiled into hl2u itself by the world module
+            #     (src/world/sky_draw.cpp is the adapter around it), so it
+            #     would collide with the executable's own objects.
+            gl_warp.cpp
+
+            # --- other-platform audio/voice device backends. None has a Wii U
+            #     equivalent and the port already has its own AX backend at
+            #     engine_port/src/audio/snd_wiiu.cpp.
+            audio/snd_dev_sdl.cpp          # SDL audio device
+            audio/voice_record_sdl.cpp     # SDL capture device
+            audio/snd_dev_direct.cpp       # Windows DirectSound (dsound.h)
+            audio/voice_record_dsound.cpp  # Windows DirectSound capture
+            audio/snd_dev_wave.cpp         # Win32 winmm waveOut (HGLOBAL, waveOut*)
+            audio/snd_dev_xaudio.cpp       # Windows/Xbox XAudio2 (IXAudio2, CXboxVoice)
+            audio/snd_wave_mixer_xma.cpp   # Xbox 360 XMA hardware decode
+            audio/voice_mixer_controls.cpp # Windows mixer API (MIXERCONTROL)
+            audio/snd_dev_mac_audioqueue.cpp   # macOS AudioToolbox/AudioQueue.h
+            audio/voice_record_mac_audioqueue.cpp # macOS Carbon/Carbon.h
+            audio/snd_dev_openal.cpp       # OpenAL; not available for Wii U here
+            audio/snd_win.cpp              # backend-selection #if chain ends in #error: no Wii U branch
+            audio/snd_stubs.cpp            # #include "audio/public/voice.h" - no such path exists in this tree
+
+            # --- window / video-mode plumbing with only WIN32 and USE_SDL
+            #     branches. This is the real bring-up work, not a shim.
+            sys_getmodes.cpp               # 18 #if WIN32/USE_SDL sites, no third branch: IVideoMode lives here
+            sys_mainwind.cpp               # SDL.h / objc/message.h / winlite.h; sys_stubwind.cpp (bootstrap) stands in
+
+            # --- Win32-only feature branches inside otherwise-portable files.
+            #     Small, but they do not compile as they stand.
+            cdll_engine_int.cpp            # FlashWindowEx taskbar flash under #ifndef USE_SDL
+            vgui_baseui_interface.cpp      # Win32 IsIconic under #if USE_SDL/#else
+
+            # --- incomplete vendoring: these would not compile on any
+            #     platform, so no amount of porting work fixes them here.
+            logofile_shared.cpp            # uses CLogoFilename/SVC_LogoFileData; no header declares them
+            sv_logofile.cpp                # same missing declarations
+            vgui_budgetfpspanel.cpp        # #include "vgui_BudgetFPSPanel.H" - header was never vendored
+            voice_codecs/minimp3/mp3codecs.cpp # minimp3_ex.h is absent from the tree
+
+            # --- one-line fixes, deliberately not made in this pass so the
+            #     measurement stays honest about what is untouched source.
+            sv_rcon.cpp                    # MSG_NOSIGNAL only defined under POSIX/OSX branches; wut has none
+            sv_uploadgamestats.cpp         # htons used without <arpa/inet.h>
+            sv_steamauth.cpp               # SteamAPI_SetBreakpadAppID declared only under USE_BREAKPAD_HANDLER
+            voice_codecs/celt/voiceencoder_celt.cpp  # iframeencoder.h exists but frame_encoder/ is not on the include path
+            voice_codecs/opus/voiceencoder_opus.cpp  # same include-path gap
+            voice_codecs/speex/VoiceEncoder_Speex.cpp # same include-path gap
+        )
+        foreach(_excl IN LISTS HL2U_NILUSR_ENGINE_EXCLUDED)
+            list(REMOVE_ITEM HL2U_NILUSR_ENGINE_SOURCES
+                "${HL2U_VENDORED_NILUSR_DIR}/engine/${_excl}")
+        endforeach()
+        list(LENGTH HL2U_NILUSR_ENGINE_SOURCES HL2U_NILUSR_ENGINE_COUNT)
+        message(STATUS "nilusr_engine: ${HL2U_NILUSR_ENGINE_COUNT} engine/ sources")
+
+        add_library(nilusr_engine STATIC ${HL2U_NILUSR_ENGINE_SOURCES})
+        # Same include/define conventions as nilusr_engine_bootstrap - these
+        # are the flags the compile survey measured against.
+        target_include_directories(nilusr_engine PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/engine"
+            "${HL2U_VENDORED_NILUSR_DIR}/public"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/engine"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/engine/audio"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/tier0"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/tier1"
+            "${HL2U_VENDORED_NILUSR_DIR}/common"
+            "${HL2U_VENDORED_NILUSR_DIR}/engine/audio"
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/wiiu/compat")
+        target_compile_definitions(nilusr_engine PRIVATE
+            ENGINE_DLL=1
+            DISABLE_STEAM=1
+            NO_STEAM=1
+            NO_WARN_X86_INTRINSICS=1
+            VERSION_SAFE_STEAM_API_INTERFACES=1
+            USE_CONVARS=1)
+        target_link_libraries(nilusr_engine PUBLIC
+            nilusr_tier3 nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
+        # ---- nilusr_game_client -------------------------------------------
+        #
+        # The HL2 client DLL, resolved from client_base.vpc + client_hl2.vpc by
+        # the same tools/vpc_sources.py that already produces the server list.
+        # game/shared is compiled a second time here with CLIENT_DLL; the
+        # server target compiles the same files with GAME_DLL. That is how
+        # Source is built, and the two sets of symbols are genuinely different
+        # classes (C_BaseEntity vs CBaseEntity), not a duplicate.
+        set(HL2U_GAME_CLIENT_MANIFEST
+            "${CMAKE_CURRENT_BINARY_DIR}/generated/hl2_client_sources.cmake")
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../tools/vpc_sources.py"
+                    --nilusr "${HL2U_VENDORED_NILUSR_DIR}"
+                    --project game/client
+                    --output-variable HL2U_NILUSR_GAME_CLIENT_SOURCES
+                    # mmap() through <sys/mman.h>, to reach a desktop voice
+                    # chat app's shared memory block. Meaningless on a console.
+                    --exclude mumble.cpp
+                    # CInput::ActivateMouse calls IVEngineClient::GetMouseDelta,
+                    # which cdll_int.h declares only #if USE_SDL, and
+                    # CInput::AccumulateMouse's #if chain ends in a bare #error.
+                    # Upstream assumes "not Windows" implies SDL. A Wii U branch
+                    # here is small and wanted, but it is a source change, so it
+                    # is recorded rather than made in this measurement pass.
+                    --exclude in_mouse.cpp
+                    # The rest of this list is not part of the HL2 client at
+                    # all: the $Folder conditionals guarding it are false, but
+                    # vpc_parser.py evaluates [$TAG] only on the line it is
+                    # written on, so a folder-level gate does not propagate to
+                    # the files inside it. Excluding them reproduces what
+                    # upstream's own vpc means.
+                    #
+                    # $Folder "MP3" [$WIN32||$POSIX]
+                    --exclude mp3player.cpp
+                    # $Folder "Sixense" - thirdparty/sixensesdk/include is not
+                    # in this tree, and the hardware is discontinued.
+                    --exclude sixense/in_sixense.cpp
+                    --exclude sixense/in_sixense_gesture_bindings.cpp
+                    --exclude game/shared/sixense/sixense_convars.cpp
+                    # $Folder "UI" [$BUILD_REPLAY]
+                    --exclude replay/replaycamera.cpp
+                    --exclude replay/cdll_replay.cpp
+                    --exclude replay/vgui/replaybrowserbasepage.cpp
+                    --exclude replay/vgui/replaybrowserbasepanel.cpp
+                    --exclude replay/vgui/replayconfirmquitdlg.cpp
+                    --exclude replay/vgui/replaybrowserdetailspanel.cpp
+                    --exclude replay/vgui/replaybrowseritemmanager.cpp
+                    --exclude replay/vgui/replaybrowserlistitempanel.cpp
+                    --exclude replay/vgui/replaybrowserlistpanel.cpp
+                    --exclude replay/vgui/replaybrowsermainpanel.cpp
+                    --exclude replay/vgui/replaybrowsermovieplayerpanel.cpp
+                    --exclude replay/vgui/replaybrowserpreviewpanel.cpp
+                    --exclude replay/vgui/replaybrowserrenderdialog.cpp
+                    --exclude replay/vgui/replayinputpanel.cpp
+                    --exclude replay/vgui/replaymessagepanel.cpp
+                    --exclude replay/vgui/replayperformanceeditor.cpp
+                    --exclude replay/vgui/replayperformancesavedlg.cpp
+                    --exclude replay/vgui/replayrenderoverlay.cpp
+                    --exclude replay/vgui/replayreminderpanel.cpp
+            WORKING_DIRECTORY "${HL2U_VENDORED_NILUSR_DIR}/game/client"
+            RESULT_VARIABLE HL2U_VPC_CLIENT_RESULT
+            OUTPUT_VARIABLE HL2U_VPC_CLIENT_OUTPUT
+            ERROR_VARIABLE HL2U_VPC_CLIENT_ERROR)
+        if(NOT HL2U_VPC_CLIENT_RESULT EQUAL 0)
+            message(FATAL_ERROR
+                "Failed to generate the HL2 client source manifest: "
+                "${HL2U_VPC_CLIENT_ERROR}")
+        endif()
+        file(WRITE "${HL2U_GAME_CLIENT_MANIFEST}" "${HL2U_VPC_CLIENT_OUTPUT}")
+        include("${HL2U_GAME_CLIENT_MANIFEST}")
+        list(LENGTH HL2U_NILUSR_GAME_CLIENT_SOURCES HL2U_NILUSR_GAME_CLIENT_COUNT)
+        message(STATUS
+            "nilusr_game_client: ${HL2U_NILUSR_GAME_CLIENT_COUNT} sources")
+
+        add_library(nilusr_game_client STATIC
+            ${HL2U_NILUSR_GAME_CLIENT_SOURCES})
+        target_include_directories(nilusr_game_client PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/game/client"
+            "${HL2U_VENDORED_NILUSR_DIR}/game/client/hl2"
+            "${HL2U_VENDORED_NILUSR_DIR}/game/client/hl2/elements"
+            "${HL2U_VENDORED_NILUSR_DIR}/game/client/game_controls"
+            "${HL2U_VENDORED_NILUSR_DIR}/game/shared"
+            "${HL2U_VENDORED_NILUSR_DIR}/game/shared/hl2"
+            "${HL2U_VENDORED_NILUSR_DIR}/utils/common"
+            "${HL2U_VENDORED_NILUSR_DIR}"
+            "${HL2U_VENDORED_NILUSR_DIR}/public"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/tier0"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/tier1"
+            "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
+            "${HL2U_VENDORED_NILUSR_DIR}/common"
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/wiiu/compat")
+        # client_base.vpc / client_hl2.vpc $PreprocessorDefinitions, minus its
+        # strncpy=use_Q_strncpy_instead / _snprintf=use_Q_snprintf_instead
+        # renames: those textually rewrite devkitPPC's own <cstring>
+        # declarations and break every TU that reaches it.
+        target_compile_definitions(nilusr_game_client PRIVATE
+            CLIENT_DLL=1
+            HL2_CLIENT_DLL=1
+            VECTOR=1
+            NO_STRING_T=1
+            PROTECTED_THINGS_ENABLE=1
+            DISABLE_STEAM=1
+            NO_STEAM=1
+            NO_WARN_X86_INTRINSICS=1
+            VERSION_SAFE_STEAM_API_INTERFACES=1)
+        target_link_libraries(nilusr_game_client PUBLIC
+            nilusr_tier3 nilusr_tier2 nilusr_vgui_controls nilusr_materialsystem
+            nilusr_mathlib nilusr_build_settings)
+
+        # ---- nilusr_studiorender -------------------------------------------
+        #
+        # The missing link between nilusr_studio (parsed studiohdr_t, computed
+        # bones) and actual GPU draws: skinning, flex morphs, decals, LOD and
+        # triangle extraction, all emitted as IMesh calls.
+        file(GLOB HL2U_NILUSR_STUDIORENDER_SOURCES
+            "${HL2U_VENDORED_NILUSR_DIR}/studiorender/*.cpp")
+        add_library(nilusr_studiorender STATIC
+            ${HL2U_NILUSR_STUDIORENDER_SOURCES})
+        target_include_directories(nilusr_studiorender PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/studiorender")
+        target_compile_definitions(nilusr_studiorender PRIVATE
+            STUDIORENDER_EXPORTS=1
+            PROTECTED_THINGS_ENABLE=1)
+        target_link_libraries(nilusr_studiorender PUBLIC
+            nilusr_studio nilusr_tier3 nilusr_tier2 nilusr_mathlib
+            nilusr_build_settings)
+
+        # ---- nilusr_datacache ----------------------------------------------
+        #
+        # datacache.vpc also lists public/studio.cpp,
+        # public/studio_virtualmodel.cpp and common/studiobyteswap.cpp. Those
+        # are exactly the files nilusr_studio already compiles, so this target
+        # links against nilusr_studio instead of recompiling them - a blind
+        # vpc-to-CMake translation would be three duplicate definitions.
+        add_library(nilusr_datacache STATIC
+            nilusr/datacache/datacache.cpp
+            nilusr/datacache/mdlcache.cpp)
+        target_include_directories(nilusr_datacache PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/datacache")
+        target_compile_definitions(nilusr_datacache PRIVATE
+            MDLCACHE_DLL_EXPORT=1)
+        target_link_libraries(nilusr_datacache PUBLIC
+            nilusr_studio nilusr_tier3 nilusr_tier2 nilusr_mathlib
+            nilusr_build_settings)
+
+        # ---- nilusr_soundsystem ---------------------------------------------
+        #
+        # WAV I/O, the audio-source abstraction and the mixing math. The other
+        # three files in this module are the Win32 waveOut device backend and
+        # its mmreg.h-dependent wave-format/ADPCM helpers; they #include
+        # <windows.h> unguarded and call real winmm APIs, and the port already
+        # has an AX backend, so they are replaced rather than ported.
+        add_library(nilusr_soundsystem STATIC
+            nilusr/soundsystem/soundsystem.cpp
+            nilusr/soundsystem/snd_audio_source.cpp
+            nilusr/soundsystem/snd_io.cpp
+            nilusr/soundsystem/snd_wave_mixer.cpp
+            # snd_dev_wave.cpp        - Win32 waveOut device
+            # snd_wave_source.cpp     - Windows WAVEFORMATEX wave parsing
+            # snd_wave_mixer_adpcm.cpp - Windows ADPCM coefficient tables
+        )
+        target_include_directories(nilusr_soundsystem PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/soundsystem")
+        target_compile_definitions(nilusr_soundsystem PRIVATE
+            SOUNDSYSTEM_EXPORTS=1)
+        target_link_libraries(nilusr_soundsystem PUBLIC
+            nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
+        # ---- nilusr_ivp -----------------------------------------------------
+        #
+        # The Ipion/Havana physics engine vphysics is a thin adapter over.
+        # Vendored from the nested third_party/nilusr ivp submodule. The tree
+        # holds 184 sources; the five .vpc projects in it
+        # (ivp_physics, ivp_compactbuilder, havana_constraints, hk_base,
+        # hk_math) declare 172 of them. The other 12 are orphaned demo/example
+        # code that was never in any upstream build target either, and two of
+        # those 12 are also the only two files in the tree that do not compile.
+        file(GLOB_RECURSE HL2U_NILUSR_IVP_SOURCES
+            "${HL2U_VENDORED_NILUSR_DIR}/ivp/*.cpp"
+            "${HL2U_VENDORED_NILUSR_DIR}/ivp/*.cxx")
+        foreach(_orphan
+                # hk_math files not listed in hk_math.vpc
+                havana/havok/hk_math/dense_vector.cpp
+                havana/havok/hk_math/vecmath.cpp
+                havana/havok/hk_math/vector4.cpp
+                # hk_physics files not listed in havana_constraints.vpc
+                havana/havok/hk_physics/constraint/car_wheel/car_wheel_constraint.cpp
+                havana/havok/hk_physics/types/object.cpp
+                havana/havok/hk_physics/types/sorted_set.cpp
+                havana/havok/hk_physics/types/types.cpp
+                # not listed in ivp_physics.vpc
+                ivp_collision/ivp_sphere_solver.cxx
+                ivp_utility/ivu_mapping.cxx
+                ivp_controller/ivp_controller_fake_jetski.cpp # also: #include <windows.h>, unguarded
+                # not listed in ivp_compactbuilder.vpc
+                ivp_compact_builder/3dsimport_load.cxx
+                ivp_compact_builder/3dsimport_out.cxx)         # also: uses FILE* without <cstdio>
+            list(REMOVE_ITEM HL2U_NILUSR_IVP_SOURCES
+                "${HL2U_VENDORED_NILUSR_DIR}/ivp/${_orphan}")
+        endforeach()
+        list(LENGTH HL2U_NILUSR_IVP_SOURCES HL2U_NILUSR_IVP_COUNT)
+        message(STATUS "nilusr_ivp: ${HL2U_NILUSR_IVP_COUNT} sources")
+
+        set(HL2U_NILUSR_IVP_INCLUDES
+            "${HL2U_VENDORED_NILUSR_DIR}/ivp/ivp_intern"
+            "${HL2U_VENDORED_NILUSR_DIR}/ivp/ivp_collision"
+            "${HL2U_VENDORED_NILUSR_DIR}/ivp/ivp_physics"
+            "${HL2U_VENDORED_NILUSR_DIR}/ivp/ivp_surface_manager"
+            "${HL2U_VENDORED_NILUSR_DIR}/ivp/ivp_utility"
+            "${HL2U_VENDORED_NILUSR_DIR}/ivp/ivp_controller"
+            "${HL2U_VENDORED_NILUSR_DIR}/ivp/ivp_compact_builder"
+            "${HL2U_VENDORED_NILUSR_DIR}/ivp/havana/havok"
+            "${HL2U_VENDORED_NILUSR_DIR}/ivp/havana")
+        add_library(nilusr_ivp STATIC ${HL2U_NILUSR_IVP_SOURCES})
+        target_include_directories(nilusr_ivp PUBLIC
+            ${HL2U_NILUSR_IVP_INCLUDES})
+        # Union of the defines the five .vpc projects set; they are nearly
+        # identical to each other.
+        target_compile_definitions(nilusr_ivp PUBLIC
+            VPHYSICS_EXPORTS=1
+            HAVANA_CONSTRAINTS=1
+            HAVOK_MOPP=1
+            IVP_VERSION_SDK=1)
+        target_link_libraries(nilusr_ivp PUBLIC
+            nilusr_tier1 nilusr_mathlib nilusr_build_settings)
+
+        # ---- nilusr_vphysics -------------------------------------------------
+        #
+        # Valve's IPhysics/IPhysicsObject/IPhysicsEnvironment adapter over IVP.
+        # perftest/ and traceperf/ are separate benchmark .vpc projects, not
+        # part of the vphysics module.
+        file(GLOB HL2U_NILUSR_VPHYSICS_SOURCES
+            "${HL2U_VENDORED_NILUSR_DIR}/vphysics/*.cpp")
+        add_library(nilusr_vphysics STATIC ${HL2U_NILUSR_VPHYSICS_SOURCES})
+        # perftest/perftest.cpp   - needs matsysapp.h, a tools test harness
+        # traceperf/traceperf.cpp - #include <windows.h>, unguarded
+        # (neither is picked up by the non-recursive glob above; named here so
+        #  the omission is deliberate rather than accidental)
+        target_include_directories(nilusr_vphysics PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/vphysics")
+        target_compile_definitions(nilusr_vphysics PRIVATE
+            VPHYSICS_EXPORTS=1
+            HAVANA_CONSTRAINTS=1
+            HAVOK_MOPP=1)
+        target_link_libraries(nilusr_vphysics PUBLIC
+            nilusr_ivp nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
+        # ---- hl2u_linkprobe ---------------------------------------------------
+        #
+        # An empty main() linked --whole-archive against every module above
+        # plus every library hl2u itself links, in hl2u's order with tier0
+        # last. This target is EXPECTED TO FAIL to link. The undefined-symbol
+        # list it produces is the measurement; see docs/ENGINE_BRINGUP.md.
+        #
+        # nilusr_game_server is included even though hl2u does not link it:
+        # the question being measured is "engine + both game DLLs as one
+        # image", and the server half is half of that.
+        set(HL2U_LINKPROBE_NEW_LIBS
+            nilusr_engine
+            nilusr_engine_bootstrap
+            nilusr_game_client
+            nilusr_game_server
+            nilusr_studiorender
+            nilusr_datacache
+            nilusr_soundsystem
+            nilusr_vphysics
+            nilusr_ivp)
+        add_executable(hl2u_linkprobe linkprobe/main.cpp)
+        target_link_libraries(hl2u_linkprobe PRIVATE
+            -Wl,--whole-archive
+            ${HL2U_LINKPROBE_NEW_LIBS}
+            ${HL2U_WHOLE_ARCHIVE_LIBS}
+            -Wl,--no-whole-archive
+            nilusr_vgui_controls
+            nilusr_vgui_surfacelib
+            nilusr_shaderlib
+            nilusr_vtf nilusr_bitmap
+            nilusr_vpklib nilusr_tier3 nilusr_tier2
+            nilusr_studio
+            nilusr_mathlib
+            nilusr_tier1 nilusr_tier0)
+        # Duplicate definitions between the modules are themselves a finding,
+        # so the link is NOT run with --allow-multiple-definition: a collision
+        # is meant to stop it and be read. Set this to ON to get past a known
+        # set of collisions and reach the undefined-symbol list behind them.
+        option(HL2U_LINKPROBE_ALLOW_MULTIPLE_DEFINITION
+            "Let hl2u_linkprobe past duplicate definitions to reach the undefined list" OFF)
+        if(HL2U_LINKPROBE_ALLOW_MULTIPLE_DEFINITION)
+            target_link_options(hl2u_linkprobe PRIVATE
+                -Wl,--allow-multiple-definition)
+        endif()
+
+        endif() # HL2U_FULL_ENGINE
     else()
         message(WARNING "HL2U_USE_VENDORED_NILUSR is ON but engine_port/nilusr is missing")
     endif()

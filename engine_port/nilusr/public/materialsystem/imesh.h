@@ -1152,7 +1152,13 @@ inline void CVertexBuilder::FastAdvanceNVertices( int n )
 //-----------------------------------------------------------------------------
 inline void CVertexBuilder::FastVertex( const ModelVertexDX7_t &vertex )
 {
-#if defined(__arm__) || defined(__aarch64__) || defined(PLATFORM_WINDOWS_PC64)
+// HL2U: Espresso joins the ARM branch here. The #else path below is x86 MMX
+// inline asm; -fsyntax-only accepts it but the assembler does not
+// ("unrecognized opcode: movntq"). FastVertexSSE's own GNUC path is
+// _mm_load_ps/_mm_stream_ps, which devkitPPC's xmmintrin.h shim implements
+// for PowerPC - the same route upstream's ARM port took.
+// (devkitPPC predefines __PPC__/_ARCH_PPC, not __powerpc__.)
+#if defined(__arm__) || defined(__aarch64__) || defined(__PPC__) || defined(PLATFORM_WINDOWS_PC64)
 	FastVertexSSE( vertex );
 #else
 	Assert( m_CompressionType == VERTEX_COMPRESSION_NONE ); // FIXME: support compressed verts if needed
@@ -1309,7 +1315,8 @@ inline void CVertexBuilder::Fast4VerticesSSE(
 			movntps [edi + 80+96], xmm5
 
 	}
-#elif defined(__arm__) || defined(PLATFORM_WINDOWS_PC64)
+// HL2U: see the note on FastVertex above - same x86-asm-vs-assembler issue.
+#elif defined(__arm__) || defined(__PPC__) || defined(PLATFORM_WINDOWS_PC64)
 	const void *pReadA = &vtx_a;
 	const void *pReadB = &vtx_b;
 	const void *pReadC = &vtx_c;
@@ -1354,7 +1361,13 @@ inline void CVertexBuilder::Fast4VerticesSSE(
 
 inline void CVertexBuilder::FastVertex( const ModelVertexDX8_t &vertex )
 {
-#if defined(__arm__) || defined(__aarch64__) || defined(PLATFORM_WINDOWS_PC64)
+// HL2U: Espresso joins the ARM branch here. The #else path below is x86 MMX
+// inline asm; -fsyntax-only accepts it but the assembler does not
+// ("unrecognized opcode: movntq"). FastVertexSSE's own GNUC path is
+// _mm_load_ps/_mm_stream_ps, which devkitPPC's xmmintrin.h shim implements
+// for PowerPC - the same route upstream's ARM port took.
+// (devkitPPC predefines __PPC__/_ARCH_PPC, not __powerpc__.)
+#if defined(__arm__) || defined(__aarch64__) || defined(__PPC__) || defined(PLATFORM_WINDOWS_PC64)
 	FastVertexSSE( vertex );
 #else
 	Assert( m_CompressionType == VERTEX_COMPRESSION_NONE ); // FIXME: support compressed verts if needed
