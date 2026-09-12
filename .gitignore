@@ -11,3 +11,6 @@ build_tools/
 
 # Python bytecode from tools/*.py
 __pycache__/
+
+# Agent worktrees (registered git worktrees, kept on disk but never tracked)
+.claude/worktrees/
