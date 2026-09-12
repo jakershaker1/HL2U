@@ -160,14 +160,22 @@
     22 x: MULADD R13.x, C27.x, R14.x, R13.x
        y: MULADD R13.y, C27.y, R14.x, R13.y
        z: MULADD R13.z, C27.z, R14.x, R13.z
-    23 x: MUL R13.x, R13.x, R4.x
+    23 x: DOT4 R14.x, R7.x, C33.x
+       y: DOT4 ____, R7.y, C33.y
+       z: DOT4 ____, R7.z, C33.z
+       w: DOT4 ____, R7.w, C33.w
+    24 x: MAX R14.x, R14.x, 0.0f
+    25 x: MULADD R13.x, C32.x, R14.x, R13.x
+       y: MULADD R13.y, C32.y, R14.x, R13.y
+       z: MULADD R13.z, C32.z, R14.x, R13.z
+    26 x: MUL R13.x, R13.x, R4.x
        y: MUL R13.y, R13.y, R4.y
        z: MUL R13.z, R13.z, R4.z
        w: MOV R13.w, R4.w
-    24 x: ADD R15.x, C16.x, -R8.w
-    25 x: MUL R15.x, R15.x, C16.y
-    26 x: MAX R15.x, R15.x, 0.0f
-    27 x: MIN R3.z, R15.x, 1.0f
+    27 x: ADD R15.x, C16.x, -R8.w
+    28 x: MUL R15.x, R15.x, C16.y
+    29 x: MAX R15.x, R15.x, 0.0f
+    30 x: MIN R3.z, R15.x, 1.0f
 02 EXP_DONE: POS0, R8.xyzw
 03 EXP: PARAM0, R3.xyzw
 04 EXP_DONE: PARAM1, R13.xyzw NO_BARRIER

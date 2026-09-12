@@ -113,6 +113,13 @@ int g_nWeightedBatches = 0;
 float g_flAmbientMin = 0.0f;
 float g_flAmbientMax = 0.0f;
 int   g_nAmbientSampled = 0;
+
+// SampleAmbientCube's two failure paths, split out because they mean
+// different things: a neighbour fallback is real vrad data, just not this
+// leaf's own (see the redirect there); a grey fallback is no usable data at
+// all, the same flat stand-in the loader writes when a leaf has no cube.
+int   g_nAmbientNeighborFallback = 0;
+int   g_nAmbientGreyFallback = 0;
 int   g_nModelLightsSet = 0;
 int g_nDispDrawn = 0;
 int g_nDispSkippedPvs = 0;
@@ -888,6 +895,8 @@ void BeginWorldFrame()
     g_flAmbientMin = 0.0f;
     g_flAmbientMax = 0.0f;
     g_nAmbientSampled = 0;
+    g_nAmbientNeighborFallback = 0;
+    g_nAmbientGreyFallback = 0;
     g_nModelLightsSet = 0;
 
     g_flWorldDrawMs = 0.0;
@@ -2562,73 +2571,143 @@ void SampleAmbientCube( const Vector &vPos, Vector4D pCubeOut[6] )
     worldbrushdata_t *pWorld = WorldBrush();
     if ( !pWorld || !pWorld->nodes || !pWorld->m_pLeafAmbient ||
          !pWorld->m_pAmbientSamples )
+    {
+        ++g_nAmbientGreyFallback;
         return;
+    }
 
     const mleaf_t *pLeaf = PointInLeaf( pWorld, vPos );
-
-    // A solid leaf has no ambient sample - vrad does not light the inside of
-    // the world - and a prop's origin sits at its base, which is on the floor
-    // and lands in solid about as often as not. The caller passes the model's
-    // centre for this reason; this is the backstop for the cases where even
-    // that is inside geometry.
-    if ( !pLeaf || pLeaf->cluster < 0 || ( pLeaf->contents & CONTENTS_SOLID ) )
-        return;
-
-    const int nLeaf = (int)( pLeaf - pWorld->leafs );
-    if ( nLeaf < 0 || nLeaf >= pWorld->numleafs )
-        return;
-
-    const mleafambientindex_t &index = pWorld->m_pLeafAmbient[nLeaf];
-    if ( index.ambientSampleCount <= 0 )
-        return;
-
-    // The nearest sample in the leaf. The loader currently stores exactly one
-    // per leaf, at its centre, so this picks that one; walking the list keeps
-    // it correct if per-sample positions are ever filled in, which is what
-    // leaf version 1 maps carry.
-    const int nFirst = index.firstAmbientSample;
-    const mleafambientlighting_t *pBest = NULL;
-
-    if ( index.ambientSampleCount == 1 )
+    if ( !pLeaf )
     {
-        pBest = &pWorld->m_pAmbientSamples[nFirst];
+        ++g_nAmbientGreyFallback;
+        return;
     }
-    else
+
+    int nLeaf = (int)( pLeaf - pWorld->leafs );
+    if ( nLeaf < 0 || nLeaf >= pWorld->numleafs )
     {
-        const Vector vMins = pLeaf->m_vecCenter - pLeaf->m_vecHalfDiagonal;
-        const Vector vSize = pLeaf->m_vecHalfDiagonal * 2.0f;
+        ++g_nAmbientGreyFallback;
+        return;
+    }
 
-        float flBestDistSq = 0.0f;
-        for ( int i = 0; i < index.ambientSampleCount; ++i )
+    //-------------------------------------------------------------------------
+    // Transcribed from Mod_LeafAmbientColorAtPos (engine/modelloader.cpp:6083).
+    //
+    // A solid leaf carries no ambient sample of its own - vrad's
+    // ComputeAmbientForLeaf explicitly skips solid content
+    // (utils/vrad/leaf_ambient_lighting.cpp:547) - so its dleafambientindex_t
+    // has ambientSampleCount 0 and, in that case only, firstAmbientSample is
+    // repurposed to hold the index of a LEAF to borrow from instead of a
+    // sample offset. That leaf is chosen once, at compile time, by
+    // NearestNeighborWithLight (same file:486), which really does search
+    // neighbouring leaves; the engine's runtime half of this, reproduced
+    // here, is just the one indirection it left behind. There is no runtime
+    // search and no chain - Valve's function does exactly one hop, and so
+    // does this.
+    //-------------------------------------------------------------------------
+    mleafambientindex_t index = pWorld->m_pLeafAmbient[nLeaf];
+    bool bRedirected = false;
+    if ( index.ambientSampleCount == 0 && index.firstAmbientSample != 0 )
+    {
+        const int nNeighbor = index.firstAmbientSample;
+        if ( nNeighbor < 0 || nNeighbor >= pWorld->numleafs )
         {
-            const mleafambientlighting_t &sample =
-                pWorld->m_pAmbientSamples[nFirst + i];
+            ++g_nAmbientGreyFallback;
+            return;
+        }
+        nLeaf = nNeighbor;
+        index = pWorld->m_pLeafAmbient[nLeaf];
+        bRedirected = true;
+    }
 
-            // x/y/z are the sample's position inside the leaf, as a byte
-            // fraction of its bounds.
-            const Vector vSample(
-                vMins.x + vSize.x * ( sample.x * ( 1.0f / 255.0f ) ),
-                vMins.y + vSize.y * ( sample.y * ( 1.0f / 255.0f ) ),
-                vMins.z + vSize.z * ( sample.z * ( 1.0f / 255.0f ) ) );
+    // Deviation from Valve: Mod_LeafAmbientColorAtPos trusts
+    // ambientSampleCount alone and never looks at CONTENTS_SOLID, because in
+    // the real per-sample lump format above a solid leaf always has count 0
+    // and is handled by the redirect. This port's older-format leaves - the
+    // version-0 inline cube and the "one sample per leaf" fallback the loader
+    // uses when a v1 map has no leaf-ambient index lump (see LoadLeafs,
+    // bsp_load.cpp) - have no redirect mechanism at all: every leaf is forced
+    // to ambientSampleCount 1 whether or not vrad actually lit it, which is
+    // what let a solid leaf's zeroed struct through as a black prop before
+    // (docs/WORLD.md 9.14.1, "mistake two"). So a sample this function did
+    // NOT reach through a redirect is still rejected when its leaf is solid;
+    // one that came from following firstAmbientSample is real vrad data for a
+    // leaf vrad confirmed was not solid, and is trusted the way Valve trusts
+    // it.
+    if ( !bRedirected && ( pLeaf->cluster < 0 || ( pLeaf->contents & CONTENTS_SOLID ) ) )
+    {
+        ++g_nAmbientGreyFallback;
+        return;
+    }
 
-            const float flDistSq = ( vSample - vPos ).LengthSqr();
-            if ( !pBest || flDistSq < flBestDistSq )
-            {
-                pBest = &sample;
-                flBestDistSq = flDistSq;
-            }
+    if ( index.ambientSampleCount <= 0 )
+    {
+        ++g_nAmbientGreyFallback;
+        return;
+    }
+
+    const mleaf_t *pSampleLeaf = &pWorld->leafs[nLeaf];
+    const int nFirst = index.firstAmbientSample;
+    const int nCount = index.ambientSampleCount;
+    const mleafambientlighting_t *pSamples = pWorld->m_pAmbientSamples + nFirst;
+
+    // Inverse-square-distance weighted average across every sample in the
+    // leaf - not a nearest-sample pick. This is what Mod_LeafAmbientColorAtPos
+    // does (same function, the loop over "count"); a leaf's samples are
+    // spread through its volume specifically so a point near one wall and a
+    // point near the opposite one read differently, and averaging with a
+    // 1/(d^2+1) weight lets a near sample dominate without a hard cut at the
+    // boundary between two samples' "territory". With one sample - the
+    // version-0 and collapsed-fallback case - this reduces to just that
+    // sample, same as before.
+    Vector vAccum[6];
+    for ( int i = 0; i < 6; ++i )
+        vAccum[i].Init();
+
+    float flTotalFactor = 0.0f;
+    for ( int i = 0; i < nCount; ++i )
+    {
+        const mleafambientlighting_t &sample = pSamples[i];
+
+        // x/y/z are the sample's position inside ITS leaf (pSampleLeaf, which
+        // is the redirect target when redirected, not the leaf vPos landed
+        // in), packed as a 0.8 fixed-point fraction of that leaf's bounding
+        // box (Fixed8Fraction, utils/vrad/leaf_ambient_lighting.cpp:514).
+        const Vector vSamplePos(
+            pSampleLeaf->m_vecCenter.x - pSampleLeaf->m_vecHalfDiagonal.x +
+                float( sample.x ) * pSampleLeaf->m_vecHalfDiagonal.x * ( 2.0f / 255.0f ),
+            pSampleLeaf->m_vecCenter.y - pSampleLeaf->m_vecHalfDiagonal.y +
+                float( sample.y ) * pSampleLeaf->m_vecHalfDiagonal.y * ( 2.0f / 255.0f ),
+            pSampleLeaf->m_vecCenter.z - pSampleLeaf->m_vecHalfDiagonal.z +
+                float( sample.z ) * pSampleLeaf->m_vecHalfDiagonal.z * ( 2.0f / 255.0f ) );
+
+        const float flDistSq = ( vSamplePos - vPos ).LengthSqr();
+        const float flFactor = 1.0f / ( flDistSq + 1.0f );
+        flTotalFactor += flFactor;
+
+        for ( int j = 0; j < 6; ++j )
+        {
+            Vector v;
+            ColorRGBExp32ToVector( sample.cube.m_Color[j], v );
+            vAccum[j] += v * flFactor;
         }
     }
 
-    if ( !pBest )
-        return;
-
-    for ( int i = 0; i < 6; ++i )
+    if ( flTotalFactor <= 0.0f )
     {
-        Vector vColor;
-        ColorRGBExp32ToVector( pBest->cube.m_Color[i], vColor );
-        pCubeOut[i].Init( vColor.x, vColor.y, vColor.z, 1.0f );
+        ++g_nAmbientGreyFallback;
+        return;
     }
+
+    const float flInvTotal = 1.0f / flTotalFactor;
+    for ( int j = 0; j < 6; ++j )
+    {
+        pCubeOut[j].Init( vAccum[j].x * flInvTotal, vAccum[j].y * flInvTotal,
+                           vAccum[j].z * flInvTotal, 1.0f );
+    }
+
+    if ( bRedirected )
+        ++g_nAmbientNeighborFallback;
 }
 
 //-----------------------------------------------------------------------------
@@ -3073,9 +3152,11 @@ void ReportLastFrame()
          "areaportals)\n", g_nBrushEntitiesVolume );
     Msg( "HL2U: world: %d nodraw surface(s) skipped (triggers, hint, skip)\n",
          g_nSurfacesSkippedNoDraw );
-    Msg( "HL2U: world: model ambient - %d sampled, luminance %.3f..%.3f; %d world light(s), %d slot(s) filled\n",
+    Msg( "HL2U: world: model ambient - %d sampled, luminance %.3f..%.3f; %d world light(s), %d slot(s) filled; "
+         "%d neighbour fallback, %d grey fallback\n",
          g_nAmbientSampled, g_flAmbientMin, g_flAmbientMax,
-         WorldLightCount(), g_nModelLightsSet );
+         WorldLightCount(), g_nModelLightsSet,
+         g_nAmbientNeighborFallback, g_nAmbientGreyFallback );
     Msg( "HL2U: world: prop draw calls %d (%d material bind(s))\n",
          g_nPropDrawCalls, g_nPropMaterialBinds );
     Msg( "HL2U: world: prop meshes %d opaque, %d translucent across %d prop(s), "

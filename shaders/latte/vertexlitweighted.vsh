@@ -64,13 +64,15 @@
 ; Lighting is identical to vertexlit.vsh - see it for the ambient cube and the
 ; directional lights.
 ;
-; Two ALU clauses, not one. A clause holds at most 128 instruction slots and
-; this shader needs about 133, which the assembler reports as an assertion on a
-; bitfield rather than as a limit - "133 <= 127". The split falls after the
-; matrix blend, which is where the address register stops being needed, so
-; nothing depends on AR across the boundary. Group numbering is shader-wide and
-; continues through the split; only the CF indices in the first column count
-; the clauses.
+; Two ALU clauses, not one. The assembler caps a single ALU clause at 128
+; instruction slots, and enforces it as a bitfield assertion rather than a
+; clean diagnostic - that assertion is what caught the original single-clause
+; draft of this shader. The two clauses here measure 54 and 88 slots, 142
+; together, so a single clause still could not hold it. The split falls after
+; the matrix blend, which is where the address register stops being needed,
+; so nothing depends on AR across the boundary. Group numbering is
+; shader-wide and continues through the split; only the CF indices in the
+; first column count the clauses.
 ;
 ; The ALU clauses carry no comments because the assembler will not take them
 ; there - a comment line between "01 ALU:" and its first instruction is a
@@ -92,8 +94,10 @@
 ;          already did the model half.
 ;   27-33  Ambient cube - a face per axis chosen by the sign of the normal,
 ;          weighted by the normal squared.
-;   34-37  One directional light, then modulate by vertex colour.
-;   38-41  Fog factor from clip w, saturated by hand: there is no modifier.
+;   34-36  Light 0 (C27/C28): dot, clamp, multiply-add - see vertexlit.vsh.
+;   37-39  Light 1 (C32/C33), the same shape again.
+;   40     Modulate by vertex colour.
+;   41-44  Fog factor from clip w, saturated by hand: there is no modifier.
 
 ; $MODE = "UniformRegister"
 
@@ -252,15 +256,23 @@
     36 x: MULADD R19.x, C27.x, R20.x, R19.x
        y: MULADD R19.y, C27.y, R20.x, R19.y
        z: MULADD R19.z, C27.z, R20.x, R19.z
-    37 x: MUL R19.x, R19.x, R4.x
+    37 x: DOT4 R20.x, R11.x, C33.x
+       y: DOT4 ____, R11.y, C33.y
+       z: DOT4 ____, R11.z, C33.z
+       w: DOT4 ____, R11.w, C33.w
+    38 x: MAX R20.x, R20.x, 0.0f
+    39 x: MULADD R19.x, C32.x, R20.x, R19.x
+       y: MULADD R19.y, C32.y, R20.x, R19.y
+       z: MULADD R19.z, C32.z, R20.x, R19.z
+    40 x: MUL R19.x, R19.x, R4.x
        y: MUL R19.y, R19.y, R4.y
        z: MUL R19.z, R19.z, R4.z
        w: MOV R19.w, R4.w
 
-    38 x: ADD R21.x, C16.x, -R14.w
-    39 x: MUL R21.x, R21.x, C16.y
-    40 x: MAX R21.x, R21.x, 0.0f
-    41 x: MIN R3.z, R21.x, 1.0f
+    41 x: ADD R21.x, C16.x, -R14.w
+    42 x: MUL R21.x, R21.x, C16.y
+    43 x: MAX R21.x, R21.x, 0.0f
+    44 x: MIN R3.z, R21.x, 1.0f
 03 EXP_DONE: POS0, R14.xyzw
 04 EXP: PARAM0, R3.xyzw
 05 EXP_DONE: PARAM1, R19.xyzw NO_BARRIER

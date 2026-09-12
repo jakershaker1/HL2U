@@ -1284,31 +1284,126 @@ bool LoadLeafs( CLumpReader &lump )
     }
 
     mleaf_t *out = g_Arena.AllocArray< mleaf_t >( nCount );
-    mleafambientindex_t *pTable = g_Arena.AllocArray< mleafambientindex_t >( nCount );
-    mleafambientlighting_t *pSamples =
-        g_Arena.AllocArray< mleafambientlighting_t >( nCount );
-    if ( !out || !pTable || !pSamples )
+    if ( !out )
         return false;
 
-    // The ambient cube. Version 1 keeps it in a separate lump pair; where that
-    // is absent, upstream fills in flat grey rather than leaving it black, so
-    // an unlit model is visibly unlit rather than invisible.
+    //-------------------------------------------------------------------------
+    // The ambient cube(s). Mirrors Mod_LoadLeafs_Version_1 (modelloader.cpp:
+    // 2244): a v1 leaf lump keeps its ambient data in a separate lump PAIR -
+    // LUMP_LEAF_AMBIENT_INDEX, one dleafambientindex_t per leaf, and
+    // LUMP_LEAF_AMBIENT_LIGHTING, the dleafambientlighting_t samples it
+    // indexes into. A leaf can own several samples spread through its volume,
+    // or none at all if vrad decided it was solid - see SampleAmbientCube
+    // (bsp_render.cpp), which is what follows a zero-count leaf's
+    // firstAmbientSample to the neighbour vrad picked for it and does the
+    // weighted average over however many samples a leaf really has.
+    //
+    // Where that pair is not there - no index lump, or the lighting lump's
+    // own version tag is not LUMP_LEAF_AMBIENT_LIGHTING_VERSION - Valve
+    // reinterprets LUMP_LEAF_AMBIENT_LIGHTING as one CompressedLightCube per
+    // leaf, no positions, from an older compiler. This port has never needed
+    // that: every v1 map docs/WORLD.md has seen either carries the real index
+    // lump or, before this change, was read as one dleafambientlighting_t per
+    // leaf (see the second branch below), and nothing here targets pre-v1
+    // compiler output. So the fallback below is that existing behaviour, not
+    // Valve's older-format conversion - a deliberate, minimal divergence,
+    // not an attempt at full 1:1 for a format this codebase has no content
+    // for.
+    //-------------------------------------------------------------------------
+    mleafambientindex_t    *pTable   = NULL;
+    mleafambientlighting_t *pSamples = NULL;
+    bool bMultiSample = false;
+
+    CUtlVector< unsigned char > indexBuf;
     CUtlVector< unsigned char > ambientBuf;
     const dleafambientlighting_t *pInCubes = NULL;
+
     if ( nVersion == 1 )
     {
-        const int nAmbient = lump.Read( LUMP_LEAF_AMBIENT_LIGHTING, ambientBuf );
+        const int nIndexCount = lump.Read( LUMP_LEAF_AMBIENT_INDEX, indexBuf );
+        const int nRawSamples = lump.Read( LUMP_LEAF_AMBIENT_LIGHTING, ambientBuf );
+        const int nLightingVersion = lump.LumpVersion( LUMP_LEAF_AMBIENT_LIGHTING );
 
-        // As dleafambientlighting_t, NOT as CompressedLightCube. The lump's
-        // element is the cube plus the sample's x/y/z position inside its leaf
-        // and a pad byte - 28 bytes, not 24 - and reading it at the cube's
-        // stride walks four bytes further out of step with every entry. It
-        // never bit because the guard below only accepts a one-sample-per-leaf
-        // map and nothing had sampled these at all; both of those just stopped
-        // being true.
-        if ( nAmbient == nCount )
+        if ( nIndexCount == nCount && nIndexCount > 0 && nRawSamples > 0 &&
+             nLightingVersion == LUMP_LEAF_AMBIENT_LIGHTING_VERSION )
+        {
+            const mleafambientindex_t *pDiskIndex =
+                (const mleafambientindex_t *)indexBuf.Base();
+
+            // Every sample a leaf's index claims has to actually lie inside
+            // the lighting lump, and every zero-count leaf's redirect has to
+            // name a real leaf, or a short/corrupt lump reads off the end of
+            // the array later in SampleAmbientCube. Valve's own loader trusts
+            // its compiler here (it Q_memcpy's straight in); this one does
+            // not, the same as the marksurface range check above.
+            bool bRangeOK = true;
+            for ( int i = 0; i < nCount && bRangeOK; ++i )
+            {
+                const mleafambientindex_t &e = pDiskIndex[i];
+                if ( e.ambientSampleCount > 0 )
+                {
+                    if ( (int)e.firstAmbientSample + (int)e.ambientSampleCount > nRawSamples )
+                        bRangeOK = false;
+                }
+                else if ( (int)e.firstAmbientSample >= nCount )
+                {
+                    bRangeOK = false;
+                }
+            }
+
+            if ( bRangeOK )
+            {
+                pTable = g_Arena.AllocArray< mleafambientindex_t >( nCount );
+                pSamples = g_Arena.AllocArray< mleafambientlighting_t >( nRawSamples );
+                if ( pTable && pSamples )
+                {
+                    // Same layout on both sides - mleafambientindex_t and
+                    // mleafambientlighting_t are typedefs of the disk structs
+                    // (gl_model_private.h) - and lump.Read() already swapped
+                    // both into native order, so this is the same straight
+                    // copy Mod_LoadLeafs_Version_1 does.
+                    memcpy( pTable, pDiskIndex, nCount * sizeof( mleafambientindex_t ) );
+                    memcpy( pSamples, ambientBuf.Base(),
+                            (size_t)nRawSamples * sizeof( mleafambientlighting_t ) );
+                    bMultiSample = true;
+
+                    Msg( "HL2U: bsp: leaf ambient - %d leaf(s), %d sample(s) "
+                         "(multi-sample)\n", nCount, nRawSamples );
+                }
+                else
+                {
+                    pTable = NULL;
+                    pSamples = NULL;
+                }
+            }
+            else
+            {
+                Warning( "HL2U: bsp: leaf ambient index out of range - "
+                         "falling back to one sample per leaf\n" );
+            }
+        }
+
+        if ( !bMultiSample && nRawSamples == nCount )
+        {
+            // The collapsed fallback this loader used before: a lighting
+            // lump with exactly one dleafambientlighting_t per leaf and no
+            // usable index lump. As dleafambientlighting_t, NOT as
+            // CompressedLightCube. The lump's element is the cube plus the
+            // sample's x/y/z position inside its leaf and a pad byte - 28
+            // bytes, not 24 - and reading it at the cube's stride walks four
+            // bytes further out of step with every entry.
             pInCubes = (const dleafambientlighting_t *)ambientBuf.Base();
+        }
     }
+
+    if ( !bMultiSample )
+    {
+        pTable = g_Arena.AllocArray< mleafambientindex_t >( nCount );
+        pSamples = g_Arena.AllocArray< mleafambientlighting_t >( nCount );
+    }
+
+    if ( !pTable || !pSamples )
+        return false;
 
     ColorRGBExp32 grayColor;
     Vector gray( 0.5f, 0.5f, 0.5f );
@@ -1363,18 +1458,23 @@ bool LoadLeafs( CLumpReader &lump )
         out[i].dispListStart = 0;
         out[i].leafWaterDataID = (short)leafWaterDataID;
 
-        pTable[i].ambientSampleCount = 1;
-        pTable[i].firstAmbientSample = i;
-        pSamples[i].x = pSamples[i].y = pSamples[i].z = 128;
-        pSamples[i].pad = 0;
-        if ( pCube )
+        // In the multi-sample case pTable/pSamples were already filled
+        // wholesale, straight from the index and lighting lumps, above.
+        if ( !bMultiSample )
         {
-            memcpy( &pSamples[i].cube, pCube, sizeof( pSamples[i].cube ) );
-        }
-        else
-        {
-            for ( int j = 0; j < 6; ++j )
-                pSamples[i].cube.m_Color[j] = grayColor;
+            pTable[i].ambientSampleCount = 1;
+            pTable[i].firstAmbientSample = i;
+            pSamples[i].x = pSamples[i].y = pSamples[i].z = 128;
+            pSamples[i].pad = 0;
+            if ( pCube )
+            {
+                memcpy( &pSamples[i].cube, pCube, sizeof( pSamples[i].cube ) );
+            }
+            else
+            {
+                for ( int j = 0; j < 6; ++j )
+                    pSamples[i].cube.m_Color[j] = grayColor;
+            }
         }
     }
 

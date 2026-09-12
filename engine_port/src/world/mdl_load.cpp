@@ -1173,6 +1173,7 @@ void ReportModelGeometry()
     float flWorstReach = 0.0f;
     const CStudioModel *pReachModel = NULL;
     int nSlotOutOfRange = 0;
+    int nSingleBoneSkipped = 0;
 
     for ( int i = 0; i < g_Models.Count(); ++i )
     {
@@ -1182,6 +1183,42 @@ void ReportModelGeometry()
 
         float flModelWorst = 0.0f;
         int nModelWorstBone = -1;
+
+        // Count how many DISTINCT dominant bones this model's vertices reference.
+        // See docs/WORLD.md section 9.12.3: some props (doors, brooms) have a
+        // hinge-mounted skeleton where every vertex belongs to a single bone, so
+        // the far edge is legitimately far from the bone's origin. Skip the
+        // distance check for such single-bone models.
+        CUtlVector< int > distinctBones;
+        for ( int m = 0; m < pModel->m_Meshes.Count(); ++m )
+        {
+            const ModelMesh_t &mesh = pModel->m_Meshes[m];
+            if ( mesh.m_nBoneCount <= 0 )
+                continue;
+
+            for ( int v = 0; v < mesh.m_nVertexCount; ++v )
+            {
+                const int nVert = mesh.m_nFirstVertex + v;
+                if ( !pModel->m_Vertices.IsValidIndex( nVert ) )
+                    break;
+
+                const int nSlot = pModel->m_Vertices[nVert].m_nBone[0];
+                if ( nSlot >= mesh.m_nBoneCount )
+                    continue;
+
+                const int nBone = pModel->m_BoneTable[ mesh.m_nFirstBone + nSlot ];
+                if ( distinctBones.Find( nBone ) < 0 )
+                {
+                    distinctBones.AddToTail( nBone );
+                }
+            }
+        }
+
+        bool bSingleBoneSkeleton = ( distinctBones.Count() == 1 );
+        if ( bSingleBoneSkeleton )
+        {
+            ++nSingleBoneSkipped;
+        }
 
         // Do the assembled batch vertices still lie inside the bounds the VVD
         // produced?
@@ -1236,7 +1273,7 @@ void ReportModelGeometry()
                     nModelWorstBone = nBone;
                 }
 
-                if ( flFrac > flWorstReach )
+                if ( !bSingleBoneSkeleton && flFrac > flWorstReach )
                 {
                     flWorstReach = flFrac;
                     pReachModel = pModel;
@@ -1261,7 +1298,7 @@ void ReportModelGeometry()
             }
         }
 
-        if ( flModelWorst > 0.35f )
+        if ( flModelWorst > 0.35f && !bSingleBoneSkeleton )
         {
             Warning( "HL2U: mdl:   %-42s %3.0f%% (bone %d %s)\n",
                      pModel->m_Name.Get(), flModelWorst * 100.0f,
@@ -1273,10 +1310,22 @@ void ReportModelGeometry()
 
     if ( nSkeletal > 0 )
     {
+        char szSummary[256];
+        const char *pszStatus = ( flWorstReach < 0.5f ) ? " - OK" : " - MISASSIGNED";
+        if ( nSingleBoneSkipped > 0 )
+        {
+            V_snprintf( szSummary, sizeof( szSummary ),
+                       ", %d single-bone model(s) skipped", nSingleBoneSkipped );
+        }
+        else
+        {
+            szSummary[0] = '\0';
+        }
         Msg( "HL2U: mdl: furthest vertex from its own bone %.0f%% of the "
-             "model's size%s\n",
+             "model's size%s%s\n",
              flWorstReach * 100.0f,
-             ( flWorstReach < 0.5f ) ? " - OK" : " - MISASSIGNED" );
+             pszStatus,
+             szSummary );
         if ( flWorstReach >= 0.5f && pReachModel )
         {
             Warning( "HL2U: mdl:   worst is '%s'\n", pReachModel->m_Name.Get() );
