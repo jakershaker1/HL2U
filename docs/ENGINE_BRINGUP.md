@@ -57,15 +57,14 @@ whole mirror.
 that no upstream build target referenced either, and `nilusr_ivp` excludes them
 by name with a reason each.
 
-**Recorded, not fixed:** `ivp/ivp_compact_builder/ivp_surbuild_q12.cxx` gates
-its `LittleShort`/`BigShort`/`LittleLong`/`BigLong`/`LittleFloat`/`BigFloat`
-byte-swap helpers on `#ifdef __BIG_ENDIAN__` (line 46), which is only defined
-there under `_SGI_SOURCE` (line 42). This build defines `VALVE_BIG_ENDIAN=1`,
-correctly describing Espresso, but not `__BIG_ENDIAN__` — so the file compiles
-its *little-endian-host* branch and would byte-swap backwards on hardware. It
-is in `nilusr_ivp` today and compiles clean. The fix is one line; it needs a
-data-driven test rather than a compile to prove, so it was left alone here
-rather than changed blind.
+**Fixed:** `ivp/ivp_compact_builder/ivp_surbuild_q12.cxx` has two byte-swap platform
+gates. The helper functions (`LittleShort`, `BigShort`, etc.) gate on `#ifdef __BIG_ENDIAN__`
+(line 46), which works correctly on PowerPC — the compiler predefines `__BIG_ENDIAN__ 1`
+there, so the big-endian versions are already selected. However, two other gates
+in the same file (the `swap_bsp_data()` function and header swap in `load_q12bsp_file()`)
+test platform-specific defines: `SUN4`, `SUN`, `__MWERKS__+__POWERPC__`, and `GEKKO`.
+Espresso matches none of these, so those gates were taking the little-endian branches
+and would byte-swap backwards. The fix adds `VALVE_BIG_ENDIAN` to both gates.
 
 ### 1.2 The only vendored file edited
 
