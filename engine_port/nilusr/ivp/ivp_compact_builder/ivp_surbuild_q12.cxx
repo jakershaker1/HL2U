@@ -165,9 +165,7 @@ IVP_FLOAT	LittleFloat (IVP_FLOAT l)
 #define	LUMP_MODELS	14
 
 
-// HL2U: GCC predefines __BIG_ENDIAN__ on PowerPC so the helper selection above is already correct,
-// but this gate lists platforms by name and Espresso is not GEKKO, so VALVE_BIG_ENDIAN is needed here.
-#if defined(SUN4) || defined(SUN) || (defined(__MWERKS__) && defined(__POWERPC__)) || defined(GEKKO) || defined(VALVE_BIG_ENDIAN)
+#if defined(SUN4) || defined(SUN) || (defined(__MWERKS__) && defined(__POWERPC__)) || defined(GEKKO)
 void IVP_SurfaceBuilder_Q12::swap_bsp_data()
 {
     int      i, j;
@@ -335,8 +333,7 @@ int IVP_SurfaceBuilder_Q12::load_q12bsp_file(char *filename)
     // swap the header
     int i;
     for (i=0 ; i< (int)sizeof(dheader_t)/4 ; i++) {
-// HL2U: Platform gate did not include Espresso; VALVE_BIG_ENDIAN is needed to select the correct branch.
-#if defined(SUN4) || defined(SUN) || defined(VALVE_BIG_ENDIAN)
+#if defined(SUN4) || defined(SUN)
 	((int *)header)[i] = BigLong( ((int *)header)[i]);
 #else
 	((int *)header)[i] = LittleLong( ((int *)header)[i]);

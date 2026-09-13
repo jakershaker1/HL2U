@@ -1149,6 +1149,61 @@ if(HL2U_USE_VENDORED_NILUSR)
         # ==================================================================
         if(HL2U_FULL_ENGINE)
 
+        # ---- nilusr_choreoobjects -------------------------------------------
+        #
+        # Bring-up step 1, docs/ENGINE_BRINGUP.md section 5 point 2:
+        # game/shared/choreo{actor,channel,event,scene}.cpp - the VCD/scene
+        # object model (CChoreoScene, CChoreoEvent, CChoreoActor,
+        # CChoreoChannel) that CAI_BaseActor (server) and C_BaseFlex
+        # (client) both drive during a scripted scene.
+        #
+        # Upstream compiles these once, into a standalone static lib -
+        # choreoobjects.vpc - that both client_base.vpc and
+        # server_base.vpc reference, rather than each DLL compiling its own
+        # copy the way game/shared's other files do. Confirmed by reading
+        # the four files themselves: none of them has a CLIENT_DLL/GAME_DLL
+        # branch, so unlike the rest of game/shared (section 3.1) this is
+        # not "two genuinely different classes that happen to share a
+        # filename" - it is the same CChoreoScene either way. Compiling it
+        # twice (once per game DLL, the way vpc_sources.py's per-project
+        # source lists would if choreoobjects.vpc's $Library reference were
+        # naively expanded) would be 4 duplicate-definition reports for no
+        # reason; compiling it once here and linking the one archive into
+        # both nilusr_game_client and nilusr_game_server matches what
+        # upstream's build actually does and keeps the probe's
+        # duplicate-definition count from growing.
+        #
+        # sceneimage.cpp is choreoobjects.vpc's fifth file and is NOT
+        # included here: it pulls in scenefilecache/SceneImageFile.h,
+        # scriplib.h and cmdlib.h - offline scene-compiler headers, not
+        # runtime ones - and the probe's undefined-symbol list has no
+        # CSceneImage reference for either game DLL to justify chasing that
+        # down in this pass.
+        add_library(nilusr_choreoobjects STATIC
+            nilusr/game/shared/choreoactor.cpp
+            nilusr/game/shared/choreochannel.cpp
+            nilusr/game/shared/choreoevent.cpp
+            nilusr/game/shared/choreoscene.cpp
+        )
+        target_include_directories(nilusr_choreoobjects PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/game/shared"
+        )
+        target_include_directories(nilusr_choreoobjects PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/utils/common"
+        )
+        target_link_libraries(nilusr_choreoobjects PUBLIC
+            nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
+        # nilusr_game_server (the compile-only target above, defined before
+        # this HL2U_FULL_ENGINE guard so it always compiles) is extended
+        # here rather than at its own add_library site: nilusr_choreoobjects
+        # only exists when HL2U_FULL_ENGINE is ON, and this call is
+        # therefore only reached in that case too. Whichever of this and
+        # nilusr_game_client's own target_link_libraries CMake evaluates
+        # second is what makes ai_baseactor.cpp's and c_baseflex.cpp's
+        # CChoreoScene/CChoreoEvent calls resolve against the one archive.
+        target_link_libraries(nilusr_game_server PRIVATE nilusr_choreoobjects)
+
         # ---- nilusr_engine ------------------------------------------------
         #
         # Every .cpp under engine/ that a per-file -fsyntax-only sweep proved
@@ -1223,6 +1278,19 @@ if(HL2U_USE_VENDORED_NILUSR)
             list(REMOVE_ITEM HL2U_NILUSR_ENGINE_SOURCES
                 "${HL2U_VENDORED_NILUSR_DIR}/engine/${_excl}")
         endforeach()
+
+        # common/netmessages.cpp: the wire-protocol message classes
+        # (NET_Tick, NET_SetConVar, SVC_*, CLC_*). engine.vpc lists it
+        # alongside engine/*.cpp (it is only physically under common/
+        # because replay.vpc also needs it), so it belongs in this
+        # target rather than a new one-file library. Bring-up step 1,
+        # docs/ENGINE_BRINGUP.md section 5 point 1: this alone resolves
+        # 64 of the 436 undefined symbols (357 reference sites) - every
+        # NET_*/SVC_*/CLC_* vtable the probe reported missing was simply
+        # this one uncompiled file.
+        list(APPEND HL2U_NILUSR_ENGINE_SOURCES
+            "${HL2U_VENDORED_NILUSR_DIR}/common/netmessages.cpp")
+
         list(LENGTH HL2U_NILUSR_ENGINE_SOURCES HL2U_NILUSR_ENGINE_COUNT)
         message(STATUS "nilusr_engine: ${HL2U_NILUSR_ENGINE_COUNT} engine/ sources")
 
@@ -1357,7 +1425,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             VERSION_SAFE_STEAM_API_INTERFACES=1)
         target_link_libraries(nilusr_game_client PUBLIC
             nilusr_tier3 nilusr_tier2 nilusr_vgui_controls nilusr_materialsystem
-            nilusr_mathlib nilusr_build_settings)
+            nilusr_mathlib nilusr_build_settings nilusr_choreoobjects)
 
         # ---- nilusr_studiorender -------------------------------------------
         #
@@ -1417,6 +1485,49 @@ if(HL2U_USE_VENDORED_NILUSR)
             SOUNDSYSTEM_EXPORTS=1)
         target_link_libraries(nilusr_soundsystem PUBLIC
             nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
+        # ---- nilusr_particles ------------------------------------------------
+        #
+        # Bring-up step 1, docs/ENGINE_BRINGUP.md section 5 point 3: the
+        # particle-system runtime (CParticleSystemMgr, CParticleCollection,
+        # every builtin operator/initializer/emitter/force/renderer).
+        # particles.vpc lists 10 files; 9 are compiled here.
+        #
+        # builtin_particle_forces.cpp is excluded and left untouched, like
+        # the incomplete-vendoring entries in section 1.3: it #includes
+        # "../common/blobulator/Physics/PhysParticle.h",
+        # "PhysParticleCache_inl.h" and "PhysTiler.h", and no
+        # common/blobulator directory exists anywhere in this tree (checked
+        # with `find . -ipath '*blobulator*'` from the repo root - nothing,
+        # not even under third_party). This is not a Wii U problem or an
+        # include-path problem; the source was never vendored, so nothing
+        # short of writing the Blobulator wind/force library from scratch
+        # would make this file compile on any platform.
+        #
+        # No new include dirs needed: everything these files reach
+        # (materialsystem/*.h, vtf/vtf.h, studio.h, dmxloader/*.h,
+        # tier1/tier2 headers) resolves through the public/ directory that
+        # nilusr_materialsystem, nilusr_vtf, nilusr_studio, nilusr_tier2 and
+        # nilusr_mathlib already expose PUBLIC. The dmxloader/*.h includes
+        # are headers only at this point (step 4 below compiles
+        # dmxloader/*.cpp); until then CDmxElement stays undefined, which is
+        # exactly the 9-symbol dmxloader family the probe already separates
+        # from this one.
+        add_library(nilusr_particles STATIC
+            nilusr/particles/addbuiltin_ops.cpp
+            nilusr/particles/builtin_constraints.cpp
+            nilusr/particles/builtin_initializers.cpp
+            nilusr/particles/builtin_particle_emitters.cpp
+            # builtin_particle_forces.cpp - see above, missing blobulator/
+            nilusr/particles/builtin_particle_ops.cpp
+            nilusr/particles/builtin_particle_render_ops.cpp
+            nilusr/particles/particle_sort.cpp
+            nilusr/particles/particles.cpp
+            nilusr/particles/psheet.cpp
+        )
+        target_link_libraries(nilusr_particles PUBLIC
+            nilusr_materialsystem nilusr_vtf nilusr_studio nilusr_tier2
+            nilusr_mathlib nilusr_build_settings)
 
         # ---- nilusr_ivp -----------------------------------------------------
         #
@@ -1516,7 +1627,15 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_datacache
             nilusr_soundsystem
             nilusr_vphysics
-            nilusr_ivp)
+            nilusr_ivp
+            # nilusr_choreoobjects is NOT listed here: nilusr_game_client
+            # and nilusr_game_server both already link it (PUBLIC/PRIVATE
+            # above), so it reaches the link line as their transitive
+            # dependency. nilusr_particles has no such consumer yet - it
+            # exposes no InterfaceReg and nothing in this build calls into
+            # it by symbol - so it has to be named explicitly or CMake
+            # would not even build it for this target, let alone link it.
+            nilusr_particles)
         add_executable(hl2u_linkprobe linkprobe/main.cpp)
         target_link_libraries(hl2u_linkprobe PRIVATE
             -Wl,--whole-archive

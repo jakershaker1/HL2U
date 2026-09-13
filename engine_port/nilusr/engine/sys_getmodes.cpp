@@ -553,6 +553,11 @@ void CVideoMode_Common::ResetCurrentModeForNewResolution( int nWidth, int nHeigh
 #if defined( WIN32 ) && !defined( USE_SDL )
 			m_nVROverrideX = vrBounds.nX;
 			m_nVROverrideY = vrBounds.nY;
+#elif defined( __WIIU__ )
+			// HL2U: positions a VR headset window on the desktop it belongs to.
+			// There is no HMD support on Wii U and UseVR()/ShouldForceVRActive()
+			// are never true here, so this branch is unreached; left as an
+			// explicit no-op rather than silently falling out of the #if chain.
 #elif defined( USE_SDL )
 			for ( int i = 0; i < SDL_GetNumVideoDisplays(); i++ )
 			{
@@ -1046,6 +1051,11 @@ void CVideoMode_Common::InvalidateWindow()
 		fake.window.windowID = SDL_GetWindowID( (SDL_Window *) g_pLauncherMgr->GetWindowRef() );
 		fake.window.event = SDL_WINDOWEVENT_EXPOSED;
 		SDL_PushEvent(&fake);
+#elif defined( __WIIU__ )
+		// HL2U: PC repaints a window by posting an SDL/Win32 expose event so the
+		// OS asks for a redraw. There is no window and no OS compositor here -
+		// GX2 owns the whole TV surface every frame - so there is nothing to
+		// invalidate; the next frame draws regardless.
 #else
 		InvalidateRect( (HWND)game->GetMainWindow(), NULL, FALSE );
 #endif
@@ -1170,7 +1180,14 @@ typedef struct _GUID
 } GUID;
 
 #endif
+#ifndef __WIIU__
+// HL2U: on a real POSIX/SDL Linux build, GUID/UUID come pre-defined from
+// togl/togles' dxabstract_types.h, pulled in transitively by the DX->GL
+// abstraction headers this file also includes. The Wii U build has no
+// DX_TO_GL_ABSTRACTION and never includes that header, and nothing else in
+// this file names GUID or UUID, so there is nothing to typedef.
 typedef GUID UUID;
+#endif
 
 #endif //WIN32
 //-----------------------------------------------------------------------------
@@ -1369,6 +1386,24 @@ void CVideoMode_Common::AdjustWindow( int nWidth, int nHeight, int nBPP, bool bW
 	// Use Change Display Settings to go full screen
 	ChangeDisplaySettingsToFullscreen( nWidth, nHeight, nBPP );
 
+#if defined( __WIIU__ )
+	// HL2U: everything below this line positions and borders a Win32/SDL
+	// window - RECT math, GetWindowLong/SetWindowLong style bits, SetWindowPos,
+	// SDL_SetWindowBordered. There is no window on CafeOS (GX2 owns the whole
+	// TV surface), and RECT itself is not even declared for this build: a real
+	// POSIX/SDL build gets it transitively from togl's dxabstract_types.h via
+	// DX_TO_GL_ABSTRACTION, which this port does not define or include. Skip
+	// straight to what actually matters - telling the game layer the size and
+	// re-centering the (nonexistent) window, whose own __WIIU__ branch below
+	// also no-ops.
+	CenterEngineWindow( game->GetMainWindow(), nWidth, nHeight );
+
+	game->SetWindowSize( nWidth, nHeight );
+
+	// Make sure we have updated window information
+	UpdateWindowPosition();
+	MarkClientViewRectDirty();
+#else
 	RECT WindowRect;
 	WindowRect.top      = 0;
 	WindowRect.left     = 0;
@@ -1459,7 +1494,7 @@ void CVideoMode_Common::AdjustWindow( int nWidth, int nHeight, int nBPP, bool bW
 			SDL_SetWindowBordered( win, SDL_FALSE );
 		else
 			SDL_SetWindowBordered( win, SDL_TRUE );
-			
+
 	}
 #endif
 
@@ -1468,6 +1503,7 @@ void CVideoMode_Common::AdjustWindow( int nWidth, int nHeight, int nBPP, bool bW
 	// Make sure we have updated window information
 	UpdateWindowPosition();
 	MarkClientViewRectDirty();
+#endif // __WIIU__
 }
 
 
@@ -1588,6 +1624,15 @@ void CVideoMode_Common::CenterEngineWindow( void *hWndCenter, int width, int hei
 
 	game->SetWindowXY( CenterX, CenterY );
 	g_pLauncherMgr->MoveWindow( CenterX, CenterY );
+#elif defined( __WIIU__ )
+	// HL2U: PC/SDL centers a movable window on the desktop via
+	// GetSystemMetrics/SetWindowPos (or the SDL display bounds above). CafeOS
+	// has one fixed, always-fullscreen TV surface at (0,0) - there is no
+	// desktop to center within and no HWND to move - so the window position is
+	// always the origin.
+	CenterX = 0;
+	CenterY = 0;
+	game->SetWindowXY( CenterX, CenterY );
 #else
    if ( IsPC() )
     {
@@ -2292,6 +2337,21 @@ CVideoMode_MaterialSystem::CVideoMode_MaterialSystem( )
 //-----------------------------------------------------------------------------
 // Initialization
 //-----------------------------------------------------------------------------
+#if defined( __WIIU__ )
+namespace wiiu
+{
+	// HL2U: declared in engine_port/include/platform_wiiu.h and defined in
+	// engine_port/platform/wiiu/platform_wiiu.cpp. That header is not on this
+	// target's include path (docs/ENGINE_BRINGUP.md 5.3 - this file compiles
+	// against nilusr_engine's flags, which only reach into engine_port/nilusr
+	// and engine_port/platform/wiiu/compat), so the one function this file
+	// needs is forward-declared rather than pulling in the whole header. The
+	// signature has to match engine_port/src/main.cpp's BringUpMaterialSystem,
+	// which calls the real definition.
+	bool getTVSize( int &width, int &height );
+}
+#endif
+
 bool CVideoMode_MaterialSystem::Init( )
 {
     m_bSetModeOnce = false;
@@ -2308,6 +2368,28 @@ bool CVideoMode_MaterialSystem::Init( )
         bAllowSmallModes = true;
     }
 
+#if defined( __WIIU__ )
+    // HL2U: PC/X360 asks the adapter to enumerate every mode it supports and
+    // picks among them. CafeOS is not an adapter with a mode list - WHBGfx
+    // hands the material system one fixed TV colour buffer, whose size is
+    // whatever scan mode the console is already in (1080p under Cemu's
+    // default; see gx2_framebuffer.cpp and docs/RENDERER.md 3.5).
+    // CShaderDeviceMgrWiiU::GetModeInfo() (materialsystem/shaderapiwiiu/
+    // shaderapiwiiu.cpp) hardcodes 1280x720 rather than asking WHBGfx, so
+    // trusting materials->GetModeInfo() here would report a size nothing on
+    // screen matches - exactly the "two different answers to how big is the
+    // screen" bug engine_port/src/main.cpp's BringUpMaterialSystem spends a
+    // long comment avoiding. Ask the platform layer directly instead, the
+    // same way main.cpp does, and report the one real mode.
+    int nWidth = 1280, nHeight = 720;
+    wiiu::getTVSize( nWidth, nHeight );
+
+    m_rgModeList[ 0 ].width = nWidth;
+    m_rgModeList[ 0 ].height = nHeight;
+    m_rgModeList[ 0 ].bpp = bitsperpixel;
+    m_rgModeList[ 0 ].refreshRate = 60;
+    m_nNumModes = 1;
+#else
     int nAdapter = materials->GetCurrentAdapter();
     int nModeCount = materials->GetModeCount( nAdapter );
 
@@ -2369,6 +2451,7 @@ bool CVideoMode_MaterialSystem::Init( )
         if ( ++m_nNumModes >= MAX_MODE_LIST )
             break;
     }
+#endif // __WIIU__
 
     // Sort modes for easy searching later
     if ( m_nNumModes > 1 )
@@ -2546,6 +2629,10 @@ void CVideoMode_MaterialSystem::RestoreVideo( void )
 
 #if defined( USE_SDL )
 	SDL_ShowWindow( (SDL_Window*)game->GetMainWindow() );
+#elif defined( __WIIU__ )
+	// HL2U: PC/SDL un-minimizes the OS window here. There is no window to show
+	// on CafeOS - the TV surface is always on screen - so there is nothing to
+	// do before re-running AdjustWindow below.
 #else
 	ShowWindow( (HWND)game->GetMainWindow(), SW_SHOWNORMAL );
 #endif
@@ -2564,7 +2651,16 @@ void CVideoMode_MaterialSystem::ReleaseFullScreen( void )
     if ( IsWindowedMode() )
         return;
 
-#if !defined( USE_SDL )
+#if defined( __WIIU__ )
+    // HL2U: PC restores the desktop's own display mode and minimizes the game
+    // window here (m_nLastCDS* tracks what it last changed, so it knows
+    // whether there is anything to restore). CafeOS has no separate "desktop"
+    // display mode to fall back to and no window to minimize - the TV surface
+    // WHBGfx allocated is the only surface there ever is - so there is nothing
+    // to release. m_nLastCDS* is declared only under WIN32 (see the class
+    // declaration above) and is intentionally not given a Wii U counterpart:
+    // nothing here needs it.
+#elif !defined( USE_SDL )
     // Hide the main window
 	if ( m_nLastCDSWidth != 0 )
 		ChangeDisplaySettings( NULL, 0 );
@@ -2629,6 +2725,16 @@ void CVideoMode_MaterialSystem::ChangeDisplaySettingsToFullscreen( int nWidth, i
     ChangeDisplaySettingsEx( materials->GetDisplayDeviceName(),  &dm, NULL, CDS_FULLSCREEN, NULL );
 #elif defined( USE_SDL )
 	g_pLauncherMgr->SetWindowFullScreen( true, nWidth, nHeight );
+#elif defined( __WIIU__ )
+	// HL2U: PC uses ChangeDisplaySettingsEx (or, under SDL, asks the window
+	// manager) to switch the physical display's resolution/refresh rate.
+	// CafeOS gives the app one TV surface at whatever scan mode WHBGfxInit()
+	// picked (1080p under Cemu's default; docs/RENDERER.md 3.5 wants a locked
+	// 720p scan mode eventually, but that needs WHBGfx scan-mode control this
+	// port does not have yet - see main.cpp's BringUpMaterialSystem comment).
+	// There is no display-settings API to call, so this is a deliberate no-op
+	// rather than the generic "Impl me" assert below, which would otherwise
+	// fire on every mode change during normal play.
 #else
 	if ( !HushAsserts() )
 	{
