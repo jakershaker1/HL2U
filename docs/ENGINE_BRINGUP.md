@@ -283,6 +283,138 @@ engine's internals do not reach those through `CreateInterface`; they reach
 `g_ClientDLL`, `EngineVGui()`, `videomode` and `entitylist` as globals. The
 port's shims and the engine's internals do not meet.
 
+### 2.4 Step 1 result (2026-09-18)
+
+Section 5's step 1 — compile the vendored directories no CMake target built
+yet — is done. Each addition below is a real static library (or, where noted,
+an addition to one), added inside `if(HL2U_FULL_ENGINE)`, built and
+re-measured with the same `hl2u_linkprobe` before moving to the next:
+
+| directory | undefined before | undefined after | Δ symbols | sites before | sites after | Δ sites |
+|---|---:|---:|---:|---:|---:|---:|
+| `common/netmessages.cpp` | 436 | 372 | **-64** | 2189 | 1813 | -376 |
+| `game/shared/choreo{actor,channel,event,scene}.cpp` | 372 | 275 | **-97** | 1813 | 1329 | -484 |
+| `particles/` (9 of 10 files) | 275 | 245 | **-30** | 1329 | 1230 | -99 |
+| `dmxloader/` | 245 | 228 | **-17** | 1230 | 1075 | -155 |
+| `vgui2/matsys_controls/` (20 of 21 files) | 228 | 167 | **-61** | 1075 | 935 | -140 |
+| `public/` displacement (4/5), zip, lumpfile, UDP | 167 | 123 | **-44** | 935 | 819 | -116 |
+| `engine/sys_getmodes.cpp`\* | 123 | 121 | **-2** | 819 | 746 | -73 |
+| `mathlib/polyhedron.cpp` + `tier0/{cpumonitoring,systeminformation}.cpp` | 121 | 116 | **-5** | 746 | 737 | -9 |
+| **total** | **436** | **116** | **-320** | **2189** | **737** | **-1452** |
+
+\* Not on step 1's original list. A second agent gave `sys_getmodes.cpp`
+`__WIIU__` branches alongside its `WIN32`/`USE_SDL` ones (commit `7fbd382`);
+once that landed, this pass dropped it from `nilusr_engine`'s exclusion list
+rather than leave a file that compiles sitting in the excluded set. `-D__WIIU__`
+is already in the global `CMAKE_CXX_FLAGS` (confirmed via `nilusr_tier0`'s
+logged `WAF_CFLAGS` string), so no new define was needed.
+
+Duplicate definitions did not move: **1801 distinct / 1964 reports**, before
+and after every row above. Nothing added in this pass is `game/shared` or a
+second copy of anything already on the link line — the number the doc's
+section 3 is about is a section 2 problem, not a section 1 one.
+
+**Every step but two removed less than its line-item estimate, and every step
+added something back.** Section 5's estimates were symbol-family counts read
+off the original 436; compiling the file that defines a family also compiles
+whatever *that file itself calls*, and some of those calls land on symbols
+that were not undefined before because nothing referenced them yet:
+
+- `particles/` predicted 44/185; measured -30/-99. `particles.cpp` and
+  `builtin_initializers.cpp` call into `dmxloader/` (not compiled until the
+  next row, so those call sites stayed undefined and were counted against
+  this step, not credited to it), and `particles.cpp` calls
+  `AddBuiltInParticleForceGenerators()` — defined in
+  `builtin_particle_forces.cpp`, which is excluded (see below) and stays
+  undefined.
+- `dmxloader/` predicted 9/118; measured -17/-155 — larger, not smaller,
+  because `particles/` (added the row before) had already added call sites
+  into it.
+- `vgui2/matsys_controls/` (-61/-140) and `public/` displacement+net (-44/-116)
+  landed close to their 60/139 and 45/112 estimates.
+- `mathlib/polyhedron.cpp` + `tier0/` extras predicted 2+7=9; measured -5.
+  `polyhedron.cpp` itself resolved clean, but compiling it was the first thing
+  in this build to call `mathlib/randsse.cpp`'s `RandSIMD`/`NoiseSIMD`/
+  `SeedRandSIMD`/`GetSIMDRandContext`/`ReleaseSIMDRandContext` — a file
+  excluded from `nilusr_mathlib` since bring-up as "nothing built so far
+  references [it]" (§1, `nilusr_mathlib` source list comment). Something
+  finally does: **5 new symbols, 48 sites**, net against the 2 this step
+  removed.
+
+**New families that appeared, none of them present in the original 436:**
+
+| family | symbols | sites | source |
+|---|---:|---:|---|
+| `mathlib/randsse.cpp` — SIMD RNG, uncompiled | 5 | 48 | newly referenced by `polyhedron.cpp`, not by anything compiled before it |
+| `particles/builtin_particle_forces.cpp` — excluded (below) | 1 | 1 | `particles.cpp` calls `AddBuiltInParticleForceGenerators()` |
+| `public/dispcoll.cpp` — excluded (below) | — | — | no undefined-symbol trace; `CDispCollTree` is simply not called yet by anything on the link line |
+| `wiiu::getTVSize(int&, int&)` | 1 | 1 | port-only function `sys_getmodes.cpp` now calls; lives in `platform/wiiu/platform_wiiu.cpp`, which the probe does not link — the same link-line-placement gap §2.3 documents for `dlclose`/`dlsym`/`__sync_bool_compare_and_swap_8`/`pthread_kill`, one more instance of it |
+
+Two files this pass touched were left out, and neither is a `__WIIU__`/PPC
+question — both are recorded rather than fixed, the same way §1.3 records
+`sv_rcon.cpp` and its neighbors:
+
+- **`particles/builtin_particle_forces.cpp`.** `#include`s
+  `"../common/blobulator/Physics/PhysParticle.h"`,
+  `PhysParticleCache_inl.h` and `PhysTiler.h`. No `common/blobulator`
+  directory exists anywhere in this tree (`find . -ipath '*blobulator*'`
+  from the repo root: nothing, not even under `third_party`). The source was
+  never vendored; no include-path fix makes this compile.
+- **`public/dispcoll.cpp`.** One error, found with a standalone
+  `-fsyntax-only` pass against `nilusr_public_disp`'s exact flags:
+  `CDispCollTree::GetNodeIndexFromComponents` declares `int shift` in one
+  `for`-loop's init-statement, then reuses the bare name `shift` in a second,
+  later loop — relying on the pre-standard MSVC for-scope leak
+  (`/Zc:forScope-`) where a `for`-loop's variable survives into the
+  enclosing block. Standard C++ scopes it to the loop, so GCC rejects it —
+  on any ISO-conformant compiler, x86 included. Not a Wii U problem.
+
+No other vendored file needed a `__WIIU__`/`__PPC__` fix, or any fix, in this
+pass. `mathlib/polyhedron.cpp` — excluded since bring-up with the reason
+"real tier1 support, not a mathlib concern... revisit once tier1 gets its own
+WiiU port pass" — turned out to already have that pass: the file needs
+`<dlfcn.h>` through `tier1/interface.h`, and `platform/wiiu/compat/dlfcn.h`
+has existed since bring-up. `nilusr_mathlib` itself just never had that
+directory on its include path, because nothing else under `mathlib/` reaches
+`tier1/interface.h`. Fixed by giving the one new library that compiles
+`polyhedron.cpp` (`nilusr_mathlib_polyhedron`, kept separate from
+`nilusr_mathlib` itself so this pass changes nothing `hl2u` links — see
+`engine_port/CMakeLists.txt`) that one include directory, not by editing the
+source.
+
+**Family table, after this pass** (compare with §2.1's 436-symbol table;
+families absent below were fully resolved):
+
+| family | distinct symbols | reference sites |
+|---|---:|---:|
+| `engine/cdll_engine_int.cpp` — the client-DLL host | 21 | 266 |
+| `engine/vgui_baseui_interface.cpp` — `EngineVGui()` | 1 | 90 |
+| Steam (`sv_steamauth.cpp`, `common/steamid.cpp`) | 17 | 127 |
+| client files excluded from `nilusr_game_client` (`in_mouse.cpp`, `mumble.cpp`, `mp3player.cpp`) | 22 | 50 |
+| `engine/sys_mainwind.cpp` — `IGame`, VCR hooks | 5 | 42 |
+| engine audio device backends | 6 | 32 |
+| `mathlib/randsse.cpp` — SIMD RNG, uncompiled (new, see above) | 5 | 48 |
+| `tier0/fasttimer.cpp` — clock-speed globals, still uncompiled | 4 | 30 |
+| `engine/sv_rcon.cpp` | 9 | 13 |
+| `appframework/` — `CAppSystemGroup` | 11 | 18 |
+| newlib/wut libc gaps | 6 | 8 |
+| port objects outside any library (`platform/wiiu/` compat, §2.3) | 3 | 6 |
+| `engine/gl_warp.cpp` — in `hl2u`, not in a library | 3 | 4 |
+| `particles/builtin_particle_forces.cpp` — excluded (above) | 1 | 1 |
+| `public/dispcoll.cpp` — no trace, simply uncalled (above) | 0 | 0 |
+| `wiiu::getTVSize` — port-only, not linked into the probe | 1 | 1 |
+| **total** | **116** | **737** |
+
+`mathlib/polyhedron.cpp` and `engine/sys_getmodes.cpp`'s `IVideoMode` family
+are gone from this table entirely — both fully resolved. What is left is
+almost exactly §2.1's "genuinely platform-shaped families" list minus
+`IVideoMode`, plus the two-file `mathlib/randsse.cpp` and `tier0/fasttimer.cpp`
+gaps this pass's own compiles surfaced. Section 5's step 2 (the
+client/server shared-code policy) and step 3 (everything past
+`IVideoMode`) are unchanged by this pass; the default `HL2U_FULL_ENGINE=OFF`
+configure (§7's first `cmake` invocation, minus `-DHL2U_FULL_ENGINE=ON`) was
+re-checked after this row and still succeeds.
+
 ---
 
 ## 3. Duplicate definitions

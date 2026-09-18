@@ -1248,9 +1248,18 @@ if(HL2U_USE_VENDORED_NILUSR)
             audio/snd_win.cpp              # backend-selection #if chain ends in #error: no Wii U branch
             audio/snd_stubs.cpp            # #include "audio/public/voice.h" - no such path exists in this tree
 
-            # --- window / video-mode plumbing with only WIN32 and USE_SDL
-            #     branches. This is the real bring-up work, not a shim.
-            sys_getmodes.cpp               # 18 #if WIN32/USE_SDL sites, no third branch: IVideoMode lives here
+            # --- window / video-mode plumbing.
+            #     sys_getmodes.cpp is NOT excluded any more: it now carries
+            #     __WIIU__ branches alongside its WIN32/USE_SDL ones (see the
+            #     file itself), and -D__WIIU__ is already in the global
+            #     CMAKE_CXX_FLAGS this whole build compiles with (confirmed
+            #     via nilusr_tier0's WAF_CFLAGS log string, which mirrors
+            #     CMAKE_CXX_FLAGS verbatim), so no extra define is needed
+            #     here. This is the real bring-up work the rest of section 5
+            #     step 3 still describes - IVideoMode's actual behavior is
+            #     unverified beyond "the object file has no undefined or
+            #     compile-error surprises" - but the file compiles and
+            #     belongs in this archive now.
             sys_mainwind.cpp               # SDL.h / objc/message.h / winlite.h; sys_stubwind.cpp (bootstrap) stands in
 
             # --- Win32-only feature branches inside otherwise-portable files.
@@ -1486,6 +1495,32 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_link_libraries(nilusr_soundsystem PUBLIC
             nilusr_tier2 nilusr_mathlib nilusr_build_settings)
 
+        # ---- nilusr_dmxloader --------------------------------------------------
+        #
+        # Bring-up step 1, docs/ENGINE_BRINGUP.md section 5 point 4: DMX
+        # (Valve's typed-attribute document format) load/save -
+        # CDmxElement/CDmxAttribute and the text/binary (de)serializers.
+        # dmxloader.vpc lists exactly these 5 files; all compile unmodified.
+        # Defined ahead of nilusr_particles below so that target can link
+        # against it - particles.cpp and builtin_initializers.cpp both
+        # already #include dmxloader/*.h for CDmxElement, which is exactly
+        # the 9-symbol dmxloader family the probe reported as a dependency
+        # of the particles family.
+        add_library(nilusr_dmxloader STATIC
+            nilusr/dmxloader/dmxattribute.cpp
+            nilusr/dmxloader/dmxelement.cpp
+            nilusr/dmxloader/dmxloader.cpp
+            nilusr/dmxloader/dmxloadertext.cpp
+            nilusr/dmxloader/dmxserializationdictionary.cpp
+        )
+        target_include_directories(nilusr_dmxloader PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/public/dmxloader"
+        )
+        target_compile_definitions(nilusr_dmxloader PRIVATE
+            DMXLOADER_LIB=1)
+        target_link_libraries(nilusr_dmxloader PUBLIC
+            nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
         # ---- nilusr_particles ------------------------------------------------
         #
         # Bring-up step 1, docs/ENGINE_BRINGUP.md section 5 point 3: the
@@ -1527,7 +1562,165 @@ if(HL2U_USE_VENDORED_NILUSR)
         )
         target_link_libraries(nilusr_particles PUBLIC
             nilusr_materialsystem nilusr_vtf nilusr_studio nilusr_tier2
+            nilusr_mathlib nilusr_build_settings nilusr_dmxloader)
+
+        # ---- nilusr_matsys_controls --------------------------------------------
+        #
+        # Bring-up step 1, docs/ENGINE_BRINGUP.md section 5 point 5: the rest
+        # of vgui2/matsys_controls/ - the asset/MDL/VMT/VTF picker and
+        # preview panels the Source tools (and gameui's model preview) are
+        # built from. matsys_controls.vpc lists 21 files; matsyscontrols.cpp
+        # itself is excluded here because nilusr_gameui already compiles it
+        # (docs/ENGINE_BRINGUP.md section "gameui", CMakeLists comment near
+        # HL2U_NILUSR_GAMEUI_SOURCES) - repeating it here would collide the
+        # moment both archives are whole-archived onto one link line.
+        #
+        # g_pPhysicsCollision (mdlpanel.cpp's collision-mesh preview) is
+        # already defined in tier3/tier3.cpp, so this does not need to link
+        # nilusr_vphysics - it is a global pointer ConnectTier3Libraries
+        # fills in at runtime, not a symbol vphysics itself defines.
+        file(GLOB HL2U_NILUSR_MATSYS_CONTROLS_SOURCES
+            "${HL2U_VENDORED_NILUSR_DIR}/vgui2/matsys_controls/*.cpp")
+        list(REMOVE_ITEM HL2U_NILUSR_MATSYS_CONTROLS_SOURCES
+            "${HL2U_VENDORED_NILUSR_DIR}/vgui2/matsys_controls/matsyscontrols.cpp")
+        list(LENGTH HL2U_NILUSR_MATSYS_CONTROLS_SOURCES HL2U_NILUSR_MATSYS_CONTROLS_COUNT)
+        message(STATUS
+            "nilusr_matsys_controls: ${HL2U_NILUSR_MATSYS_CONTROLS_COUNT} sources")
+        add_library(nilusr_matsys_controls STATIC
+            ${HL2U_NILUSR_MATSYS_CONTROLS_SOURCES})
+        target_include_directories(nilusr_matsys_controls PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/vgui2/src"
+        )
+        target_link_libraries(nilusr_matsys_controls PUBLIC
+            nilusr_vgui_controls nilusr_vgui2 nilusr_materialsystem
+            nilusr_bitmap nilusr_vtf nilusr_studio nilusr_studiorender
+            nilusr_dmxloader nilusr_tier3 nilusr_tier2 nilusr_mathlib
+            nilusr_build_settings)
+
+        # ---- nilusr_public_disp ------------------------------------------------
+        #
+        # Bring-up step 1, docs/ENGINE_BRINGUP.md section 5 point 6, first
+        # half: displacement surface building and collision -
+        # CDispUtilsHelper (public/disp_common.h) and friends. None of these
+        # five files has a dedicated upstream .vpc of their own - every
+        # consumer (engine, tools) lists them by $File - so this groups them
+        # the way nilusr_choreoobjects groups choreoobjects.vpc: one archive,
+        # named for what it is rather than for a project file that does not
+        # exist.
+        #
+        # dispcoll.cpp is excluded, like section 1.3's "one-line fixes,
+        # deliberately not made in this pass" entries. Verified with a
+        # standalone -fsyntax-only pass against these exact flags: the file
+        # has exactly one error, and it is not a Wii U/PowerPC problem.
+        # CDispCollTree::GetNodeIndexFromComponents (line 348) declares
+        # `int shift` in the init-statement of its first for-loop, then
+        # reuses the bare name `shift` (no `int`) in a second, later loop at
+        # line 359 - relying on the pre-standard MSVC for-scope leak
+        # (`/Zc:forScope-`) where a for-loop's declared variable survives
+        # into the enclosing block. Standard C++ (and GCC here) scopes it to
+        # the loop, so line 359 is "not declared in this scope" on any
+        # ISO-conformant compiler, x86 Linux/macOS included. Not the kind of
+        # __WIIU__/__PPC__ fix this pass makes; recorded instead.
+        add_library(nilusr_public_disp STATIC
+            nilusr/public/builddisp.cpp
+            # dispcoll.cpp - see above, a pre-standard for-scope bug
+            nilusr/public/dispcoll_common.cpp
+            nilusr/public/disp_common.cpp
+            nilusr/public/disp_powerinfo.cpp
+        )
+        target_link_libraries(nilusr_public_disp PUBLIC
+            nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
+        # ---- nilusr_public_netutils ----------------------------------------------
+        #
+        # Bring-up step 1, docs/ENGINE_BRINGUP.md section 5 point 6, second
+        # half: the Info-ZIP-derived archive reader/writer (XZip.cpp/
+        # XUnzip.cpp - CreateZipZ/OpenZipU/FindZipItemA/UnzipItem/ZipAdd/
+        # ZipGetMemory/CloseZipZ/CloseZipU), lumpfiles.cpp
+        # (GenerateLumpFileName, the .lmp sidecar-file convention BSP tools
+        # use) and blockingudpsocket.cpp (CBlockingUDPSocket, a synchronous
+        # UDP helper distinct from the engine's own net_ws.cpp async
+        # sockets). Unrelated to each other upstream, but all three compile
+        # clean against the POSIX branches this build already selects, and
+        # none is big enough to be its own bring-up line item.
+        #
+        # Not the same code as public/zip_utils.cpp (already compiled into
+        # nilusr_filesystem): that is Valve's own flat pack-file format
+        # (IsZipFile/GetOffsetOfFile over zip_uncompressed.h's structs);
+        # XZip.cpp/XUnzip.cpp are the general-purpose Info-ZIP HZIP/ZRESULT
+        # API declared in public/zip/XZip.h and public/zip/XUnzip.h. Checked
+        # by reading both sets of headers - no type or symbol in common.
+        add_library(nilusr_public_netutils STATIC
+            nilusr/public/XZip.cpp
+            nilusr/public/XUnzip.cpp
+            nilusr/public/lumpfiles.cpp
+            nilusr/public/blockingudpsocket.cpp
+        )
+        target_link_libraries(nilusr_public_netutils PUBLIC
+            nilusr_tier1 nilusr_tier0 nilusr_build_settings)
+
+        # ---- nilusr_mathlib_polyhedron ------------------------------------------
+        #
+        # Bring-up step 1, docs/ENGINE_BRINGUP.md section 5 point 7, first
+        # half. nilusr_mathlib's own comment (and the README) says
+        # polyhedron.cpp was excluded because it "pulls in
+        # tier1/utlvector.h -> vstdlib/random.h -> tier1/interface.h, which
+        # needs real dlopen()-based module loading (CreateInterface)... real
+        # tier1 support, not a mathlib concern."
+        #
+        # Compiling it standalone (powerpc-eabi-g++ -c, nilusr_mathlib's
+        # exact flags) shows that reasoning was half right and half stale:
+        # interface.h does need dlopen()/dlclose()/dlsym() declarations from
+        # <dlfcn.h> - but this tree has had a real one since bring-up,
+        # platform/wiiu/compat/dlfcn.h, which nilusr_tier1 already exposes
+        # PUBLIC and nilusr_tier0 already links against. nilusr_mathlib
+        # itself just never had that include directory, because nothing
+        # else under mathlib/ reaches tier1/interface.h. With
+        # platform/wiiu/compat added, polyhedron.cpp compiles with zero
+        # errors or warnings - confirmed by the same standalone command
+        # with that one -I added.
+        #
+        # Not folded into nilusr_mathlib directly: that target is linked
+        # into hl2u itself unconditionally (outside this HL2U_FULL_ENGINE
+        # guard), and this bring-up pass does not add anything to hl2u's own
+        # link line - see the top of this file. A one-file library that
+        # depends on nilusr_mathlib keeps the same isolation every other
+        # target added in this pass already has.
+        add_library(nilusr_mathlib_polyhedron STATIC
+            nilusr/mathlib/polyhedron.cpp)
+        target_include_directories(nilusr_mathlib_polyhedron PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/wiiu/compat")
+        target_link_libraries(nilusr_mathlib_polyhedron PUBLIC
             nilusr_mathlib nilusr_build_settings)
+
+        # ---- nilusr_tier0_extra -------------------------------------------------
+        #
+        # Bring-up step 1, docs/ENGINE_BRINGUP.md section 5 point 7, second
+        # half: the two tier0/ files nilusr_tier0's own source list leaves
+        # out. Both were simply never tried - each has an unguarded-looking
+        # #include <windows.h> that turns out to be guarded a few lines up
+        # (PLATFORM_WINDOWS_PC32 for cpumonitoring.cpp, IS_WINDOWS_PC for
+        # systeminformation.cpp), and both fall through to a real portable
+        # branch when that macro is unset: cpumonitoring.cpp's #else returns
+        # a zero-initialized CPUFrequencyResults (no data available, which
+        # is honest - this console has no Valve-style thermal-throttle
+        # monitor to read), and systeminformation.cpp's returns a hardcoded
+        # 4 KB page size and SYSCALL_UNSUPPORTED. Verified compiling clean
+        # with nilusr_tier0's exact flags plus its own tier0/ and
+        # platform/wiiu/compat include dirs (for pch_tier0.h and the same
+        # dlfcn.h shim polyhedron.cpp needed).
+        #
+        # A separate library for the same isolation reason as
+        # nilusr_mathlib_polyhedron above: nilusr_tier0 is linked into hl2u
+        # unconditionally.
+        add_library(nilusr_tier0_extra STATIC
+            nilusr/tier0/cpumonitoring.cpp
+            nilusr/tier0/systeminformation.cpp)
+        target_include_directories(nilusr_tier0_extra PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/tier0"
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/wiiu/compat")
+        target_link_libraries(nilusr_tier0_extra PUBLIC
+            nilusr_tier0 nilusr_build_settings)
 
         # ---- nilusr_ivp -----------------------------------------------------
         #
@@ -1635,7 +1828,17 @@ if(HL2U_USE_VENDORED_NILUSR)
             # exposes no InterfaceReg and nothing in this build calls into
             # it by symbol - so it has to be named explicitly or CMake
             # would not even build it for this target, let alone link it.
-            nilusr_particles)
+            nilusr_particles
+            # Same reasoning as nilusr_particles above: nothing links
+            # nilusr_matsys_controls by dependency, so it needs to be named
+            # explicitly to reach hl2u_linkprobe's build, let alone its link
+            # line.
+            nilusr_matsys_controls
+            # Likewise unreferenced by any other target's link libraries.
+            nilusr_public_disp
+            nilusr_public_netutils
+            nilusr_mathlib_polyhedron
+            nilusr_tier0_extra)
         add_executable(hl2u_linkprobe linkprobe/main.cpp)
         target_link_libraries(hl2u_linkprobe PRIVATE
             -Wl,--whole-archive
