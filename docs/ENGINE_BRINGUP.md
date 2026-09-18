@@ -419,62 +419,97 @@ re-checked after this row and still succeeds.
 
 ## 3. Duplicate definitions
 
-1801 distinct symbols are defined more than once on the probe's link line.
-Where each duplicate comes from:
+1801 distinct symbols are defined more than once on the probe's link line, in
+1964 reports. Re-parsing `build_full/linkprobe_link.log` with the linker's
+line-wrapping accounted for (the archive of the *second* definition is printed
+on the preceding `ld.exe:` line, so a naive grep attributes a fifth of the
+reports to the wrong pair) gives:
 
-| first defined in | duplicated by | count |
+| first defined in | duplicated by | reports |
 |---|---|---:|
 | `nilusr_game_client` | `nilusr_game_server` | 1789 |
-| `nilusr_engine_bootstrap` | `nilusr_vgui2` | 34 |
+| `nilusr_engine_bootstrap` | `nilusr_vgui2` | 33 |
 | `nilusr_engine` | `nilusr_game_client` | 26 |
-| `nilusr_game_client` | `nilusr_ivp` | 25 |
+| `nilusr_game_client` | `nilusr_soundemitter` | 26 |
 | `nilusr_engine` | `nilusr_game_server` | 16 |
+| `nilusr_game_client` | `nilusr_gameui` | 15 |
 | `nilusr_engine_bootstrap` | `nilusr_game_client` | 12 |
 | `nilusr_engine` | `nilusr_soundsystem` | 12 |
-| `nilusr_game_client` | `nilusr_gameui` | 8 |
 | `nilusr_engine_bootstrap` | `nilusr_game_server` | 7 |
-| `nilusr_game_client` | `nilusr_vgui2` | 7 |
 | `nilusr_engine` | `nilusr_datacache` | 5 |
 | `nilusr_game_client` | `nilusr_materialsystem` | 4 |
-| (12 more pairs) | | 17 |
+| (13 more pairs) | | 19 |
+
+24 pairs, 1964 reports.
+
+Three groups matter and they are answered separately below: client vs server
+(§3.1, 1789), engine vs a game DLL (§3.2, 61), and the port's own objects vs
+the engine (§3.3, 23, invisible to the probe). §3.4 covers the collisions the
+linker cannot see at all. §3.5 is the decision.
 
 ### 3.1 client vs server — 91% of the total, and not a bug
 
 1789 of the 1964 reports are `game/shared` compiled twice: once with
-`GAME_DLL`, once with `CLIENT_DLL`. Upstream those land in two separate `.so`
-files with separate symbol tables, and never meet. Here they do.
+`GAME_DLL`, once with `CLIENT_DLL`. Upstream those land in two separate
+modules with separate symbol tables, and never meet. Here they do.
 
-Most of it is genuinely two different classes (`CBaseEntity` vs
+The linker reports 1706 distinct demangled names. Intersecting the *strong
+global* definitions of the two archives with `powerpc-eabi-nm` — which is the
+mangled-name view the tools actually operate on — gives **1804**; the two
+numbers differ because `ld` stops reporting a name once it has resolved it and
+because several names have more than one mangling (constructor and destructor
+variants).
+
+Most of `game/shared` is genuinely two different classes (`CBaseEntity` vs
 `C_BaseEntity`), which the `#if`-heavy shared headers rename apart — those do
-*not* collide. What does collide is everything the shared code defines the
-same way in both builds: `sv_alternateticks`, `physcollision`, `developer`,
-`sv_cheats`, `movevars_shared`'s globals, `saverestore.cpp` (137 symbols),
-`bone_setup.cpp` (130), `gamemovement.cpp` (85), `util_shared.cpp` (65).
+*not* collide. What collides is everything the shared code spells the same way
+in both builds. By client object:
 
-This is the structural fact the one-image model has to answer, and it is the
-same fact `HL2U_WHOLE_ARCHIVE_LIBS` and the `_reg`-string audit already
-answer for interfaces, one level up. There is no way around it that does not
-involve either (a) accepting a listen-server-only build where one of the two
-shared compilations is authoritative, or (b) per-object symbol renaming. (a) is
-almost certainly right for a console port of a single-player game.
+| object | symbols |
+|---|---:|
+| `saverestore.o` | 137 |
+| `bone_setup.o` | 130 |
+| `gamemovement.o` | 85 |
+| `studio.o` | 73 |
+| `collisionproperty.o` | 63 |
+| `util_shared.o` | 63 |
+| `soundenvelope.o` | 62 |
+| `baseachievement.o` | 61 |
+| `hl2_gamerules.o` | 60 |
+| `base_playeranimstate.o` | 54 |
 
-### 3.2 engine vs game DLLs — 61 symbols, all ConVars and globals
+### 3.2 engine vs game DLLs — 61 symbols
 
-`sv_cheats` (`engine/sv_main.cpp` vs `game/shared/viewdebug.cpp` and
-`game/server/client.cpp`), `developer` (`engine/host.cpp` vs
-`game/shared/util_shared.cpp`), `mat_wireframe`, `mat_hdr_level`,
-`r_decals`, `physcollision`, `modelinfo`, `modelrender`, `skill`,
-`closecaption`, `g_pSourceVR`. Upstream each DLL declared its own copy of a
-ConVar it shared by *name* through the cvar system. In one image, the
-`InterfaceReg`/`ConVar_Register` duplicate-name path that the README already
-documents for `mat_fullbright` fires for all of them — and the linker catches
-the storage collision first.
+`engine`/`engine_bootstrap` against `game_client`/`game_server`: 26 + 16 + 12 +
+7 = 61 reports. They are not all one thing. Itemised from the probe log:
+
+| kind | symbols |
+|---|---|
+| ConVars the engine owns | `sv_cheats`, `developer`, `sv_alternateticks`, `sv_autosave`, `sv_maxreplay`, `sv_unlockedchapters`, `sv_noclipduringpause`, `skill`, `closecaption`, `mat_wireframe`, `mat_fullbright`, `mat_hdr_level`, `mat_colorcorrection`, `r_decals`, `r_drawmodeldecals`, `r_visualizetraces`, `r_flashlightdepthtexture`, `r_DrawBeams`, `building_cubemaps` |
+| engine singletons vs the game's cached pointer of the same name | `modelinfo`, `modelrender`, `physcollision` |
+| engine-owned globals the game also defines | `g_pSharedChangeInfo`, `g_bInCommentaryMode`, `g_bTextMode`, `g_pSourceVR`, `g_bUseNetworkVars` |
+| `public/` sources compiled into every module | `COM_GetModDirectory()` (`common.cpp`), `ParseFileInternal` (`filesystem_helpers.cpp`), `g_bUseNetworkVars` (`networkvar.cpp`), the `player_info_s` datamap (4 symbols) |
+| the five `studiohdr_t` accessors + `virtualgroup_t::GetStudioHdr` | see §3.3 — these are a *four*-way collision |
+| `CBaseEdict::GetChangeAccessor()` (2 manglings) | `engine/pr_edict.cpp` vs `game/server/gameinterface.cpp` |
+| **two different classes with the same name** | `CBasePanel` — `engine/vgui_basepanel.cpp` and `game/client/vgui_basepanel.cpp` define unrelated classes; 6 reports (ctor, 3 dtor variants, `OnTick`) |
+
+Upstream each DLL declares its own copy of a ConVar it shares by *name*
+through the cvar system; `ConVar_Register` links the duplicates by name into
+one `ICvar`, and it does that on PC too, because `client.dll` and
+`server.dll` both register into vstdlib's single list. **The duplicate-name
+path is normal Source behaviour and is not the problem here.** The problem is
+that the *storage* collides first, and the linker catches it.
+
+`CBasePanel` is the one entry in this table that is a correctness hazard rather
+than a link error: whichever definition wins, the other module's constructor
+writes the wrong vtable into an object of the wrong size.
 
 ### 3.3 The port's world module vs the real engine — 23 symbols
 
 These do not appear in the probe's output, because the probe does not link
-`hl2u`'s objects. They were found by intersecting the strong definitions in
-`hl2u.dir/*.o` against the new archives:
+`hl2u`'s objects. Re-measured for this pass by intersecting the strong
+definitions in `build/engine_port/CMakeFiles/hl2u.dir/*.o` (22 objects, 399
+strong globals) against every `build_full` archive — **exactly 23**, unchanged:
 
 | symbol(s) | port | vendored engine |
 |---|---|---|
@@ -486,7 +521,7 @@ These do not appear in the probe's output, because the probe does not link
 | `studiohdr_t::GetVirtualModel/FindModel/GetAnimBlock/GetAutoplayList`, `virtualgroup_t::GetStudioHdr` | `src/world/studio_glue.cpp` | `engine/ModelInfo.cpp`, `game/{client,server}/studio_shared.cpp`, **and** `datacache/mdlcache.cpp` |
 | `vgui_nav_lock`, `vgui_nav_lock_default_button` | `src/engine/engine_vgui.cpp` | `engine/vgui_basepanel.cpp` |
 
-The last row but one is the interesting one. `engine_port/CMakeLists.txt`
+The `studiohdr_t` row is the interesting one. `engine_port/CMakeLists.txt`
 already has a comment explaining why `tier3/studiohdrstub.cpp` is deliberately
 not compiled: it routes all four `studiohdr_t` accessors through `g_pMDLCache`,
 and "this port has no datacache, so `g_pMDLCache` is NULL". With
@@ -519,6 +554,306 @@ The four marked "yes" are live collisions the moment `nilusr_engine` joins
 because the registration symbols are per-translation-unit statics with distinct
 mangled names; only the strings collide. An audit that reads the string
 arguments is worth writing before the first combined link.
+
+One measured detail that constrains §3.5: `libnilusr_game_client.a` does not
+define `CreateInterface` at all — `powerpc-eabi-nm` over every `build_full`
+archive finds exactly one definition, `tier1 00000000 T CreateInterface`. On PC
+each module links its own copy of `tier1/interface.cpp`; here there is one copy
+of tier1, therefore **one**
+`InterfaceReg::s_pInterfaceRegs` list and **one** `CreateInterface` shared by
+the engine, both game DLLs, gameui and materialsystem. Whatever the module
+boundary becomes, the registration list stays global, and the table above stays
+a real problem.
+
+### 3.5 Decision
+
+Three candidates were on the table. All three were measured rather than argued.
+Everything below is reproducible from
+`build_full/linkprobe_link.log` and the archives in `build_full/engine_port/`;
+the Cemu work was done in a scratch tree outside the repo.
+
+#### A. Real dynamic modules (RPL) — works, and is not affordable yet
+
+This devkitPro install **does** ship the machinery: `/c/devkitPro/cmake/Platform/CafeOS.cmake`
+defines `wut_create_rpl`, `wut_add_exports` and `wut_link_rpl`, and
+`$DEVKITPRO/tools/bin/{elf2rpl,rplexportgen,rplimportgen}` exist. A spike was
+built from scratch (a `.rpx` plus three `.rpl`s) and run under Cemu 2.6.
+
+**What worked.**
+
+- An `.rpl` sitting next to the `.rpx` in a title's `code/` directory loads,
+  both when the `.rpx` imports it statically and at runtime through
+  `OSDynLoad_Acquire` with nothing referencing it:
+  `Loaded module 'hello' with checksum 0x0812e320`.
+- `OSDynLoad_FindExport` resolves both function and data exports, and calling
+  through them works. The RPL has its own data segment: the spike's exported
+  `CreateInterface` increments the RPL's `g_HelloCounter`, and reading the
+  exported variable afterwards shows the increment —
+  `B: FindExport(DATA g_HelloCounter) err=0x00000000 p=000000001001BC2C val=0x1235`.
+- **An `.rpl` can import symbols from another module by mangled C++ name**,
+  including a plain function, a non-static member function and an object
+  reached through an accessor:
+  `[RPX-tier0] Msg: hello from inside the RPL, through the RPX's Msg()` and
+  `[RPX-tier0] CCvar::RegisterConVar("sv_cheats") in the RPX`.
+- **Source's interface machinery works unchanged inside an RPL.** A C++
+  translation unit using an `EXPOSE_SINGLE_INTERFACE_GLOBALVAR`-shaped macro,
+  put in an archive and pulled onto the RPL's link line with
+  `-Wl,--whole-archive`, registers from its static constructors at load time
+  and is found through the RPL's exported `CreateInterface`:
+  `[IFACE-RPL] static ctor registered "ServerGameDLL005"`,
+  `CreateInterface("ServerGameDLL005"): 2 entries on this RPL's s_pInterfaceRegs`,
+  `[SPIKE13] DLLInit() through the RPL vtable -> 0xD11`. `--whole-archive`
+  behaves exactly as it does in the `.rpx` today.
+
+**What did not work, and why A is not the answer for this step.**
+
+1. **The `.rpx` cannot export.** Giving the main executable an `.fexports`
+   section — which is what "tier0 and tier1 stay in the image and the game
+   modules import them" requires — is not a working configuration under Cemu
+   2.6. With no module importing from it, Cemu itself dies:
+   `Exception 0xc0000005 at 0x7ff63171d183(+0x2cd183) in module Cemu.exe`, with
+   the guest's `Default Core 1` thread entry pointing into Cemu's HLE stub
+   range (`Ent 00e00340`) instead of the RPX. With an importer present it runs,
+   but the RPX silently loses its C heap: `[SPIKE13] RPX-local malloc = 0000000000000000`,
+   against `RPX-local malloc = 00000000100193C0` in the identical build with the
+   export section removed. So tier0/tier1/vstdlib cannot stay in the image and
+   be imported; they would each have to become RPLs of their own, and the `.rpx`
+   would shrink to a launcher.
+2. **wut's RPL entry point is broken in this install.** `libwut.a(crt0_rpl.o)`'s
+   `__rpl_start` stores LR at `20(r1)` and then returns with
+   `addi r1,r1,16 ; blr` and no `mtlr` — so `blr` jumps back to the instruction
+   after its own `bl rpl_entry` and spins forever, growing the stack by 16 bytes
+   a turn. Every RPL built with this toolchain hangs the instant its entry
+   point returns; the first four spike runs all died there, after `rpl_entry`
+   had printed. Two instructions (`lwz r0,20(r1) ; mtlr r0`) before the
+   `addi`/`blr` fix it — the spike carries a replacement `__rpl_start` doing
+   exactly that, and every positive result above is from a build carrying it.
+   This is worth knowing independently of the decision: **nothing in this
+   devkitPro install has ever successfully run an RPL.**
+3. **Load path.** In Cemu's standalone mode ("Launching executable in
+   standalone mode due to incorrect layout or missing meta files") no
+   `OSDynLoad_Acquire` succeeds from anywhere — not by bare name, not by
+   `/vol/content/...`, not from the SD card:
+   `OSDynLoad_Acquire("fs:/vol/external01/wiiu/hl2u_spike/hello.rpl") -> err=0xFFFCFFE9 mod=0000000000000000`
+   (eight paths tried). It only works once the tree is a real title with
+   `meta/meta.xml`, `code/app.xml` and `code/cos.xml`, and the `.rpl` is in
+   `code/`. HL2U ships a `.wuhb`, which carries exactly one `.rpx` and a content
+   folder — so route A also changes how the port is packaged and launched.
+4. **Every cross-module symbol must be enumerated by hand.** `rplexportgen`
+   and `rplimportgen` take a flat `.def` list of literal (mangled) names. There
+   is no "export everything" and no tooling in the tree to generate one. For
+   scale: tier0 has 314 strong globals, vstdlib 119, tier1 965, mathlib 290,
+   `vgui_controls` 3024. The client archive alone makes 1518 distinct
+   references it cannot satisfy internally. And the 8019 weak/COMDAT symbols in
+   the client (template and inline instantiations) cannot be exported
+   meaningfully at all — each module gets its own copy, as it does on PC.
+
+**Honest summary of A:** the mechanism is real and it does what Source needs —
+separate images, separate globals, `CreateInterface` per module, `Sys_LoadModule`
+becomes a genuine load. Two of the four obstacles are Cemu-shaped and hardware
+*might* differ: the RPX-export crash and heap loss are almost certainly emulator
+bugs (real Cafe OS RPXs are RPLs with a different type field and the loader does
+process their exports), and Cemu's standalone mode is Cemu's own invention. The
+other two are not: wut's entry-point bug is in the toolchain, and the hand-written
+`.def` files are a permanent maintenance surface. None of this can be verified on
+hardware from here. **A is the right long-term shape and the wrong thing to spend
+bring-up step 2 on.**
+
+#### C. One authoritative `game/shared` — incoherent, and the code says so
+
+A listen-server-only build where `game/shared` is compiled once cannot be built,
+for a reason that has nothing to do with taste:
+
+- `game/shared/predictable_entity.h:162-188` makes `BEGIN_NETWORK_TABLE` expand
+  to `BEGIN_RECV_TABLE` under `CLIENT_DLL` and to `BEGIN_SEND_TABLE` otherwise,
+  and `IMPLEMENT_NETWORKCLASS_ALIASED(X, DT_X)` to
+  `IMPLEMENT_CLIENTCLASS(C_X, DT_X, CX)` versus `IMPLEMENT_SERVERCLASS(CX, DT_X)`.
+  A single compilation produces the RecvTable **or** the SendTable, never both.
+  There are 149 `IMPLEMENT_NETWORKCLASS_ALIASED` sites across 146 files in
+  `game/shared` and 159 `BEGIN_NETWORK_TABLE`/`BEGIN_NETWORK_TABLE_NOBASE`
+  blocks in its `.cpp` files.
+- Both halves are needed even with one player. The engine compiles
+  `dt_send_eng.o` *and* `dt_recv_eng.o`, and a listen server still serialises
+  through `NET_SendLoopPacket` (`engine/net_ws.cpp:846`) — the loopback carries
+  real packets, not shared pointers.
+- `game/shared/shared_classnames.h:17` is `#define CBaseEntity C_BaseEntity`
+  under `CLIENT_DLL`, plus the same for `CBaseCombatCharacter`, `CBaseAnimating`
+  and `CBasePlayer`, and five more headers alias `CBaseCombatWeapon` and
+  `CBaseAnimatingOverlay`. The two compilations are two different class
+  hierarchies that happen to share source text.
+- The scale of the divergence: 1839 `CLIENT_DLL` preprocessor conditions across
+  354 files in `game/shared`, 216 `GAME_DLL` ones, and 294
+  `BEGIN_PREDICTION_DATA`/`DEFINE_PRED_FIELD` sites that exist only so the
+  client can re-run the server's movement code against its own copy of the state.
+
+The 1789 duplicates are not "the same code compiled twice". They are 1789 names
+that happen to be spelled the same in two different programs. **C is rejected.**
+
+#### B. Give each game module a symbol table — chosen
+
+Keep one static image. Make `game/client` and `game/server` two disjoint symbol
+namespaces, which is exactly what two DLLs give you on PC, and do it with the
+linker instead of with a source rewrite.
+
+Two variants were measured on a copy of `build_full/engine_port/libnilusr_game_client.a`
+(345.8 MB, 487 members, copied to scratch; `build_full/` was not written to).
+
+**B1, renaming.** Generate the collision list from `nm` rather than from the
+link log — `ld` prints demangled names and `objcopy` needs mangled ones — giving
+1804 symbols, and `powerpc-eabi-objcopy --redefine-syms=... client.a client_renamed.a`.
+It works: 7.2 s, and afterwards **0** strong symbols are defined in both archives
+and **0** renamed references dangle. But it is the wrong tool:
+
+- **37 of the renamed symbols are still referenced under their old name by
+  other libraries** — `IsPointInBox`, `IntersectRayWithOBB`, `IsBoxIntersectingRay`,
+  `COM_GetModDirectory`, the `GetLanguage*` family — from `engine`, `gameui` and
+  `vgui2`. Those references silently rebind to the *server's* copy. Renaming
+  converts a linker error into a coin flip.
+- **28 are three-way** (engine + client + server), including all five
+  `studiohdr_t` accessors, `developer`, `engine`, `enginesound`, `matchmaking`,
+  `g_bUseNetworkVars` and `mat_hdr_tonemapscale`. Renaming one side does not
+  address §3.2 at all.
+- The list is a snapshot of today's collisions, so it has to be regenerated
+  every time a source file is added, and a name that is single-definition today
+  and double-definition tomorrow reintroduces the collision silently. A
+  whitelist of what a module *may* export does not have that failure mode.
+
+**B2, localisation — the chosen mechanism.** A DLL does not rename its private
+symbols; it simply does not export them. The static-link equivalent is a partial
+link followed by a whitelist:
+
+```sh
+powerpc-eabi-ld  -r --whole-archive libnilusr_game_client.a -o client_partial.o
+powerpc-eabi-objcopy --keep-global-symbols=client_exports.txt \
+                     client_partial.o client_module.o
+```
+
+Measured on the same copy: 1.7 s for the partial link, 0.9 s for the localise,
+and the result is one 320 MB relocatable object with
+
+| | before | after |
+|---|---:|---:|
+| strong global symbols | 12534 | **13** |
+| weak/COMDAT global symbols | 8019 | **0** |
+| undefined references | 4434 | 1518 |
+| strong collisions with `libnilusr_game_server.a` | 1804 | **0** |
+| collisions with **every** other `build_full` archive | — | **0** |
+| dangling internal references | — | **0** |
+
+(Doing the `objcopy` on the archive *without* the `ld -r` first does not work —
+`--keep-global-symbols` localises per object file, so 2823 references between
+members of the same archive dangle. The partial link is what makes it correct,
+and it is also what makes `HL2U_WHOLE_ARCHIVE_LIBS` unnecessary for these two
+targets: an object file is always fully included, so the interface-registering
+static constructors can no longer be dropped.)
+
+The interface machinery is untouched by this, because it never used global
+symbols: `EXPOSE_SINGLE_INTERFACE_GLOBALVAR`'s `InterfaceReg` objects are
+file-local statics whose constructors run from `.ctors` and register into the
+single shared list (§3.4). `CreateInterface` itself lives in tier1 and stays
+global. That is the whole boundary: **`Sys_GetFactory(SYS_STATIC_SELF_MODULE)`
+returning the one global factory, with each game module contributing
+registrations and exporting nothing else** — the same shape §5's
+`Sys_LoadModule` note already describes, now enforced by the symbol table.
+
+**What has to move.** The 13 symbols that survive are not arbitrary: they are
+the only client-archive symbols any other module references *and* no other
+module provides.
+
+| symbol | source | referenced by |
+|---|---|---|
+| `RecvProp::RecvProp()`, `RecvTable::RecvTable/~RecvTable` | `public/dt_recv.cpp` | `engine` |
+| `g_pClientClassHead` | `public/client_class.cpp` | `engine` |
+| `CSentence` (8 methods) | `public/sentence.cpp` | `engine` |
+
+All three are `public/` sources that compile identically on both sides and are
+duplicated into the game DLLs only because that is how VPC lays out a DLL
+build. Compiled once into a small shared target and excluded from both game
+targets, the client module's required export list becomes **empty**, and the
+`--keep-global-symbols` file reduces to a comment.
+
+**What B2 costs.**
+
+- It does not make `Sys_LoadModule` real; the port keeps `SYS_STATIC_SELF_MODULE`.
+- It does not reduce image size. Both `game/shared` compilations stay in the
+  binary (the client archive is 330 MB of debug objects, the server 365 MB);
+  §6's memory question is untouched and gets harder, not easier.
+- Two `ConVar` objects named `sv_cheats` still construct and still both register.
+  That is what PC does, and `CCvar::Connect` (README) already makes the
+  duplicate-name path work — but it means 498 distinct ConVar names and 29
+  ConCommand names from `game/shared` register twice, and any behaviour that
+  depends on *which* object the console writes to is now decided by
+  constructor order rather than by which DLL asked.
+- It is a post-processing step outside the compiler's view. Anything that
+  resolves symbols at runtime by name — which on this platform is nothing, but
+  would include a future `OSDynLoad_FindExport` — stops seeing the module's
+  internals.
+- §3.4's interface-*string* collisions are completely untouched. They must be
+  fixed by deleting the port's shims.
+
+#### The CMake shape this implies
+
+Described only; `engine_port/CMakeLists.txt` belongs to another change.
+
+1. `nilusr_game_client` and `nilusr_game_server` stay ordinary `add_library(... STATIC)`
+   targets. Each gains an `add_custom_command` that runs
+   `${CMAKE_LINKER} -r --whole-archive $<TARGET_FILE:...>` into a
+   `<name>_partial.o` and then `${CMAKE_OBJCOPY} --keep-global-symbols=<name>_exports.txt`
+   into `<name>_module.o`, with an `add_custom_target` to sequence it.
+2. `hl2u` links `<name>_module.o` (via `target_sources` on the generated object,
+   or an `IMPORTED OBJECT` library) **instead of** the archive, and both targets
+   come out of `HL2U_WHOLE_ARCHIVE_LIBS` — an object file needs no
+   `--whole-archive`.
+3. A new small target compiles `public/dt_recv.cpp`, `public/client_class.cpp`
+   and `public/sentence.cpp` exactly once, and `tools/vpc_sources.py` excludes
+   those three from both game manifests (its `--exclude` already hard-errors on
+   a pattern that matches nothing, §8, which is what makes this safe).
+4. The two `<name>_exports.txt` files start empty-but-for-a-comment once step 3
+   lands, and are the one place where "this module is allowed to be visible"
+   is written down.
+5. A new check in `docs/TESTING.md`'s audit set: `powerpc-eabi-nm --extern-only
+   <name>_module.o` must print only what its exports file lists. That is a
+   cheap, exact regression test for the boundary — unlike the 1801-line link log.
+
+#### Resolution table — the 61 engine-vs-game collisions
+
+B2 removes all 61 as *link* errors, because after localisation the game modules
+export nothing. The question that remains is which definition the engine's own
+references bind to, and the answer is the same for every row: **the engine's**,
+because the game's copy is now local to the game module.
+
+| group | winner | what it means in practice |
+|---|---|---|
+| the 19 engine-owned ConVars (`sv_cheats`, `developer`, `mat_*`, `r_*`, `skill`, `closecaption`, …) | engine | the game keeps its own `ConVar` object, registers the same name, and gets linked to the engine's as a child by `ConVar_Register` — exactly the PC behaviour |
+| `modelinfo`, `modelrender`, `physcollision` | engine | these are not the same type on both sides (a concrete engine singleton vs the game's `IVModelInfo*` filled from the factory). They must stay two objects; localisation is what lets them |
+| `g_pSharedChangeInfo`, `g_bInCommentaryMode`, `g_bTextMode`, `g_pSourceVR` | engine | the game's copies become dead storage. Worth deleting later, harmless now |
+| `COM_GetModDirectory`, `ParseFileInternal`, `g_bUseNetworkVars`, the `player_info_s` datamap | **compile once** | `public/` sources; the same fix as the three files in step 3 above. Leaving them duplicated is safe but pointless |
+| the five `studiohdr_t` accessors + `virtualgroup_t::GetStudioHdr` | `engine/ModelInfo.cpp` | four-way (engine, client, server, datacache). The engine's is the one wired to `modelloader`; `datacache/mdlcache.cpp`'s and the game's become local copies |
+| `CBaseEdict::GetChangeAccessor()` | engine (`pr_edict.cpp`) | the server's copy is an inline the engine also emits |
+| `CBasePanel` | **neither — rename one** | two unrelated classes. Localisation makes it link, and that is exactly the danger: the client's `CBasePanel` must be renamed in source (or the engine's `vgui_basepanel.cpp` excluded) so the ODR violation cannot be papered over |
+
+#### Resolution table — the 23 port-vs-engine collisions
+
+Here the answer is not "localise"; the port's objects are `hl2u`'s own and have
+no module boundary to hide behind. Each row is a deletion or a rename, and the
+standing rule (prefer the vendored engine file over a port re-implementation)
+decides all but one.
+
+| symbols | winner | action |
+|---|---|---|
+| the five `studiohdr_t` accessors + `virtualgroup_t::GetStudioHdr` (`src/world/studio_glue.cpp`) | **engine** | delete `studio_glue.cpp`. Its stated reason for existing — "no datacache, so `g_pMDLCache` is NULL" — expires the moment `nilusr_datacache` is on the line |
+| `host_state`, `CCommonHostState::SetWorldModel` (`src/world/bsp_load.cpp`) | **engine** (`host.cpp`) | the real `host_state` is what `Host_Init` drives; the port's must go when the world load moves to `modelloader.cpp` |
+| `materialSortInfoArray` (`src/world/bsp_load.cpp`) | **engine** (`matsys_interface.cpp`) | same change, same file |
+| `dheader_t`/`lump_t` byteswap datamaps, 6 symbols (`src/world/bsp_swap.cpp`) | **engine** (`modelloader.cpp`) | these are a deliberate verbatim copy (the comment in `bsp_swap.cpp` says so, because `bsplib.h` drags in the compile-tools world). With `modelloader.cpp` compiled, the copy is redundant — delete, do not rename |
+| `g_CurrentViewOrigin/Forward/Right/Up`, `mat_loadtextures` (`src/world/sky_draw.cpp`) | **engine** (`gl_draw.cpp`, `modelloader.cpp`) | `sky_draw.cpp` is the port's re-implementation of `gl_warp.cpp`, which `hl2u` already compiles separately. Both go when the render path becomes `gl_rsurf.cpp`'s |
+| `vgui_nav_lock`, `vgui_nav_lock_default_button` (`src/engine/engine_vgui.cpp`) | **engine** (`vgui_basepanel.cpp`) | the port's `engine_vgui.cpp` exists to host gameui; these two ConVars are the engine's and should simply be dropped from it |
+
+Every row above points at the same file set: `src/world/` is the port-owned
+world module that WORLD.md §1 always described as temporary, and the engine files
+that replace it are now compiled. **None of the 23 needs a linker trick; all 23
+need a deletion, gated on the corresponding engine file actually working.** That
+is the honest reason this table is a plan and not a patch: `bsp_render.cpp` still
+draws the world today and `gl_rsurf.cpp` has never run.
 
 ---
 
