@@ -22,7 +22,22 @@
 #include "server.h"
 #include "cdll_int.h"
 
-#ifdef SWDS
+// HL2U: PC gates this whole file behind SWDS, the dedicated-server build -
+// the one IGame consumer that was never sys_mainwind.cpp's windowed CGame.
+// The Wii U's nilusr_engine target never defines SWDS (only
+// nilusr_game_server's GAME_DLL build does; see engine_port/CMakeLists.txt)
+// but also excludes sys_mainwind.cpp outright (docs/ENGINE_BRINGUP.md 1.3:
+// SDL.h / objc/message.h / winlite.h, an actual-window platform surface too
+// large to re-express behind __WIIU__ branches - CafeOS's GX2 surface has no
+// HWND/SDL_Window*, no WM_* queue, and no WindowProc to chain). CafeOS has
+// no window to own either, so the dedicated server's "there is no window"
+// CGame is already the honest answer for this console, not a placeholder
+// standing in for one - the port's own input path
+// (engine_port/platform/wiiu/inputsystem_wiiu.cpp, VPAD/KPAD) is polled
+// through IInputSystem, not through this class's (nonexistent) message pump;
+// see the note at DispatchAllStoredGameMessages() below for where that would
+// meet a real Wii U message pump if this class ever grew one.
+#if defined( SWDS ) || defined( __WIIU__ )
 void ForceReloadProfile( void );
 
 void ClearIOStates( void );
@@ -76,6 +91,15 @@ int g_iVCRPlaybackSleepInterval = 0;
 
 // During VCR playback, if this is true, then it'll pause at the end of each frame.
 bool g_bVCRSingleStep = false;
+
+// HL2U: PC's SWDS build never defines this: SWDS's own engine.vpc file list
+// never compiles gl_screen.cpp (SCR_ShowVCRPlaybackAmount, the only reader of
+// this global), because a dedicated server has no screen to draw the VCR
+// on-screen display onto. The Wii U's nilusr_engine target globs every
+// engine/*.cpp unconditionally (docs/ENGINE_BRINGUP.md 1.3), so gl_screen.cpp
+// is on this build's link line and needs the global SWDS's narrower file set
+// never required this file to supply.
+bool g_bShowVCRPlaybackDisplay = true;
 
 void VCR_EnterPausedState()
 {
@@ -204,6 +228,13 @@ void CGame::SetActiveApp( bool active )
 	m_bActiveApp = active;
 }
 
+// HL2U: on PC this drains the queue CGame::WindowProc (sys_mainwind.cpp)
+// fills from the real OS message pump - SWDS has no window and so no queue,
+// and neither does CafeOS. This is where a Wii U message pump would hand off
+// to the engine if this class ever grew one: today
+// engine_port/platform/wiiu/inputsystem_wiiu.cpp polls VPAD/KPAD directly
+// through IInputSystem (docs/WORLD.md 9.12.1) without going through IGame at
+// all, so there is nothing for this function to dispatch yet. Not wired here.
 void CGame::DispatchAllStoredGameMessages()
 {
 }
@@ -215,4 +246,4 @@ void CGame::GetDesktopInfo( int &width, int &height, int &refreshRate )
 	refreshRate = 0;
 }
 
-#endif
+#endif // defined( SWDS ) || defined( __WIIU__ )
