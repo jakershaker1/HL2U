@@ -2050,7 +2050,9 @@ void ClientDLL_VoiceStatus( int entindex, bool bTalking )
 //-----------------------------------------------------------------------------
 void CEngineClient::FlashWindow()
 {
-#ifndef USE_SDL
+#if defined( __WIIU__ )
+	// HL2U: PC flashes the taskbar/titlebar via FlashWindowEx to get the player's attention while unfocused; CafeOS has no taskbar or window manager to flash (and the OS itself owns focus-stealing notifications), so this is a no-op.
+#elif !defined( USE_SDL )
 	FLASHWINFO flashwinfo;
 	flashwinfo.cbSize = sizeof( flashwinfo );
 	flashwinfo.hwnd = (HWND)game->GetMainWindow();
