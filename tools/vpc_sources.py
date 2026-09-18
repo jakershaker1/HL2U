@@ -29,6 +29,19 @@ PROJECTS = {
     "game/client": {
         "files": ["client_base.vpc", "client_hl2.vpc"],
         "defines": [
+            # The one platform tag this file's header note says is
+            # deliberately absent, added back for this project only, and
+            # measured: with POSIX defined the resolved list grows by exactly
+            # one file and loses none - game/client/basepresence.cpp, which
+            # client_base.vpc:422 gates [$WIN32||$POSIX]. That file is the only
+            # definition of `IPresence *presence`, which
+            # game/client/cdll_client_int.cpp dereferences in five places
+            # through game/client/ipresence.h's `extern` with no #if around
+            # it, so dropping it is not an option the source offers. This
+            # build really is POSIX (engine_port/CMakeLists.txt's
+            # nilusr_build_settings defines POSIX=1/_POSIX=1), so the tag is
+            # true here in the same sense it is true for the compiler.
+            "POSIX",
             "CLIENT_DLL",
             "HL2_CLIENT_DLL",
             "VECTOR",

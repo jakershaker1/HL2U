@@ -1245,7 +1245,19 @@ if(HL2U_USE_VENDORED_NILUSR)
             audio/snd_dev_mac_audioqueue.cpp   # macOS AudioToolbox/AudioQueue.h
             audio/voice_record_mac_audioqueue.cpp # macOS Carbon/Carbon.h
             audio/snd_dev_openal.cpp       # OpenAL; not available for Wii U here
-            audio/snd_win.cpp              # backend-selection #if chain ends in #error: no Wii U branch
+            # audio/snd_win.cpp is no longer excluded. Its backend-selection
+            # chain used to end in #else #error #endif with no Wii U branch;
+            # commit 05a390e gives it an #elif defined( __WIIU__ ) selecting
+            # Audio_GetNullDevice() - the same CAudioDeviceNull
+            # (snd_dev_common.cpp, already compiled) that Valve's own headless
+            # path falls back to. It is the only definition of g_AudioDevice,
+            # snd_firsttime, IAudioDevice::AutoDetectInit and SNDDMA_Shutdown.
+            # audio/voice.cpp was never excluded; the same commit gives its
+            # IVoiceRecord chain a __WIIU__ branch so it stops calling
+            # CreateVoiceRecord_OpenAL, which voice_record_openal.cpp only
+            # defines under HAVE_OPENAL (unset here, so that file is an empty
+            # translation unit - left in the archive rather than excluded,
+            # because an empty object is not a porting decision).
             audio/snd_stubs.cpp            # #include "audio/public/voice.h" - no such path exists in this tree
 
             # --- window / video-mode plumbing.
@@ -1263,9 +1275,13 @@ if(HL2U_USE_VENDORED_NILUSR)
             sys_mainwind.cpp               # SDL.h / objc/message.h / winlite.h; sys_stubwind.cpp (bootstrap) stands in
 
             # --- Win32-only feature branches inside otherwise-portable files.
-            #     Small, but they do not compile as they stand.
-            cdll_engine_int.cpp            # FlashWindowEx taskbar flash under #ifndef USE_SDL
-            vgui_baseui_interface.cpp      # Win32 IsIconic under #if USE_SDL/#else
+            #     cdll_engine_int.cpp (FlashWindowEx) and
+            #     vgui_baseui_interface.cpp (IsIconic) used to live here. Both
+            #     now carry __WIIU__ branches (commits 776209f, 592bf0b) and
+            #     compile with this target's flags unchanged, so they are in
+            #     the archive: cdll_engine_int.cpp is g_ClientDLL/entitylist/
+            #     engineClient/ClientDLL_* (266 sites at the step-1 measurement)
+            #     and vgui_baseui_interface.cpp is EngineVGui() (90).
 
             # --- incomplete vendoring: these would not compile on any
             #     platform, so no amount of porting work fixes them here.
@@ -1278,7 +1294,10 @@ if(HL2U_USE_VENDORED_NILUSR)
             #     measurement stays honest about what is untouched source.
             sv_rcon.cpp                    # MSG_NOSIGNAL only defined under POSIX/OSX branches; wut has none
             sv_uploadgamestats.cpp         # htons used without <arpa/inet.h>
-            sv_steamauth.cpp               # SteamAPI_SetBreakpadAppID declared only under USE_BREAKPAD_HANDLER
+            # sv_steamauth.cpp is no longer excluded: its Steam #if now has a
+            # Wii U branch (commit ea85ef0), so CSteam3Server and Steam3Server()
+            # - 63 of the probe's reference sites on their own - come from the
+            # vendored file rather than from a stub that would have to track it.
             voice_codecs/celt/voiceencoder_celt.cpp  # iframeencoder.h exists but frame_encoder/ is not on the include path
             voice_codecs/opus/voiceencoder_opus.cpp  # same include-path gap
             voice_codecs/speex/VoiceEncoder_Speex.cpp # same include-path gap
@@ -1299,6 +1318,22 @@ if(HL2U_USE_VENDORED_NILUSR)
         # this one uncompiled file.
         list(APPEND HL2U_NILUSR_ENGINE_SOURCES
             "${HL2U_VENDORED_NILUSR_DIR}/common/netmessages.cpp")
+
+        # The other two common/ files engine.vpc lists, added with
+        # sv_steamauth.cpp because they are the rest of that family:
+        #   steamid.cpp      - CSteamID::Render()/SetFromString(), the textual
+        #                      "STEAM_0:1:..." form. sv_steamauth.cpp and the
+        #                      server browser both call it; nothing else in the
+        #                      tree defines it (stub_steam/steam_api.cpp
+        #                      supplies the flat SteamAPI_* C functions only,
+        #                      not CSteamID's own methods).
+        #   SourceAppInfo.cpp - GetAppSteamAppId()/GetAppModName(), the
+        #                      k_App_HL2 -> ("hl2", 220) table.
+        # Both compile unchanged; neither needs a define or include this
+        # target does not already have.
+        list(APPEND HL2U_NILUSR_ENGINE_SOURCES
+            "${HL2U_VENDORED_NILUSR_DIR}/common/steamid.cpp"
+            "${HL2U_VENDORED_NILUSR_DIR}/common/SourceAppInfo.cpp")
 
         list(LENGTH HL2U_NILUSR_ENGINE_SOURCES HL2U_NILUSR_ENGINE_COUNT)
         message(STATUS "nilusr_engine: ${HL2U_NILUSR_ENGINE_COUNT} engine/ sources")
@@ -1342,16 +1377,19 @@ if(HL2U_USE_VENDORED_NILUSR)
                     --nilusr "${HL2U_VENDORED_NILUSR_DIR}"
                     --project game/client
                     --output-variable HL2U_NILUSR_GAME_CLIENT_SOURCES
-                    # mmap() through <sys/mman.h>, to reach a desktop voice
-                    # chat app's shared memory block. Meaningless on a console.
-                    --exclude mumble.cpp
-                    # CInput::ActivateMouse calls IVEngineClient::GetMouseDelta,
-                    # which cdll_int.h declares only #if USE_SDL, and
-                    # CInput::AccumulateMouse's #if chain ends in a bare #error.
-                    # Upstream assumes "not Windows" implies SDL. A Wii U branch
-                    # here is small and wanted, but it is a source change, so it
-                    # is recorded rather than made in this measurement pass.
-                    --exclude in_mouse.cpp
+                    # mumble.cpp, in_mouse.cpp and mp3player.cpp used to be
+                    # excluded here. All three are compiled now:
+                    #   in_mouse.cpp - CInput::ActivateMouse and friends; its
+                    #     #if chain ended in a bare #error and now has a Wii U
+                    #     branch (commit aa6bb2e). 17 of the 22 symbols in the
+                    #     probe's "client files excluded" family are its.
+                    #   mumble.cpp - MumbleSystem(); its mmap() use is now
+                    #     compiled out for this platform (same commit).
+                    #   mp3player.cpp - MP3Player_Create/Destroy. It compiled
+                    #     all along: its $Folder "MP3" [$WIN32||$POSIX] gate is
+                    #     true for this build (POSIX is defined), so unlike the
+                    #     replay/sixense entries below it was never a
+                    #     folder-gate artefact and should not have been excluded.
                     # The rest of this list is not part of the HL2 client at
                     # all: the $Folder conditionals guarding it are false, but
                     # vpc_parser.py evaluates [$TAG] only on the line it is
@@ -1359,8 +1397,6 @@ if(HL2U_USE_VENDORED_NILUSR)
                     # the files inside it. Excluding them reproduces what
                     # upstream's own vpc means.
                     #
-                    # $Folder "MP3" [$WIN32||$POSIX]
-                    --exclude mp3player.cpp
                     # $Folder "Sixense" - thirdparty/sixensesdk/include is not
                     # in this tree, and the hardware is discontinued.
                     --exclude sixense/in_sixense.cpp
@@ -1402,7 +1438,22 @@ if(HL2U_USE_VENDORED_NILUSR)
             "nilusr_game_client: ${HL2U_NILUSR_GAME_CLIENT_COUNT} sources")
 
         add_library(nilusr_game_client STATIC
-            ${HL2U_NILUSR_GAME_CLIENT_SOURCES})
+            ${HL2U_NILUSR_GAME_CLIENT_SOURCES}
+            # in_touch.cpp is named here because tools/vpc_sources.py cannot
+            # find it: no .vpc in the tree mentions it. This is NOT the
+            # $Folder-conditional parser quirk of docs/ENGINE_BRINGUP.md
+            # section 8 - checked by grepping every .vpc under game/ for
+            # "in_touch", which finds nothing at all, while the sibling
+            # touch.cpp IS listed (client_base.vpc:500). The only build file
+            # that names it is nillerusr's own waf script,
+            # game/client/wscript:72, which prepends it unconditionally
+            # (`source = [ 'in_touch.cpp' ]`) before appending the VPC-derived
+            # list. So the upstream fork added touch.cpp to the vpc and
+            # in_touch.cpp only to the wscript; any VPC-driven build of this
+            # tree is missing it. It is not optional: input.h:139 declares
+            # CInput::TouchMove and in_main.cpp:951 calls it unconditionally,
+            # which is the probe's one undefined CInput::TouchMove(CUserCmd*).
+            nilusr/game/client/in_touch.cpp)
         target_include_directories(nilusr_game_client PUBLIC
             "${HL2U_VENDORED_NILUSR_DIR}/game/client"
             "${HL2U_VENDORED_NILUSR_DIR}/game/client/hl2"
@@ -1818,7 +1869,21 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_game_server
             nilusr_studiorender
             nilusr_datacache
-            nilusr_soundsystem
+            # nilusr_soundsystem is NOT on this line any more, and that is a
+            # finding rather than a convenience. soundsystem/ is Source's
+            # standalone soundsystem.dll for the tools (Hammer, Faceposer) -
+            # the engine's own audio is engine/audio/, which nilusr_engine
+            # compiles. Measured with nm over every build_full archive: of the
+            # 116 external symbols libnilusr_soundsystem.a defines, 64 are
+            # defined nowhere else, and not one of those 64 appears in any
+            # other archive's undefined list. The 52 it shares are duplicates
+            # of engine/audio's own (CAudioMixerWave and friends - the 12
+            # engine-vs-soundsystem reports in docs/ENGINE_BRINGUP.md section
+            # 3). Its two remaining undefined symbols, Audio_CreateWaveDevice()
+            # and Audio_CreateMemoryWave(), are referenced only from
+            # soundsystem.cpp and snd_audio_source.cpp - i.e. by itself. It
+            # stays a compiled target (it is still in the build, and section 1
+            # counted it), it is just not part of the image being measured.
             nilusr_vphysics
             nilusr_ivp
             # nilusr_choreoobjects is NOT listed here: nilusr_game_client
