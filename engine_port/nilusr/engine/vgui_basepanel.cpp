@@ -100,7 +100,7 @@ int DrawCenteredColoredText( vgui::HFont font, int left, int top, int right, int
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-CBasePanel::CBasePanel( vgui::Panel *parent, char const *panelName )
+CEngineBasePanel::CEngineBasePanel( vgui::Panel *parent, char const *panelName )
 : vgui::Panel( parent, panelName )
 {
 	vgui::ivgui()->AddTickSignal( GetVPanel() );
@@ -109,11 +109,11 @@ CBasePanel::CBasePanel( vgui::Panel *parent, char const *panelName )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
-CBasePanel::~CBasePanel( void )
+CEngineBasePanel::~CEngineBasePanel( void )
 {
 }
 
-void CBasePanel::OnTick()
+void CEngineBasePanel::OnTick()
 {
 	if ( vgui_nav_lock.GetInt() > 0 )
 	{

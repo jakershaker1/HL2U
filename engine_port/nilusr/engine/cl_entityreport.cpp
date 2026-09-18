@@ -229,9 +229,9 @@ void CL_RecordDeleteEntity( int entnum, ClientClass *pclass )
 //-----------------------------------------------------------------------------
 // Purpose: Shows entity status report if cl_entityreport cvar is set
 //-----------------------------------------------------------------------------
-class CEntityReportPanel : public CBasePanel
+class CEntityReportPanel : public CEngineBasePanel
 {
-	typedef CBasePanel BaseClass;
+	typedef CEngineBasePanel BaseClass;
 public:
 	// Construction
 					CEntityReportPanel( vgui::Panel *parent );
@@ -267,7 +267,7 @@ void CL_CreateEntityReportPanel( vgui::Panel *parent )
 // Input  : *parent - 
 //-----------------------------------------------------------------------------
 CEntityReportPanel::CEntityReportPanel( vgui::Panel *parent ) :
-	CBasePanel( parent, "CEntityReportPanel" )
+	CEngineBasePanel( parent, "CEntityReportPanel" )
 {
 	// Need parent here, before loading up textures, so getSurfaceBase 
 	//  will work on this panel ( it's null otherwise )
