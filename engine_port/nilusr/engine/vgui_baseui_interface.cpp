@@ -104,7 +104,13 @@
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-#ifndef USE_SDL
+#if defined( __WIIU__ )
+	// HL2U: PC/non-SDL builds forward-declare the global Win32 window handle
+	// this file reads in Simulate() below (::IsIconic/::GetClientRect on it).
+	// There is no window and no HWND-shaped object on CafeOS, so nothing
+	// here needs one; Simulate()'s own __WIIU__ branch reads videomode
+	// instead of dereferencing a window handle.
+#elif !defined( USE_SDL )
 extern HWND *pmainwindow;
 #endif
 
@@ -1635,6 +1641,15 @@ void CEngineVGui::Simulate()
 		g_pLauncherMgr->RenderedSize( width, height, false );	// false = get
 		w = width;
 		h = height;
+#elif defined( __WIIU__ )
+		// HL2U: PC/SDL ask the OS window for its current client-area size,
+		// special-casing minimized (IsIconic) by falling back to the video
+		// mode. CafeOS has no window and cannot be minimized - GX2 always
+		// owns the whole TV surface - so this always uses the mode
+		// videomode already established from wiiu::getTVSize() (see
+		// CVideoMode_MaterialSystem::Init() in sys_getmodes.cpp).
+		w = videomode->GetModeWidth();
+		h = videomode->GetModeHeight();
 #else
 		if ( ::IsIconic( *pmainwindow ) )
 		{
