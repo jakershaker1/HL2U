@@ -7,6 +7,8 @@
 #if defined( WIN32 ) && !defined( _X360 )
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined( __WIIU__ )
+// HL2U: no shared-memory mapping on Wii U (newlib has no <sys/mman.h>); nothing to include.
 #elif defined( POSIX )
 #include <sys/mman.h>
 #include <sys/types.h>
@@ -100,6 +102,9 @@ void CMumbleSystem::LevelInitPostEntity()
 	}
 #elif defined( ANDROID )
 	return; // TODO(JusicP): implement
+#elif defined( __WIIU__ )
+	// HL2U: the Wii U cannot share memory with a desktop Mumble client; stay unmapped.
+	return;
 #elif defined( POSIX )
 	char memname[256];
 	V_sprintf_safe( memname, "/MumbleLink.%d", getuid() );
@@ -130,6 +135,8 @@ void CMumbleSystem::LevelShutdownPreEntity()
 		g_pMumbleMemory = NULL;
 		g_hMapObject = NULL;
 	}
+#elif defined( __WIIU__ )
+	// HL2U: g_pMumbleMemory is never mapped on Wii U (see LevelInitPostEntity); nothing to release.
 #elif defined( POSIX )
 	if ( g_pMumbleMemory )
 	{
