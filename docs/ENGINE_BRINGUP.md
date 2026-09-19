@@ -415,6 +415,347 @@ client/server shared-code policy) and step 3 (everything past
 configure (§7's first `cmake` invocation, minus `-DHL2U_FULL_ENGINE=ON`) was
 re-checked after this row and still succeeds.
 
+### 2.5 Step 4 result (2026-09-18)
+
+Section 5 is finished. Everything it lists — step 1's uncompiled directories,
+step 2's client/server policy, step 3's `IVideoMode` and the ordered list
+after it — is done, and the probe is one undefined symbol and fourteen
+duplicate-definition reports away from linking. What is left is section 6,
+which is not a link problem at all.
+
+Two kinds of work landed. Six commits on this branch gave vendored files
+`__WIIU__` branches and changed no CMake target (they are listed as "landed
+before this pass" below); this pass is the CMake half of those, plus four
+more families compiled, plus the two structural changes — the port's own
+objects becoming libraries, and the game modules becoming symbol tables.
+
+Every row below is a separate configure, build and link of `hl2u_linkprobe`,
+measured the way section 7 describes.
+
+| step | undefined | sites | duplicates | reports |
+|---|---:|---:|---:|---:|
+| 2.4, end of step 1 | 116 | 737 | 1801 | 1964 |
+| baseline: the six source commits, no CMake change | 110 | 694 | 1799 | 1958 |
+| **A** `cdll_engine_int`, `vgui_baseui_interface`, `sv_steamauth`, `steamid`, `SourceAppInfo`, `in_mouse`, `mumble`, `mp3player`, `in_touch` | 50 | 157 | 1800 | 1959 |
+| **A2** `snd_win.cpp`, `basepresence.cpp`, `nilusr_soundsystem` off the line | 43 | 129 | 1789 | 1946 |
+| **B** `randsse`+`ssenoise`, `fasttimer`, `sv_rcon`, `appframework` | 14 | 20 | 1789 | 1946 |
+| **C** `hl2u_platform`, `hl2u_glwarp`, the libc shims | **1** | **1** | 1789 | 1946 |
+| **D** `nilusr_public_shared` — the compile-once `public/` sources | 1 | 1 | 1758 | 1908 |
+| **E** the two localised game modules | 1 | 1 | **13** | **14** |
+
+The baseline row is worth its own line: the six source commits alone, with no
+CMake change, already removed 6 symbols, 43 sites and 6 duplicate reports.
+`sys_stubwind.cpp` now compiles non-empty under `__WIIU__` and supplies
+`game`, the VCR globals and `VCR_EnterPausedState()` — the whole `IGame`
+family — from a file that was already in `nilusr_engine_bootstrap`, and
+`bd1f327`'s `CEngineBasePanel` rename took the `CBasePanel` reports with it.
+
+#### What is left
+
+**One undefined symbol, one reference site:**
+`AddBuiltInParticleForceGenerators()`, called from
+`particles/addbuiltin_ops.cpp`. Its definition is in
+`particles/builtin_particle_forces.cpp`, which section 2.4 already recorded as
+unbuildable: it includes `../common/blobulator/Physics/PhysParticle.h` and
+two neighbours, and no `common/blobulator` directory exists anywhere in this
+tree. Not a Wii U problem, and no include path fixes it — the source was
+never vendored.
+
+**Fourteen duplicate reports, thirteen distinct symbols** (the IVP one is
+reported twice), none of them involving a game module, every one of them in a
+class section 3.2 already described:
+
+| symbols | pair | what it is |
+|---|---|---|
+| `studiohdr_t::{GetVirtualModel,FindModel,GetAnimBlock,GetAutoplayList}`, `virtualgroup_t::GetStudioHdr` | `engine/ModelInfo.cpp` vs `datacache/mdlcache.cpp` | section 3.3's four-way collision, now two-way: the client's and server's copies are private |
+| `mstudiomodel_t::CacheVertexData` | `engine/l_studio.cpp` vs `studiorender` | same family |
+| `physcollision` | `engine/cmodel_bsp.cpp` vs `vphysics` | a concrete engine singleton against a module's cached pointer of the same name — section 3.2's second row |
+| `developer`, `cl_language`, `mat_debugalttab` | engine vs `datacache`, `vgui_surfacelib/linuxfont.cpp`, `cmaterialsystem.cpp` | engine-owned ConVars a module declares again — section 3.2's first row |
+| `g_pSourceVR` | `engine/sys_dll2.cpp` vs `gameui` | **the whole of the engine-vs-gameui collision now.** `CBasePanel` went with `bd1f327`; `nm` over both archives, strong symbols only, finds zero others |
+| `COM_GetModDirectory()` | `engine/common.cpp` vs `materialsystem/shadersystem.cpp` | see the compile-once note below |
+| `IVP_Controller_Raycast_Airboat_Vector_of_Cores_1`'s constructor | `vphysics/physics_airboat.cpp` vs `ivp` | a container instantiated from `ivu_vector.hxx` in both modules |
+
+**The 23 port-vs-engine collisions of section 3.5's second table still cannot
+appear in the probe**, because `src/world/` and `src/engine/` are `hl2u`'s own
+objects and not a library — the probe does not link them. Re-measured
+directly with `nm` after this pass: still exactly 23, and the same 23. Moving
+`gl_warp.cpp` out of the port's object set (step C) did not change that
+intersection, because `nilusr_engine` never compiled `gl_warp.cpp` either.
+
+#### Step A — the files bring-up step 4 unblocked
+
+`cdll_engine_int.cpp` (266 sites), `vgui_baseui_interface.cpp` (90),
+`sv_steamauth.cpp` and `audio/snd_win.cpp` came off `nilusr_engine`'s
+exclusion list; `common/steamid.cpp` and `common/SourceAppInfo.cpp` joined it
+unmodified (`engine.vpc` lists both, and nothing else in the tree defines
+`CSteamID::Render`/`SetFromString` or `GetAppSteamAppId`/`GetAppModName` —
+`stub_steam/steam_api.cpp`, which stays on `nilusr_gameui`'s line, supplies
+the flat `SteamAPI_*` C functions only). `mumble.cpp`, `in_mouse.cpp` and
+`mp3player.cpp` came off the client's `--exclude` list; `mp3player.cpp` had
+compiled all along, its `$Folder "MP3" [$WIN32||$POSIX]` gate being true for
+this build, so unlike the `replay/` and `sixense/` entries it was never a
+folder-gate artefact.
+
+Two client files no VPC-driven build of this tree can reach:
+
+- **`game/client/in_touch.cpp`** is named explicitly in the target. This is
+  **not** section 8's `$Folder` parser quirk: no `.vpc` anywhere under `game/`
+  mentions `in_touch` at all, while the sibling `touch.cpp` **is** listed
+  (`client_base.vpc:500`). The only build file that names it is nillerusr's
+  own waf script, `game/client/wscript:72`, which prepends it
+  unconditionally (`source = [ 'in_touch.cpp' ]`) before appending the
+  VPC-derived list. The upstream fork added `touch.cpp` to the vpc and
+  `in_touch.cpp` only to the wscript. It is not optional: `input.h:139`
+  declares `CInput::TouchMove` and `in_main.cpp:951` calls it with no `#if`
+  around either.
+- **`game/client/basepresence.cpp`** comes back by adding `POSIX` to
+  `tools/vpc_sources.py`'s `game/client` define list — the one platform tag
+  that file's own header note says is deliberately absent. Measured: with
+  `POSIX` defined the resolved list grows by exactly one file and loses none,
+  because `client_base.vpc:422` gates `basepresence.cpp [$WIN32||$POSIX]`. It
+  is the only definition of `IPresence *presence`, which
+  `cdll_client_int.cpp` dereferences five times through `ipresence.h`'s
+  unconditional `extern`.
+
+**`nilusr_soundsystem` came off the probe's link line**, and that is a
+finding rather than a convenience. `soundsystem/` is Source's standalone
+`soundsystem.dll` for the tools (Hammer, Faceposer); the engine's own audio
+is `engine/audio/`, which `nilusr_engine` compiles. Measured with `nm` across
+every `build_full` archive: of the 116 external symbols
+`libnilusr_soundsystem.a` defines, 64 are defined nowhere else, and **not one
+of those 64 appears in any other archive's undefined list**. The 52 it shares
+are duplicates of `engine/audio`'s own `CAudioMixerWave` family — section 3's
+12 engine-vs-soundsystem reports. Its two outstanding undefined symbols,
+`Audio_CreateWaveDevice()` and `Audio_CreateMemoryWave()`, are referenced
+only from its own `soundsystem.cpp` and `snd_audio_source.cpp`. It is still a
+compiled target; it is simply not part of the image being measured.
+
+#### Step B — the last four uncompiled families
+
+| target | what | note |
+|---|---|---|
+| `nilusr_mathlib_simd` (new) | `mathlib/randsse.cpp`, `mathlib/ssenoise.cpp` — 5 symbols, 48 sites | `nilusr_mathlib` excluded them as "nothing built so far references" them; section 2.4's `polyhedron.cpp` row is where that expired. They compile **untouched**: their SSE intrinsics route through `common/sse2c.h`, the same portable stand-in `sse.cpp`/`powsse.cpp`/`sseconst.cpp` already build against. `simdvectormatrix.cpp`, the third name in that comment, also compiles clean and is still not built — nothing references `CSIMDVectorMatrix` |
+| `nilusr_tier0_extra` | `+ tier0/fasttimer.cpp` — 4 symbols, 30 sites | needed a real fix, below |
+| `nilusr_engine` | `+ engine/sv_rcon.cpp` — 9 symbols, 13 sites | one missing name, below |
+| `nilusr_appframework` (new) | `appframework/AppSystemGroup.cpp`, `appframework/posixapp.cpp` — 11 symbols | both compile unmodified. `appframework.vpc`'s other sources are `[$WIN32]`/`[$SDL]`/`[$OSXALL]`; its `public/filesystem_init.cpp` is deliberately not repeated. `posixapp.cpp` defines `AppMain`, not `main()`, so it can share a link line with the probe's own `main()`. Whether the port should ever *run* under a `CAppSystemGroup` is section 6's question and is not decided by compiling this |
+
+#### Step C — the port's own objects were never in a library
+
+`dlclose`, `dlsym`, `__sync_bool_compare_and_swap_8`, `pthread_kill`,
+`wiiu::getTVSize` and `gl_warp.cpp`'s `R_DrawSkyBox`/`R_LoadSkys`/
+`R_UnloadSkys` have been undefined in every measurement since the first, for
+one reason: `hl2u` compiled them into the executable and the probe had
+nowhere to get them. Section 2.3 counted this as "port objects that live
+outside any library" and called it a link-line-placement question. It was.
+
+- **`hl2u_platform`** (new, static) holds every `platform/wiiu/*.cpp`, and
+  both `hl2u` and `hl2u_linkprobe` link it. It is **first** in
+  `HL2U_WHOLE_ARCHIVE_LIBS`, for two reasons beyond that list's usual one
+  (although `inputsystem_wiiu.cpp` does register `IInputSystem`, so the usual
+  one applies too). `tls_wiiu.cpp` defines
+  `__syscall_tls_create/set/get/delete`, which libsysbase resolves as **weak
+  references** — nothing references them strongly, so an ordinary archive
+  link would not pull that object in at all, the weak references would
+  resolve to zero, and tier0's thread-local `g_nThreadID` would kill the
+  process before `main()` with `Error("Out of thread local storage!")`: the
+  README's TLS failure, reintroduced silently. And being first keeps these
+  objects as close as possible to where they were — at the front of the link
+  line, as `hl2u`'s own sources — which on this toolchain is what decides
+  constructor order, `.ctors` being walked backward. tier0 stays last, which
+  is the invariant the README's `init_priority` note actually depends on.
+- **`hl2u_glwarp`** (new, static) is `nilusr/engine/gl_warp.cpp` with `hl2u`'s
+  own include set verbatim, so the flags it has always had are the flags it
+  still has. Not whole-archived: it registers no interface and every symbol
+  in it is referenced by name.
+- **`platform/wiiu/libc_compat_wiiu.cpp`** (new) is the POSIX entry points
+  newlib declares but never defines — the companion to
+  `pthread_compat_wiiu.cpp`, written to the same rule. `alarm` (tier0's
+  watchdog; Cafe OS has no signal delivery, so an expiring alarm could not
+  call anything), `getuid` + `getpwuid` (`host_phonehome`'s user lookup;
+  there is no user database, and the NNID is not a uid), `getrusage`
+  (`baseserver`'s CPU-percentage stat; no per-process accounting exists, and
+  reporting wall clock as CPU time would be worse than reporting nothing — it
+  fails, which is the branch Valve's caller already handles) and `futimes`
+  (`XUnzip` stamping an extracted file's mtime; it reports success, because
+  `TUnzip::Unzip` treats a failure as a failed extraction and the content is
+  correct). Each names a facility this console genuinely lacks.
+
+`hl2u` was rebuilt in `build_full` after the move and still links and
+converts to `.rpx`. Audited on the resulting `hl2u.elf`:
+`__syscall_tls_create/set/get/delete` are present, the README's
+`grep '_reg$'` interface audit still shows 37 registrations with no duplicate
+string, and `dlclose`/`dlsym`/`pthread_kill`/`wiiu::getTVSize` are still in
+the image. The libc shims are **not**, which is correct — `wut.specs` links
+with `--gc-sections` and nothing the shipping image calls reaches them.
+
+#### Step D — the compile-once `public/` sources
+
+`nilusr_public_shared` is section 3.5's "compile once" row, built. Every file
+in it is a `public/` source that several `.vpc` projects list by `$File`
+because on PC each of those projects is a separate DLL with its own symbol
+table. The copies are identical; the duplicate the linker reports is the DLL
+layout showing through.
+
+| source | was compiled by | what it is |
+|---|---|---|
+| `filesystem_init.cpp` | `nilusr_engine_bootstrap` **and** `nilusr_vgui2` | 33 reports — the largest non-game pair in the log |
+| `filesystem_helpers.cpp` | `engine_bootstrap`, `materialsystem`, both game DLLs | `ParseFileInternal`, four copies |
+| `networkvar.cpp` | `engine_bootstrap`, both game DLLs | `g_bUseNetworkVars`, three copies |
+| `dt_recv.cpp`, `sentence.cpp` | the game client only | but `engine.vpc` lists both (`:265`, `:334`), and the engine's `RecvProp`/`RecvTable`/`CSentence` references were being satisfied out of the client archive |
+| `collisionutils.cpp`, `dt_send.cpp`, `registry.cpp`, `dt_utlvector_common.cpp`, `interpolatortypes.cpp` | the game DLLs | found by step E, below |
+
+Placing the target needed measurement, not taste: `nm` says its consumers are
+`appframework`, `engine`, `engine_bootstrap`, `game_client`,
+`matsys_controls`, `vgui_controls` and `vphysics`, while it needs only
+`tier0`, `tier1` and `mathlib` — so it goes after the vgui archives and
+before the tier stack. Put ahead of `vgui_controls`, where it first went, and
+`AnimationController.o`'s `ParseFileInternal` calls do not resolve.
+
+Two rows of section 3.5's resolution table are **not** `public/` sources and
+stay duplicated, reported rather than fixed: `COM_GetModDirectory` is
+`engine/common.cpp` against `game/shared/achievementmgr.cpp` and
+`materialsystem/shadersystem.cpp`, and the `player_info_s` datamap is emitted
+from a `DECLARE_DATADESC` in a header by `engine/host.cpp` and
+`game/client/cdll_client_int.cpp`. Neither has a single file to move.
+
+#### Step E — the module boundary
+
+Section 3.5's option B2, exactly as its "The CMake shape this implies"
+paragraph describes: per game target an `add_custom_command` running
+`${CMAKE_LINKER} -r --whole-archive <archive>` into `<name>_partial.o` and
+then `${CMAKE_OBJCOPY} --keep-global-symbols=<name>_exports.txt` into
+`<name>_module.o`, with an `add_custom_target` to sequence it. The probe
+links the two module objects instead of the two archives, and neither is in a
+`--whole-archive` group any more — an object file is always fully linked, so
+the interface-registering static constructors cannot be dropped.
+`nilusr_choreoobjects` is named explicitly now that it no longer arrives as
+the game targets' dependency.
+
+**1946 duplicate reports become 14.** Both module objects report zero defined
+external symbols.
+
+Three things this pass learned that section 3.5 could not have.
+
+1. **Both exports lists are empty, and that is measured.** Take every symbol
+   a module defines, intersect with every undefined reference in the rest of
+   the image, subtract everything another module also defines: nothing is
+   left. Section 3.5 predicted thirteen survivors and said they would go away
+   once the `public/` sources were compiled once. They did — and localising
+   for the first time turned up **thirty-seven more of exactly the same
+   kind**, invisible until then because the linker had been resolving them
+   silently against whichever game archive it reached first.
+   `collisionutils.cpp` (29 symbols: `IsPointInBox`, the
+   `IntersectRayWithOBB` and `IsBoxIntersectingRay` families — wanted by the
+   engine *and* by `nilusr_public_disp`), `dt_send.cpp` (`SendProp`,
+   `SendTable`, `g_StandardSendProxies` — the exact mirror of `dt_recv.cpp`,
+   wanted by the engine), `registry.cpp` (the `IRegistry *registry` global,
+   wanted by the engine and the bootstrap), `dt_utlvector_common.cpp`
+   (`AllocateStringHelper`) and `interpolatortypes.cpp` (wanted by
+   `nilusr_choreoobjects`) all joined `nilusr_public_shared`, and the lists
+   went to nothing. B1's "37 renamed symbols are still referenced under their
+   old name by other libraries" (section 3.5) was the same population seen
+   from the other side; localisation turns it into a link error instead of a
+   silent rebind, which is the whole argument for B2 in one measurement.
+2. **`public/client_class.cpp` is the one section 3.5 got wrong in the other
+   direction.** It listed `g_pClientClassHead` as a required export; since
+   step A the engine defines its own in `cdll_engine_int.cpp:1669`, so the
+   client's copy is simply private — which is what PC has: two `ClientClass`
+   lists, with `ClientDLL_GetAllClasses()` preferring the client's through
+   `g_ClientDLL`. It stays in the client module and is **not** in
+   `nilusr_public_shared`, where a third definition would be a new permanent
+   duplicate.
+3. **A comment-only exports file does not work.** binutils ignores
+   `--keep-global-symbols` entirely when the parsed list is empty
+   (`objcopy.c` gates the localise on
+   `htab_elements (keepglobal_specific_htab) != 0`), so section 3.5's "the
+   `--keep-global-symbols` file reduces to a comment" would have left the
+   boundary unenforced with the build still reporting success. Verified both
+   ways on one object: 31 externals in, 31 out with a comment-only file, 0
+   out with one name in it. Each exports file therefore carries a single name
+   that nothing defines, `__hl2u_module_exports_nothing`, with the reason
+   written above it. The audit that catches a regression here is
+   docs/TESTING.md section 9.
+
+   `rand` is the one symbol the export measurement flags that must **not** be
+   exported: `common/randoverride.cpp` defines it, `mathlib` and `vstdlib`
+   reference it, but they mean newlib's — which is what they already get,
+   since `hl2u` does not link the game archives at all.
+
+#### Vendored files edited in this pass
+
+Two, both with `// HL2U:` comments, neither deleting or reordering anything.
+
+- **`tier0/fasttimer.cpp`** (2 hunks, 20 lines). This is not a compile fix.
+  `g_ClockSpeed` has to be the rate of the counter `CCycleCount::Sample()`
+  reads, and on PowerPC `Plat_Rdtsc()` (`platform.h`) reads the time-base
+  register with `mftbu`/`mftb`, which on Espresso advances at the bus clock /
+  4 — about 62.16 MHz — not at the 1.243125 GHz core clock
+  `cpu_posix.cpp`'s `CalculateCPUFreq()` returns. Left uncorrected, every
+  `CFastTimer` duration reads twenty times short. The fix sets
+  `g_ClockSpeed = OSTimerClockSpeed` (coreinit's
+  `OSGetSystemInfo()->busClockSpeed / 4`) immediately after — and exactly
+  parallel to — Valve's own `if ( IsX360() ) g_ClockSpeed /= 64L;`, which is
+  the same correction for the same reason on the same architecture.
+- **`engine/sv_rcon.cpp`** (1 hunk, 8 lines). Its section 1.3 exclusion note
+  was right that `MSG_NOSIGNAL` was the blocker and understated how little
+  else was wrong: compiled against `nilusr_engine`'s exact flags, that name is
+  the file's **only** error. Every socket facility it uses — `<sys/socket.h>`,
+  `<netinet/in.h>`, `<netinet/tcp.h>`, `<sys/ioctl.h>`,
+  `send`/`recv`/`close`/`ioctl` — comes from wut's nsysnet unchanged and
+  needed no addition to `platform/wiiu/compat`. `__WIIU__` now joins `OSX` on
+  the file's own `#define MSG_NOSIGNAL 0` line; `0` is correct here for the
+  same reason it is on OSX and Win32, the flag only suppressing SIGPIPE,
+  which Cafe OS does not raise.
+
+Landed before this pass and used by it, for the record:
+`engine/cdll_engine_int.cpp` (776209f), `engine/vgui_baseui_interface.cpp`
+(592bf0b), `engine/sys_stubwind.cpp` (abd3f66), `engine/sv_steamauth.cpp`
+(ea85ef0), `game/client/in_mouse.cpp` and `mumble.cpp` (aa6bb2e),
+`engine/vgui_basepanel.*` (bd1f327), `engine/audio/snd_win.cpp` and
+`voice.cpp` (05a390e).
+
+#### A measurement-hygiene note
+
+One duplicate-count reading in this pass was wrong by a factor of seven, and
+it is worth writing down because nothing about it looked wrong. An
+incremental build reported 11578 distinct duplicates against 1799 the run
+before. The cause was not the change under test:
+`libnilusr_game_client.a` contained **978 members, 487 of them twice** —
+CMake's Makefile generator had not run its `cmake_clean_target` step, and
+`ar qc` appends to an existing archive rather than truncating it, so a
+rebuild that added four source files re-appended all 487 old objects
+alongside the 491 new ones. The archive had grown from 348 MB to 694 MB. The
+tell is a report whose two sides name the *same* object of the *same*
+archive:
+
+```
+libnilusr_game_client.a(activitylist.o): in function `ActivityList_Init()':
+  multiple definition of `ActivityList_Init()';
+  libnilusr_game_client.a(activitylist.o): first defined here
+```
+
+Before trusting any duplicate count, check:
+
+```sh
+for a in build_full/engine_port/libnilusr_*.a; do
+  powerpc-eabi-ar t "$a" | sort | uniq -d | grep -q . && echo "STALE: $a"
+done
+```
+
+Deleting the archive and rebuilding that one target fixes it.
+
+#### Configure check
+
+The default `HL2U_FULL_ENGINE=OFF` configure (§7's first `cmake` invocation,
+minus `-DHL2U_FULL_ENGINE=ON`) was re-run in a scratch directory after every
+step above and still succeeds. It matters more this pass than last: step C
+moved `platform/wiiu/*.cpp` and `gl_warp.cpp` out of `hl2u`'s own source list
+and into libraries defined inside the `HL2U_USE_VENDORED_NILUSR` block, and
+step D changed what `nilusr_materialsystem`, `nilusr_vgui2` and
+`nilusr_engine_bootstrap` compile — all of it on the shipping target's link
+line. (`find_package(Python3)` needs `-DPython3_EXECUTABLE=` passed
+explicitly in the devkitPro MSYS2 shell, as §7 already notes.)
+
 ---
 
 ## 3. Duplicate definitions
@@ -855,6 +1196,54 @@ need a deletion, gated on the corresponding engine file actually working.** That
 is the honest reason this table is a plan and not a patch: `bsp_render.cpp` still
 draws the world today and `gl_rsurf.cpp` has never run.
 
+#### Prior art: Valve shipped a single-image build of this engine
+
+`engine_port/nilusr/common/staticlink/system.h` is in the vendored tree, 544
+lines, and it is Valve's own answer to exactly the problem section 3 is
+about — written for the Xbox 360, where there are no DLLs at all.
+
+Under `#if defined(_STATIC_LINKED)` it does two things. The first is a
+`DynamicLibraryList`: a singly linked list of `(subsystem name,
+CreateInterface)` pairs, populated from a static constructor by a
+`PUBLISH_DLL_SUBSYSTEM()` macro that each module expands once against its own
+`_SUBSYSTEM` define, so that code which expects to `dlopen` a sibling module
+and call its exported `CreateInterface` gets a spoofed one instead. The
+second is a block of **458 `MAKE_NAME_UNIQUE` renames** — `#define CBasePanel
+MAKE_NAME_UNIQUE(CBasePanel)` at line 104 among them — that textually
+suffix a colliding class or function name per translation unit before the
+compiler ever sees it.
+
+Two things follow from this being in the tree.
+
+- **It is inactive in this build.** No target defines `_STATIC_LINKED`
+  (`grep` over `engine_port/CMakeLists.txt` finds nothing), so every one of
+  those 458 macros expands to nothing and the header's other half compiles to
+  an empty list. Nothing above depended on it and nothing above was fighting
+  it.
+- **The port already has its first half.** `Sys_LoadModule` returning
+  `SYS_STATIC_SELF_MODULE` and `Sys_GetFactory` mapping it to this image's
+  own factory (README, "Porting notes") is the same idea with one entry
+  instead of a list, and it works because — as section 3.4 measured — there
+  is exactly one `CreateInterface` and one `InterfaceReg` list in this image
+  anyway.
+
+The half that is *not* reused is the renaming, and that is the whole of what
+section 3.5 decided between. `MAKE_NAME_UNIQUE` is option B1 by another
+name, and it carries B1's failure mode in its most concrete possible form: a
+hand-maintained list of 458 names that has to be right, that says nothing
+about the 1789 `game/shared` symbols this port collides on (Valve's list
+predates none of them being a problem — on 360 the game DLLs were separate
+`.xex` sections of the same build, with their own `_SUBSYSTEM`), and that
+goes silently wrong the moment a name becomes a duplicate after the list was
+written. B2 needed neither a list nor a source change and covered all 1789
+automatically, which is why it was preferred.
+
+None of that makes the header irrelevant. It is the proof that a single-image
+build of this engine is something Valve shipped, not something this port is
+inventing — and if `_SUBSYSTEM`-style per-module factories are ever wanted
+(section 6's `CAppSystemGroup` question touches this), the machinery is
+already vendored and only needs a define.
+
 ---
 
 ## 4. Reading the two numbers together
@@ -878,11 +1267,29 @@ one-offs.
 
 ---
 
-## 5. Recommended order of attack
+## 5. Order of attack — all four steps are done (2026-09-18)
 
-Each step is chosen so that it can be finished and verified on its own, and so
-that a later step's failure cannot be blamed on an earlier one. Numbers are the
-symbols each step removes from the 436.
+This section was written as a forecast, against the 436 undefined symbols of
+§2.1, and it is kept below as written because the estimates are half the
+record. Everything in it has landed. What actually happened to each step is
+measured in §2.4 (step 1) and §2.5 (steps 2 to 4).
+
+| step, as planned | state | measured in |
+|---|---|---|
+| **1.** Compile the modules that already exist (~305 symbols) | **done** — 436 undefined symbols to 116, across eight separately re-measured additions | §2.4 |
+| **2.** Decide the client/server shared-code policy, then enforce it | **decided** — B2, one image with two symbol tables; option C, one authoritative `game/shared`, was measured and rejected — and now **enforced**: 1946 duplicate reports to 14 | §3.5, §2.5 step E |
+| **3.** Write `IVideoMode` for GX2 (68 sites) | **done** — `sys_getmodes.cpp` carries `__WIIU__` branches alongside its `WIN32`/`USE_SDL` ones (`7fbd382`), and `IVideoMode` left the undefined table entirely | §2.4 |
+| "then, in order" — `game`/`IGame` over `sys_stubwind.cpp` | **done** — that file now compiles non-empty under `__WIIU__` (`abd3f66`) and supplies `game`, the VCR globals and `VCR_EnterPausedState()` | §2.5, baseline row |
+| — `cdll_engine_int.cpp` (266 sites) | **done** (`776209f` + the CMake half) | §2.5 step A |
+| — `EngineVGui()` (90 sites) | **done** (`592bf0b` + the CMake half) | §2.5 step A |
+| — an `IAudioDevice` over `src/audio/snd_wiiu.cpp` | **done differently** (`05a390e`): the engine selects `Audio_GetNullDevice()`, Valve's own headless fallback, **not** an adapter over the port's AX backend. It links; it makes no sound. The adapter is still owed | §2.5 step A |
+| — a `stub_steam` expansion covering `CSteam3Server` | **done, and not as a stub** — `sv_steamauth.cpp` itself compiles now (`ea85ef0`), so `CSteam3Server` is Valve's | §2.5 step A |
+
+The probe now fails on **one undefined symbol and fourteen duplicate
+definitions**, down from 436 and 1801. The original text follows, then §5.1
+replaces its last paragraph with what is actually left.
+
+---
 
 **1. Compile the modules that already exist.** `common/netmessages.cpp`,
 `game/shared/choreo{actor,channel,event,scene}.cpp`, `particles/` (10 files),
@@ -915,6 +1322,132 @@ Then, in order: `game`/`IGame` over the existing `sys_stubwind.cpp`;
 Only after all of that does the *first* combined link attempt make sense, and at
 that point §3.4's four silent interface collisions have to be resolved — by
 deleting the port's shim, not by hoping about initialiser order.
+
+### 5.1 What is actually left, in dependency order
+
+That last paragraph is still the right shape and is still ahead of us. The
+probe is not the combined link attempt: it links an empty `main()` against
+every module, and `hl2u` links exactly what it linked before. Five things
+stand between the two, and the first three are link work that can be finished
+and measured without running anything.
+
+#### 5.1.1 The one undefined symbol
+
+`AddBuiltInParticleForceGenerators()`, one call site, from
+`particles/addbuiltin_ops.cpp:29` inside
+`CParticleSystemMgr::AddBuiltinSimulationOperators()`. Its definition is in
+`particles/builtin_particle_forces.cpp`, which no target compiles because it
+includes `../common/blobulator/Physics/PhysParticle.h`,
+`PhysParticleCache_inl.h` and `PhysTiler.h`.
+
+**Blobulator is not in this tree and it is not in the submodule either.**
+`find . -ipath '*blobulator*'` from the repo root finds nothing, including
+under `third_party/nilusr`, which is checked out at `ed8209cc`
+(`1.16-110-ged8209cc`). So "vendor it from the submodule" is not an option
+that exists; someone would have to find Valve's Blobulator source elsewhere
+and vendor 30-odd files of fluid-surface tiling to get one function.
+
+Two options, and they are not close:
+
+1. **Stub the one function.** `AddBuiltInParticleForceGenerators()` registers
+   the wind/attractor/drag force operators into the particle system's
+   operator table. A `__WIIU__` definition that registers nothing costs one
+   file and loses the builtin particle *forces* — not particles, not
+   emitters, not renderers, all of which are in the nine files that do
+   compile. Any `.pcf` that uses a force operator gets that operator missing
+   by name, which the particle system already handles (it warns and skips).
+2. **Vendor Blobulator.** Correct, and out of proportion: a multi-file
+   third-party-shaped import to restore force operators that
+   `d1_trainstation_01` does not obviously need, in a renderer that has never
+   drawn a particle.
+
+Recommendation: stub it, in a port-owned file, with the reason written down
+and a pointer back here. This is the one thing on the list that must happen
+before *anything* links.
+
+#### 5.1.2 The fourteen duplicate definitions
+
+All thirteen distinct symbols are vendored-library-against-vendored-library,
+and every pair is two modules that upstream ships as separate DLLs. §3.5's B2
+machinery — partial link with `ld -r --whole-archive`, then
+`objcopy --keep-global-symbols=<exports>` — is exactly the tool for that, it
+is already written as the `hl2u_add_game_module()` CMake function, and it
+generalises: nothing in it is specific to `game/client` or `game/server`.
+
+**Measured, and this is the finding that makes the recommendation easy:
+`nilusr_datacache`, `nilusr_studiorender` and `nilusr_vphysics` would each
+have to export nothing.** Taking every strong symbol each defines,
+intersecting with every undefined reference in the rest of the image, and
+subtracting everything another library also defines gives the empty set for
+all three — the same test §2.5 step E ran on the game archives. Their
+interfaces are reached by version string through `CreateInterface`, and
+`g_pMDLCache`/`g_pStudioRender`/`g_pPhysicsCollision` are tier3 globals that
+`ConnectTier3Libraries` fills at runtime, not link-time symbols.
+
+| symbols | pair | resolution |
+|---|---|---|
+| `studiohdr_t::{GetVirtualModel,FindModel,GetAnimBlock,GetAutoplayList}`, `virtualgroup_t::GetStudioHdr` (5) | `engine/ModelInfo.cpp` vs `datacache/mdlcache.cpp` | **localise `nilusr_datacache`.** Both are real implementations, not a copy: the engine's route through `modelloader`, `mdlcache.cpp`'s through its own cache. They must stay two objects, and §3.3 already named the engine's as the one the engine should bind to |
+| `developer` (1) | `engine/host.cpp` vs `datacache/datacache.cpp` | same change — an engine-owned ConVar `datacache.cpp` declares again |
+| `mstudiomodel_t::CacheVertexData` (1) | `engine/l_studio.cpp` vs `studiorender/studiorendercontext.cpp` | **localise `nilusr_studiorender`.** Same shape: the vertex-data callback each module supplies for itself |
+| `physcollision` (1) | `engine/cmodel_bsp.cpp` vs `vphysics/physics_collide.cpp` | **localise `nilusr_vphysics`.** §3.2's second row: a concrete engine singleton against a module's cached pointer of the same name. They are not the same type and must stay two objects |
+| `IVP_Controller_Raycast_Airboat_Vector_of_Cores_1`'s constructor (1 symbol, reported twice) | `vphysics/physics_airboat.cpp` vs `ivp` | the same change covers it — a container macro-instantiated from `ivp/ivp_utility/ivu_vector.hxx` in two translation units with no COMDAT, so the vphysics copy simply goes private |
+
+That is 10 of the 14 reports and 9 of the 13 distinct symbols, for three
+`hl2u_add_game_module()` calls and three empty exports files.
+
+The last four cannot be solved that way, because `nilusr_materialsystem`,
+`nilusr_vgui_surfacelib` and `nilusr_gameui` are on `hl2u`'s link line and
+other modules *do* reach into them by symbol. Each is one name:
+
+| symbol | pair | resolution |
+|---|---|---|
+| `COM_GetModDirectory()` | `engine/common.cpp` vs `materialsystem/shadersystem.cpp` | **exclude one definition.** `shadersystem.cpp` carries its own copy of a function `engine/common.cpp` also defines and upstream's materialsystem.dll needs because it has no engine to ask. Here it does. Narrow `objcopy --localize-symbol=` on `nilusr_materialsystem`, or a `__WIIU__` guard on `shadersystem.cpp`'s copy — the first keeps the vendored file untouched and is the same tool at single-symbol granularity |
+| `mat_debugalttab` | `engine/matsys_interface.cpp` vs `materialsystem/cmaterialsystem.cpp` | same, same archive, and the README already documents `cmaterialsystem.cpp` as the file where this port has had to `__DEVKITPPC__`-guard re-exported names before |
+| `cl_language` | `engine/cl_main.cpp` vs `vgui_surfacelib/linuxfont.cpp` | same — the font backend reads the language ConVar and declares its own when there is no engine |
+| `g_pSourceVR` | `engine/sys_dll2.cpp` vs `gameui/GameUI_Interface.cpp` | same, and this is now **the entire** engine-vs-gameui collision: `nm` over both archives, strong symbols only, finds no other. `CBasePanel` went with `bd1f327` |
+
+For all four, the storage is what collides, not the behaviour: §3.2's point
+stands that two `ConVar` objects with one name is normal Source and
+`ConVar_Register` links them. Localising the non-owning copy makes the whole
+of that library bind to the engine's object instead, which is closer to what
+the code means than two objects were.
+
+#### 5.1.3 The 23 port-vs-engine collisions
+
+§3.5's second table. They cannot appear in the probe — `src/world/` and
+`src/engine/` are `hl2u`'s own objects, not a library — and they become real
+the instant `hl2u` links `nilusr_engine`. Re-measured with `nm` after this
+pass: still exactly 23, still the same 23. None needs a linker trick; every
+one is a deletion in `src/world/` or `src/engine/`, and every deletion is
+gated on the engine file that replaces it actually working. That is not link
+work, which is why it is third and not first.
+
+#### 5.1.4 The first combined link attempt
+
+Only after 5.1.1 to 5.1.3 does putting `nilusr_engine` and the two game
+modules on `hl2u`'s own link line mean anything. At that point §3.4's four
+silent interface-version collisions become live — `IEngineSound`,
+`IMatchmaking`, `IXboxSystem` and `IGameUIFuncs` are registered by both
+`src/engine/engine_misc.cpp` and a vendored engine file that compiles today,
+with no diagnostic of any kind, resolved by static-initialiser order. They
+have to be fixed by **deleting the port's shim**, not by reasoning about
+constructor order. The audit that finds them reads the version *strings*
+passed to `EXPOSE_SINGLE_INTERFACE_GLOBALVAR`, not the `_reg` symbol names
+the README's existing check greps for, and it is worth writing before the
+link rather than after.
+
+#### 5.1.5 Everything in §6
+
+None of the above makes anything run. §6 is unchanged and is the real
+remainder: `CAppSystemGroup` or a deliberate decision not to have one (the
+code compiles now — `nilusr_appframework` — which answers nothing about
+whether `Host_Init` should run under it); `Host_Init`'s non-symbol
+preconditions; `CEngineAPI::Run`/`Host_Frame` driving a frame instead of
+`main.cpp`'s loop, which means the world render path becomes
+`gl_rsurf.cpp`'s; vphysics and IVP executing their first instruction; the
+entity system spawning `d1_trainstation_01`'s hundreds of entities; VPAD
+input; and a memory budget nobody has drawn up. Linking really is the
+smallest part of that list.
 
 ---
 
