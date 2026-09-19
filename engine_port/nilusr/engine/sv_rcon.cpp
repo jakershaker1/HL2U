@@ -22,7 +22,13 @@
 #define closesocket close
 #define WSAGetLastError() errno
 #define ioctlsocket ioctl
-#ifdef OSX
+// HL2U: __WIIU__ joins OSX here. Everything else this POSIX branch reaches -
+// <sys/socket.h>, <netinet/in.h>, <netinet/tcp.h>, <sys/ioctl.h>, send/recv/
+// close/ioctl - comes from wut's nsysnet unchanged; MSG_NOSIGNAL is the only
+// name missing, and 0 is the right value for the same reason it is on OSX and
+// Win32: the flag exists only to suppress SIGPIPE on a closed peer, and Cafe
+// OS raises no SIGPIPE.
+#if defined( OSX ) || defined( __WIIU__ )
 #define MSG_NOSIGNAL 0
 #endif
 #endif

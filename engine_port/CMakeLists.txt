@@ -14,16 +14,22 @@ option(HL2U_FULL_ENGINE
 
 set(HL2U_VENDORED_NILUSR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/nilusr")
 
+# platform/wiiu/*.cpp used to be listed here, compiled directly into hl2u.
+# They are now the hl2u_platform static library, defined below next to the
+# vendored targets, because hl2u is no longer the only target that needs them:
+# hl2u_linkprobe's undefined list has always carried dlclose, dlsym,
+# __sync_bool_compare_and_swap_8 and pthread_kill purely because the objects
+# that define them were the executable's own and no archive held them
+# (docs/ENGINE_BRINGUP.md section 2.3 counts this as "port objects outside any
+# library"). One library, linked by both, removes that whole family.
+#
+# The move costs nothing at hl2u's end: the library is whole-archived, so the
+# same objects reach the same link line, in nearly the same place - see the
+# note in HL2U_WHOLE_ARCHIVE_LIBS. It lives inside the vendored-Nilusr block
+# because every file in it includes tier0/tier1/tier2 headers and none of them
+# could ever build without them.
 set(ENGINE_PORT_SOURCES
         src/main.cpp
-        platform/wiiu/platform_wiiu.cpp
-        platform/wiiu/dlfcn_wiiu.cpp
-        platform/wiiu/atomic64_wiiu.cpp
-        platform/wiiu/pthread_compat_wiiu.cpp
-        platform/wiiu/tls_wiiu.cpp
-        # Minimal IInputSystem. vguimatsurface dereferences g_pInputSystem
-        # unconditionally every frame; Source's real one is SDL-based.
-        platform/wiiu/inputsystem_wiiu.cpp
         # Sound. Source's own audio stack is the closed half of the engine, so
         # this is AX plus a software mixer - see src/audio/snd_wiiu.h.
         src/audio/snd_wiiu.cpp
@@ -63,17 +69,12 @@ if(HL2U_USE_VENDORED_NILUSR)
             src/world/ent_load.cpp
             src/world/sky_draw.cpp
 
-            # Valve's own skybox, compiled unmodified. sky_draw.cpp is now the
-            # adapter between the port's camera and this, rather than a second
-            # implementation of the same box - which is what it was, complete
-            # with a face-order bug (docs/WORLD.md 9.8.1) that gl_warp's own
-            # skytexorder table makes impossible.
-            #
-            # Compiles clean against the world-module flags. The three symbols
-            # it needs that no linked library provides - g_CurrentViewOrigin,
-            # g_CurrentViewForward and mat_loadtextures - are defined in
-            # sky_draw.cpp, the same way bsp_load.cpp defines host_state.
-            nilusr/engine/gl_warp.cpp
+            # nilusr/engine/gl_warp.cpp used to be listed here. It is the
+            # hl2u_glwarp library now, for the same reason hl2u_platform
+            # exists: R_DrawSkyBox/R_LoadSkys/R_UnloadSkys were undefined in
+            # every link-probe measurement (3 symbols, 4 sites) purely because
+            # the only object defining them was the executable's own. Same
+            # file, same flags, same behaviour - see hl2u_glwarp below.
 
             # The engine-side interfaces Valve's gameui is written against.
             # These DO expose interfaces through InterfaceReg (IVEngineClient,
@@ -356,6 +357,43 @@ if(HL2U_USE_VENDORED_NILUSR)
         )
         target_link_libraries(nilusr_tier2 PUBLIC
             nilusr_tier1 nilusr_mathlib nilusr_build_settings)
+
+        # ------------------------------------------------------------------
+        # hl2u_platform: the port's own Espresso/Cafe OS layer.
+        #
+        # These are the files ENGINE_PORT_SOURCES used to name directly. They
+        # are a library now so that hl2u and hl2u_linkprobe can both have
+        # them; nothing about what they are or what they do has changed.
+        #
+        # Defined here, immediately after nilusr_tier2, because that is the
+        # deepest vendored dependency any of them has (tier2/tier2.h in
+        # inputsystem_wiiu.cpp, tier1/interface.h in dlfcn_wiiu.cpp,
+        # tier0/dbg.h in most of them) and nothing later is needed.
+        # ------------------------------------------------------------------
+        add_library(hl2u_platform STATIC
+            platform/wiiu/platform_wiiu.cpp
+            platform/wiiu/dlfcn_wiiu.cpp
+            platform/wiiu/atomic64_wiiu.cpp
+            platform/wiiu/pthread_compat_wiiu.cpp
+            # POSIX entry points newlib declares but does not define, the
+            # companion to pthread_compat_wiiu.cpp above: alarm (tier0's
+            # watchdog), getuid/getpwuid (host_phonehome's user lookup),
+            # getrusage (baseserver's CPU stat) and futimes (XUnzip's mtime
+            # stamp). Every one of them is a facility this console does not
+            # have, and in every case Valve's caller already handles the
+            # answer given - see the reasons in the file.
+            platform/wiiu/libc_compat_wiiu.cpp
+            platform/wiiu/tls_wiiu.cpp
+            # Minimal IInputSystem. vguimatsurface dereferences g_pInputSystem
+            # unconditionally every frame; Source's real one is SDL-based.
+            platform/wiiu/inputsystem_wiiu.cpp
+        )
+        target_include_directories(hl2u_platform PUBLIC
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${HL2U_VENDORED_NILUSR_DIR}/public"
+        )
+        target_link_libraries(hl2u_platform PUBLIC
+            nilusr_tier2 nilusr_tier1 nilusr_mathlib nilusr_build_settings)
 
         # Studio model decode, straight from the vendored tree - the layer the
         # port used to hand-roll in src/world/mdl_load.cpp + mdl_anim.cpp.
@@ -1091,7 +1129,64 @@ if(HL2U_USE_VENDORED_NILUSR)
         # CafeOS platform module does not define that link feature, and
         # the generator expression silently expands to nothing, dropping
         # the library from the link line entirely.
+        # ------------------------------------------------------------------
+        # hl2u_glwarp: Valve's own skybox, compiled unmodified.
+        #
+        # src/world/sky_draw.cpp is the adapter between the port's camera and
+        # this, rather than a second implementation of the same box - which is
+        # what it was, complete with a face-order bug (docs/WORLD.md 9.8.1)
+        # that gl_warp's own skytexorder table makes impossible.
+        #
+        # Compiles clean against the world-module flags. The three symbols it
+        # needs that no linked library provides - g_CurrentViewOrigin,
+        # g_CurrentViewForward and mat_loadtextures - are defined in
+        # sky_draw.cpp, the same way bsp_load.cpp defines host_state.
+        #
+        # The include list below is hl2u's own, verbatim, because that is the
+        # flag set this file has always compiled against; the point of the
+        # library is only to put the object somewhere both targets can reach.
+        # It is NOT whole-archived: it exposes no InterfaceReg, and every
+        # symbol in it is referenced by name, so an ordinary archive link
+        # pulls it in.
+        #
+        # nilusr_engine still excludes engine/gl_warp.cpp by name - now
+        # because this target compiles it, rather than because hl2u does.
+        # ------------------------------------------------------------------
+        add_library(hl2u_glwarp STATIC nilusr/engine/gl_warp.cpp)
+        target_include_directories(hl2u_glwarp PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${HL2U_VENDORED_NILUSR_DIR}/public"
+            "${HL2U_VENDORED_NILUSR_DIR}/engine"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/engine"
+            "${HL2U_VENDORED_NILUSR_DIR}/common")
+        target_link_libraries(hl2u_glwarp PUBLIC
+            nilusr_materialsystem nilusr_studio nilusr_tier3 nilusr_tier2
+            nilusr_mathlib nilusr_build_settings)
+
         set(HL2U_WHOLE_ARCHIVE_LIBS
+            # hl2u_platform is first in this list on purpose. It is here for
+            # two independent reasons, neither of them the "registers an
+            # interface" one the rest of the list is about - although
+            # inputsystem_wiiu.cpp does register IInputSystem, so that reason
+            # applies too:
+            #
+            #  - tls_wiiu.cpp defines __syscall_tls_create/set/get/delete,
+            #    which libsysbase resolves as WEAK references. Nothing
+            #    references them strongly, so in an ordinary archive link the
+            #    linker would not pull that object in at all, the weak
+            #    references would resolve to zero, and tier0's thread-local
+            #    g_nThreadID would kill the process before main() with
+            #    "Out of thread local storage!" - the exact failure the
+            #    README's TLS note describes, reintroduced silently.
+            #  - Being first keeps these objects where they used to be. They
+            #    were hl2u's own sources, i.e. at the very front of the link
+            #    line, which on this toolchain means their constructors run
+            #    LAST (devkitPPC walks .ctors backward - see the README's
+            #    init_priority note). First in this group is the nearest
+            #    position to that, and tier0 stays last on the whole line,
+            #    which is the invariant that note actually depends on.
+            hl2u_platform
             # CSoundEmitterSystemBase registers VSoundEmitter002 from a static
             # initializer and nothing calls into the library by symbol, so a
             # normal link drops the object entirely and the factory lookup
@@ -1129,6 +1224,10 @@ if(HL2U_USE_VENDORED_NILUSR)
             -Wl,--whole-archive
             ${HL2U_WHOLE_ARCHIVE_LIBS}
             -Wl,--no-whole-archive
+            # Valve's skybox, moved out of hl2u's own sources so the probe can
+            # have it too. Ahead of the vgui/material stack because gl_warp.cpp
+            # calls into materialsystem and tier2, not the other way round.
+            hl2u_glwarp
             nilusr_vgui_controls
             nilusr_vgui_surfacelib
             nilusr_shaderlib
@@ -1292,7 +1391,15 @@ if(HL2U_USE_VENDORED_NILUSR)
 
             # --- one-line fixes, deliberately not made in this pass so the
             #     measurement stays honest about what is untouched source.
-            sv_rcon.cpp                    # MSG_NOSIGNAL only defined under POSIX/OSX branches; wut has none
+            # sv_rcon.cpp is no longer excluded. Its one blocker really was
+            # the single missing name the old comment named: everything else
+            # its POSIX branch reaches - <sys/socket.h>, <netinet/in.h>,
+            # <netinet/tcp.h>, <sys/ioctl.h>, send/recv/close/ioctl - comes
+            # from wut's nsysnet unchanged, with no shim in
+            # platform/wiiu/compat needed. Verified by compiling it against
+            # this target's exact flags: MSG_NOSIGNAL was the only error, and
+            # it is now defined for __WIIU__ alongside OSX in the file's own
+            # #if chain. Defines RCONServer() and the CRConServer methods.
             sv_uploadgamestats.cpp         # htons used without <arpa/inet.h>
             # sv_steamauth.cpp is no longer excluded: its Steam #if now has a
             # Wii U branch (commit ea85ef0), so CSteam3Server and Steam3Server()
@@ -1744,6 +1851,73 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_link_libraries(nilusr_mathlib_polyhedron PUBLIC
             nilusr_mathlib nilusr_build_settings)
 
+        # ---- nilusr_mathlib_simd -------------------------------------------
+        #
+        # The other two files nilusr_mathlib's comment excludes as "nothing
+        # built so far references [them]". Step 1 made that stale: compiling
+        # polyhedron.cpp was the first thing in this build to call RandSIMD /
+        # SeedRandSIMD / GetSIMDRandContext / ReleaseSIMDRandContext
+        # (randsse.cpp), and the particle and displacement code calls
+        # NoiseSIMD (ssenoise.cpp) - 5 symbols, 48 reference sites, the
+        # largest single family left after step 1.
+        #
+        # They compile untouched. The SSE intrinsics they are written in route
+        # through common/sse2c.h, the portable scalar stand-in nilusr_mathlib
+        # already builds sse.cpp/powsse.cpp/sseconst.cpp against, so there was
+        # nothing platform-shaped here at all - verified by compiling both
+        # against nilusr_mathlib's exact flags: zero errors, zero warnings.
+        #
+        # simdvectormatrix.cpp, the third name in that comment, is still not
+        # compiled: nothing on the link line references CSIMDVectorMatrix, and
+        # it also compiles clean, so it is a one-line addition the day
+        # something does.
+        #
+        # Separate from nilusr_mathlib for the same reason as
+        # nilusr_mathlib_polyhedron above: that target is linked into hl2u
+        # unconditionally and this pass adds nothing to hl2u's link line.
+        add_library(nilusr_mathlib_simd STATIC
+            nilusr/mathlib/randsse.cpp
+            nilusr/mathlib/ssenoise.cpp)
+        target_link_libraries(nilusr_mathlib_simd PUBLIC
+            nilusr_mathlib nilusr_build_settings)
+
+        # ---- nilusr_appframework -------------------------------------------
+        #
+        # CAppSystemGroup - Source's application framework: the object that
+        # owns the ordered list of IAppSystems, calls Connect/Init/Shutdown on
+        # each in dependency order, and hands out the factory they resolve one
+        # another through. 11 undefined symbols, 18 reference sites, all from
+        # engine/sys_dll2.cpp's CModAppSystemGroup and its friends.
+        #
+        # appframework.vpc lists five sources. Three are other platforms'
+        # (vguimatsysapp.cpp and winapp.cpp are [$WIN32], sdlmgr.cpp is [$SDL],
+        # glmrendererinfo_osx.mm is [$OSXALL]) and the POSIX pair is what is
+        # here. Its fifth entry, public/filesystem_init.cpp, is deliberately
+        # NOT repeated: nilusr_engine_bootstrap and nilusr_vgui2 already
+        # compile it, and a third copy would be a duplicate definition the
+        # moment all three archives meet. Both files compile unmodified
+        # against nilusr_engine's flags - checked by compiling them, not by
+        # reading their includes.
+        #
+        # posixapp.cpp is the POSIX entry-point wrapper. It defines AppMain and
+        # CSteamApplication, NOT main(), so it can sit in this archive without
+        # fighting the probe's own main() or hl2u's.
+        #
+        # Whether the port should ever RUN under a CAppSystemGroup - against
+        # engine_port/src/main.cpp's hand-rolled startup, which the README
+        # documents at length - is section 6's open question and is not decided
+        # by compiling this. The target exists so that the link probe stops
+        # reporting the framework as missing code.
+        add_library(nilusr_appframework STATIC
+            nilusr/appframework/AppSystemGroup.cpp
+            nilusr/appframework/posixapp.cpp)
+        target_include_directories(nilusr_appframework PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/public/appframework")
+        target_include_directories(nilusr_appframework PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/wiiu/compat")
+        target_link_libraries(nilusr_appframework PUBLIC
+            nilusr_tier3 nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
         # ---- nilusr_tier0_extra -------------------------------------------------
         #
         # Bring-up step 1, docs/ENGINE_BRINGUP.md section 5 point 7, second
@@ -1764,9 +1938,19 @@ if(HL2U_USE_VENDORED_NILUSR)
         # A separate library for the same isolation reason as
         # nilusr_mathlib_polyhedron above: nilusr_tier0 is linked into hl2u
         # unconditionally.
+        # fasttimer.cpp joins them for the same reason and with the same
+        # isolation: it is the only definition of g_ClockSpeed,
+        # g_ClockSpeedSecondsMultiplier, g_ClockSpeedMillisecondsMultiplier
+        # and CClockSpeedInit::Init (30 reference sites at the step-1
+        # measurement), and nilusr_tier0's list never had it because nothing
+        # hl2u links calls CFastTimer. It needed one vendored fix, recorded in
+        # docs/ENGINE_BRINGUP.md: g_ClockSpeed must be the rate of the counter
+        # CCycleCount::Sample() reads, and on PowerPC that is the time-base
+        # register, not the core clock. See the // HL2U: comment in the file.
         add_library(nilusr_tier0_extra STATIC
             nilusr/tier0/cpumonitoring.cpp
-            nilusr/tier0/systeminformation.cpp)
+            nilusr/tier0/systeminformation.cpp
+            nilusr/tier0/fasttimer.cpp)
         target_include_directories(nilusr_tier0_extra PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/tier0"
             "${CMAKE_CURRENT_SOURCE_DIR}/platform/wiiu/compat")
@@ -1903,6 +2087,8 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_public_disp
             nilusr_public_netutils
             nilusr_mathlib_polyhedron
+            nilusr_mathlib_simd
+            nilusr_appframework
             nilusr_tier0_extra)
         add_executable(hl2u_linkprobe linkprobe/main.cpp)
         target_link_libraries(hl2u_linkprobe PRIVATE
@@ -1910,6 +2096,10 @@ if(HL2U_USE_VENDORED_NILUSR)
             ${HL2U_LINKPROBE_NEW_LIBS}
             ${HL2U_WHOLE_ARCHIVE_LIBS}
             -Wl,--no-whole-archive
+            # Valve's skybox, moved out of hl2u's own sources so the probe can
+            # have it too. Ahead of the vgui/material stack because gl_warp.cpp
+            # calls into materialsystem and tier2, not the other way round.
+            hl2u_glwarp
             nilusr_vgui_controls
             nilusr_vgui_surfacelib
             nilusr_shaderlib
