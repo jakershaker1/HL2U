@@ -653,3 +653,49 @@ boundary: add it to the exports file with a comment saying which module needs
 it and why nothing else can provide it, or find the shared `public/` source
 that should have been compiled once instead — that is what every export
 measured so far has turned out to be.
+
+### Interface version-string collisions
+
+See docs/ENGINE_BRINGUP.md §3.4. `EXPOSE_SINGLE_INTERFACE_GLOBALVAR` and
+`EXPOSE_INTERFACE` each create a file-local static `InterfaceReg` whose
+constructor registers a `(version string, factory)` pair on one process-wide
+list (there is only one `tier1/interface.cpp` in this image, so only one
+`InterfaceReg::s_pInterfaceRegs` — see README.md's porting notes). If two
+translation units register the *same* version string, `CreateInterface`
+silently returns whichever constructor ran first, decided by static-init
+order rather than by which module actually asked. This is the one failure in
+this section that a passing build cannot rule out: the `InterfaceReg`
+objects are file-local statics, so there are no duplicate *symbols*, and the
+`powerpc-eabi-nm ... | grep '_reg$'` check two commands up the file — which
+lists registration symbols — does not catch it either, because those symbol
+names are unique per translation unit even when the *string arguments* they
+register collide. The build links, the binary runs, and an interface
+silently resolves to the wrong implementation.
+
+```sh
+python tools/interface_audit.py build/engine_port/hl2u.elf
+python tools/interface_audit.py build_full/engine_port/hl2u.elf  # if it exists
+```
+
+**A pass prints `interface_audit: PASS` and exits 0.** A failure prints
+`interface_audit: FAIL` and, for each colliding version string, both
+registrants — the file (or archive member) and the enclosing function or
+section — and exits 1.
+
+On a `-DHL2U_FULL_ENGINE=ON` tree, also check the archives that get
+`--whole-archive`d onto `hl2u`'s link line before they are actually linked,
+since a whole-archived library contributes every member regardless of
+whether anything references it by symbol:
+
+```sh
+python tools/interface_audit.py build_full/engine_port/lib{hl2u_platform,nilusr_soundemitter,nilusr_filesystem,nilusr_materialsystem,nilusr_shaderapiwiiu,nilusr_shaderwiiu,nilusr_vstdlib,nilusr_vgui2,nilusr_vguimatsurface,nilusr_gameui,nilusr_engine}.a
+```
+
+This does not by itself prove `hl2u.elf` is clean: a version string can
+collide between one of these archives and an object that is not itself
+whole-archived (the port's own `src/engine/*.o`, or `nilusr_engine_bootstrap`
+— see docs/ENGINE_BRINGUP.md §3.4's table), and such a collision will not
+show up until that combination is actually on `hl2u`'s link line. Running the
+tool against `hl2u.elf` once that link line exists is what closes the gap;
+until then, list the specific objects on both sides of a suspected collision
+(as docs/ENGINE_BRINGUP.md §3.4 does) as extra arguments.
