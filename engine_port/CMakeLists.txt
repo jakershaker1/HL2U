@@ -1807,16 +1807,29 @@ if(HL2U_USE_VENDORED_NILUSR)
         # every builtin operator/initializer/emitter/force/renderer).
         # particles.vpc lists 10 files; 9 are compiled here.
         #
-        # builtin_particle_forces.cpp is excluded and left untouched, like
-        # the incomplete-vendoring entries in section 1.3: it #includes
+        # builtin_particle_forces.cpp was excluded through docs/ENGINE_BRINGUP.md
+        # section 2.6's predecessor passes as unbuildable: it #includes
         # "../common/blobulator/Physics/PhysParticle.h",
         # "PhysParticleCache_inl.h" and "PhysTiler.h", and no
         # common/blobulator directory exists anywhere in this tree (checked
         # with `find . -ipath '*blobulator*'` from the repo root - nothing,
-        # not even under third_party). This is not a Wii U problem or an
-        # include-path problem; the source was never vendored, so nothing
-        # short of writing the Blobulator wind/force library from scratch
-        # would make this file compile on any platform.
+        # not even under third_party). That premise does not survive actually
+        # trying to compile the file, which section 2.6 does: the three
+        # includes are gated behind `#ifdef USE_BLOBULATOR`, no target in
+        # this CMakeLists (nor nillerusr's own particles.vpc/wscript, whose
+        # `defines = []` is checked in) ever defines USE_BLOBULATOR, and the
+        # file's own second half unconditionally `#undef`s it anyway
+        # ("TODO (Ilya): Must fix this code" - upstream's own comment) before
+        # the one class that needs it, C_OP_LennardJonesForce. So the
+        # blobulator-gated code - the #includes and that one class - is dead
+        # on every platform, this port included, and the file compiles
+        # cleanly to a real AddBuiltInParticleForceGenerators() registering
+        # the three operators that do not need Blobulator: C_OP_RandomForce,
+        # C_OP_TwistAroundAxis, C_OP_AttractToControlPoint. Verified with a
+        # standalone -fsyntax-only pass and a full compile against
+        # nilusr_particles' exact flags (0 errors, the object defines
+        # _Z33AddBuiltInParticleForceGeneratorsv and no Lennard-Jones
+        # symbols) before trusting this comment over the old one.
         #
         # No new include dirs needed: everything these files reach
         # (materialsystem/*.h, vtf/vtf.h, studio.h, dmxloader/*.h,
@@ -1832,7 +1845,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/particles/builtin_constraints.cpp
             nilusr/particles/builtin_initializers.cpp
             nilusr/particles/builtin_particle_emitters.cpp
-            # builtin_particle_forces.cpp - see above, missing blobulator/
+            nilusr/particles/builtin_particle_forces.cpp
             nilusr/particles/builtin_particle_ops.cpp
             nilusr/particles/builtin_particle_render_ops.cpp
             nilusr/particles/particle_sort.cpp
@@ -1870,11 +1883,26 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_include_directories(nilusr_matsys_controls PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/vgui2/src"
         )
+        # nilusr_studiorender is PRIVATE, not PUBLIC like the rest of this
+        # list: docs/ENGINE_BRINGUP.md section 2.6 localises nilusr_studiorender
+        # for hl2u_linkprobe (it is one of the three archives that measure as
+        # exporting nothing - mstudiomodel_t::CacheVertexData duplicates
+        # engine/l_studio.cpp's copy), replacing the raw archive on the
+        # probe's link line with a module object that keeps nothing global.
+        # nilusr_matsys_controls is the one other place in this file that
+        # links nilusr_studiorender at all; left PUBLIC, CMake would still
+        # propagate the un-localised archive to hl2u_linkprobe through this
+        # edge and the localisation would be silently defeated. PRIVATE costs
+        # nothing here - nilusr_matsys_controls has no consumer of its own
+        # (it is named explicitly in HL2U_LINKPROBE_NEW_LIBS below because
+        # nothing links it by dependency either) - so there is no third party
+        # this could stop propagating to.
         target_link_libraries(nilusr_matsys_controls PUBLIC
             nilusr_vgui_controls nilusr_vgui2 nilusr_materialsystem
-            nilusr_bitmap nilusr_vtf nilusr_studio nilusr_studiorender
+            nilusr_bitmap nilusr_vtf nilusr_studio
             nilusr_dmxloader nilusr_tier3 nilusr_tier2 nilusr_mathlib
-            nilusr_build_settings)
+            nilusr_build_settings
+            PRIVATE nilusr_studiorender)
 
         # ---- nilusr_public_disp ------------------------------------------------
         #
@@ -2193,10 +2221,51 @@ if(HL2U_USE_VENDORED_NILUSR)
         # They live under linkprobe/ because the probe is the only thing that
         # links these objects today. When hl2u links them too - section 6 -
         # they belong beside it, not beside the measurement.
+        #
+        # docs/ENGINE_BRINGUP.md section 2.6 found and fixed one more thing
+        # this function has to do, discovered only once the probe's
+        # undefined and duplicate counts both reached zero and the link
+        # STILL failed: --keep-global-symbols does not distinguish a weak
+        # (COMDAT/vague-linkage - template instantiations, RTTI, key-function-
+        # less vtables) symbol from a strong one. It localised every one of
+        # those too, and a WEAK symbol's whole purpose is to let the SAME
+        # instantiation appear in more than one translation unit and be
+        # folded into one by the final link, by NAME, across object files -
+        # which requires that name to still be externally visible on both
+        # sides. Made local independently in two different *_module.o files,
+        # the two are no longer the same symbol as far as cross-file COMDAT
+        # folding is concerned, and ld discards one of them (silently choosing
+        # by link order) while leaving the OTHER file's own reference to ITS
+        # copy pointing at nothing: "referenced ... in section ...: defined in
+        # discarded section ... of <the other module>" - a hard link error,
+        # thousands of them once nilusr_game_client and nilusr_game_server
+        # are both on the line, because CUtlMemory<T>, CUtlVector<T>,
+        # CFmtStrN<N>, CRefCounted1<T> and friends are instantiated
+        # independently, identically, in both. None of these were ever part
+        # of the 1789 "multiple definition" reports B2 exists to fix - a weak
+        # duplicate was always silently resolved by the linker, which is
+        # exactly why the fix is to leave weak symbols alone rather than to
+        # rethink the mechanism: every symbol that was weak in the partial
+        # link stays global (still weak, not un-hidden into a real export -
+        # keep-global-symbols does not change a listed symbol's binding,
+        # only whether it stays global at all), and only the exports file's
+        # curated strong names - or their absence - still decide what is
+        # visible in the sense section 3.5 means by "exports". Verified: none
+        # of these weak names were ever among the reports section 3
+        # catalogued, so nothing this restores was meant to be hidden.
+        #
+        # This does mean docs/TESTING.md section 9's audit, as written
+        # ("nm --extern-only <name>_module.o must print only what its
+        # exports file lists"), now also has to expect every weak/COMDAT
+        # symbol nm reports alongside the exports file's own names - it
+        # never claimed to check binding, and this comment is the record of
+        # why a literal string-for-string match would now be wrong.
         function(hl2u_add_game_module _target)
             set(_exports
                 "${CMAKE_CURRENT_SOURCE_DIR}/linkprobe/${_target}_exports.txt")
             set(_partial "${CMAKE_CURRENT_BINARY_DIR}/${_target}_partial.o")
+            set(_weak_keep "${CMAKE_CURRENT_BINARY_DIR}/${_target}_weak_keep.txt")
+            set(_combined_keep "${CMAKE_CURRENT_BINARY_DIR}/${_target}_keep_combined.txt")
             set(_module  "${CMAKE_CURRENT_BINARY_DIR}/${_target}_module.o")
             add_custom_command(
                 OUTPUT "${_module}"
@@ -2204,8 +2273,12 @@ if(HL2U_USE_VENDORED_NILUSR)
                         --whole-archive "$<TARGET_FILE:${_target}>"
                         --no-whole-archive
                         -o "${_partial}"
+                # Every symbol nm reports as weak/COMDAT (nm type w/W/v/V)
+                # must stay in the keep-global list alongside the curated
+                # exports file's own names, for the reason above.
+                COMMAND sh -c "${CMAKE_NM} --extern-only --defined-only '${_partial}' | awk '$2 ~ /[wWvV]/ {print $3}' > '${_weak_keep}' && cat '${_exports}' '${_weak_keep}' > '${_combined_keep}'"
                 COMMAND ${CMAKE_OBJCOPY}
-                        "--keep-global-symbols=${_exports}"
+                        "--keep-global-symbols=${_combined_keep}"
                         "${_partial}" "${_module}"
                 DEPENDS ${_target} "${_exports}"
                 COMMENT "Localising ${_target} into ${_target}_module.o"
@@ -2217,9 +2290,44 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_game_module(nilusr_game_client)
         hl2u_add_game_module(nilusr_game_server)
 
+        # docs/ENGINE_BRINGUP.md section 5.1.2, now measured rather than
+        # forecast: nilusr_datacache, nilusr_studiorender and nilusr_vphysics
+        # are the three of the probe's fourteen remaining duplicate reports'
+        # archives that, like the two game modules above, export nothing any
+        # other module needs. The function's name says "game module" because
+        # that is what it was written for, but nothing in it is - the
+        # mechanism is "partial-link this whole archive, then keep only a
+        # named whitelist global", and that is exactly what these three need
+        # too. Re-derived for this pass with the same test section 3.5 used
+        # for the game modules and step E used again in section 2.5: take
+        # every strong symbol each archive defines, intersect with every
+        # undefined reference in the rest of build_full's archives, subtract
+        # everything another archive also defines - empty for all three.
+        # (`developer` and `physprops` are worth naming explicitly: both are
+        # ALSO defined by nilusr_game_client/nilusr_game_server, which today
+        # means nothing, because those two are already localised above and
+        # their raw-archive copies do not reach the image either.)
+        #
+        # Each of these three has at most one other consumer inside this
+        # CMakeLists (nilusr_matsys_controls links nilusr_studiorender;
+        # nilusr_datacache and nilusr_vphysics have none), so unlike section
+        # 2.6's other localisation - the four single-symbol duplicates in
+        # nilusr_materialsystem/nilusr_vgui_surfacelib/nilusr_gameui, which
+        # hl2u links directly from half a dozen places - replacing the raw
+        # archive with the localised module object on hl2u_linkprobe's link
+        # line is enough on its own, once nilusr_matsys_controls's own link
+        # to nilusr_studiorender stops being PUBLIC (see its target_link_libraries
+        # call above) so it cannot drag the un-localised archive back in.
+        hl2u_add_game_module(nilusr_datacache)
+        hl2u_add_game_module(nilusr_studiorender)
+        hl2u_add_game_module(nilusr_vphysics)
+
         set_source_files_properties(
             "${nilusr_game_client_MODULE_OBJECT}"
             "${nilusr_game_server_MODULE_OBJECT}"
+            "${nilusr_datacache_MODULE_OBJECT}"
+            "${nilusr_studiorender_MODULE_OBJECT}"
+            "${nilusr_vphysics_MODULE_OBJECT}"
             PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
         # ---- hl2u_linkprobe ---------------------------------------------------
@@ -2244,8 +2352,12 @@ if(HL2U_USE_VENDORED_NILUSR)
             # nilusr_choreoobjects entry below is for: it used to arrive as
             # their dependency.
             nilusr_choreoobjects
-            nilusr_studiorender
-            nilusr_datacache
+            # nilusr_studiorender, nilusr_datacache and nilusr_vphysics are
+            # NOT here either, for the same reason nilusr_game_client and
+            # nilusr_game_server are not: docs/ENGINE_BRINGUP.md section 2.6
+            # localises all three with hl2u_add_game_module above, and the
+            # probe links their module objects (added to add_executable
+            # below) instead of the raw archives.
             # nilusr_soundsystem is NOT on this line any more, and that is a
             # finding rather than a convenience. soundsystem/ is Source's
             # standalone soundsystem.dll for the tools (Hammer, Faceposer) -
@@ -2261,7 +2373,6 @@ if(HL2U_USE_VENDORED_NILUSR)
             # soundsystem.cpp and snd_audio_source.cpp - i.e. by itself. It
             # stays a compiled target (it is still in the build, and section 1
             # counted it), it is just not part of the image being measured.
-            nilusr_vphysics
             nilusr_ivp
             # nilusr_particles has no consumer to arrive as a dependency of - it
             # exposes no InterfaceReg and nothing in this build calls into
@@ -2282,9 +2393,14 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_tier0_extra)
         add_executable(hl2u_linkprobe linkprobe/main.cpp
             "${nilusr_game_client_MODULE_OBJECT}"
-            "${nilusr_game_server_MODULE_OBJECT}")
+            "${nilusr_game_server_MODULE_OBJECT}"
+            "${nilusr_datacache_MODULE_OBJECT}"
+            "${nilusr_studiorender_MODULE_OBJECT}"
+            "${nilusr_vphysics_MODULE_OBJECT}")
         add_dependencies(hl2u_linkprobe
-            nilusr_game_client_module nilusr_game_server_module)
+            nilusr_game_client_module nilusr_game_server_module
+            nilusr_datacache_module nilusr_studiorender_module
+            nilusr_vphysics_module)
         target_link_libraries(hl2u_linkprobe PRIVATE
             -Wl,--whole-archive
             ${HL2U_LINKPROBE_NEW_LIBS}
