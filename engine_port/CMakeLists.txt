@@ -395,6 +395,84 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_link_libraries(hl2u_platform PUBLIC
             nilusr_tier2 nilusr_tier1 nilusr_mathlib nilusr_build_settings)
 
+        # ------------------------------------------------------------------
+        # nilusr_public_shared: public/ sources that belong to no module.
+        #
+        # docs/ENGINE_BRINGUP.md section 3.5's "compile once" row, built.
+        # Every file here is a public/ source that several .vpc projects list
+        # by $File because on PC each of those projects is a separate DLL with
+        # its own symbol table. In one image they are one object each, and the
+        # duplicate the linker reports is not a disagreement about behaviour -
+        # the copies are identical - it is just the DLL layout showing through.
+        #
+        # Measured before this target existed, from the probe log:
+        #   filesystem_init.cpp     nilusr_engine_bootstrap + nilusr_vgui2
+        #                           -> 33 reports, the largest non-game pair
+        #   filesystem_helpers.cpp  nilusr_engine_bootstrap +
+        #                           nilusr_materialsystem + both game DLLs
+        #                           -> ParseFileInternal, 4 copies
+        #   networkvar.cpp          nilusr_engine_bootstrap + both game DLLs
+        #                           -> g_bUseNetworkVars, 3 copies
+        #   dt_recv.cpp, sentence.cpp  the game client only, but engine.vpc
+        #                           lists both (engine.vpc:265, :334) and the
+        #                           engine's references to RecvProp/RecvTable
+        #                           and CSentence were being satisfied by the
+        #                           client archive - which is exactly the
+        #                           cross-module dependency section 3.5's
+        #                           export list was about.
+        #
+        # public/client_class.cpp is deliberately NOT here, and that is a
+        # change from what section 3.5 predicted. It predicted g_pClientClassHead
+        # would have to be exported by the client module because no other
+        # module provided it; since step A that is false - engine/
+        # cdll_engine_int.cpp:1669 defines its own, as it does on PC, where
+        # client.dll and engine.dll each keep their own ClientClass list and
+        # ClientDLL_GetAllClasses() prefers the client's through g_ClientDLL.
+        # A third, shared definition would be a NEW permanent duplicate
+        # against the engine's. Left in the client archive, where B2
+        # localisation makes it private - which is the PC arrangement exactly.
+        #
+        # DONT_PROTECT_FILEIO_FUNCTIONS is the superset of the flag sets these
+        # files are compiled under today (nilusr_vgui2 and nilusr_filesystem
+        # both set it); it only lifts protected_things.h's compile-time poison
+        # on fopen and friends, and changes no generated code.
+        # ------------------------------------------------------------------
+        add_library(nilusr_public_shared STATIC
+            nilusr/public/filesystem_init.cpp
+            nilusr/public/filesystem_helpers.cpp
+            nilusr/public/networkvar.cpp
+            nilusr/public/dt_recv.cpp
+            nilusr/public/sentence.cpp
+            # The five below were added after the first localisation pass
+            # (step E) measured what the game modules would still have to
+            # export, which is the only way to find them: before localisation
+            # the linker resolves these references silently against whichever
+            # game archive it reaches first, and nothing reports it.
+            #
+            #   collisionutils.cpp      IsPointInBox, IntersectRayWithOBB,
+            #     IsBoxIntersectingRay and 26 more, wanted by nilusr_engine
+            #     AND nilusr_public_disp. engine.vpc lists it.
+            #   dt_send.cpp             SendProp/SendTable/g_StandardSendProxies,
+            #     wanted by nilusr_engine. The exact mirror of dt_recv.cpp
+            #     above; engine.vpc lists both.
+            #   registry.cpp            the IRegistry* `registry` global,
+            #     wanted by nilusr_engine and nilusr_engine_bootstrap.
+            #   dt_utlvector_common.cpp AllocateStringHelper.
+            #   interpolatortypes.cpp   Interpolator_CurveInterpolate and
+            #     friends, wanted by nilusr_choreoobjects. The only one of the
+            #     five engine.vpc does NOT list - upstream it is per-game-DLL,
+            #     and choreoobjects.vpc's own consumers supply it.
+            nilusr/public/collisionutils.cpp
+            nilusr/public/dt_send.cpp
+            nilusr/public/registry.cpp
+            nilusr/public/dt_utlvector_common.cpp
+            nilusr/public/interpolatortypes.cpp
+        )
+        target_compile_definitions(nilusr_public_shared PRIVATE
+            DONT_PROTECT_FILEIO_FUNCTIONS=1)
+        target_link_libraries(nilusr_public_shared PUBLIC
+            nilusr_tier2 nilusr_tier1 nilusr_mathlib nilusr_build_settings)
+
         # Studio model decode, straight from the vendored tree - the layer the
         # port used to hand-roll in src/world/mdl_load.cpp + mdl_anim.cpp.
         #
@@ -766,7 +844,9 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/cmatnullrendercontext.cpp
             nilusr/materialsystem/colorspace.cpp
             nilusr/materialsystem/ctexture.cpp
-            nilusr/public/filesystem_helpers.cpp
+            # public/filesystem_helpers.cpp moved to nilusr_public_shared:
+            # nilusr_engine_bootstrap and both game DLLs list it too, so four
+            # copies of ParseFileInternal met on the probe's link line.
             nilusr/materialsystem/imagepacker.cpp
             nilusr/materialsystem/mat_stub.cpp
             nilusr/materialsystem/materialsystem_global.cpp
@@ -818,9 +898,9 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/engine/sys_engine.cpp
             nilusr/engine/sys_stubwind.cpp
             nilusr/engine/zone.cpp
-            nilusr/public/filesystem_helpers.cpp
-            nilusr/public/filesystem_init.cpp
-            nilusr/public/networkvar.cpp
+            # public/filesystem_helpers.cpp, filesystem_init.cpp and
+            # networkvar.cpp moved to nilusr_public_shared - each was
+            # compiled by two to four targets at once. See that target.
         )
         add_library(nilusr_engine_bootstrap STATIC
             ${HL2U_NILUSR_ENGINE_BOOTSTRAP_SOURCES})
@@ -863,6 +943,17 @@ if(HL2U_USE_VENDORED_NILUSR)
                     --nilusr "${HL2U_VENDORED_NILUSR_DIR}"
                     --project game/server
                     --output-variable HL2U_NILUSR_GAME_SERVER_SOURCES
+                    # Compiled once into nilusr_public_shared instead - see
+                    # that target. These are public/ sources that several
+                    # .vpc projects list by $File because on PC each project
+                    # is its own DLL; here they are one object each.
+                    --exclude public/filesystem_helpers.cpp
+                    --exclude public/networkvar.cpp
+                    --exclude public/collisionutils.cpp
+                    --exclude public/dt_send.cpp
+                    --exclude public/registry.cpp
+                    --exclude public/dt_utlvector_common.cpp
+                    --exclude public/interpolatortypes.cpp
             WORKING_DIRECTORY "${HL2U_VENDORED_NILUSR_DIR}/game/server"
             RESULT_VARIABLE HL2U_VPC_RESULT
             OUTPUT_VARIABLE HL2U_VPC_OUTPUT
@@ -973,7 +1064,9 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/vgui2/src/ScalableImageBorder.cpp
             nilusr/vgui2/src/ImageBorder.cpp
             nilusr/vgui2/src/fileimage.cpp
-            nilusr/public/filesystem_init.cpp
+            # public/filesystem_init.cpp moved to nilusr_public_shared; this
+            # target and nilusr_engine_bootstrap both compiled it, which was
+            # 33 of the probe's duplicate reports - its largest non-game pair.
             nilusr/public/UnicodeFileHelpers.cpp
             # Despite the name, upstream builds InputWin32.cpp on every
             # platform - it is the generic vgui input core, not a Win32 shim.
@@ -1230,6 +1323,16 @@ if(HL2U_USE_VENDORED_NILUSR)
             hl2u_glwarp
             nilusr_vgui_controls
             nilusr_vgui_surfacelib
+            # The compile-once public/ sources, placed by measurement rather
+            # than by taste: nm says the archives that reference them are
+            # appframework, engine, engine_bootstrap, game_client,
+            # matsys_controls, vgui_controls and vphysics - everything above
+            # this line - while it needs nothing but tier0, tier1 and mathlib,
+            # which are all below it. ld's single left-to-right pass therefore
+            # resolves both directions here and nowhere earlier; put ahead of
+            # vgui_controls (where it first went) and AnimationController.o's
+            # ParseFileInternal calls go unresolved.
+            nilusr_public_shared
             nilusr_shaderlib
             nilusr_vtf nilusr_bitmap
             nilusr_vpklib nilusr_tier3 nilusr_tier2
@@ -1484,6 +1587,24 @@ if(HL2U_USE_VENDORED_NILUSR)
                     --nilusr "${HL2U_VENDORED_NILUSR_DIR}"
                     --project game/client
                     --output-variable HL2U_NILUSR_GAME_CLIENT_SOURCES
+                    # Compiled once into nilusr_public_shared instead - see
+                    # that target. These are public/ sources that several
+                    # .vpc projects list by $File because on PC each project
+                    # is its own DLL; here they are one object each.
+                    # public/client_class.cpp is NOT in this list: the engine
+                    # defines g_pClientClassHead itself now, and the client's
+                    # own copy is what B2 localisation makes private.
+                    --exclude public/filesystem_helpers.cpp
+                    --exclude public/networkvar.cpp
+                    --exclude public/dt_recv.cpp
+                    --exclude public/sentence.cpp
+                    --exclude public/collisionutils.cpp
+                    # public/registry.cpp is server-only; client_base.vpc's
+                    # nearby "registry" entry is stringregistry.cpp, a
+                    # different file. The --exclude hard-error caught the
+                    # mistake, which is what it is for.
+                    --exclude public/dt_utlvector_common.cpp
+                    --exclude public/interpolatortypes.cpp
                     # mumble.cpp, in_mouse.cpp and mp3player.cpp used to be
                     # excluded here. All three are compiled now:
                     #   in_mouse.cpp - CInput::ActivateMouse and friends; its
@@ -2036,6 +2157,71 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_link_libraries(nilusr_vphysics PUBLIC
             nilusr_ivp nilusr_tier2 nilusr_mathlib nilusr_build_settings)
 
+        # ---- the game modules: one symbol table each -------------------------
+        #
+        # docs/ENGINE_BRINGUP.md section 3.5's option B2, built exactly as its
+        # "The CMake shape this implies" paragraph describes.
+        #
+        # game/client and game/server are two different programs that share
+        # source text (section 3.1: 1839 CLIENT_DLL conditions across 354
+        # files, and shared_classnames.h renaming CBaseEntity to C_BaseEntity
+        # for one of them). On PC they are two DLLs with two symbol tables and
+        # they never meet. Here they do, and 1789 of the probe's duplicate
+        # reports are that and nothing else.
+        #
+        # A DLL does not rename its private symbols; it just does not export
+        # them. The static-link equivalent is a partial link followed by a
+        # whitelist:
+        #
+        #   ld -r --whole-archive <archive>            -> <name>_partial.o
+        #   objcopy --keep-global-symbols=<exports>    -> <name>_module.o
+        #
+        # The partial link is what makes it correct rather than the objcopy
+        # alone: --keep-global-symbols localises per object file, so running it
+        # on the archive would leave thousands of references BETWEEN members of
+        # the same archive dangling. It is also what retires the
+        # whole-archive question for these two targets - an object file is
+        # always fully linked, so the interface-registering static
+        # constructors can no longer be dropped, and neither module needs to
+        # be in a --whole-archive group any more.
+        #
+        # The exports files start as a comment and nothing else. Every name
+        # added to one is a claim that another module needs this module's
+        # definition and no one else provides it; the audit in
+        # docs/TESTING.md section 9 is what keeps that honest.
+        #
+        # They live under linkprobe/ because the probe is the only thing that
+        # links these objects today. When hl2u links them too - section 6 -
+        # they belong beside it, not beside the measurement.
+        function(hl2u_add_game_module _target)
+            set(_exports
+                "${CMAKE_CURRENT_SOURCE_DIR}/linkprobe/${_target}_exports.txt")
+            set(_partial "${CMAKE_CURRENT_BINARY_DIR}/${_target}_partial.o")
+            set(_module  "${CMAKE_CURRENT_BINARY_DIR}/${_target}_module.o")
+            add_custom_command(
+                OUTPUT "${_module}"
+                COMMAND ${CMAKE_LINKER} -r
+                        --whole-archive "$<TARGET_FILE:${_target}>"
+                        --no-whole-archive
+                        -o "${_partial}"
+                COMMAND ${CMAKE_OBJCOPY}
+                        "--keep-global-symbols=${_exports}"
+                        "${_partial}" "${_module}"
+                DEPENDS ${_target} "${_exports}"
+                COMMENT "Localising ${_target} into ${_target}_module.o"
+                VERBATIM)
+            add_custom_target(${_target}_module DEPENDS "${_module}")
+            set(${_target}_MODULE_OBJECT "${_module}" PARENT_SCOPE)
+        endfunction()
+
+        hl2u_add_game_module(nilusr_game_client)
+        hl2u_add_game_module(nilusr_game_server)
+
+        set_source_files_properties(
+            "${nilusr_game_client_MODULE_OBJECT}"
+            "${nilusr_game_server_MODULE_OBJECT}"
+            PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+
         # ---- hl2u_linkprobe ---------------------------------------------------
         #
         # An empty main() linked --whole-archive against every module above
@@ -2049,8 +2235,15 @@ if(HL2U_USE_VENDORED_NILUSR)
         set(HL2U_LINKPROBE_NEW_LIBS
             nilusr_engine
             nilusr_engine_bootstrap
-            nilusr_game_client
-            nilusr_game_server
+            # nilusr_game_client and nilusr_game_server are NOT here. The
+            # probe links their localised module objects instead - see
+            # hl2u_add_game_module above - and an object file needs no
+            # --whole-archive, so they also do not belong in any
+            # whole-archive group. Their transitive link dependencies still
+            # have to reach the line, which is what the explicit
+            # nilusr_choreoobjects entry below is for: it used to arrive as
+            # their dependency.
+            nilusr_choreoobjects
             nilusr_studiorender
             nilusr_datacache
             # nilusr_soundsystem is NOT on this line any more, and that is a
@@ -2070,10 +2263,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             # counted it), it is just not part of the image being measured.
             nilusr_vphysics
             nilusr_ivp
-            # nilusr_choreoobjects is NOT listed here: nilusr_game_client
-            # and nilusr_game_server both already link it (PUBLIC/PRIVATE
-            # above), so it reaches the link line as their transitive
-            # dependency. nilusr_particles has no such consumer yet - it
+            # nilusr_particles has no consumer to arrive as a dependency of - it
             # exposes no InterfaceReg and nothing in this build calls into
             # it by symbol - so it has to be named explicitly or CMake
             # would not even build it for this target, let alone link it.
@@ -2090,7 +2280,11 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_mathlib_simd
             nilusr_appframework
             nilusr_tier0_extra)
-        add_executable(hl2u_linkprobe linkprobe/main.cpp)
+        add_executable(hl2u_linkprobe linkprobe/main.cpp
+            "${nilusr_game_client_MODULE_OBJECT}"
+            "${nilusr_game_server_MODULE_OBJECT}")
+        add_dependencies(hl2u_linkprobe
+            nilusr_game_client_module nilusr_game_server_module)
         target_link_libraries(hl2u_linkprobe PRIVATE
             -Wl,--whole-archive
             ${HL2U_LINKPROBE_NEW_LIBS}
@@ -2102,6 +2296,16 @@ if(HL2U_USE_VENDORED_NILUSR)
             hl2u_glwarp
             nilusr_vgui_controls
             nilusr_vgui_surfacelib
+            # The compile-once public/ sources, placed by measurement rather
+            # than by taste: nm says the archives that reference them are
+            # appframework, engine, engine_bootstrap, game_client,
+            # matsys_controls, vgui_controls and vphysics - everything above
+            # this line - while it needs nothing but tier0, tier1 and mathlib,
+            # which are all below it. ld's single left-to-right pass therefore
+            # resolves both directions here and nowhere earlier; put ahead of
+            # vgui_controls (where it first went) and AnimationController.o's
+            # ParseFileInternal calls go unresolved.
+            nilusr_public_shared
             nilusr_shaderlib
             nilusr_vtf nilusr_bitmap
             nilusr_vpklib nilusr_tier3 nilusr_tier2
