@@ -1,0 +1,24 @@
+# Symbols nilusr_gameui must NOT win over the engine's copy of the same
+# name if both are on the link line. One mangled name per line; # starts a
+# comment, blank lines are ignored. Consumed by
+# objcopy --weaken-symbols=<this file>. See engine_port/CMakeLists.txt,
+# function hl2u_weaken_symbols, and docs/ENGINE_BRINGUP.md section 2.6
+# (nilusr_materialsystem_weaken.txt explains why this is weakening in place
+# rather than localising a separate module object, and gameui is the
+# concrete example that made the difference matter: gameui itself calls
+# nilusr_materialsystem's COM_GetModDirectory(), so an earlier version of
+# this fix that LOCALISED materialsystem's copy broke hl2u's own build_full
+# link - localising deletes a definition, weakening only lowers its
+# priority when something stronger exists).
+#
+# `g_pSourceVR` (gameui/GameUI_Interface.cpp's copy). engine/sys_dll2.cpp
+# (nilusr_engine_bootstrap) also declares this VR-hook pointer; the engine
+# owns it and gameui only checks it, so gameui's copy is the one that
+# should defer to the engine's once both are present. Weakening it does not
+# require the partial-link step localising needed: BasePanel.cpp's and
+# OptionsSubVideo.cpp's own references to GameUI_Interface.cpp's
+# g_pSourceVR (nm -A: both reference it as an undefined extern within this
+# same archive) keep resolving through the ordinary archive-member
+# mechanism, because the definition is still there and still visible,
+# merely weak instead of strong.
+g_pSourceVR

@@ -2330,6 +2330,89 @@ if(HL2U_USE_VENDORED_NILUSR)
             "${nilusr_vphysics_MODULE_OBJECT}"
             PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
+        # ---- the four single-symbol duplicates -------------------------------
+        #
+        # docs/ENGINE_BRINGUP.md section 2.6's last four: COM_GetModDirectory()
+        # (engine/common.cpp vs materialsystem/shadersystem.cpp), mat_debugalttab
+        # (engine/matsys_interface.cpp vs materialsystem/cmaterialsystem.cpp),
+        # cl_language (engine/cl_main.cpp vs vgui_surfacelib/linuxfont.cpp) and
+        # g_pSourceVR (engine/sys_dll2.cpp vs gameui/GameUI_Interface.cpp).
+        #
+        # The first version of this fix localised the non-owning copy
+        # in place (objcopy --localize-symbols on nilusr_materialsystem/
+        # nilusr_vgui_surfacelib/nilusr_gameui's own archive, the same
+        # target hl2u links too, since severing every PUBLIC edge that
+        # reaches these three the way nilusr_studiorender's one edge was
+        # severed above would have meant rewriting half this file). It
+        # measured clean on hl2u_linkprobe - and then broke hl2u itself in
+        # build_full: gameui/BasePanel.cpp, NewGameDialog.cpp and
+        # SaveGameDialog_Xbox.cpp all call COM_GetModDirectory() too, and
+        # hl2u's baseline link has no engine or engine_bootstrap on it at
+        # all (section 1's "compile-only" note on nilusr_engine_bootstrap).
+        # materialsystem's copy was the ONLY one hl2u's universe ever had;
+        # localising it there did not choose the engine's definition over
+        # materialsystem's, it deleted the only definition hl2u could see.
+        # The "verified: nothing outside the pair references this" check
+        # this file's *_delocalize.txt files ran was scoped to "every OTHER
+        # archive" and missed that gameui - one of the three ARCHIVES BEING
+        # EDITED - is also a CONSUMER of a DIFFERENT one of the three.
+        #
+        # The actual fix does not need to make the non-owning copy invisible
+        # at all - only lower its precedence. `objcopy --weaken-symbols=<file>`
+        # turns exactly the listed names weak without touching their
+        # visibility: a weak definition is still there for anything that
+        # needs it and nothing else provides (hl2u's gameui, calling
+        # materialsystem's COM_GetModDirectory - unchanged, still works, the
+        # symbol is not gone), but a linker forced to choose between a weak
+        # and a strong definition of the same name always takes the strong
+        # one, silently, which is exactly the ordinary "weak symbol
+        # overridden" rule every C program already relies on, not a special
+        # case built for this. In hl2u_linkprobe, where nilusr_engine's
+        # strong copies are also on the line, this is what makes the engine's
+        # definition win, per docs/ENGINE_BRINGUP.md section 3.5's standing
+        # answer for an engine-owned ConVar or function two modules both
+        # declare - without deleting materialsystem/vgui_surfacelib/gameui's
+        # own copy for anyone else still reaching for it.
+        #
+        # This also drops the partial-link step localising needed (see the
+        # first version's own comment, preserved in git history, on why
+        # nilusr_gameui_delocalize.txt's cross-file reference mattered for
+        # THAT mechanism): weakening never removes a definition, so
+        # BasePanel.o and OptionsSubVideo.o's own references to
+        # GameUI_Interface.o's g_pSourceVR keep resolving through the
+        # archive exactly as before, and objcopy can run directly on the
+        # archive in place - no merge, no re-wrapping into a one-member
+        # archive, no risk of the archive appearing twice on some link line
+        # and self-colliding the way a bare merged object did.
+        #
+        # Gated to HL2U_FULL_ENGINE like everything else in this file below
+        # the "the rest of the real engine" banner: build/ never attaches
+        # this, so its nilusr_materialsystem/nilusr_vgui_surfacelib/
+        # nilusr_gameui stay untouched. Only build_full's copies are
+        # weakened, and build_full's own hl2u was rebuilt after this pass
+        # (docs/ENGINE_BRINGUP.md section 2.6) to confirm it still links.
+        function(hl2u_weaken_symbols _target)
+            set(_symlist
+                "${CMAKE_CURRENT_SOURCE_DIR}/linkprobe/${_target}_weaken.txt")
+            # TARGET-form add_custom_command has no DEPENDS keyword (CMake
+            # warns and ignores it if given - CMP0175) - it always runs
+            # after every build of _target, which is what POST_BUILD means.
+            # The symbols file changing without _target's own sources
+            # changing would not retrigger this step; not a concern this
+            # pass, since these three lists are fixed by the measurement
+            # above, not edited independently afterwards.
+            add_custom_command(TARGET ${_target} POST_BUILD
+                COMMAND ${CMAKE_OBJCOPY}
+                        "--weaken-symbols=${_symlist}"
+                        "$<TARGET_FILE:${_target}>"
+                COMMENT "Weakening ${_target}'s probe-only duplicate symbol(s) in place"
+                VERBATIM)
+        endfunction()
+
+        hl2u_weaken_symbols(nilusr_materialsystem)
+        hl2u_weaken_symbols(nilusr_vgui_surfacelib)
+        hl2u_weaken_symbols(nilusr_gameui)
+
         # ---- hl2u_linkprobe ---------------------------------------------------
         #
         # An empty main() linked --whole-archive against every module above

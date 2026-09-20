@@ -1540,3 +1540,279 @@ one. Two behaviours are worth knowing:
   `sixense/` and one `mp3player.cpp` that upstream does not build, and why
   `nilusr_game_client` names them in its exclusion list rather than trusting the
   parser.
+
+---
+
+## 2.6 The first full link (2026-09-19)
+
+Section 2.5 left one undefined symbol and fourteen duplicate reports. Both
+are gone. `hl2u_linkprobe` links — an empty `main()`, whole-archived against
+the vendored engine, both game DLLs, and every other library section 1
+through 2.5 brought onto the line, `-o hl2u_linkprobe.elf`, exit 0 — for the
+first time since this measurement existed.
+
+| step | undefined | duplicate reports | discarded-section errors |
+|---|---:|---:|---:|
+| §2.5 end (2026-09-18) | 1 | 14 | not measured\* |
+| 1. compile `particles/builtin_particle_forces.cpp` for real | 0 | 14 | not measured\* |
+| 2. localise `nilusr_datacache`/`studiorender`/`vphysics`, fix the weak-symbol side effect | 0 | 4 | 0 |
+| 3. weaken the four single-symbol duplicates | **0** | **0** | **0** |
+
+\* `discarded-section errors` is a category this pass discovered; §2.5's own
+log already had 2148 of them (verified by grepping the log file that
+measurement left on disk), but nobody had checked, because the 1 undefined
+symbol and 14 duplicates were already enough to fail the link and stop
+anyone from looking further. This section's own first re-run — before step
+1 touched anything — reproduced exactly 1/14/2148, unchanged from the
+committed baseline.
+
+Full output of the final, clean build: `build_full/linkprobe_link.log` (61
+lines — the whole log is now progress messages; grep for `undefined
+reference`, `multiple definition` or `discarded section` and each returns
+nothing).
+
+### Step 1 — the one undefined symbol was never blocked by Blobulator
+
+The recommendation on the table (§5.1.1, repeated in §2.4's exclusion
+comment) was to stub `AddBuiltInParticleForceGenerators()` in a new
+port-owned file, on the strength of "no `common/blobulator` directory
+exists anywhere in this tree." That fact is true and was checked again
+(`find . -ipath '*blobulator*'`: nothing). It does not mean what the
+exclusion comment took it to mean.
+
+`particles/builtin_particle_forces.cpp`'s three Blobulator `#include`s are
+behind `#ifdef USE_BLOBULATOR`, and grepping the entire tree —
+`engine_port/nilusr` included, every `.vpc`, every `wscript`, this
+`CMakeLists.txt` before this pass — for `USE_BLOBULATOR` finds nothing that
+defines it. Nillerusr's own `particles/wscript` compiles this exact file
+with `defines = []`. The file's own second half makes the point moot even
+if something did define it: `#undef USE_BLOBULATOR // TODO (Ilya): Must fix
+this code` unconditionally disables the flag before the one class that
+would need it, `C_OP_LennardJonesForce` — Valve's own comment, not this
+port's. So the Blobulator-gated code is dead on every platform this file
+has ever been compiled on, this port included, and
+`AddBuiltInParticleForceGenerators()` itself is not inside any `#ifdef` —
+it registers three real operators (`C_OP_RandomForce`,
+`C_OP_TwistAroundAxis`, `C_OP_AttractToControlPoint`) unconditionally.
+
+Verified rather than assumed: a standalone `-fsyntax-only` pass against
+`nilusr_particles`'s exact flags (0 errors, 23 pre-existing `-Winvalid-offsetof`
+warnings the neighbouring, already-compiling particle files also produce),
+then a full compile to a real `.o`. `powerpc-eabi-nm` on that object shows
+`_Z33AddBuiltInParticleForceGeneratorsv` defined (`T`, strong) and no
+Lennard-Jones symbol of any kind.
+
+**No stub exists, and none was written.** The task this pass started from
+asked for one, with instructions to verify the particle system's
+missing-operator handling first and say so if it turned out not to be
+graceful. That verification was done anyway — `CParticleSystemDefinition::
+ParseOperators()` (`particles/particles.cpp:448`), on a lookup miss, calls
+`Warning( "Didn't find particle function %s\n", pOpName )` (suppressed
+entirely if the whole operator list for that function type is empty, "don't
+warn if no ops of that type defined (server)") and simply continues; it
+never asserts or aborts — but it is not the mechanism in use here, because
+nothing is missing. `nilusr_particles` now compiles ten of `particles.vpc`'s
+ten files, not nine, and every builtin force `d1_trainstation_01`-class
+content can reference resolves for real. The standing rule (keep-engine-1to1.md:
+prefer vendored engine code over a port re-implementation) does not have an
+exception case here; the premise for needing one was wrong.
+
+`engine_port/CMakeLists.txt`'s `nilusr_particles` source list and comment
+were updated accordingly; no vendored file was touched.
+
+### Step 2 — three more libraries that export nothing, and a discarded-section bug the first two modules already had
+
+§5.1.2's prediction was measured exactly: `nilusr_datacache`,
+`nilusr_studiorender` and `nilusr_vphysics` each export nothing any other
+module needs, by the identical test §2.5 step E ran on the two game
+modules — take every strong symbol the archive defines, intersect with
+every undefined reference in the rest of `build_full`'s archives, subtract
+everything another archive also defines, and the result is empty for all
+three. `hl2u_add_game_module()` — named for what it was first written for,
+generalised exactly as §5.1.2 said it would — now also produces
+`nilusr_datacache_module.o`, `nilusr_studiorender_module.o` and
+`nilusr_vphysics_module.o`, linked into `hl2u_linkprobe` the same way as
+the two game modules: as plain object files, outside any `--whole-archive`
+group, never as the raw archive.
+
+Three new exports files, same style as the two game modules' own,
+committed at `engine_port/linkprobe/nilusr_datacache_exports.txt`,
+`nilusr_studiorender_exports.txt`, `nilusr_vphysics_exports.txt`. All three
+reduce to the same sentinel line the game modules' files use
+(`__hl2u_module_exports_nothing`) for the same measured reason
+(`--keep-global-symbols` ignores an empty list entirely — binutils gates
+the localise on the parsed hash table being non-empty). Between them they
+account for ten of the fourteen duplicate reports:
+
+| symbol(s) | pair | resolved by localising |
+|---|---|---|
+| `studiohdr_t::{GetVirtualModel,FindModel,GetAnimBlock,GetAutoplayList}`, `virtualgroup_t::GetStudioHdr`, `developer` (6 reports) | `engine`/`engine_bootstrap` vs `datacache` | `nilusr_datacache` |
+| `mstudiomodel_t::CacheVertexData` (1 report) | `engine` vs `studiorender` | `nilusr_studiorender` |
+| `physcollision`, `IVP_Controller_Raycast_Airboat_Vector_of_Cores_1`'s ctor (reported twice) (3 reports) | `engine` vs `vphysics`; `vphysics` vs `ivp` | `nilusr_vphysics` |
+
+`nilusr_matsys_controls` is the one archive in this file that links
+`nilusr_studiorender` at all (`nilusr_datacache` and `nilusr_vphysics` have
+no other consumer), and its own `target_link_libraries` call moved that one
+edge from `PUBLIC` to `PRIVATE` so it cannot drag the raw, un-localised
+archive back onto `hl2u_linkprobe`'s link line — `nilusr_matsys_controls`
+has no consumer of its own, so nothing downstream loses anything.
+
+**The weak-symbol bug.** Reaching 0 undefined / 0 duplicate reports for the
+*first* time (with all five modules localised) did not produce a link.
+`ld` still failed, on a class of error the log had never been read for:
+"`X' referenced in section ... of A: defined in discarded section ... of
+B" — thousands of them, every one naming a `*_module.o` on both sides.
+Isolating it: `nm` on `nilusr_game_client_partial.o` (before objcopy) shows
+`_ZN10CUtlMemoryIPciE4GrowEi` as `W` (weak); after `--keep-global-symbols`
+it is `t` (local) in *both* `nilusr_game_client_module.o` and
+`nilusr_game_server_module.o` independently. `--keep-global-symbols` does
+not distinguish a weak (COMDAT/vague-linkage — template instantiations,
+RTTI, key-function-less vtables) symbol from a strong one; it localises
+anything not named in the exports file, and thousands of low-level
+templates (`CUtlMemory<T>`, `CUtlVector<T>`, `CFmtStrN<N>`,
+`CRefCounted1<T>`) are instantiated identically in every module. A weak
+symbol's entire purpose is to let the *same* definition appear in more than
+one translation unit and be folded into one, by name, across object files —
+which needs that name to still be externally visible on both sides. Made
+local independently in two different files, they are no longer, to the
+linker, the same symbol, and `ld` discards one (by link order) while the
+other file's own reference to its own copy resolves to nothing.
+
+None of these weak duplicates were ever among the "multiple definition"
+reports §3 catalogued — a weak duplicate has never been an error, which is
+why the fix is to leave weak symbols alone rather than reconsider the
+mechanism. `hl2u_add_game_module()` now runs `nm --extern-only
+--defined-only` on the partial-linked object first, keeps every symbol
+`nm` reports as weak (type `w`/`W`/`v`/`V`) global alongside the exports
+file's own curated names, and only then applies
+`--keep-global-symbols` to the combined list. This affects all five
+modules the function produces, including the two from §2.5 step E — this
+bug was already in `nilusr_game_client_module.o`/`nilusr_game_server_module.o`
+before this pass touched anything, just never exposed, because the
+undefined symbol and the other fourteen duplicates were already enough to
+fail the link first.
+
+One consequence worth recording for `docs/TESTING.md` section 9's audit: it
+now sees every weak/COMDAT symbol `nm --extern-only` reports on a
+`*_module.o`, not only the exports file's own names. That was always the
+literal reading of "prints nothing this file does not list" if the file
+were extended to include them; this comment is the record of why a
+byte-for-byte match against the exports file alone would now be the wrong
+check.
+
+### Step 3 — the four single-symbol duplicates, and the fix that had to change twice
+
+`COM_GetModDirectory()` (`engine/common.cpp`, compiled into
+`nilusr_engine_bootstrap`, vs `materialsystem/shadersystem.cpp`),
+`mat_debugalttab` (`engine/matsys_interface.cpp` vs
+`materialsystem/cmaterialsystem.cpp`), `cl_language` (`engine/cl_main.cpp`
+vs `vgui_surfacelib/linuxfont.cpp`) and `g_pSourceVR`
+(`engine/sys_dll2.cpp` vs `gameui/GameUI_Interface.cpp`) are the four this
+section's task handed down as decided in direction already — "the engine's
+definition should generally win for engine-owned concepts" — and asked for
+the per-symbol reasoning and an implementation. All four are the same
+shape: a ConVar or a plain function the engine owns (`COM_` is the classic
+Source common-utility namespace; `mat_debugalttab` is window/Alt-Tab state
+`matsys_interface.cpp` owns; `cl_language` is client state
+`cl_main.cpp` owns; `g_pSourceVR` is an engine-set VR hook
+`sys_dll2.cpp` owns), duplicated defensively by a module that upstream
+ships as a separate DLL with no engine to ask. All four are the *same*
+concept on both sides, not two different things that share a name — so one
+storage location should win, and it should be the engine's.
+
+**First attempt: localise the non-owning copy, the same `objcopy` tool used
+for step 2, applied in place with a POST_BUILD step instead of a separate
+module object** (`nilusr_materialsystem`, `nilusr_vgui_surfacelib` and
+`nilusr_gameui` cannot be swapped for a derived module object the way
+`nilusr_datacache`/`studiorender`/`vphysics` were — `hl2u` itself links all
+three directly, and materialsystem especially is a `PUBLIC`
+`target_link_libraries` dependency of half a dozen other archives in this
+file). This measured clean on `hl2u_linkprobe`: 0 duplicates, `.elf`
+produced. It then broke `hl2u` itself, rebuilt in the same `build_full`
+tree: `gameui/BasePanel.cpp`, `NewGameDialog.cpp` and
+`SaveGameDialog_Xbox.cpp` all call `COM_GetModDirectory()`, and
+`nilusr_engine_bootstrap` — the file that defines the engine's copy — is
+"compile-only" (§1's own term for it): built, but never linked into `hl2u`.
+`hl2u`'s universe had exactly one definition of `COM_GetModDirectory()`,
+materialsystem's; localising it there did not choose between two
+definitions, it deleted the only one `hl2u` could see. The "nothing outside
+the pair references this" check run before trusting the localisation was
+scoped to "every archive other than the three being edited" and missed
+that `nilusr_gameui` — one of those three — is *also* a consumer of a
+*different* one of the three.
+
+**Second attempt, kept: `objcopy --weaken-symbols=<file>`, still applied in
+place.** Weakening a symbol changes its binding without touching its
+visibility: the definition is still there, still usable by anything that
+needs it and nothing else provides — `hl2u`'s `gameui`, unaffected — but
+when a strong definition of the same name is *also* on the link line, the
+ordinary ELF rule (a weak symbol yields to a strong one, silently, the same
+rule every C program linking against a libc weak default already relies
+on) picks the strong one. In `hl2u_linkprobe`, where `nilusr_engine`'s
+strong copies are on the line too, that is the engine's definition, exactly
+as intended; in `hl2u`, where they are not, materialsystem's own weak copy
+is what remains and gameui keeps working. Verified in the rebuilt `.elf`s
+with `nm`: `hl2u.elf` shows all four names as weak (`V`/`W`) and present;
+`hl2u_linkprobe.elf` shows exactly one strong (`T`/`B`) definition of each,
+the engine's.
+
+Weakening also removed a step localising needed: `nm -A` on
+`libnilusr_gameui.a` shows `g_pSourceVR` defined in `GameUI_Interface.o`
+*and* referenced as an undefined extern from two other members of the same
+archive, `BasePanel.o` and `OptionsSubVideo.o` — exactly the intra-archive
+cross-reference §3.5 warned `--keep-global-symbols` breaks if run without a
+partial link first. Localising this archive correctly needed that partial
+link (and, once merged into one object, re-wrapping the result as a
+one-member `ar` archive, because a bare merged object linked twice — which
+this one was, transitively, through several still-`PUBLIC` edges — self-
+collides the way §2.5's own stale-archive tell describes, just produced by
+this mechanism instead of a stale build). Weakening never removes a
+definition, so `BasePanel.o` and `OptionsSubVideo.o`'s references keep
+resolving through the ordinary archive-member mechanism unchanged, and
+`objcopy` runs directly on the archive, in place, with no partial link and
+no re-wrapping.
+
+Three new files, `engine_port/linkprobe/nilusr_materialsystem_weaken.txt`,
+`nilusr_vgui_surfacelib_weaken.txt`, `nilusr_gameui_weaken.txt` — deliberately
+not named `*_exports.txt` like the module boundary's own files, because the
+claim they make is the opposite kind ("must not win," not "may be
+visible"). `engine_port/CMakeLists.txt`'s new `hl2u_weaken_symbols()`
+function, gated inside `HL2U_FULL_ENGINE` like everything else this deep in
+the file, attaches this as a `POST_BUILD` step on the three targets
+themselves. `build/` never sets `HL2U_FULL_ENGINE`, so it never attaches
+this, and `nilusr_materialsystem`/`nilusr_vgui_surfacelib`/`nilusr_gameui`
+stay ordinary, untouched archives there.
+
+### hl2u, rebuilt in build_full
+
+Checked directly, not inferred: `cmake --build build_full --target hl2u`
+after every change in this section, most importantly after the
+weaken-instead-of-localise pivot. It links and converts to `.rpx`
+(`Converting hl2u to .rpx format`, exit 0, `hl2u.rpx` present, 4.3 MB).
+`build/` — the shipping configuration, `HL2U_FULL_ENGINE` off — was not
+built or reconfigured by this pass at all; nothing in it depends on
+anything the two `HL2U_FULL_ENGINE`-gated fixes above touch.
+
+### What this does not mean
+
+`hl2u_linkprobe` is an empty `main()`. Linking it proves every symbol the
+vendored engine, both game DLLs and everything else on the line resolve to
+exactly one definition each — a necessary condition for `Host_Init` to
+exist as a single image, and, per §4, the *easy* half of the two numbers
+this document has tracked since section 2. It proves nothing about section
+6, which is unchanged and entirely open: no `CAppSystemGroup` decision has
+been made or avoided, `Host_Init`'s own preconditions (a client/server
+`CreateInterface` handshake at this scale, `NET_Init`, the string tables)
+are untested, `CEngineAPI::Run`/`Host_Frame` has never replaced `main.cpp`'s
+loop, vphysics and IVP have not executed one instruction, the entity system
+has not spawned anything, there is no VPAD mapping, and the nine archives'
+memory footprint against a 1 GB application partition has not been
+measured. §3.4's four silent interface-version collisions
+(`IEngineSound`, `IMatchmaking`, `IXboxSystem`, `IGameUIFuncs`, live the
+moment `nilusr_engine` and the port's own `src/engine/engine_misc.cpp` are
+both in the same image) and §3.3/§3.5's 23 port-vs-engine deletions are
+also both still exactly where §5.1.3/§5.1.4 left them — real, both link-line
+questions the probe cannot see because it does not link `hl2u`'s own
+objects, and both still gated on `src/world/`'s replacement files actually
+working, which has not been attempted. Nothing has run. Linking is still
+the smallest part of the list in section 6.
