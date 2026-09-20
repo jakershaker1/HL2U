@@ -3476,6 +3476,12 @@ void CServerGameTags::GetTaggedConVarList( KeyValues *pCvarTagList )
 	}
 }
 
+// HL2U: moved from game/server/gameinterface.h, which declares the
+// CServerGameTags class but (correctly, once this line was on the class's
+// own single-compiled .cpp rather than the header every game/server file
+// includes) no longer registers it. See the comment left in the header.
+EXPOSE_SINGLE_INTERFACE( CServerGameTags, IServerGameTags, INTERFACEVERSION_SERVERGAMETAGS );
+
 
 
 #ifndef NO_STEAM

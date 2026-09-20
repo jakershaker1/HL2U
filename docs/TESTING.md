@@ -751,16 +751,23 @@ interface a real module boundary looks up by its canonical name. The next
 collision of this exact shape gets the same four-line treatment at its own
 registration site; see §3.6 for the options that were rejected and why.
 
-**`ServerGameTags001` is a known exception, not a regression to re-diagnose.**
-`game/server/gameinterface.h` calls `EXPOSE_SINGLE_INTERFACE` at file scope
-in a *header* rather than in `gameinterface.cpp`, so every one of the eight
-`game/server` translation units that includes it registers its own copy —
-real, verified two independent ways in §3.6 (the linked EXEC scan and the
-unlinked-archive REL scan agree on all eight object files), and already true
-per-DLL on PC, not something the single-image build introduced. It is left
-unfixed here — deliberately out of scope for the module-boundary work above,
-see §3.6 — so `interface_audit` against anything that links
-`nilusr_game_server` will keep failing on this one string until
-`gameinterface.h`'s class and macro move into `gameinterface.cpp`. Do not
-spend time re-establishing that this one is real; do check that it is the
-*only* failure before trusting a clean-looking diff.
+**`ServerGameTags001` used to be a standing exception here; it no longer
+is.** `game/server/gameinterface.h` called `EXPOSE_SINGLE_INTERFACE` at file
+scope in a *header* rather than in `gameinterface.cpp`, so every one of the
+eight `game/server` translation units that includes it compiled its own
+copy — real, verified two independent ways in §3.6 (the linked EXEC scan and
+the unlinked-archive REL scan agreed on all eight object files), and already
+true per-DLL on PC, not something the single-image build introduced. A
+`FAIL` that is always `FAIL` for a known reason has no teeth — it trains
+whoever runs this check to skim past the output, which is how the next real
+collision gets missed — so it was fixed rather than left standing: the
+`EXPOSE_SINGLE_INTERFACE(...)` line moved to `gameinterface.cpp`, next to
+`CServerGameTags::GetTaggedConVarList`, leaving the class declaration (which
+nothing outside those two files ever referenced) in the header. Both example
+commands above — `hl2u_linkprobe.elf` and the two `_module.o` files together
+— now print `interface_audit: PASS`. If either fails again, that is a new
+collision, not this one recurring; see docs/ENGINE_BRINGUP.md §3.6 for the
+full before/after and why the fix was safe to make (nothing else in the
+vendored tree names `CServerGameTags`, and the engine's own lookup —
+`engine/sys_dll.cpp:1201` — only ever used the abstract interface and the
+version string, never the concrete class).

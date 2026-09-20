@@ -1883,12 +1883,48 @@ an unlinked `.o`, one walking resolved instructions in a linked `.elf` —
 agree exactly, both on the count and on which eight translation units, which
 is what "real" means here as opposed to "an artefact of one heuristic."
 **On `hl2u_linkprobe.elf` the tool was already correct; nothing about
-*this* finding needed a tool fix.** Moving the class and the macro from
-`gameinterface.h` into `gameinterface.cpp` is a one-file fix and is left for
-a separate, narrowly-scoped change — it touches vendored code this task's
-job list did not hand down a decision for, and conflating it with the
-two collisions below would have hidden a distinct root cause behind one
-"fixed the interface audit" commit.
+*this* finding needed a tool fix.**
+
+Left unfixed at first, on the grounds that it is a different bug from the
+two collisions below and conflating them would hide a distinct root cause
+behind one "fixed the interface audit" commit — but a `FAIL` that is always
+`FAIL` for a known, understood reason has no teeth: it trains whoever runs
+`tools/interface_audit.py` to skim past the output, which is exactly how the
+next *real* collision gets missed. Fixed in the same pass once that was
+pointed out. Checked first whether anything else needs the class visible at
+its current scope — `grep -rn "CServerGameTags\|IServerGameTags\|
+GetTaggedConVarList"` over the whole vendored tree finds `CServerGameTags`
+used nowhere outside `gameinterface.h`/`gameinterface.cpp`, and (worth
+recording, since it changes "latent vs. live" for this one unlike
+`GameMovement001`/`IEffects001` below) `IServerGameTags` *is* looked up by
+the engine — `engine/sys_dll.cpp:1201`,
+`serverGameTags = (IServerGameTags*)g_ServerFactory(INTERFACEVERSION_SERVERGAMETAGS, NULL)`
+— by the abstract interface and the version string only, never by the
+concrete class. So the class declaration itself is harmless to repeat per
+translation unit (an ordinary type with no storage), and the `EXPOSE_SINGLE_INTERFACE(
+CServerGameTags, IServerGameTags, INTERFACEVERSION_SERVERGAMETAGS )` line —
+the one line that actually creates per-TU storage — is the only thing that
+had to move. It now lives in `game/server/gameinterface.cpp`, directly after
+`CServerGameTags::GetTaggedConVarList`'s definition (the file that was
+always compiled exactly once), with the class declaration left in the header
+exactly as it was and a `// HL2U:` comment at both ends explaining the
+split. `game/server/gameinterface.h` no longer registers anything.
+
+Re-measured after rebuilding `hl2u_linkprobe` in `build_full`:
+`tools/interface_audit.py build_full/engine_port/hl2u_linkprobe.elf` now
+reports **170 call sites, 170 version strings, PASS** (170, not 177 — the
+seven redundant registrations are gone, one survives). `ar t
+libnilusr_game_server.a | sort | uniq -d`, the module-boundary check for all
+five localised modules (`nilusr_game_client`, `nilusr_game_server`,
+`nilusr_datacache`, `nilusr_studiorender`, `nilusr_vphysics`), and
+`build_full/linkprobe_link.log`'s 0 undefined / 0 multiple-definition / 0
+discarded-section counts are all unchanged. This is an upstream bug, not a
+Wii U one — it was already eight redundant, harmless registrations inside
+`server.dll` alone on PC (`CServerGameTags` is stateless, so which of the
+eight identical copies answered `GetTaggedConVarList` never mattered there);
+it only became worth fixing here because this image has one shared
+registration list and an audit that needs to be able to gate a build, not
+because the vendored code is any more wrong now than it always was.
 
 A real tool bug turned up anyway, one step later, cross-checking that same
 eight-way collision directly against `nilusr_game_server_module.o` rather
@@ -2012,31 +2048,40 @@ edits, each `// HL2U:`-commented and scoped to its own file:
 
 ### Before / after
 
+Three passes through `build_full`, each rebuilding only `hl2u_linkprobe`:
+the two source fixes (`GameMovement001`/`IEffects001`, then
+`ServerGameTags001`) and the one tool fix (ELF extended section numbering),
+landing across three commits.
+
 ```
 build/engine_port/hl2u.elf (unaffected — does not link the game modules)
-  before: 37 call sites, 37 strings, PASS
-  after:  37 call sites, 37 strings, PASS   (unchanged)
+  throughout: 37 call sites, 37 strings, PASS
 
 build_full/engine_port/hl2u_linkprobe.elf
-  before: 177 call sites, 168 strings, FAIL — GameMovement001 x2, IEffects001 x2, ServerGameTags001 x8
-  after:  177 call sites, 170 strings, FAIL — ServerGameTags001 x8 only
+  original:      177 call sites, 168 strings, FAIL — GameMovement001 x2, IEffects001 x2, ServerGameTags001 x8
+  after step 1:   177 call sites, 170 strings, FAIL — ServerGameTags001 x8 only
+  after step 2:   170 call sites, 170 strings, PASS
 
-build_full/engine_port/nilusr_game_server_module.o (source fix + tool fix both needed)
-  before: reported 0 call sites, PASS — the section-count bug above; not a
-          real measurement
-  after:  24 call sites, 17 strings, FAIL — ServerGameTags001 x8, the same
-          eight object files as above
+build_full/engine_port/nilusr_game_server_module.o (needed the tool fix to be measured at all)
+  original:      reported 0 call sites, PASS — the section-count bug above; not a
+                 real measurement
+  after tool fix: 24 call sites, 17 strings, FAIL — ServerGameTags001 x8, the same
+                  eight object files as above
+  after step 2:   17 call sites, 17 strings, PASS
 ```
 
 `ar t libnilusr_game_client.a | sort | uniq -d` and the same for
-`libnilusr_game_server.a` both print nothing (no stale/duplicated archive
-members — §2.5's own reason for that check); the `--extern-only
---defined-only … | awk '$2 ~ /^[TDBR]$/'` module-boundary check
-(docs/TESTING.md §9) still prints nothing for either `_module.o`; and
-`build_full/linkprobe_link.log` still has zero `undefined reference`, zero
-`multiple definition` and zero `discarded section` lines after the rebuild.
-The remaining `ServerGameTags001` failure is the real, out-of-scope bug
-above, not a regression.
+`libnilusr_game_server.a` both print nothing throughout (no
+stale/duplicated archive members — §2.5's own reason for that check); the
+`--extern-only --defined-only … | awk '$2 ~ /^[TDBR]$/'` module-boundary
+check (docs/TESTING.md §9) prints nothing for any of the five localised
+`_module.o` targets (`nilusr_game_client`, `nilusr_game_server`,
+`nilusr_datacache`, `nilusr_studiorender`, `nilusr_vphysics`) at every step;
+and `build_full/linkprobe_link.log` has zero `undefined reference`, zero
+`multiple definition` and zero `discarded section` lines after every
+rebuild. `hl2u_linkprobe.elf` and `nilusr_game_server_module.o` both audit
+clean as of the last commit — `interface_audit` has real teeth again on the
+full-engine tree, not a permanent, skim-past `FAIL`.
 
 ---
 
