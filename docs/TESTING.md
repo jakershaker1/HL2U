@@ -624,35 +624,58 @@ powerpc-eabi-nm -C -u build/engine_port/hl2u.elf
 ### The game modules' symbol boundary
 
 Only applies to a `-DHL2U_FULL_ENGINE=ON` tree (see docs/ENGINE_BRINGUP.md
-§3.5 and §2.5). `game/client` and `game/server` are two different programs
-that share source text, and the only thing keeping their 1789 identically
-spelled symbols apart is that each archive is partially linked and then
-localised against an exports file. Nothing about that is visible in a
-successful build: if the localisation silently stops working — an objcopy
-flag that no longer means what it did, an exports file that ends up with no
-parsable names in it (binutils ignores `--keep-global-symbols` outright when
-the list is empty), a target that gets linked as an archive again — the build
-still succeeds and the collisions come back as whichever definition the
-linker happened to see first.
+§3.5, §2.5 and §2.6). `game/client` and `game/server` are two different
+programs that share source text, and the only thing keeping their 1789
+identically spelled symbols apart is that each archive is partially linked
+and then localised against an exports file. `nilusr_datacache`,
+`nilusr_studiorender` and `nilusr_vphysics` (§2.6) are localised the exact
+same way, against their own exports files. Nothing about any of this is
+visible in a successful build: if the localisation silently stops working —
+an objcopy flag that no longer means what it did, an exports file that ends
+up with no parsable names in it (binutils ignores `--keep-global-symbols`
+outright when the list is empty), a target that gets linked as an archive
+again — the build still succeeds and the collisions come back as whichever
+definition the linker happened to see first.
 
-So check the boundary directly. For each of `nilusr_game_client` and
-`nilusr_game_server`:
+So check the boundary directly. For each of `nilusr_game_client`,
+`nilusr_game_server`, `nilusr_datacache`, `nilusr_studiorender` and
+`nilusr_vphysics`:
 
 ```sh
-powerpc-eabi-nm --extern-only build_full/engine_port/<name>_module.o
+powerpc-eabi-nm --extern-only --defined-only build_full/engine_port/<name>_module.o \
+    | awk '$2 ~ /^[TDBR]$/'
 ```
 
 **It must print nothing that `engine_port/linkprobe/<name>_exports.txt` does
-not list.** Both exports files are empty of real names today, so both
-commands must print nothing at all. (`--extern-only` also prints undefined
-references, which are expected and are not exports; add `--defined-only` to
-see only what the module publishes, which is the half that must match.)
+not list.** All five exports files are empty of real names today, so all
+five commands must print nothing at all.
 
-A name appearing here is not necessarily a bug, but it is always a change of
-boundary: add it to the exports file with a comment saying which module needs
-it and why nothing else can provide it, or find the shared `public/` source
-that should have been compiled once instead — that is what every export
-measured so far has turned out to be.
+The `awk` filter is not optional, and dropping it produces a check that
+fails on every single run regardless of whether the boundary holds:
+measured directly, `nilusr_game_client_module.o` alone prints 8057 defined
+externals with no filter (4465 `W` + 3592 `V`, zero `T`/`D`/`B`/`R`), and
+`nilusr_datacache_module.o` prints 175 (102 `W` + 73 `V`) the same way.
+These are weak/COMDAT symbols — template instantiations, RTTI, vtables for
+classes with no out-of-line key function — and `objcopy
+--keep-global-symbols` does not touch them (docs/ENGINE_BRINGUP.md §2.6:
+localising them anyway is exactly what broke cross-module COMDAT folding
+the first time this was tried, so as of §2.6 it deliberately does not).
+Each module gets its own copy of each one, the same way it would as a
+separate DLL on PC, and route A's spike already measured the client
+archive's own count of these (~8019, in docs/ENGINE_BRINGUP.md §3.5) and
+called them un-exportable in that dynamic-module design too. A weak/COMDAT
+symbol showing up in the unfiltered listing is expected and is not a
+boundary leak; the type column (`nm`'s second field: `T`/`D`/`B`/`R` are
+strong and externally binding, `W`/`V` are weak and yield to a strong
+definition elsewhere without ever causing a link error) is what actually
+distinguishes a real export from routine vague linkage, and the pass
+criterion above is stated in exactly those terms.
+
+A **strong** name appearing here is not necessarily a bug, but it is always
+a change of boundary: add it to the exports file with a comment saying which
+module needs it and why nothing else can provide it, or find the shared
+`public/` source that should have been compiled once instead — that is what
+every export measured so far has turned out to be.
 
 ### Interface version-string collisions
 
