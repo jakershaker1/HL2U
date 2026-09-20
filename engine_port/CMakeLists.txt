@@ -2067,6 +2067,31 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_link_libraries(nilusr_appframework PUBLIC
             nilusr_tier3 nilusr_tier2 nilusr_mathlib nilusr_build_settings)
 
+        # ---- hl2u_appsystem_group (skeleton, OFF) ---------------------------
+        #
+        # The CAppSystemGroup subclass docs/ENGINE_BRINGUP.md section 9 decided
+        # on, as a skeleton: every method stubbed, every method commented with
+        # what belongs in it, and nothing wired up.
+        #
+        # An OBJECT library with no consumer, on purpose. Nothing links it, so
+        # turning the option on cannot change what hl2u does - the acceptance
+        # test for this target is that it compiles, and that is all it is for.
+        # Section 9 task 2 is what turns it into code that runs.
+        #
+        # Gated inside HL2U_FULL_ENGINE like everything else this deep in the
+        # file, because nilusr_appframework (which supplies the include path
+        # and CAppSystemGroup itself) only exists there. So the option needs
+        # both: -DHL2U_FULL_ENGINE=ON -DHL2U_APPSYSTEM_GROUP_SKELETON=ON.
+        # build/ - the shipping configuration - never sets either.
+        option(HL2U_APPSYSTEM_GROUP_SKELETON
+            "Compile the (unlinked) CAppSystemGroup skeleton, docs/ENGINE_BRINGUP.md section 9" OFF)
+        if(HL2U_APPSYSTEM_GROUP_SKELETON)
+            add_library(hl2u_appsystem_group OBJECT
+                src/engine/appsystem_group.cpp)
+            target_link_libraries(hl2u_appsystem_group PRIVATE
+                nilusr_appframework)
+        endif()
+
         # ---- nilusr_tier0_extra -------------------------------------------------
         #
         # Bring-up step 1, docs/ENGINE_BRINGUP.md section 5 point 7, second
