@@ -1148,5 +1148,19 @@ bool CHL2GameMovement::CanAccelerate()
 	static CHL2GameMovement g_GameMovement;
 	IGameMovement *g_pGameMovement = ( IGameMovement * )&g_GameMovement;
 
-	EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CGameMovement, IGameMovement,INTERFACENAME_GAMEMOVEMENT, g_GameMovement );
+	// HL2U: this file compiles twice - once with GAME_DLL, once with
+	// CLIENT_DLL (docs/ENGINE_BRINGUP.md SS3.1) - and on PC each copy
+	// registers "GameMovement001" into its own DLL's InterfaceReg list. This
+	// image has exactly one InterfaceReg::s_pInterfaceRegs (one
+	// tier1/interface.cpp, SS3.4/SS3.6), so both copies used to register the
+	// identical string and CreateInterface() picked whichever static
+	// initialiser happened to run first. Suffix per module - the same
+	// adjacent-string-literal concatenation tools/interface_audit.py already
+	// reads through - so each module's own g_GameMovement stays reachable by
+	// name and the two never collide.
+#if defined( CLIENT_DLL )
+	EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CGameMovement, IGameMovement, INTERFACENAME_GAMEMOVEMENT "_client", g_GameMovement );
+#else
+	EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CGameMovement, IGameMovement, INTERFACENAME_GAMEMOVEMENT "_server", g_GameMovement );
+#endif
 #endif
