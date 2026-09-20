@@ -722,3 +722,45 @@ show up until that combination is actually on `hl2u`'s link line. Running the
 tool against `hl2u.elf` once that link line exists is what closes the gap;
 until then, list the specific objects on both sides of a suspected collision
 (as docs/ENGINE_BRINGUP.md §3.4 does) as extra arguments.
+
+Also check `nilusr_game_client`/`nilusr_game_server` directly once
+`hl2u_linkprobe` (or anything else) links them. They are not on the
+`--whole-archive` list above — §2.6/§3.5 turned each into a partial-linked,
+localised `_module.o` instead of a raw archive — but that only hides their
+symbols from the *linker*, not their string registrations from each other:
+
+```sh
+python tools/interface_audit.py build_full/engine_port/nilusr_game_client_module.o \
+                                 build_full/engine_port/nilusr_game_server_module.o
+```
+
+docs/ENGINE_BRINGUP.md §3.6 worked this exact case: `game/shared` files
+compiled once per module (`GAME_DLL`/`CLIENT_DLL`), or a client file and a
+server file that happen to share a version string by design, register the
+same string twice with no module boundary to separate them, the same way
+§3.1's 1789 *symbols* did before B2 — except `InterfaceReg`'s registration
+list has no B2, because it is a runtime list operation, not a link-time
+symbol, and localising a module's symbols does nothing to what its static
+constructors push onto the one shared `s_pInterfaceRegs`. The fix that
+landed for `GameMovement001` (`hl_gamemovement.cpp`) and `IEffects001`
+(`EffectsServer.cpp`/`EffectsClient.cpp`) suffixes the registered string
+per module — `"_client"`/`"_server"`, gated the same way the rest of
+`game/shared` already gates on `CLIENT_DLL` — rather than touching
+`EXPOSE_SINGLE_INTERFACE_GLOBALVAR` itself, which stays plain for every
+interface a real module boundary looks up by its canonical name. The next
+collision of this exact shape gets the same four-line treatment at its own
+registration site; see §3.6 for the options that were rejected and why.
+
+**`ServerGameTags001` is a known exception, not a regression to re-diagnose.**
+`game/server/gameinterface.h` calls `EXPOSE_SINGLE_INTERFACE` at file scope
+in a *header* rather than in `gameinterface.cpp`, so every one of the eight
+`game/server` translation units that includes it registers its own copy —
+real, verified two independent ways in §3.6 (the linked EXEC scan and the
+unlinked-archive REL scan agree on all eight object files), and already true
+per-DLL on PC, not something the single-image build introduced. It is left
+unfixed here — deliberately out of scope for the module-boundary work above,
+see §3.6 — so `interface_audit` against anything that links
+`nilusr_game_server` will keep failing on this one string until
+`gameinterface.h`'s class and macro move into `gameinterface.cpp`. Do not
+spend time re-establishing that this one is real; do check that it is the
+*only* failure before trusting a clean-looking diff.

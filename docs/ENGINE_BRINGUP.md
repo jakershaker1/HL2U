@@ -1816,3 +1816,277 @@ questions the probe cannot see because it does not link `hl2u`'s own
 objects, and both still gated on `src/world/`'s replacement files actually
 working, which has not been attempted. Nothing has run. Linking is still
 the smallest part of the list in section 6.
+
+---
+
+## 9. Starting the real engine (2026-09-19)
+
+§6's first bullet — "a `CAppSystemGroup`, or a decision not to have one" — is
+the one that gates everything after it, because every other item on that list
+runs *inside* a startup that does not exist yet. This section decides the
+shape and writes down the order of work. It does not start the engine: nothing
+here changes what `hl2u.rpx` does, and the only new code is a skeleton behind
+a CMake option that defaults off (§9.5).
+
+Two corrections to the framing this section began with, both measured before
+anything else:
+
+- **`VguiMatSysApp.cpp` is not a candidate.** It is not in
+  `nilusr_appframework`'s source list (`engine_port/CMakeLists.txt`: the target
+  compiles `AppSystemGroup.cpp` and `posixapp.cpp`), and the whole file is
+  inside one `#ifdef _WIN32`, so it would be an empty translation unit if it
+  were. `CVguiMatSysApp` is a *tool* app framework (Hammer, the model viewer),
+  not the game's; the game's is `CSourceAppSystemGroup`.
+- **`launcher/launcher.cpp` is vendored and no target compiles it.**
+  `grep -n launcher engine_port/CMakeLists.txt` returns nothing. So
+  `CSourceAppSystemGroup` — the class that actually builds the game's app
+  system list — is source on disk and zero object files in `build_full`.
+
+### 9.1 The two sequences, side by side
+
+`engine_port/src/main.cpp` is 3002 lines; `main()` is 1937–3002, of which
+1938–2551 is startup and 2559 is `while (wiiu::isRunning())`. Valve's is four
+nested objects: `CSteamApplication` → `CSourceAppSystemGroup` → `CEngineAPI` →
+`CModAppSystemGroup`, ending in `Sys_InitGame` → `Host_Init`.
+
+| # | `main.cpp` today (line) | Valve's framework (file) | reads |
+|---|---|---|---|
+| 1 | `wiiu::init()` — GX2/WHBGfx up (1938) | *(none)* — the window is `CEngineAPI::OnStartup`'s `game->Init` + `videomode->Init`, far later | port-only, and necessarily first: there is no device to defer |
+| 2 | `SpewOutputFunc`, `CommandLine()->CreateCmdLine` (1948–1949) | `LauncherMain` does both | same step, same place |
+| 3 | tier0/tier1 smoke tests (1953–1984) | *(none)* | port-only, diagnostic |
+| 4 | `BringUpCvarSystem` — `ICvar::Connect(factory)`, `Init()` (1988) | `CSteamApplication::Create`: `LoadModule( VStdLib_GetICVarFactory() )`, `AddSystem( …, CVAR_INTERFACE_VERSION )` | **same protocol, done by hand.** The group calls `Connect`/`Init` from `ConnectSystems`/`InitSystems`; `main.cpp` calls them directly |
+| 5 | `BringUpFileSystem` — SD mount, `Connect`, `Init`, three path IDs, five VPKs, `platform/` tree (1991) | `CSteamApplication::Create` loads the filesystem module; `CSourceAppSystemGroup::PreInit` then does `FileSystem_SetupSteamEnvironment` + `FileSystem_MountContent` + `AddSearchPath("platform","PLATFORM")` | **same job, different source of truth.** Valve's reads `gameinfo.txt`; the port hardcodes the equivalent list |
+| 6 | `snd::Init(pFileSystem)` (2000) | `S_Init()`, inside `Host_Init` | port-only mixer; the engine's audio is 40 steps later |
+| 7 | `world::BspProbe` / `world::LoadBsp` (2012–2180) | `modelloader->Init()` in `Host_Init`, then `HostState_NewGame` | port-only, and the thing `src/world/` exists to replace (§3.5's 23-row table) |
+| 8 | `BringUpMaterialSystem` (2186): `Init("shaderapiwiiu")`, `AllowThreading(false,-1)`, config built from `wiiu::getTVSize()`, `SetMode`, `ColorSpace::SetGamma`, `Begin/EndLightmapAllocation` | `AddSystem(MATERIAL_SYSTEM_INTERFACE_VERSION)` + `SetShaderAPI`, then `CEngineAPI::OnStartup`: `materials->ModInit()` + `InitMaterialSystemConfig()`, then `CEngineAPI::ModInit`: `videomode->CreateGameWindow` → `CVideoMode_MaterialSystem::SetMode` → `materials->SetMode` | **the substantive disagreement.** See below |
+| 9 | `BringUpVGui` (2189): `ConnectTier3Libraries`, `IVGui::Connect/Init`, `ISurface::Connect/Init`, `VGui_InitInterfacesList`, root panel, `SetEmbeddedPanel`, `SetPanelForInput`, `InstallPlaySoundFunc`, `LoadSchemeFromFile` | `AddSystem(VGUI_SURFACE…)` then `AddSystem(VGUI_IVGUI…)`; `CSourceAppSystemGroup::PreInit` runs `ConnectTier1/2/3Libraries`; the panel tree is `EngineVGui()->Init()` in `Host_Init` | same order (surface before vgui2 — Valve's own comment, and load-bearing here for the same reason). The panel tree is the port's `enginehost::CreatePanelLayers` standing in for `CEngineVGui` |
+| 10 | `enginehost::StartGameUI` (inside 9) | `ClientDLL_Init()` loads gameui's host in `Host_Init` | port-only shim, `engine_host.h` |
+| 11 | materials/models/entities for the test scene (2196–2549) | *(none)* | port-only |
+| 12 | `while (wiiu::isRunning())` (2559) | `CModAppSystemGroup::Main` → `eng->Load` → `Host_Init`, then `CEngineAPI::MainLoop` → `eng->Frame()` → `Host_Frame` | the loop this section's task list ends at |
+| 13 | `gx2::DebugDrawShutdown`, `pFileSystem->Shutdown()`, `snd::Shutdown()`, `wiiu::shutdown()` (2993–3001) | `OnShutdown`: `ShutdownSystems()` then `PostShutdown()` then `DisconnectSystems()` then `RemoveAllSystems()`/`UnloadAllModules()`/`Destroy()`, all in reverse order | the port's teardown is forward-order and covers one of the five systems it stood up |
+
+**Steps that exist in `main.cpp` and not in the framework** (seven): the GX2
+device coming up first, the tier0/tier1 smoke tests, the `snd::` mixer, the
+`src/world/` BSP path, `EndLightmapAllocation()` as a route to
+`AllocateStandardTextures`, `ColorSpace::SetGamma` called directly, and the
+whole test scene. Of these, only the first two are startup-order facts; the
+rest are placeholders for engine code that is now compiled.
+
+**Steps that exist in the framework and not in `main.cpp`** (nine):
+
+| framework step | what it does | meaning on this platform |
+|---|---|---|
+| `AddSystems()` + an ordered `m_Systems` list | the Connect/Init order, and its reverse for teardown | real. The port's order is the same but is spelled as call order in one function |
+| `CAppSystemGroup::GetFactory()` → `FindSystem` | a factory with a **`QueryInterface` fallback** | **real and currently missing** — see §9.2 |
+| `ReportStartupFailure( stage, system )` | names the failing system and one of eight stages | real; strictly better than `Warning("X FAILED")` |
+| `CSourceAppSystemGroup::PreInit`'s `ConnectTier1Libraries` / `ConnectTier2Libraries` | populates `g_pFullFileSystem`, `materials`, `g_pInputSystem`, … | already happens, indirectly: `CTier1AppSystem::Connect` and `CTier2AppSystem::Connect` call them, so `pFS->Connect()` and `materials->Init()` do it |
+| `ConVar_Register()` | registers the deferred ConVar list | already happens: `CTier1AppSystem::Init` calls it, which is what `main.cpp:1986`'s comment is about |
+| `FileSystem_SetupSteamEnvironment` / `FileSystem_MountContent` | Steam depot mounting | **no meaning here.** No Steam, no depots |
+| `CEngineAPI::OnStartup`'s `game->Init` + `videomode->Init` | creates the OS window and enumerates video modes | **partly real.** `sys_stubwind.cpp`'s no-window `CGame` is `__WIIU__`-branched and compiled; `sys_getmodes.cpp`'s `CVideoMode_MaterialSystem::Init` has a `__WIIU__` branch that calls `wiiu::getTVSize()` — the *same* call `BringUpMaterialSystem` makes, for the same reason, in a comment that names the same bug |
+| `CEngineAPI::InitRegistry` | Windows registry / vgui `ISystem` key store | no meaning here |
+| `CEngineAPI::Run` → `RunListenServer` → `CModAppSystemGroup` | loads client + server DLLs and merges their shared-app-system lists | real, and `Sys_LoadModule` already makes it possible — see §9.3 |
+
+**The substantive disagreement is row 8.** `main.cpp:1179`'s comment is
+explicit: `ModInit()`/`UpdateConfig()` "crashed six different ways in a row,
+each fix moving the fault a few instructions further along the same call
+chain", so the port skips both and reaches `AllocateStandardTextures` through
+`EndLightmapAllocation()` instead. `Host_Init` does not offer that choice:
+`InitMaterialSystem()` (`engine/matsys_interface.cpp:1566`) calls
+`UpdateMaterialSystemConfig()` → `materials->UpdateConfig( false )`
+unconditionally, and `CEngineAPI::OnStartup` calls `materials->ModInit()`
+before that. There is no `-noconfig`. Whatever shape is chosen, this has to be
+re-attempted rather than avoided — with the difference that the six crashes
+happened with **no content mounted**, and `Host_Init` runs it after
+`COM_InitFilesystem` has mounted the mod tree. That is a plausible reason the
+outcome would differ and it is not evidence that it will.
+
+### 9.2 The decision: adopt the group, keep the sequence
+
+**Chosen: (b), sharpened.** `main.cpp` stays the outer shell and keeps its
+frame loop. It constructs one `CAppSystemGroup` subclass that owns the ordered
+list and the Connect/Init/Shutdown protocol for the systems it already stands
+up, driven by `Startup()`/`Shutdown()` rather than `Run()`. That group is what
+`CEngineAPI::SetStartupInfo` is later handed as
+`StartupInfo_t::m_pParentAppSystemGroup`.
+
+Three measurements decided it.
+
+**1. The static factory cannot answer one of the names `CEngineAPI::Connect`
+requires, and the group's factory can.**
+`vguimatsurface` registers exactly one version string —
+`EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CMatSystemSurface, ISurface,
+VGUI_SURFACE_INTERFACE_VERSION, … )`, `MatSystemSurface.cpp:146`, the only
+`EXPOSE_*` in that directory — and answers
+`MAT_SYSTEM_SURFACE_INTERFACE_VERSION` only from its own `QueryInterface`
+override (`MatSystemSurface.cpp:291`). tier1's `CreateInterfaceInternal`
+(`tier1/interface.cpp:71`) is a `strcmp` walk of `s_pInterfaceRegs` and
+nothing else. `ConnectTier3Libraries` (`tier3/tier3.cpp:101`) asks the factory
+for `MAT_SYSTEM_SURFACE_INTERFACE_VERSION`; `main.cpp:1804` hands it
+`Sys_GetFactoryThis()`. So **`g_pMatSystemSurface` is NULL in `hl2u` today** —
+grep confirms tier3.cpp:101 is the only assignment to tier3's copy, and
+`main.cpp:1889` works around it by calling
+`g_pVGuiSurface->QueryInterface(...)` into a local. `CEngineAPI::Connect`
+(`sys_dll2.cpp:1037`) tests that exact pointer and returns false with "Engine
+wasn't able to acquire required interfaces!".
+
+`CAppSystemGroup::GetFactory()` returns `AppSystemCreateInterfaceFn` →
+`FindSystem`, which, on a dictionary miss, walks `m_Systems` calling
+`QueryInterface( pName )` on each (`AppSystemGroup.cpp:235-253`). That is the
+mechanism that makes vguimatsurface's single registration sufficient on PC,
+and it is a property of the *group*, not of any system. It cannot be obtained
+by fixing a shim or adding a registration without also creating a second
+`MAT_SYSTEM_SURFACE_INTERFACE_VERSION` owner for §3.4/§3.6 to deal with.
+
+**2. Candidate (c) — "implement `IAppSystem` on the port's systems" — is
+already true, and does not help.** Every system `main.cpp` stands up is
+Valve's own and already an `IAppSystem`: `CCvar`, `CBaseFileSystem`,
+`CMaterialSystem`, `CVGui`, `CMatSystemSurface`, and
+`platform/wiiu/inputsystem_wiiu.cpp`'s `CInputSystemWiiU`. The port's
+*hand-rolled* code is `snd::` and `enginehost::`, neither of which `Host_Init`
+asks for. More to the point, the Connect half of the protocol is already
+running: `CTier1AppSystem::Connect` calls `ConnectTier1Libraries`,
+`CTier2AppSystem::Connect` calls `ConnectTier2Libraries`
+(`public/tier1/tier1.h:59`, `public/tier2/tier2.h:89`), and
+`CTier1AppSystem::Init` calls `ConVar_Register` — which is exactly what
+`main.cpp:1986`'s comment describes without naming. There is nothing to
+retrofit; (c) is a description of the present, not an option.
+
+**3. Candidate (a) — adopt `CAppSystemGroup` wholesale, delete `main.cpp`'s
+sequence — costs more than it is worth in this step, for four separate
+reasons.** `CSourceAppSystemGroup` is not compiled by any target. Its
+`PreInit` needs `FileSystem_SetupSteamEnvironment`, `FileSystem_MountContent`,
+`DetermineDefaultMod()` (which `Error()`s if neither `-game` nor
+`-defaultgamedir` is on a command line this console does not have),
+`reslistgenerator`, and `DebugLogger()->Init("engine.log")`. `CEngineAPI::Init`
+→ `OnStartup` then runs `game->Init`, `videomode->Init`, `InitRegistry` and
+`materials->ModInit` + `InitMaterialSystemConfig` in one call with a `goto`
+error ladder and no way to take three of the four. And it is all-or-nothing:
+there is no intermediate state in which the port both boots and is closer to
+the engine, so the first thing that goes wrong goes wrong with nothing to
+compare against. Two of those four are smaller than they look —
+`sys_stubwind.cpp` and `sys_getmodes.cpp` both already carry `__WIIU__`
+branches and both are already compiled — which is why §9.4's task list adopts
+them individually rather than rejecting `CEngineAPI` forever.
+
+**What (b) costs, honestly.**
+
+- `CAppSystemGroup::ConnectSystems()` calls `Connect` on every system in the
+  list. `ConnectTier1Libraries` opens with `Assert( !g_pCVar … )` ("Don't
+  connect twice"). So the group has to *own* Connect and Init — the
+  `BringUp*` functions' `Connect`/`Init` calls move into `Create()`/`PreInit()`
+  rather than running before the group is built. That is a real edit to
+  `main.cpp`, not an addition beside it.
+- `CAppSystemGroup`'s constructor allocates (`m_SystemDict` is a `CUtlDict`),
+  so it cannot be a file-scope object: the README's `init_priority` inversion
+  makes construction order link order, and Source's allocator is 4th, not
+  first. Construct-on-first-use, like `KeyValuesSystem()` and `FontManager()`.
+- `s_pCurrentAppSystem` (`AppSystemGroup.cpp:344`) is a single global that
+  `AppSystemCreateInterfaceFn` dereferences unguarded. `OnStartup()` sets it.
+  Any code path that calls the group's factory before `Startup()` dereferences
+  null.
+- It does not fix §3.4/§3.6's registration collisions, and it makes one of
+  them louder: with a group in play, `FindSystem` prefers its dictionary, so
+  which of two same-string registrations wins stops being purely
+  constructor-order and starts also depending on the `AddSystem` list. That
+  work is another change's (§3.6, `tools/interface_audit.py`).
+
+### 9.3 `Host_Init`'s preconditions
+
+`Host_Init` is `engine/host.cpp:4077-4344` — 268 lines, 33 `TRACEINIT` pairs,
+13 of them in the `!bDedicated` branch alone. Its preconditions are not
+symbols. The engine files that contain all of this — `host.cpp`, `sys_dll.cpp`,
+`sys_dll2.cpp`, `zone.cpp`, `net_ws.cpp` — are in `nilusr_engine_bootstrap`,
+which §1 calls "compile-only": built, and **not on `hl2u`'s link line**
+(`target_link_libraries(hl2u …)` lists ten whole-archive libraries; neither
+`nilusr_engine` nor `nilusr_engine_bootstrap` is among them).
+
+| precondition | satisfied today? | evidence | what happens if not |
+|---|---|---|---|
+| a mounted filesystem | **yes** | `HL2U: SD card mounted at /vol/external01` and `filesystem round-trip ok` (docs/TESTING.md:385) | — |
+| `gameinfo.txt` parsed | **no — and never attempted** | `BringUpFileSystem` calls `AddSearchPath` directly; `FileSystem_LoadSearchPaths` has zero call sites in `engine_port/src/`. The file itself is on the card (it is part of Steam's `hl2/`) | `COM_InitFilesystem` (`common.cpp:871`) calls it during `CEngineAPI::SetStartupInfo`. Untested code reading an untested file; `com_gamedir` and the mod search path both come out of it |
+| client/server `CreateInterface` handshake | **mechanically yes, never exercised** | `ClientDLL_Load` (`cdll_engine_int.cpp:1727`) calls `g_pFileSystem->LoadModule("client","GAMEBIN",false)`; `CBaseFileSystem::LoadModule` (`basefilesystem.cpp:5099`) falls through to `Sys_LoadModule(pFileName)` when no search path matches, and that returns `SYS_STATIC_SELF_MODULE` (`tier1/interface.cpp:319-326`), which `Sys_GetFactory` maps to `Sys_GetFactoryThis()`. So it works with **no** `GAMEBIN` path registered | `Sys_Error("Could not get client.dll interface from library client")` if `CLIENT_DLL_INTERFACE_VERSION` is not registered — i.e. if `nilusr_game_client_module.o` is not whole-linked |
+| the module signature check | **yes, by being a no-op** | `Host_AllowLoadModule` (`host.cpp:4004`) opens `#if defined(SWDS) \|\| defined(OSX) \|\| defined(LINUX) return true;`, and `LINUX=1` is in this build's `CXX_DEFINES` (`flags.make`) | — |
+| `Sys_InitMemory()` | **NO — hard stop** | `sys_dll.cpp:681`, the `LINUX` branch: `open("/proc/meminfo")`, and `if (fd < 0) Sys_Error("Can't open /proc/meminfo")`. CafeOS has no `/proc`. This runs in `Sys_InitGame` immediately before `Host_Init` | `Sys_Error` — process dies before `Host_Init` is entered. Same class of bug as the README's `/proc/cpuinfo` CPU-count note, same fix shape |
+| `Memory_Init()` (the hunk) | unmeasured, and there is no fallback | `zone.cpp:133` asks `g_HunkMemoryStack.Init` for 48 MB. Its retry loop halves and then errors if the result is below `MINIMUM_WIN_MEMORY`, which `zone.cpp:26` defines as `0x03000000` — 48 MB. So the first halving is already below the floor: it is 48 MB or `Error()`, on the first try. And on this platform that is a real allocation, not a reservation: `CMemoryStack::Init`'s non-`_WIN32` branch (`tier1/memstack.cpp:117`) is `MemAlloc_AllocAligned( m_maxSize, … )`, where Windows reserves address space and commits 2.5 MB | `Error("Failed to allocate minimum memory requirement for game (48 MB)")`. WORLD.md §7 measures 758 MB free with a level loaded, so 48 MB is plausible — but contiguous, from Valve's allocator, and nobody has asked for it |
+| `g_pCVar->Init()` | **yes** | `BringUpCvarSystem` already calls `Connect` then `Init` (`main.cpp:912`) | `Host_Init` calls it a second time; `CCvar::Init` is idempotent, but this is one of the double-Connect hazards §9.2 lists |
+| `NET_Init( false )` | **NO — hard stop** | `net_ws.cpp:3305` calls `OpenSocketInternal( NS_CLIENT, …, bTryAny=true )` with default `flags = USE_IPNAME\|FAIL`; on failure that is `Sys_Exit("Couldn't allocate any client IP port")` (`net_ws.cpp:2633`). `-noip` does not help: its only effect is inside `#if defined(_WIN32)`, and the socket open below it is unconditional. Nothing in the port calls wut's `socket_lib_init()` (`nsysnet/_socket.h:45`); grep finds zero call sites | `Sys_Exit` — a clean quit with a message, which is at least legible, but it is a stop |
+| string tables | unmeasured | `networkstringtable.cpp` is in `nilusr_engine_bootstrap`: compiled, never run. `sv.Init()` creates them | unknown |
+| `g_GameEventManager.Init()` | unmeasured | `GameEventManager.cpp:126` loads `resource/serverevents.res`; no one has checked that it is in the mounted VPKs | returns true regardless (`LoadEventsFromFile`'s result is discarded) — a silent empty event table, which surfaces much later |
+| the datacache | **no — not linked** | `nilusr_datacache` is in `HL2U_LINKPROBE_NEW_LIBS`, not in `HL2U_WHOLE_ARCHIVE_LIBS`. §3.5 already names the consequence: `src/world/studio_glue.cpp` exists because "no datacache, so `g_pMDLCache` is NULL" | `CEngineAPI::Connect` tests `!g_pDataCache \|\| !g_pMDLCache` and returns false |
+| `InitMaterialSystem()` | **no** | it calls `UpdateMaterialSystemConfig()` → `materials->UpdateConfig(false)`, the call `main.cpp:1179` documents as having crashed six ways, and `InitWellKnownRenderTargets()`, which creates `_rt_PowerOfTwoFB` and the full-frame/teeny FB textures — render targets are README/WORLD.md §10's *open* item | the six crashes, or a null render target |
+| `SV_InitGameDLL`, `CL_Init`, `EngineVGui()->Init`, `ClientDLL_Init`, `R_Init`, `SCR_Init`, `Decal_Init`, `S_Init` | unmeasured, all of them | every one is in an archive that compiles and has never executed an instruction | unknown, and that is the honest state |
+
+Three of these are **stops before the first `Host_Init` line runs or during
+it**: `Sys_InitMemory`'s `/proc/meminfo`, `NET_Init`'s socket, and
+`CEngineAPI::Connect`'s `g_pMatSystemSurface`/`g_pDataCache`. All three are
+small, all three are findable without running anything, and all three are
+tasks below.
+
+### 9.4 The order of work
+
+Each task is finishable and verifiable on its own. None of them requires the
+next one to have started.
+
+| # | task | acceptance test |
+|---|---|---|
+| 1 | **Put the five missing systems on `hl2u`'s link line**: `nilusr_datacache`, `nilusr_studiorender`, `nilusr_vphysics` (module objects, §2.6) and whatever their `--whole-archive` needs are. Delete `src/world/studio_glue.cpp` at the same time — §3.5 already decided it, and its stated reason ("no datacache") expires here | `hl2u.rpx` builds; `tools/interface_audit.py hl2u.elf` reports no *new* collision; under Cemu the existing world/menu path renders exactly as it does today (same first-frame log lines). Size delta recorded |
+| 2 | **Stand up `CHL2UAppSystemGroup`** (§9.5's skeleton, filled in). `Create()` adds the ten systems; `PreInit()` holds the search paths; `main.cpp` calls `Startup()` instead of its `BringUp*` `Connect`/`Init` calls and `Shutdown()` at the end. Nothing else moves | `g_pMatSystemSurface` is non-NULL — log it. Every one of the ten `AddSystem` calls succeeds (the group names the failure otherwise). The port's frame output is unchanged: same menu, same map, same FPS line |
+| 3 | **`Sys_InitMemory` and CPU count**: give `sys_dll.cpp`'s `LINUX` branch a `__WIIU__` branch that reports the application partition instead of reading `/proc/meminfo`, the same way the README's CPU-count note replaced `/proc/cpuinfo` with `OSGetCoreCount()` | a one-file test harness (or `hl2u` itself, behind an option) prints `host_parms.memsize` and does not `Sys_Error`. The number is checked against `wiiu::reportMemory`'s, not asserted |
+| 4 | **`NET_Init`**: call wut's `socket_lib_init()` before it, or give `OpenSocketInternal`'s `NS_CLIENT` call a `__WIIU__` branch that drops `OSOCKET_FLAG_FAIL`. Prefer the first; the second is the fallback if Cemu has no socket stack at all | `NET_Init(false)` returns without `Sys_Exit`, under Cemu, with the result of the socket open logged either way. `NET_ConfigLoopbackBuffers(true)` having run is the part a listen server actually needs |
+| 5 | **`gameinfo.txt` for real**: replace `BringUpFileSystem`'s hardcoded path list with `FileSystem_LoadSearchPaths`, or prove the two produce the same search path set and keep the hardcoded one | `g_pFullFileSystem->PrintSearchPaths()` before and after are the same set, or the difference is enumerated and justified. This is the last point at which the two sequences can disagree about where content is |
+| 6 | **`videomode` and `game`**: add `CVideoMode_MaterialSystem` and `sys_stubwind.cpp`'s `CGame` to the image, call `game->Init(NULL)` and `videomode->Init()` from the group's `PreInit`, and let `videomode->CreateGameWindow()` do the `SetMode` that `BringUpMaterialSystem` does today | the GX2 device comes up at the same resolution by the same route (`wiiu::getTVSize` is what both call) and the frame still draws. `videomode->GetModeWidth()` agrees with `ISurface::GetScreenSize` — the "two answers to how big is the screen" check `main.cpp:1179` already documents |
+| 7 | **`materials->ModInit()` + `InitMaterialSystemConfig()`**, with content mounted this time. This is the six-crash call chain, re-attempted on the premise §9.1 states and does not assume | it returns, and the standard textures exist without `EndLightmapAllocation()` being used as a lever. If it crashes, the *sixth* crash site is recorded — the previous attempt's value was thrown away when it was abandoned |
+| 8 | **`Sys_InitGame` up to but not including `Host_Init`**: `InitMathlib`, `Sys_Init`, `Sys_InitMemory`, with `host_parms` filled in from the group | the function reaches the `TRACEINIT( Host_Init… )` line. Logged, then returned from early behind a temporary flag |
+| 9 | **`Host_Init(false)`**, reached through `CModAppSystemGroup` so that `ClientDLL_Load`/`ServerDLL_Load` and the shared-app-system merge run for real | `host_initialized == true`. Every one of the 33 `TRACEINIT` steps logged as entered and returned; the first one that does not is the next task |
+| 10 | **`Host_Frame` draws one frame**, replacing `main.cpp`'s loop body | one frame through `eng->Frame()`, with `gl_rsurf.cpp` drawing the world rather than `src/world/bsp_render.cpp` — which is what WORLD.md §1 built `worldbrushdata_t` for and has never been exercised |
+
+**The riskiest step is 7**, and it is not close. Every other task either has a
+named mechanism that has been read (1, 2, 4, 6, 8, 9), is a two-line platform
+branch of a shape the port has made before (3), or is a comparison that can be
+made without committing to either side (5). Task 7 is the only one whose last
+attempt produced six consecutive crashes, each fix moving the fault a few
+instructions further along the same chain — the signature of not understanding
+the state the code is in, rather than of six separate bugs. It cannot be
+skipped, because `Host_Init` calls `UpdateConfig` unconditionally from
+`InitMaterialSystem()` and `CEngineAPI::OnStartup` calls `ModInit` before it;
+there is no flag for either. And the one reason to think it goes differently
+this time — content is mounted now, so `AllocateStandardTextures`'
+freshly-created textures are no longer immediately unreferenced — is a
+hypothesis about a crash nobody root-caused. If it is wrong, the fallback is to
+make the port's `EndLightmapAllocation` route survive `Host_Init` rather than
+be replaced by it, which means an `__WIIU__` branch inside
+`InitMaterialSystem()` and a vendored edit this project's standing rule tries
+hard to avoid.
+
+**Task 10 is not the end of §6.** It is the end of *this* list. vphysics has
+still executed no instructions, no entity has spawned, there is no VPAD
+mapping, and the nine archives' footprint against a 1 GB partition is still
+unmeasured.
+
+### 9.5 What was added
+
+One file, `engine_port/src/engine/appsystem_group.cpp`: `CHL2UAppSystemGroup`,
+a `CAppSystemGroup` subclass with `Create`, `PreInit`, `Main`, `PostShutdown`
+and `Destroy` stubbed and each one commented with what belongs in it and why
+— including the `AddSystem` order (the launcher's, `launcher.cpp:668`, minus
+the four entries that have no meaning here) as commented-out code, so task 2
+starts from a list rather than from a paragraph.
+
+It is built by `hl2u_appsystem_group`, an `OBJECT` library with **no
+consumer**, behind `HL2U_APPSYSTEM_GROUP_SKELETON` (default OFF, and itself
+inside `HL2U_FULL_ENGINE` because `nilusr_appframework` only exists there).
+Nothing links it, so turning it on cannot change what `hl2u.rpx` does; the
+acceptance test for the target is that it compiles, which is all it is for.
+
+Verified rather than asserted: compiled standalone with
+`nilusr_appframework`'s exact flags (`build_full/engine_port/CMakeFiles/nilusr_appframework.dir/flags.make`,
+`/opt/devkitpro` → `/c/devkitPro`) — **0 errors, 0 warnings**,
+a 135,376-byte object; `powerpc-eabi-nm -C` shows the five methods and
+`HL2U_AppSystemGroup()` defined, the group object as a function-local static
+with its guard variable (construct-on-first-use, per §9.2's third cost). Then
+configured and built through CMake end to end —
+`cmake --build … --target hl2u_appsystem_group` → `[100%] Built target
+hl2u_appsystem_group` — in a scratch tree outside the repo, so `build_full`
+was not written to.
+
+`main.cpp` is unchanged. `build/` is unchanged and was not configured.

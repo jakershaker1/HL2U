@@ -103,6 +103,28 @@ this audit (hl2u.elf x2, and every .a in HL2U_WHOLE_ARCHIVE_LIBS plus
 libnilusr_engine.a and libnilusr_engine_bootstrap.a) the unresolved count is
 zero; treat a nonzero count on a future input as "this file needs a human
 to check", not as "no more collisions than reported".
+
+Fixed, not just known: an earlier version of this tool read e_shnum/
+e_shstrndx unconditionally, which is wrong once a relocatable object's
+section count reaches the ELF32 "extended section header indices" case
+(generic ABI: e_shnum reads as 0 and/or e_shstrndx reads as SHN_XINDEX
+(0xffff) once the real count is >= SHN_LORESERVE (0xff00), and the real
+values move to section header index 0's sh_size/sh_link; a symbol *defined*
+in one of the high-numbered sections gets the same treatment in reverse, via
+a SHT_SYMTAB_SHNDX (".symtab_shndx") section). This is not exotic on this
+project's own output: `ld -r --whole-archive` over libnilusr_game_server.a's
+~490 -ffunction-sections members (docs/ENGINE_BRINGUP.md §3.5 B2) produces
+nilusr_game_server_module.o at just over 81500 sections, comfortably past
+the threshold. Unhandled, Elf32.__init__ silently built zero sections and
+zero symbols from that file - not an "unresolved" count (main() never saw
+anything to count), a file that looked empty and audited nothing, which is
+worse than any of the discrepancies this docstring already lists, because
+nothing about the output said so. See Elf32.__init__ for the fix; verified
+against docs/TESTING.md §9's own worked case
+(nilusr_game_server_module.o now reports the real ServerGameTags001 x8 - see
+docs/ENGINE_BRINGUP.md §3.6) and re-checked against every file this
+docstring's other "Verified" paragraph already lists, none of which cross
+the threshold and none of which changed count.
 """
 
 import argparse
@@ -157,8 +179,33 @@ class Elf32(object):
          e_shentsize, e_shnum, e_shstrndx) = struct.unpack_from(
             ">HHIIIIIHHHHHH", data, 16)
 
+        # Generic ABI "extended section header indices": e_shnum and
+        # e_shstrndx are 16-bit fields, so a file with >= SHN_LORESERVE
+        # (0xff00) sections can't state its real count there. When that
+        # happens e_shnum reads as 0 and/or e_shstrndx reads as SHN_XINDEX
+        # (0xffff), and the real values live in section header index 0's
+        # sh_size/sh_link instead (that header always exists when e_shoff is
+        # non-zero, even though the loop below wouldn't otherwise reach it).
+        # Not a corner case here: `ld -r --whole-archive` over
+        # libnilusr_game_server.a's ~490 -ffunction-sections members produces
+        # a single relocatable object north of 80000 sections (measured:
+        # nilusr_game_server_module.o). Reading e_shnum/e_shstrndx unchecked
+        # silently produced zero sections and zero symbols on that file - not
+        # an error, not a resolved-vs-unresolved discrepancy, just a
+        # file that looked emptier than it is and audited nothing.
+        SHN_XINDEX = 0xFFFF
+        real_shnum, real_shstrndx = e_shnum, e_shstrndx
+        if e_shoff and (e_shnum == 0 or e_shstrndx == SHN_XINDEX):
+            (_sh0_name, _sh0_type, _sh0_flags, _sh0_addr, _sh0_offset,
+             sh0_size, sh0_link, _sh0_info, _sh0_align, _sh0_entsize) = \
+                struct.unpack_from(">IIIIIIIIII", data, e_shoff)
+            if e_shnum == 0:
+                real_shnum = sh0_size
+            if e_shstrndx == SHN_XINDEX:
+                real_shstrndx = sh0_link
+
         self.sections = []
-        for i in range(e_shnum):
+        for i in range(real_shnum):
             off = e_shoff + i * e_shentsize
             (sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size,
              sh_link, sh_info, _sh_addralign, _sh_entsize) = \
@@ -167,8 +214,8 @@ class Elf32(object):
                 name_off=sh_name, type=sh_type, flags=sh_flags, addr=sh_addr,
                 offset=sh_offset, size=sh_size, link=sh_link, info=sh_info))
 
-        if e_shnum:
-            shstrtab = self.sections[e_shstrndx]
+        if real_shnum:
+            shstrtab = self.sections[real_shstrndx]
             for sh in self.sections:
                 start = shstrtab["offset"] + sh["name_off"]
                 end = data.index(b"\0", start)
@@ -179,6 +226,25 @@ class Elf32(object):
 
         self.symtab = self.section(".symtab")
         self.strtab = self.section(".strtab")
+        # Companion to the section-index extension above, for the same
+        # >= SHN_LORESERVE-sections files: a symbol *defined* in one of the
+        # high-numbered sections can't fit its section index in st_shndx
+        # either, and gets SHN_XINDEX there with the real index in the
+        # matching entry (same symbol index) of a SHT_SYMTAB_SHNDX section
+        # (".symtab_shndx", one uint32 per symtab entry, present iff any
+        # symbol needed it - confirmed present on nilusr_game_server_module.o).
+        # scan_rel() resolves a registered string by indexing
+        # elf.sections[sym["shndx"]]; left un-rewritten this either points at
+        # the wrong section (silently misattributing the string) or raises,
+        # for exactly the symbols most likely to matter here.
+        shndx_tab = self.section(".symtab_shndx")
+        shndx_overrides = {}
+        if shndx_tab:
+            raw = self.section_bytes(shndx_tab)
+            for i in range(len(raw) // 4):
+                (real_ndx,) = struct.unpack_from(">I", raw, i * 4)
+                if real_ndx:
+                    shndx_overrides[i] = real_ndx
         self.syms = []
         if self.symtab:
             count = self.symtab["size"] // 16
@@ -186,6 +252,8 @@ class Elf32(object):
                 off = self.symtab["offset"] + i * 16
                 (st_name, st_value, st_size, st_info, _st_other,
                  st_shndx) = struct.unpack_from(">IIIBBH", data, off)
+                if st_shndx == SHN_XINDEX:
+                    st_shndx = shndx_overrides.get(i, st_shndx)
                 if st_name:
                     nstart = self.strtab["offset"] + st_name
                     nend = data.index(b"\0", nstart)
