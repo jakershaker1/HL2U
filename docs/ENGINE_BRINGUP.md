@@ -1817,6 +1817,227 @@ objects, and both still gated on `src/world/`'s replacement files actually
 working, which has not been attempted. Nothing has run. Linking is still
 the smallest part of the list in section 6.
 
+## 3.6 Interface registration in one image (2026-09-19)
+
+`tools/interface_audit.py` run against the newly-linked `hl2u_linkprobe.elf`
+(§2.6) reports three collisions §3.4 did not — §3.4's table was built by
+inspection, before the tool existed, against a shorter list of interfaces the
+engine visibly reaches for. This section covers all three, using the tool for
+the first time on a real combined image rather than on the `build/`-only
+37-registration baseline its docstring verifies.
+
+```
+python tools/interface_audit.py build_full/engine_port/hl2u_linkprobe.elf
+  'GameMovement001'   registered 2 times
+  'IEffects001'        registered 2 times
+  'ServerGameTags001'  registered 8 times
+```
+
+### `ServerGameTags001` × 8 — real, not a tool artefact, and out of scope here
+
+Ground truth from source first: `INTERFACEVERSION_SERVERGAMETAGS`
+(`"ServerGameTags001"`, `public/eiface.h:803`) has exactly one
+`EXPOSE_SINGLE_INTERFACE` site in the whole tree —
+`game/server/gameinterface.h:219-225`:
+
+```cpp
+class CServerGameTags : public IServerGameTags
+{
+public:
+	virtual void GetTaggedConVarList( KeyValues *pCvarTagList );
+};
+EXPOSE_SINGLE_INTERFACE( CServerGameTags, IServerGameTags, INTERFACEVERSION_SERVERGAMETAGS );
+```
+
+The bug is that this is a `.h` file, not a `.cpp`. `EXPOSE_SINGLE_INTERFACE`
+expands to a `static` singleton, a `static` factory function and a `static
+InterfaceReg` (`public/tier1/interface.h:140-142`) — all three internal-linkage,
+so nothing stops the header from being processed once per translation unit
+that includes it, and nothing *does* stop it: the include guard only
+suppresses a second inclusion *within the same TU*. Eight `game/server` `.cpp`
+files include `gameinterface.h` in this build (`ai_playerally.cpp`,
+`base_gameinterface.cpp`, `gameinterface.cpp`, `logicentities.cpp`,
+`player.cpp`, `triggers.cpp`, `vote_controller.cpp`,
+`ServerNetworkProperty.cpp`), and each one independently compiles its own
+`CServerGameTags`, its own singleton and its own file-local `InterfaceReg` —
+eight real registrations of the same string, from eight real, unrelated
+static initialisers. This is a pre-existing defect in the vendored header:
+it would already be eight redundant (but functionally harmless, since
+`CServerGameTags` is stateless) registrations inside `server.dll` alone on
+PC, where each DLL gets its own `InterfaceReg` list; nothing about the Wii U
+single-image build creates it, it only makes it visible because there is now
+a `CreateInterface` shared with everything else that could theoretically
+collide with the same string from elsewhere.
+
+Proved, not just argued: `tools/interface_audit.py --verbose
+build_full/engine_port/libnilusr_game_server.a` — the archive, not the
+linked image, read through the tool's *other* code path (§'s REL-mode
+scanner, which reads the string directly off an `R_PPC_ADDR16_HA`/`_LO`
+relocation's symbol+addend rather than walking backward through
+instructions) — reports the identical eight object files
+(`ai_playerally.o`, `gameinterface.o`, `logicentities.o`, `player.o`,
+`ServerNetworkProperty.o`, `triggers.o`, `vote_controller.o`,
+`base_gameinterface.o`) independently of the EXEC-mode scan used on
+`hl2u_linkprobe.elf`. Two unrelated code paths — one reading relocations in
+an unlinked `.o`, one walking resolved instructions in a linked `.elf` —
+agree exactly, both on the count and on which eight translation units, which
+is what "real" means here as opposed to "an artefact of one heuristic."
+**On `hl2u_linkprobe.elf` the tool was already correct; nothing about
+*this* finding needed a tool fix.** Moving the class and the macro from
+`gameinterface.h` into `gameinterface.cpp` is a one-file fix and is left for
+a separate, narrowly-scoped change — it touches vendored code this task's
+job list did not hand down a decision for, and conflating it with the
+two collisions below would have hidden a distinct root cause behind one
+"fixed the interface audit" commit.
+
+A real tool bug turned up anyway, one step later, cross-checking that same
+eight-way collision directly against `nilusr_game_server_module.o` rather
+than the linked probe (see docs/TESTING.md §9, "also check the archives ...
+directly once they are linked"): `tools/interface_audit.py` reported **zero**
+`InterfaceReg` call sites in that file — not a suspiciously low number, zero,
+with nothing in the "unresolved" count either, i.e. a clean-looking `PASS`
+that had scanned nothing. `Elf32.__init__` read `e_shnum`/`e_shstrndx`
+unconditionally; `nilusr_game_server_module.o` — one `ld -r --whole-archive`
+over ~490 `-ffunction-sections` archive members (§2.6/§3.5's B2) — has just
+over 81500 sections, past the 16-bit field's `SHN_LORESERVE` (0xff00)
+ceiling, which is the documented ELF32 trigger for "extended section header
+indices": `e_shnum` reads as 0, the real count moves to section header index
+0's `sh_size`, and a symbol defined in one of the sections past the ceiling
+gets the matching treatment (`SHN_XINDEX` in `st_shndx`, real index in a
+`.symtab_shndx` entry). `nilusr_game_client_module.o` (47355 sections) stays
+under the ceiling and was never affected — which is why this did not show up
+anywhere in this document's or `tools/interface_audit.py`'s own earlier
+verification, all of it run against files that happened to stay small enough.
+Fixed in `Elf32.__init__`: both fields are read normally, then corrected from
+section 0 and `.symtab_shndx` exactly as the generic ABI specifies whenever
+either hits its reserved sentinel value. Re-run after the fix,
+`nilusr_game_server_module.o` alone now reports the real `ServerGameTags001`
+× 8 (§ above), and every previously-verified input (`hl2u.elf` × 2, the
+eleven-archive `HL2U_WHOLE_ARCHIVE_LIBS` set, `nilusr_game_client_module.o`)
+reports the identical counts as before — none of them was ever close to the
+section-count threshold, so the fix is additive, not a behaviour change for
+anything already trusted.
+
+### `GameMovement001` and `IEffects001` — real, expected, and fixed
+
+Both are the shape §3.1 already named: a file that legitimately differs by
+module, sharing an interface string that on PC is disambiguated by *which
+DLL's* `InterfaceReg` list it landed on.
+
+- `GameMovement001`: `game/shared/hl2/hl_gamemovement.cpp` is `game/shared` —
+  compiled once with `GAME_DLL`, once with `CLIENT_DLL`, exactly like the
+  1789 symbols §3.1 already covers — and both compilations reach the same
+  `EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CGameMovement, IGameMovement,
+  INTERFACENAME_GAMEMOVEMENT, g_GameMovement)` line. The tool's own EXEC-mode
+  output names the same enclosing-function symbol,
+  `_GLOBAL__sub_I__ZN16CHL2GameMovementC2Ev`, at two different addresses —
+  the two separate compilations of the one source file, exactly as §3.1
+  predicts.
+- `IEffects001`: `game/server/EffectsServer.cpp` (`CEffectsServer`) and
+  `game/client/EffectsClient.cpp` (`CEffectsClient`) are two *different*
+  files, each compiled once, each registering the same
+  `IEFFECTS_INTERFACE_VERSION` — the ordinary two-DLLs-one-interface-name
+  pattern, not the game/shared duplication pattern, but the same failure
+  once both DLLs are one image.
+
+**Who calls `CreateInterface` for either, and from where:** nobody, in this
+tree. `grep` for `INTERFACENAME_GAMEMOVEMENT`/`"GameMovement001"` and
+`IEFFECTS_INTERFACE_VERSION`/`"IEffects001"` outside the six registration/
+`#define` sites above finds nothing — not in `engine_port/nilusr/engine`,
+not in the port's own `src/`. Both interfaces are consumed exclusively
+through the plain global pointers each registering file also defines
+(`g_pGameMovement`, `g_pEffects`), which `player_command.cpp` (server) and
+`prediction.cpp` (client) reach directly with an `extern` declaration, not
+through the factory. Those globals are already correctly separated today —
+they are ordinary strong symbols, not in either module's exports whitelist
+(§3.5 B2), so `hl2u_add_game_module()`'s localisation already gives each
+module its own private copy. **The `InterfaceReg` string collision was
+latent, not live** — nothing was resolving to the wrong implementation
+today, because nothing was resolving by string at all. It still had to be
+fixed: the same collision shape recurs by construction everywhere
+`game/shared` (or a client/server file pair) calls
+`EXPOSE_SINGLE_INTERFACE*`, `CreateInterface` is the one lookup mechanism
+this port has for anything that *does* start resolving interfaces by name —
+which is exactly what section 6's `Host_Init`/`CAppSystemGroup` work is
+expected to start doing — and a coin-flip that happens to land on the right
+side today is not a fix.
+
+**Mechanism chosen: suffix the registered string per module, not per
+symbol.** Three options were on the table:
+
+1. *Give client and server their own `InterfaceReg` list.* Correct in
+   principle — it is what two DLLs already give you — but there is exactly
+   one `tier1/interface.cpp` in this image (§3.4's own measurement:
+   `powerpc-eabi-nm` over every `build_full` archive finds one
+   `CreateInterface` and, with it, one `s_pInterfaceRegs`). Giving each
+   module a private copy means compiling `tier1/interface.cpp` per module,
+   which reopens exactly the "more than one `CreateInterface`" question B2
+   was chosen to avoid, and needs a real per-module factory entry point nothing
+   in this image has yet (that is route A's job, §3.5, not affordable now).
+2. *Suppress one side's registration under a named `#if`.* Rejected: it
+   directly contradicts the requirement that each module can still find its
+   own implementation. Nothing calls `CreateInterface` for either string
+   today, but silently deleting a registration is the wrong way to encode
+   "nothing needs this yet" — it would have to be undone, not just extended,
+   the first time something does.
+3. **Make the string unique per module — chosen.** `EXPOSE_SINGLE_INTERFACE_GLOBALVAR`
+   takes its version string as an ordinary C string; `game/shared` already
+   uses `CLIENT_DLL`/`GAME_DLL` (never both defined in the same TU) as the
+   standard discriminator for everything else that differs by module, so the
+   same `#if defined(CLIENT_DLL)` gates the registered string too, appending
+   `"_client"` or `"_server"` as an adjacent string literal the compiler
+   folds into one `.rodata` entry — the exact pattern
+   `tools/interface_audit.py`'s docstring already documents reading
+   correctly (`cmaterialsystem.cpp`'s `CReplacementProxy`). This generalises
+   without a hand-maintained list (unlike Valve's own `MAKE_NAME_UNIQUE`,
+   §3.5's "Prior art" — rejected there for the same reason it would be wrong
+   here): the next `game/shared`-shaped collision needs the same four-line
+   `#if`/`#else` at its own registration site, not an entry added to a
+   central table that can go stale.
+
+This was **not** applied as a blanket change to
+`EXPOSE_SINGLE_INTERFACE_GLOBALVAR` itself. Most interfaces registered in
+this image (`IServerGameDLL`, `IServerGameClients`, `IBaseClientDLL`, …) are
+looked up by their *plain* canonical version string across a real module
+boundary — the engine asking the game DLL's factory for it — and suffixing
+every registration unconditionally would break every one of those lookups
+for a problem only three specific files have. The fix is three vendored
+edits, each `// HL2U:`-commented and scoped to its own file:
+
+| file | change |
+|---|---|
+| `engine_port/nilusr/game/shared/hl2/hl_gamemovement.cpp` | `INTERFACENAME_GAMEMOVEMENT` → `INTERFACENAME_GAMEMOVEMENT "_client"` / `"_server"` under `#if defined(CLIENT_DLL)` |
+| `engine_port/nilusr/game/server/EffectsServer.cpp` | `IEFFECTS_INTERFACE_VERSION` → `IEFFECTS_INTERFACE_VERSION "_server"` |
+| `engine_port/nilusr/game/client/EffectsClient.cpp` | `IEFFECTS_INTERFACE_VERSION` → `IEFFECTS_INTERFACE_VERSION "_client"` |
+
+### Before / after
+
+```
+build/engine_port/hl2u.elf (unaffected — does not link the game modules)
+  before: 37 call sites, 37 strings, PASS
+  after:  37 call sites, 37 strings, PASS   (unchanged)
+
+build_full/engine_port/hl2u_linkprobe.elf
+  before: 177 call sites, 168 strings, FAIL — GameMovement001 x2, IEffects001 x2, ServerGameTags001 x8
+  after:  177 call sites, 170 strings, FAIL — ServerGameTags001 x8 only
+
+build_full/engine_port/nilusr_game_server_module.o (source fix + tool fix both needed)
+  before: reported 0 call sites, PASS — the section-count bug above; not a
+          real measurement
+  after:  24 call sites, 17 strings, FAIL — ServerGameTags001 x8, the same
+          eight object files as above
+```
+
+`ar t libnilusr_game_client.a | sort | uniq -d` and the same for
+`libnilusr_game_server.a` both print nothing (no stale/duplicated archive
+members — §2.5's own reason for that check); the `--extern-only
+--defined-only … | awk '$2 ~ /^[TDBR]$/'` module-boundary check
+(docs/TESTING.md §9) still prints nothing for either `_module.o`; and
+`build_full/linkprobe_link.log` still has zero `undefined reference`, zero
+`multiple definition` and zero `discarded section` lines after the rebuild.
+The remaining `ServerGameTags001` failure is the real, out-of-scope bug
+above, not a regression.
+
 ---
 
 ## 9. Starting the real engine (2026-09-19)
