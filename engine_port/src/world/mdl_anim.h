@@ -1,17 +1,26 @@
 //=============================================================================
 // mdl_anim.h - posing a skeleton from a Half-Life 2 animation.
 //
-// What this is: a way to make a character stand in a real pose instead of the
-// bind pose. What it is NOT: an animation system. One frame is decoded, once,
-// at load, and the result is baked into the model's bones. Nothing plays,
-// nothing blends, nothing is decoded per frame.
+// What this is: a way to make a character stand in a real pose and play its
+// idle. What it is NOT: an animation system with blending or runtime sequence
+// choice - AccumulatePose always runs at weight 1.0, one sequence per model,
+// chosen once by name at load.
+//
+// (Was, through docs/WORLD.md 9.10.11.3: one frame decoded once at load and
+// baked into the model's bones, nothing decoded per frame. Since 9.15,
+// AdvancePoses below decodes every posed model's idle again each frame -
+// InitPose + AccumulatePose + Studio_BuildMatrices - into the model's shared
+// m_PosedToModel. Since 9.15.2 (commit e07ba00), BuildInstancePose below
+// decodes again, once per drawn instance, at the shared cycle plus a
+// per-instance phase offset, into a scratch array that is never written back
+// to the shared model - so two copies of one model do not move in lockstep,
+// without a per-entity animation state to keep it in.)
 //
 // That is the right scope for what the port is missing. A citizen's reference
 // pose is a T-shape facing an arbitrary direction, because nothing ever
 // displays a reference pose in the real engine - it is the ANIMATION's root
 // bone that turns a character to face their entity yaw. See docs/WORLD.md
-// section 9.9.6. Baking one idle frame fixes both at once, for the cost of a
-// decode at load and no per-frame cost at all.
+// section 9.9.6.
 //
 // Four file layers stand between a model and one frame of animation, and every
 // one of them is a place to be subtly wrong:

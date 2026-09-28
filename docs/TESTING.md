@@ -269,8 +269,11 @@ Two ways it lies, both with a cheap tell:
 - **Small things are invisible.** Magnify with nearest-neighbour before
   concluding anything - the `TRIGGER` text was three pixels tall in the full
   frame. For motion, amplify the motion: temporarily scaling the animation rate
-  by 20 turned "pixel-identical" into 30,000 changed pixels and settled in one
-  run what three log counters had not.
+  by 20 turned what looked like a pixel-identical capture into 30,000 changed
+  pixels and settled in one run what three log counters had not. That capture
+  at 1x was read as sub-pixel at the time; it was not — e07ba00 later measured
+  normal-rate `idle_subtle` directly, no amplification, and got 5,100-5,700
+  pixels changing over 3 s on the citizens (WORLD.md §9.16.3).
 
 ## 5. What success looks like
 

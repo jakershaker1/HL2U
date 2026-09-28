@@ -3925,9 +3925,17 @@ render identically.
 What settled it was making the thing bigger: temporarily multiplying the cycle
 rate by twenty. At 20x, two captures 0.7 s apart differ by **114,873 pixels,
 30,234 of them on the citizen**. The decode, the bone matrices, the constant
-upload, the skinned shader and the weighted blend all work end to end. At 1x,
-`idle_subtle` over a 9.3-second cycle moves the mesh less than a pixel in three
-seconds at that zoom, which is what "subtle" means and what HL2 looks like.
+upload, the skinned shader and the weighted blend all work end to end. At the
+time this was written, 1x `idle_subtle` over a 9.3-second cycle looked like it
+moved the mesh less than a pixel in three seconds at that zoom, and ×20 was
+taken to be the only way to see it move at all.
+
+*(Corrected 2026-09-28: it is not sub-pixel. e07ba00 measured normal-rate
+`idle_subtle` directly on `d1_trainstation_01` - no amplification - and got
+5,100-5,700 pixels changing over 3 s on the citizens, both before and after
+that commit's own change. The ×20 experiment above is kept as history of how
+the question was first settled; only its "less than a pixel at 1x" reading was
+wrong, not the 20x measurement itself.)*
 
 The general lesson, which this document has now learned in three different
 shapes: **a counter that says a thing happened is not evidence that the thing
