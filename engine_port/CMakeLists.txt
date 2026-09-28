@@ -91,6 +91,12 @@ if(HL2U_USE_VENDORED_NILUSR)
             src/engine/engine_vgui.cpp
             src/engine/engine_misc.cpp
             src/engine/gameui_host.cpp
+
+            # The port's two CAppSystemGroups (docs/ENGINE_BRINGUP.md section
+            # 9.4 task 2): main() starts them instead of calling Connect/Init
+            # on each system by hand. Needs nilusr_appframework, which is on
+            # hl2u's link line below in every configuration.
+            src/engine/appsystem_group.cpp
         )
         target_include_directories(hl2u PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -1262,6 +1268,41 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_materialsystem nilusr_studio nilusr_tier3 nilusr_tier2
             nilusr_mathlib nilusr_build_settings)
 
+        # ---- nilusr_appframework -------------------------------------------
+        #
+        # CAppSystemGroup - Source's application framework: the object that
+        # owns the ordered list of IAppSystems, calls Connect/Init/Shutdown on
+        # each in dependency order, and hands out the factory they resolve one
+        # another through. hl2u runs under two of them
+        # (src/engine/appsystem_group.cpp, docs/ENGINE_BRINGUP.md section 9.4
+        # task 2), so this is defined here, in every configuration, rather
+        # than inside HL2U_FULL_ENGINE where it began (the link probe still
+        # links it from there: engine/sys_dll2.cpp's CModAppSystemGroup and
+        # its friends were its first 11 undefined symbols, 18 sites).
+        #
+        # appframework.vpc lists five sources. Three are other platforms'
+        # (vguimatsysapp.cpp and winapp.cpp are [$WIN32], sdlmgr.cpp is [$SDL],
+        # glmrendererinfo_osx.mm is [$OSXALL]) and the POSIX pair is what is
+        # here. Its fifth entry, public/filesystem_init.cpp, is deliberately
+        # NOT repeated: nilusr_engine_bootstrap and nilusr_vgui2 already
+        # compile it, and a third copy would be a duplicate definition the
+        # moment all three archives meet. Both files compile unmodified.
+        #
+        # posixapp.cpp is the POSIX entry-point wrapper. It defines AppMain and
+        # CSteamApplication, NOT main(), so it can sit in this archive without
+        # fighting hl2u's or the probe's own main(); hl2u references nothing
+        # in it, so ld does not pull it. No InterfaceReg in either file, so
+        # this is an ordinary (not whole-archive) link.
+        add_library(nilusr_appframework STATIC
+            nilusr/appframework/AppSystemGroup.cpp
+            nilusr/appframework/posixapp.cpp)
+        target_include_directories(nilusr_appframework PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/public/appframework")
+        target_include_directories(nilusr_appframework PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/platform/wiiu/compat")
+        target_link_libraries(nilusr_appframework PUBLIC
+            nilusr_tier3 nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+
         set(HL2U_WHOLE_ARCHIVE_LIBS
             # hl2u_platform is first in this list on purpose. It is here for
             # two independent reasons, neither of them the "registers an
@@ -1364,6 +1405,9 @@ if(HL2U_USE_VENDORED_NILUSR)
             hl2u_glwarp
             nilusr_vgui_controls
             nilusr_vgui_surfacelib
+            # CAppSystemGroup, for src/engine/appsystem_group.cpp. Ahead of
+            # nilusr_public_shared and the tier libraries it calls into.
+            nilusr_appframework
             # The compile-once public/ sources, placed by measurement rather
             # than by taste: nm says the archives that reference them are
             # appframework, engine, engine_bootstrap, game_client,
@@ -2075,68 +2119,6 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_link_libraries(nilusr_mathlib_simd PUBLIC
             nilusr_mathlib nilusr_build_settings)
 
-        # ---- nilusr_appframework -------------------------------------------
-        #
-        # CAppSystemGroup - Source's application framework: the object that
-        # owns the ordered list of IAppSystems, calls Connect/Init/Shutdown on
-        # each in dependency order, and hands out the factory they resolve one
-        # another through. 11 undefined symbols, 18 reference sites, all from
-        # engine/sys_dll2.cpp's CModAppSystemGroup and its friends.
-        #
-        # appframework.vpc lists five sources. Three are other platforms'
-        # (vguimatsysapp.cpp and winapp.cpp are [$WIN32], sdlmgr.cpp is [$SDL],
-        # glmrendererinfo_osx.mm is [$OSXALL]) and the POSIX pair is what is
-        # here. Its fifth entry, public/filesystem_init.cpp, is deliberately
-        # NOT repeated: nilusr_engine_bootstrap and nilusr_vgui2 already
-        # compile it, and a third copy would be a duplicate definition the
-        # moment all three archives meet. Both files compile unmodified
-        # against nilusr_engine's flags - checked by compiling them, not by
-        # reading their includes.
-        #
-        # posixapp.cpp is the POSIX entry-point wrapper. It defines AppMain and
-        # CSteamApplication, NOT main(), so it can sit in this archive without
-        # fighting the probe's own main() or hl2u's.
-        #
-        # Whether the port should ever RUN under a CAppSystemGroup - against
-        # engine_port/src/main.cpp's hand-rolled startup, which the README
-        # documents at length - is section 6's open question and is not decided
-        # by compiling this. The target exists so that the link probe stops
-        # reporting the framework as missing code.
-        add_library(nilusr_appframework STATIC
-            nilusr/appframework/AppSystemGroup.cpp
-            nilusr/appframework/posixapp.cpp)
-        target_include_directories(nilusr_appframework PUBLIC
-            "${HL2U_VENDORED_NILUSR_DIR}/public/appframework")
-        target_include_directories(nilusr_appframework PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/platform/wiiu/compat")
-        target_link_libraries(nilusr_appframework PUBLIC
-            nilusr_tier3 nilusr_tier2 nilusr_mathlib nilusr_build_settings)
-
-        # ---- hl2u_appsystem_group (skeleton, OFF) ---------------------------
-        #
-        # The CAppSystemGroup subclass docs/ENGINE_BRINGUP.md section 9 decided
-        # on, as a skeleton: every method stubbed, every method commented with
-        # what belongs in it, and nothing wired up.
-        #
-        # An OBJECT library with no consumer, on purpose. Nothing links it, so
-        # turning the option on cannot change what hl2u does - the acceptance
-        # test for this target is that it compiles, and that is all it is for.
-        # Section 9 task 2 is what turns it into code that runs.
-        #
-        # Gated inside HL2U_FULL_ENGINE like everything else this deep in the
-        # file, because nilusr_appframework (which supplies the include path
-        # and CAppSystemGroup itself) only exists there. So the option needs
-        # both: -DHL2U_FULL_ENGINE=ON -DHL2U_APPSYSTEM_GROUP_SKELETON=ON.
-        # build/ - the shipping configuration - never sets either.
-        option(HL2U_APPSYSTEM_GROUP_SKELETON
-            "Compile the (unlinked) CAppSystemGroup skeleton, docs/ENGINE_BRINGUP.md section 9" OFF)
-        if(HL2U_APPSYSTEM_GROUP_SKELETON)
-            add_library(hl2u_appsystem_group OBJECT
-                src/engine/appsystem_group.cpp)
-            target_link_libraries(hl2u_appsystem_group PRIVATE
-                nilusr_appframework)
-        endif()
-
         # ---- nilusr_tier0_extra -------------------------------------------------
         #
         # Bring-up step 1, docs/ENGINE_BRINGUP.md section 5 point 7, second
@@ -2412,8 +2394,8 @@ if(HL2U_USE_VENDORED_NILUSR)
         # constructors: MDLCache004, VStudioDataCache005, VDataCache003,
         # VStudioRender025, VPhysics031, VPhysicsCollision007 and
         # VPhysicsSurfaceProps001 join the one InterfaceReg list (task 2's
-        # CHL2UAppSystemGroup is what will Connect/Init them; nothing does
-        # yet), plus their ConVars.
+        # CHL2UAppSystemGroup Connects and Inits five of them), plus their
+        # ConVars.
         #
         # As plain objects they are "hl2u's own sources" to the linker: at the
         # front of the line, so their constructors run last, after tier0's
@@ -2434,6 +2416,11 @@ if(HL2U_USE_VENDORED_NILUSR)
             "${nilusr_datacache_MODULE_OBJECT}"
             "${nilusr_studiorender_MODULE_OBJECT}"
             "${nilusr_vphysics_MODULE_OBJECT}")
+        # ...and the main app system group Connects and Inits them (section
+        # 9.4 task 2). On the one source that needs it, so no other hl2u
+        # object's flags change between the two configurations.
+        set_property(SOURCE src/engine/appsystem_group.cpp APPEND PROPERTY
+            COMPILE_DEFINITIONS HL2U_LINKS_ENGINE_MODULES=1)
         add_dependencies(hl2u
             nilusr_datacache_module nilusr_studiorender_module
             nilusr_vphysics_module

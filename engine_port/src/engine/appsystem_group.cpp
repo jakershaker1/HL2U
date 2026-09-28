@@ -1,83 +1,86 @@
 //=============================================================================
-// appsystem_group.cpp - the CAppSystemGroup docs/ENGINE_BRINGUP.md section 9
-// decided on. Create() and PreInit() are filled in (section 9.4 task 2's
-// first half); Main(), PostShutdown() and Destroy() are still stubs.
+// appsystem_group.cpp - the CAppSystemGroups docs/ENGINE_BRINGUP.md section 9
+// decided on, and section 9.4 task 2 put on the boot path.
 //
-// NOT ON THE BOOT PATH. Nothing links this file: it is built only when
-// HL2U_APPSYSTEM_GROUP_SKELETON=ON, into an object library with no consumer,
-// so that the next round starts from something that compiles rather than from
-// a description. engine_port/src/main.cpp is unchanged and still stands every
-// system up by hand - so none of task 2's acceptance tests (g_pMatSystemSurface
-// non-NULL, all ten AddSystem calls succeeding, unchanged frame output) has
-// been run. Compiling is the only thing this file has been shown to do.
+// main() drives both through Startup()/Shutdown(), the pair Valve documents as
+// "use this version in cases where you can't control the main loop and expect
+// to be ticked" (IAppSystemGroup.h). It does not call Run(): main.cpp keeps
+// its own while (wiiu::isRunning()) loop, so Main() is unreachable here.
 //
-// WHY THIS SHAPE (the short version; section 9 has the measurements)
+// WHY A GROUP AT ALL (section 9.2 has the measurements)
 //
-//   The port does not need a second startup sequence. It needs the one it
-//   already has to be *describable* to Valve's code, because three things the
-//   engine asks for are properties of CAppSystemGroup rather than of the
-//   systems themselves:
+//   The systems are Valve's own IAppSystems and they already performed the
+//   Connect/Init protocol when main.cpp called it by hand. What the group adds
+//   are three properties of CAppSystemGroup rather than of any system:
 //
-//     1. A factory with a QueryInterface fallback. CAppSystemGroup::GetFactory
-//        returns AppSystemCreateInterfaceFn -> FindSystem, which, when a name
-//        is not in its dictionary, asks every registered system
-//        QueryInterface( pName ). tier1's CreateInterface does a strcmp against
-//        the InterfaceReg list and nothing else. That difference is not
-//        academic: vguimatsurface registers exactly one version string
-//        (VGUI_SURFACE_INTERFACE_VERSION, MatSystemSurface.cpp:146) and answers
-//        MAT_SYSTEM_SURFACE_INTERFACE_VERSION only from its own
-//        QueryInterface override (MatSystemSurface.cpp:291). So
-//        ConnectTier3Libraries, handed Sys_GetFactoryThis(), leaves
-//        g_pMatSystemSurface NULL - which is what it is in hl2u today - and
-//        CEngineAPI::Connect (sys_dll2.cpp:1018) hard-fails on exactly that
-//        pointer.
+//     1. A factory with a QueryInterface fallback. CAppSystemGroup::FindSystem
+//        asks every registered system QueryInterface( pName ) when a name is
+//        not in its dictionary. vguimatsurface registers exactly one version
+//        string (VGUI_SURFACE_INTERFACE_VERSION, MatSystemSurface.cpp:146) and
+//        answers MAT_SYSTEM_SURFACE_INTERFACE_VERSION only from its own
+//        QueryInterface override (MatSystemSurface.cpp:291). tier1's static
+//        factory cannot see that, so ConnectTier3Libraries handed
+//        Sys_GetFactoryThis() left tier3's g_pMatSystemSurface NULL - and
+//        CEngineAPI::Connect hard-fails on exactly that pointer. Handed this
+//        group's factory (which CTier3AppSystem::Connect is, below), it
+//        resolves.
+//     2. A parent. CEngineAPI::RunListenServer builds a CModAppSystemGroup
+//        whose parent is StartupInfo_t::m_pParentAppSystemGroup.
+//     3. An ordered list, a reverse-order teardown, and ReportStartupFailure
+//        naming the stage and the system when something fails.
 //
-//     2. A parent group. CEngineAPI::RunListenServer builds a
-//        CModAppSystemGroup whose parent is m_StartupInfo.m_pParentAppSystemGroup,
-//        and CAppSystemGroup::FindSystem walks to that parent when its own
-//        systems do not answer. Without a parent group, the mod group resolves
-//        nothing the engine did not itself register.
+// WHY TWO GROUPS, NOT ONE
 //
-//     3. An ordered Connect/Init/Shutdown/Disconnect with named failures.
-//        The port already performs the Connect-then-Init half by hand for
-//        cvar, filesystem, materialsystem, vgui2 and vguimatsurface (this is
-//        real IAppSystem protocol - CTier1AppSystem::Connect calls
-//        ConnectTier1Libraries, CTier2AppSystem::Connect calls
-//        ConnectTier2Libraries, CTier1AppSystem::Init calls ConVar_Register).
-//        What it does not have is the list, the reverse-order teardown, or
-//        ReportStartupFailure naming the stage and the system.
+//   CAppSystemGroup::Startup is one call: Create, Connect every system,
+//   PreInit, Init every system. There is no stopping between systems. With the
+//   filesystem and the material system in the same list, the first file main()
+//   reads would have to wait for materials, vgui2 and vguimatsurface to Init,
+//   which moves four things main.cpp orders on purpose:
 //
-//   So: adopt the group, keep the sequence. main.cpp stays the outer shell and
-//   keeps its frame loop; this group is driven by Startup()/Shutdown(), the
-//   pair Valve documents as "use this version in cases where you can't control
-//   the main loop and expect to be ticked" (IAppSystemGroup.h), not by Run().
+//     - snd::Init runs before the material system "so a failure here is
+//       unambiguously an audio failure";
+//     - the BSP probe and load run before it "so a fault in it is
+//       unambiguously a BSP fault";
+//     - hl2u_map.txt's "vguimessages" word appends -vguimessages to the command
+//       line, and CVGui::Init is the only reader of that parameter
+//       (vgui.cpp:1162) - it would already have run;
+//     - the "before material system" memory checkpoint would measure nothing.
+//
+//   Valve's launcher has the same problem and solves it the same way:
+//   CSteamApplication (appframework/posixapp.cpp) is a group of two systems -
+//   the cvar factory and the filesystem - and it is the *parent* of
+//   CSourceAppSystemGroup, whose own list (launcher.cpp:668) has no filesystem
+//   in it; FindSystem reaches the parent's. So:
+//
+//     CHL2UBaseAppSystemGroup  cvar, filesystem; PreInit mounts the search
+//                              paths. Started where main.cpp used to call
+//                              BringUpCvarSystem + BringUpFileSystem.
+//     CHL2UAppSystemGroup      input, materials, [datacache x3, studiorender,
+//                              vphysics], vguimatsurface, vgui2. Parent: the
+//                              base group. Started where main.cpp used to
+//                              call BringUpMaterialSystem.
 //
 // WHAT IS DELIBERATELY NOT ADOPTED
 //
-//   CSourceAppSystemGroup (launcher/launcher.cpp, which no target compiles) and
-//   CEngineAPI::OnStartup. OnStartup's four steps are game->Init,
-//   videomode->Init, InitRegistry and materials->ModInit +
-//   InitMaterialSystemConfig; the port has measured replacements for the first
-//   two (sys_stubwind.cpp's no-window CGame and sys_getmodes.cpp's __WIIU__
-//   branch, both already compiled), no registry, and a documented reason to
-//   skip the fourth (main.cpp:1179, "it crashed six different ways in a row").
-//   Section 9's task list re-opens that fourth one on its own terms.
-//
-// HOW TO FINISH THIS FILE
-//
-//   Every method below says what belongs in it. The order of AddSystem calls
-//   in Create() is the launcher's own order (launcher.cpp:668), minus the
-//   entries that have no meaning here, and it matters: ConnectSystems() and
-//   InitSystems() walk this list front to back, and ShutdownSystems() /
-//   DisconnectSystems() walk it back to front.
+//   CSourceAppSystemGroup itself (launcher/launcher.cpp, which no target
+//   compiles) and CEngineAPI::OnStartup. OnStartup's four steps are
+//   game->Init, videomode->Init, InitRegistry and materials->ModInit +
+//   InitMaterialSystemConfig; section 9.4 tasks 6 and 7 re-open the first and
+//   last on their own terms. main.cpp still runs everything the material
+//   system needs *after* Init (AllowThreading, SetMode, SetGamma, the
+//   standard textures) itself, after this group's Startup().
 //=============================================================================
+
+#include "engine/appsystem_group.h"
 
 #include "appframework/IAppSystemGroup.h"
 #include "appframework/IAppSystem.h"
 #include "interface.h"
 #include "tier0/dbg.h"
+#include "tier1/strtools.h"
 
 #include "icvar.h"
+#include "vstdlib/cvar.h"
 #include "filesystem.h"
 #include "inputsystem/iinputsystem.h"
 #include "materialsystem/imaterialsystem.h"
@@ -90,125 +93,110 @@
 #include <whb/sdcard.h>
 
 //-----------------------------------------------------------------------------
-// The port's group.
+// What both groups share: AddSystem over a list, logging what was added so
+// the log records the list as built (it differs between the default and the
+// full-engine image).
 //
-// One module: this image. Sys_LoadModule returns SYS_STATIC_SELF_MODULE on
-// this platform (tier1/interface.cpp:319) and Sys_GetFactory maps it back to
-// Sys_GetFactoryThis(), so LoadModule( CreateInterfaceFn ) - the overload
-// CSteamApplication::Create uses for the cvar factory - is the honest way to
-// say "everything is here already" without pretending to load a file.
+// AddSystem already names a failure ("AppFramework : Unable to create system
+// %s!"); returning false from Create() then stops Startup() at CREATION.
 //-----------------------------------------------------------------------------
-class CHL2UAppSystemGroup : public CAppSystemGroup
+class CHL2UAppSystemGroupBase : public CAppSystemGroup
 {
     typedef CAppSystemGroup BaseClass;
 
 public:
-    CHL2UAppSystemGroup() : BaseClass( NULL ) {}
+    explicit CHL2UAppSystemGroupBase( CAppSystemGroup *pParent ) : BaseClass( pParent ) {}
 
-    // IAppSystemGroup
+    virtual int  Main() OVERRIDE
+    {
+        Assert( !"CHL2U*AppSystemGroup::Main: driven by Startup(), not Run(); the frame loop is main.cpp's" );
+        return 0;
+    }
+    virtual void PostShutdown() OVERRIDE {}
+    virtual void Destroy() OVERRIDE {}
+
+    // GetFactory() is protected and static; HL2U_AppSystemFactory() needs it.
+    static CreateInterfaceFn Factory() { return GetFactory(); }
+
+protected:
+    bool AddSystemList( AppModule_t module, const char *const *ppNames, int nCount,
+                        const char *pszGroupName )
+    {
+        char szList[512] = { 0 };
+        for ( int i = 0; i < nCount; ++i )
+        {
+            if ( !AddSystem( module, ppNames[i] ) )
+                return false;
+            V_strncat( szList, i ? ", " : "", sizeof( szList ) );
+            V_strncat( szList, ppNames[i], sizeof( szList ) );
+        }
+        Msg( "HL2U: app system group [%s]: %d system(s) added: %s\n",
+             pszGroupName, nCount, szList );
+        return true;
+    }
+};
+
+//=============================================================================
+// The base group: the port's CSteamApplication.
+//=============================================================================
+class CHL2UBaseAppSystemGroup : public CHL2UAppSystemGroupBase
+{
+public:
+    CHL2UBaseAppSystemGroup() : CHL2UAppSystemGroupBase( NULL ) {}
+
     virtual bool Create() OVERRIDE;
     virtual bool PreInit() OVERRIDE;
-    virtual int  Main() OVERRIDE;
-    virtual void PostShutdown() OVERRIDE;
-    virtual void Destroy() OVERRIDE;
 };
 
 //-----------------------------------------------------------------------------
-// Stage 1 (CREATION): build the ordered list.
+// Stage 1 (CREATION). CSteamApplication::Create, minus Steam.
 //
-// This is the launcher's list (launcher.cpp:668) with four differences, each
-// of which is a measurement rather than a preference:
+// The cvar system is first, as it is there, and has to be: every later
+// system's Init registers ConVars (CTier1AppSystem::Init -> ConVar_Register),
+// and CCvar::Connect is what installs the ConVar *query* interface that
+// CCvar::RegisterConCommand consults when a second ConVar arrives under a
+// name already taken. Upstream that is normal - each DLL had its own list,
+// and shaderlib's BaseShader.cpp and cmaterialsystem.cpp both define
+// mat_fullbright on purpose - but in one image both land in one list, so the
+// linkage path runs for real, and with no query installed it dereferences
+// NULL. CCvar::Connect falls back to a built-in default query when the
+// factory has none (vstdlib/cvar.cpp), which is what the port wants: there is
+// no engine to supply CVAR_QUERY_INTERFACE_VERSION.
 //
-//   - "engine" / CVAR_QUERY_INTERFACE_VERSION is dropped for now. The launcher
-//     puts it first so the engine's ConVar query beats vstdlib's default;
-//     CCvar::Connect already falls back to a built-in query when the factory
-//     has none, which is what the port relies on today (README, "The cvar
-//     system has to be Connect()ed explicitly"). It comes back the moment
-//     nilusr_engine is on hl2u's link line, and it must stay first.
-//   - video_services is dropped: no target compiles it and nothing on this
-//     console plays Bink.
-//   - The four entries below datacache (studiorender, vphysics, the two
-//     datacache interfaces) are the delta between hl2u's link line today
-//     (HL2U_WHOLE_ARCHIVE_LIBS) and this list. All four register for real -
-//     datacache.cpp:35, mdlcache.cpp:563-564, studiorendercontext.cpp:56,
-//     vphysics/main.cpp:127 - they are simply not linked into hl2u yet.
-//   - MAT_SYSTEM_SURFACE_INTERFACE_VERSION is NOT in this list, and must not
-//     be: AddSystem() resolves through the raw factory, which does not know
-//     that name. It resolves later, through this group's own FindSystem
-//     fallback, which is the whole point (see the header comment).
-//
-// AddSystem returning NULL is a real failure and must return false: the group
-// then reports CREATION as the error stage and nothing further runs.
+// VStdLib_GetICVarFactory() is Sys_GetFactoryThis() on this platform, so both
+// LoadModule calls return the same module; the two lines are kept so the list
+// reads as Valve's.
 //-----------------------------------------------------------------------------
-bool CHL2UAppSystemGroup::Create()
+bool CHL2UBaseAppSystemGroup::Create()
 {
+    AppModule_t cvarModule = LoadModule( VStdLib_GetICVarFactory() );
     AppModule_t self = LoadModule( Sys_GetFactoryThis() );
-    if ( self == APP_MODULE_INVALID )
+    if ( cvarModule == APP_MODULE_INVALID || self == APP_MODULE_INVALID )
         return false;
 
-    static const char *const pSystems[] =
-    {
-        INPUTSYSTEM_INTERFACE_VERSION,        // hl2u_platform/inputsystem_wiiu.cpp
-        FILESYSTEM_INTERFACE_VERSION,         // nilusr_filesystem
-        MATERIAL_SYSTEM_INTERFACE_VERSION,     // nilusr_materialsystem
-        DATACACHE_INTERFACE_VERSION,          // nilusr_datacache  (not linked yet)
-        MDLCACHE_INTERFACE_VERSION,           // nilusr_datacache  (not linked yet)
-        STUDIO_DATA_CACHE_INTERFACE_VERSION,  // nilusr_datacache  (not linked yet)
-        STUDIO_RENDER_INTERFACE_VERSION,      // nilusr_studiorender (not linked yet)
-        VPHYSICS_INTERFACE_VERSION,           // nilusr_vphysics   (not linked yet)
-        // Before vgui2, so it replaces vgui2's own surface. Valve's comment,
-        // and it is load-bearing here too: vgui2 keeps a private g_pSurface
-        // that only CVGui::Connect populates (README).
-        VGUI_SURFACE_INTERFACE_VERSION,       // nilusr_vguimatsurface
-        VGUI_IVGUI_INTERFACE_VERSION,         // nilusr_vgui2
-    };
-
-    for ( int i = 0; i < ARRAYSIZE( pSystems ); ++i )
-    {
-        if ( !AddSystem( self, pSystems[i] ) )
-            return false;
-    }
-
-    IMaterialSystem *pMaterials =
-        (IMaterialSystem *)FindSystem( MATERIAL_SYSTEM_INTERFACE_VERSION );
-    if ( !pMaterials )
-        return false;
-
-    // Not a file to load: Sys_LoadModule is static here, so this only picks
-    // which already-registered IShaderAPI the material system asks for.
-    // Same string main.cpp passes to IMaterialSystem::Init today.
-    pMaterials->SetShaderAPI( "shaderapiwiiu" );
-
-    return true;
+    static const char *const kCvar[] = { CVAR_INTERFACE_VERSION };
+    static const char *const kFS[]   = { FILESYSTEM_INTERFACE_VERSION };
+    return AddSystemList( cvarModule, kCvar, 1, "base: cvar" ) &&
+           AddSystemList( self, kFS, 1, "base: filesystem" );
 }
 
 //-----------------------------------------------------------------------------
-// Stage 3 (PREINITIALIZATION): runs after every system's Connect, before any
-// system's Init. This is where the search paths go.
+// Stage 3 (PREINITIALIZATION): after every Connect, before any Init. This is
+// where the search paths go - CSourceAppSystemGroup::PreInit's
+// FileSystem_MountContent is Valve's equivalent. Connect is what populates
+// g_pFullFileSystem; Init is what first reads a file.
 //
-// That placement is the launcher's (CSourceAppSystemGroup::PreInit) and it is
-// not arbitrary: Connect is what populates g_pFullFileSystem, and Init is what
-// first reads a file - CBaseFileSystem::Init() -> ConVar_Register(), and every
-// later Init that loads a config. Mounting between the two is the only window.
+// The SD card must already be mounted (main() does it before Startup()):
+// discovering here that the card is missing would be too late to skip the
+// filesystem, and CafeOS has nothing else to mount.
 //
-// What belongs here is exactly what BringUpFileSystem does today from
-// "AddSearchPath(szGameDir, GAME)" onward (main.cpp:947-1030): the three path
-// IDs, the five VPKs, and the platform/ tree with its own VPK. The body below
-// is a COPY of that block, not a move: main.cpp still runs its own. Whoever
-// wires Startup() into main.cpp has to delete main.cpp's copy in the same
-// change, or every path is mounted twice. What does NOT
-// belong here is WHBMountSdCard() - that has to have happened before Create(),
-// because AddSystem() on the filesystem is already too late to discover the
-// card is missing.
-//
-// The open question this stage inherits, and section 9 task 5 owns: whether
-// those hand-written AddSearchPath calls stay, or become
-// FileSystem_LoadSearchPaths() reading the gameinfo.txt that is already on the
-// card. Host_Init's own path reaches gameinfo.txt through
+// Whether these hand-written AddSearchPath calls stay, or become
+// FileSystem_LoadSearchPaths() reading the gameinfo.txt already on the card,
+// is section 9.4 task 5. Host_Init reaches gameinfo.txt through
 // CEngineAPI::SetStartupInfo -> COM_InitFilesystem (common.cpp:871), so the
-// two will have to agree eventually; nothing has parsed it here yet.
+// two will have to agree.
 //-----------------------------------------------------------------------------
-bool CHL2UAppSystemGroup::PreInit()
+bool CHL2UBaseAppSystemGroup::PreInit()
 {
     IFileSystem *pFS = (IFileSystem *)FindSystem( FILESYSTEM_INTERFACE_VERSION );
     if ( !pFS )
@@ -228,13 +216,31 @@ bool CHL2UAppSystemGroup::PreInit()
     pFS->AddSearchPath( szGameDir, "EXECUTABLE_PATH" );
     Msg( "HL2U: filesystem search path -> %s\n", szGameDir );
 
+    // The VPKs.
+    //
+    // Loose files are already searched (the directory above), and they take
+    // priority because they were added first - which matches how a Source
+    // install behaves and means a file dropped on the SD card overrides the
+    // packed one.
+    //
+    // AddSearchPath recognises a .vpk path and routes it to AddVPKFile;
+    // CPackedStore then strips "_dir" and reopens the set, picking up the
+    // numbered parts alongside it. So the directory file is the right thing to
+    // name here, not the basename.
+    //
+    // The sound VPKs are mounted because mounting reads only the directory
+    // file (113 KiB and 97 KiB, a sixth of hl2_misc's); the archives are read
+    // one sound at a time, on demand.
+    //
+    // The VPK directory is byte-swapped in place on load (README endianness
+    // notes); if that goes wrong, it goes wrong here.
     static const char *const kVPKNames[] =
     {
-        "hl2_misc",
-        "hl2_textures",
-        "hl2_pak",
-        "hl2_sound_misc",
-        "hl2_sound_vo_english",
+        "hl2_misc",              // resource/, materials/vgui, models, scripts
+        "hl2_textures",          // the bulk of the world and model textures
+        "hl2_pak",               // maps' embedded content
+        "hl2_sound_misc",        // UI, weapons, ambients, physics - and music
+        "hl2_sound_vo_english",  // speech
     };
 
     for ( size_t i = 0; i < ARRAYSIZE( kVPKNames ); ++i )
@@ -242,6 +248,9 @@ bool CHL2UAppSystemGroup::PreInit()
         char szVPK[512];
         V_snprintf( szVPK, sizeof( szVPK ), "%s/%s_dir.vpk", szGameDir, kVPKNames[i] );
 
+        // Checked rather than assumed: AddSearchPath on a missing VPK is
+        // silent, and a missing pack would otherwise show up much later as
+        // materials that will not resolve.
         if ( !pFS->FileExists( szVPK ) )
         {
             Warning( "HL2U: VPK not found, skipping: %s\n", szVPK );
@@ -252,6 +261,14 @@ bool CHL2UAppSystemGroup::PreInit()
         Msg( "HL2U: mounted %s_dir.vpk\n", kVPKNames[i] );
     }
 
+    // The platform tree, searched under the same "GAME" path ID.
+    //
+    // A Source install is two trees: the mod's own and the shared platform/,
+    // both game search paths in gameinfo.txt. The UI is what needs the second:
+    // hl2/resource/SourceScheme.res is a single `#base "SourceSchemeBase.res"`
+    // line, and that file lives in platform/resource/. Without this path the
+    // scheme still "loads" - KeyValues treats a missing #base as a warning -
+    // with no fonts, colours or borders in it.
     {
         char szPlatformDir[512];
         V_snprintf( szPlatformDir, sizeof( szPlatformDir ), "%s/platform", szGameDir );
@@ -272,65 +289,125 @@ bool CHL2UAppSystemGroup::PreInit()
         }
         else
         {
-            Warning( "HL2U: no platform/ directory at %s - the UI scheme will load empty\n",
-                     szPlatformDir );
+            Warning( "HL2U: no platform/ directory at %s - the UI scheme will "
+                     "load empty (see the #base note above)\n", szPlatformDir );
         }
     }
 
     return true;
 }
 
-//-----------------------------------------------------------------------------
-// Stage 5: the application's own main loop.
-//
-// Deliberately empty and deliberately never called. main.cpp keeps
-// while (wiiu::isRunning()), and this group is driven by Startup()/Shutdown()
-// around it rather than by Run(), so Main() is unreachable by construction.
-// It exists because IAppSystemGroup declares it pure virtual.
-//
-// If a later round does move the loop in here, it becomes the port's
-// equivalent of CModAppSystemGroup::Main() - eng->Load( false, basedir ),
-// which is Sys_InitGame -> Host_Init, then the frame pump. Section 9's task
-// list ends one step short of that on purpose.
-//-----------------------------------------------------------------------------
-int CHL2UAppSystemGroup::Main()
+//=============================================================================
+// The main group: the port's CSourceAppSystemGroup.
+//=============================================================================
+class CHL2UAppSystemGroup : public CHL2UAppSystemGroupBase
 {
-    Assert( !"CHL2UAppSystemGroup::Main: the frame loop lives in main.cpp" );
-    return 0;
+public:
+    explicit CHL2UAppSystemGroup( CAppSystemGroup *pParent ) : CHL2UAppSystemGroupBase( pParent ) {}
+
+    virtual bool Create() OVERRIDE;
+
+    // Nothing to do between Connect and Init. CSourceAppSystemGroup::PreInit
+    // calls ConnectTier1/2/3Libraries here; in this image the systems'
+    // own CTier{1,2,3}AppSystem::Connect already did, with this group's
+    // factory, and the Steam mounting that follows has no meaning here.
+    virtual bool PreInit() OVERRIDE { return true; }
+};
+
+//-----------------------------------------------------------------------------
+// Stage 1 (CREATION): the launcher's list (launcher.cpp:668), minus:
+//
+//   - "engine" / CVAR_QUERY_INTERFACE_VERSION (the launcher's first entry):
+//     nothing in this image registers it, and CCvar::Connect's default query
+//     is what the port relies on (see the base group). It comes back, first,
+//     when nilusr_engine is on hl2u's link line.
+//   - video_services: no target compiles it; nothing here plays Bink.
+//   - "engine" / VENGINE_LAUNCHER_API_VERSION: CEngineAPI, not linked yet.
+//   - QUEUEDLOADER_INTERFACE_VERSION, sourcevr, p4lib: not needed here.
+//   - FILESYSTEM_INTERFACE_VERSION is not missing: like the launcher's list,
+//     this one leaves it to the parent (the base group).
+//
+// The three full-engine entries (datacache's three interfaces, studiorender,
+// vphysics) are compiled in only when their module objects are on hl2u's link
+// line, which CMake says with HL2U_LINKS_ENGINE_MODULES (-DHL2U_FULL_ENGINE=ON,
+// section 9.4 task 1). They are Connected and Init'd - which creates the
+// datacache's three sections and studiorender's debug materials - but nothing
+// routes a model through g_pMDLCache: that is task 2b, and until
+// src/world/studio_glue.cpp is gone it would be wrong (section 9.6 item 6).
+//
+// MAT_SYSTEM_SURFACE_INTERFACE_VERSION is NOT in this list, and must not be:
+// AddSystem resolves through the module factory, which does not know that
+// name. It resolves through FindSystem's QueryInterface fallback, which is the
+// point.
+//
+// Order is Connect/Init order, and its reverse is Shutdown/Disconnect order.
+//-----------------------------------------------------------------------------
+bool CHL2UAppSystemGroup::Create()
+{
+    AppModule_t self = LoadModule( Sys_GetFactoryThis() );
+    if ( self == APP_MODULE_INVALID )
+        return false;
+
+    static const char *const kSystems[] =
+    {
+        INPUTSYSTEM_INTERFACE_VERSION,         // hl2u_platform/inputsystem_wiiu.cpp
+        MATERIAL_SYSTEM_INTERFACE_VERSION,     // nilusr_materialsystem
+#if defined( HL2U_LINKS_ENGINE_MODULES )
+        DATACACHE_INTERFACE_VERSION,           // nilusr_datacache_module.o
+        MDLCACHE_INTERFACE_VERSION,            // nilusr_datacache_module.o
+        STUDIO_DATA_CACHE_INTERFACE_VERSION,   // nilusr_datacache_module.o
+        STUDIO_RENDER_INTERFACE_VERSION,       // nilusr_studiorender_module.o
+        VPHYSICS_INTERFACE_VERSION,            // nilusr_vphysics_module.o
+#endif
+        // Before vgui2, so it replaces vgui2's own surface - Valve's comment,
+        // and load-bearing here too: vgui2 keeps a private g_pSurface that
+        // only CVGui::Connect populates (README).
+        VGUI_SURFACE_INTERFACE_VERSION,        // nilusr_vguimatsurface
+        VGUI_IVGUI_INTERFACE_VERSION,          // nilusr_vgui2
+    };
+
+    if ( !AddSystemList( self, kSystems, ARRAYSIZE( kSystems ), "main" ) )
+        return false;
+
+    IMaterialSystem *pMaterials =
+        (IMaterialSystem *)FindSystem( MATERIAL_SYSTEM_INTERFACE_VERSION );
+    if ( !pMaterials )
+        return false;
+
+    // Before Connect, which is where CMaterialSystem::Connect reads the shader
+    // API's interfaces from the factory this sets up. Not a file to load:
+    // Sys_LoadModule is static here, so this only picks which
+    // already-registered IShaderAPI the material system asks for.
+    pMaterials->SetShaderAPI( "shaderapiwiiu" );
+    return true;
 }
 
 //-----------------------------------------------------------------------------
-// Stage 6 (POSTSHUTDOWN) and stage 8 (DESTRUCTION).
-//
-// ShutdownSystems() has already run in reverse order by the time PostShutdown
-// is called, and DisconnectSystems() runs after it. main.cpp's current
-// teardown - gx2::DebugDrawShutdown, pFileSystem->Shutdown, snd::Shutdown,
-// wiiu::shutdown - is in forward order and shuts down exactly one of the
-// systems the group would own, so moving it here is not a copy: the
-// filesystem's Shutdown stops being main.cpp's job and the rest stays.
+// Construct-on-first-use, not file-scope objects: CAppSystemGroup's
+// constructor allocates (m_SystemDict is a CUtlDict), and the README's
+// init_priority note makes construction order link order, with Source's
+// allocator not first. Same treatment KeyValuesSystem() and FontManager()
+// needed.
 //-----------------------------------------------------------------------------
-void CHL2UAppSystemGroup::PostShutdown()
+CAppSystemGroup *HL2U_BaseAppSystemGroup()
 {
+    static CHL2UBaseAppSystemGroup s_Group;
+    return &s_Group;
 }
 
-void CHL2UAppSystemGroup::Destroy()
-{
-}
-
-//-----------------------------------------------------------------------------
-// The one symbol anything outside this file would reference.
-//
-// Returns the group's factory once Startup() has succeeded, which is what
-// StartupInfo_t::m_pParentAppSystemGroup and g_AppSystemFactory both want. A
-// file-scope static rather than a global object: the README's init_priority
-// note (devkitPPC walks .ctors backward, so CONSTRUCT_EARLY is defined empty
-// and construction order is link order) makes any new file-scope object with a
-// non-trivial constructor a hazard, and CAppSystemGroup's constructor
-// allocates - m_SystemDict is a CUtlDict. Construct-on-first-use, the same
-// treatment KeyValuesSystem() and FontManager() already needed.
-//-----------------------------------------------------------------------------
 CAppSystemGroup *HL2U_AppSystemGroup()
 {
-    static CHL2UAppSystemGroup s_Group;
+    static CHL2UAppSystemGroup s_Group( HL2U_BaseAppSystemGroup() );
     return &s_Group;
+}
+
+//-----------------------------------------------------------------------------
+// AppSystemCreateInterfaceFn. It resolves against s_pCurrentAppSystem, which
+// each group's Startup()/Shutdown() sets to itself - so it is only valid once
+// the base group has started, and it dereferences NULL before that
+// (AppSystemGroup.cpp:347, unguarded).
+//-----------------------------------------------------------------------------
+CreateInterfaceFn HL2U_AppSystemFactory()
+{
+    return CHL2UAppSystemGroupBase::Factory();
 }
