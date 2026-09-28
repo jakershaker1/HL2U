@@ -35,6 +35,18 @@ pacman -S --needed gcc
 
 This is only needed to build the shader assembler, not the port itself.
 
+### Linux / Claude Code cloud sessions
+
+`tools/cloud_setup.sh` sets up the same toolchain on a plain Ubuntu container
+(no MSYS2): it unpacks `/opt/devkitpro` from devkitPro's official
+`devkitpro/devkitppc` image (read from the `mirror.gcr.io` registry cache,
+since the cloud network policy blocks devkitPro's own package servers), puts
+`DEVKITPRO`/`DEVKITPPC`/`PATH` in `/etc/profile.d/devkitpro.sh`, and builds
+`tools/bin/latte-assembler`. Paste the whole file into the cloud environment's
+*Setup script* field. It is self-contained, so it does not depend on which branch
+the session checks out. Then build with `./tools/build_wiiu.sh` as below. The MSYS2 notes in the
+next section only apply on Windows.
+
 ## Important: build from the devkitPro MSYS2 shell
 
 Wii U CMake builds **must** be run from the devkitPro MSYS2 shell
