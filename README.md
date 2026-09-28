@@ -37,7 +37,7 @@ Building and linking into `hl2u.rpx` today:
 | BSP world rendering | **Loaded and rendered.** Brush geometry, lightmaps, detail textures, displacements, surface lighting from ambient cube and world lights, both 2D and 3D skyboxes, and brush entities, with frustum and PVS culling. |
 | Static props | **Models loaded, rendered, and lit.** Models loaded from MDL/VVD/VTX through Valve's own byteswap and studio code, drawn from static meshes uploaded once per model, lit by the leaf ambient cube plus the map's world lights. |
 | Map entities & NPCs | **Entities parsed and placed.** Entities read from the entity lump, NPC models placed at their origin and angles, brush entities drawn, trigger/areaportal volumes skipped. Their skeletons pose from a chosen idle (see the animation row). |
-| Skeletal animation | **Idle animations playing.** 72-bone characters animating at their own sequence rate. Pose rebuilt every frame at ~0.5 ms per 17 models. Idle only, one cycle shared by all instances of a model. |
+| Skeletal animation | **Idle animations playing.** 72-bone characters animating at their own sequence rate. Pose rebuilt every frame at ~1.05 ms per 17 models (§9.15 first measured 0.50 ms), plus ~0.06 ms per animated instance on screen for its own phase. Idle only; each instance plays at a stable per-instance phase offset of the model's shared cycle. |
 | Controller input | **VPAD and KPAD working.** Free-fly camera controlled via left stick (movement), right stick (look), ZL/ZR (vertical), L or R for 4x speed. Pro Controller, Classic Controller, and Wii Remote via KPAD. |
 | Valve's gameui hosted | **Menu functional.** New Game works end to end. Options and Load Game dialogs unexercised. Game title above the menu not appearing. Input focus and navigation working. |
 | Audio | **AX device, software mixer, soundscripts.** PCM WAV playback, Valve's soundemittersystem for soundscripts, `ambient_generic` beds with distance attenuation re-levelled per frame. |
@@ -257,7 +257,7 @@ Open items, from [docs/WORLD.md](docs/WORLD.md):
 - Reconcile framebuffer resolution (reports 1080p, config hardcodes 720p).
 
 **Animation and skinning (§9.15.4, §9.12.2):**
-- Per-instance animation phases — currently all instances of a model animate in lockstep.
+- Per-instance animation state — instances now play at a stable hashed phase offset (§9.15.2), but there is still one cycle per model; a real per-entity cycle needs a game DLL.
 - Animation blending between sequences (currently locked to one idle per character).
 - Sequences chosen from preference list; characters with no recognisable idle stay in bind pose.
 - Props displaced by baked root motion (e.g. breen_monitor, blastwindow) — an open design question.

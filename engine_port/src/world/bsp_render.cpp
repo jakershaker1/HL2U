@@ -13,6 +13,7 @@
 #include "bsp_render.h"
 #include "bsp_load.h"
 #include "mdl_load.h"
+#include "mdl_anim.h"
 #include "ent_load.h"
 
 #include "inputsystem/iinputsystem.h"
@@ -1804,6 +1805,11 @@ struct VisibleModel_t
     QAngle              m_angAngles;
     float               m_flDistSq;
 
+    // Where in its idle this instance stands relative to the model's shared
+    // cycle, 0..1. A hash of the placement, so it is stable run to run and
+    // two copies of one model get different values (HashInstancePhase).
+    float               m_flPosePhase;
+
     // The six-sided ambient cube this instance stands in, resolved from the
     // leaf it occupies. Sampled at gather time rather than at draw time
     // because a model is drawn twice - once for its opaque meshes and once for
@@ -2251,6 +2257,15 @@ void DrawModelMeshes( IMatRenderContext *pRenderContext,
         }
     }
 
+    // This instance's own pose, when its model animates: the shared cycle plus
+    // the instance's phase, so two copies of one model do not move in
+    // lockstep. Built once per instance, at its first skinned batch, and never
+    // written back into the shared model (see BuildInstancePose). NULL means
+    // the shared m_PosedToModel is the answer - static props, one-frame idles,
+    // `nopose` and `noanim`.
+    const matrix3x4_t *pInstanceBones = NULL;
+    bool bInstancePoseBuilt = false;
+
     for ( int m = 0; m < pModel->m_Meshes.Count(); ++m )
     {
         const ModelMesh_t &mesh = pModel->m_Meshes[m];
@@ -2286,6 +2301,13 @@ void DrawModelMeshes( IMatRenderContext *pRenderContext,
 
         if ( bSkinBatch )
         {
+            if ( !bInstancePoseBuilt )
+            {
+                pInstanceBones =
+                    world::BuildInstancePose( pModel, inst.m_flPosePhase );
+                bInstancePoseBuilt = true;
+            }
+
             // Fill EVERY slot the constant file holds, not just the ones this
             // batch declares.
             //
@@ -2353,7 +2375,10 @@ void DrawModelMeshes( IMatRenderContext *pRenderContext,
                 // POSED, not bind. Until ApplyIdlePose runs these are the
                 // same matrix, which is what made the skinned path testable
                 // against the rigid one before any animation existed.
-                ConcatTransforms( pModel->m_Bones[nBone].m_PosedToModel,
+                const matrix3x4_t &posedToModel =
+                    pInstanceBones ? pInstanceBones[nBone]
+                                   : pModel->m_Bones[nBone].m_PosedToModel;
+                ConcatTransforms( posedToModel,
                                   pModel->m_Bones[nBone].m_PoseToBone,
                                   boneToModel );
                 ConcatTransforms( rot, boneToModel, skin );
@@ -2711,6 +2736,37 @@ void SampleAmbientCube( const Vector &vPos, Vector4D pCubeOut[6] )
 }
 
 //-----------------------------------------------------------------------------
+// A stable per-instance animation phase, 0..1.
+//
+// FNV-1a over the model name and the placement. The same model at the same
+// place gets the same phase every run and every frame, so a frozen camera
+// stays comparable across runs; two copies of one model at two places do not
+// share one. It stands in for the per-entity m_flCycle a game DLL would own.
+//-----------------------------------------------------------------------------
+unsigned int HashBytes( unsigned int h, const void *pData, size_t nData )
+{
+    const unsigned char *p = (const unsigned char *)pData;
+    for ( size_t i = 0; i < nData; ++i )
+    {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+float HashInstancePhase( const CStudioModel *pModel, const Vector &vOrigin,
+                         const QAngle &angAngles )
+{
+    unsigned int h = 2166136261u;
+    const char *pszName = pModel ? pModel->m_Name.Get() : "";
+    h = HashBytes( h, pszName, strlen( pszName ) );
+    h = HashBytes( h, &vOrigin, sizeof( vOrigin ) );
+    h = HashBytes( h, &angAngles, sizeof( angAngles ) );
+
+    return (float)( (double)h / 4294967296.0 );
+}
+
+//-----------------------------------------------------------------------------
 // Add one instance to this frame's list if it survives culling.
 //-----------------------------------------------------------------------------
 void GatherModel( const CStudioModel *pModel, const Vector &vOrigin,
@@ -2745,6 +2801,7 @@ void GatherModel( const CStudioModel *pModel, const Vector &vOrigin,
     inst.m_vOrigin = vOrigin;
     inst.m_angAngles = angAngles;
     inst.m_flDistSq = ( vOrigin - g_vecCameraOrigin ).LengthSqr();
+    inst.m_flPosePhase = HashInstancePhase( pModel, vOrigin, angAngles );
 
     // Sampled at the model's CENTRE, not its origin. A prop's origin is at its
     // base, which is on the floor, and PointInLeaf at floor level lands in the

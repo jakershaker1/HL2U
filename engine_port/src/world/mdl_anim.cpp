@@ -118,6 +118,17 @@ float g_flMaxBoneStep = 0.0f;
 // "one bone twitches" from "the skeleton moves".
 float g_flLastStep = 0.0f;
 int   g_nLastMovingBones = 0;
+
+// Per-instance phase (BuildInstancePose): what the draw spent on it. Summed
+// from one AdvancePoses to the next - one frame's draws - then latched there,
+// because the draw that follows the report would otherwise have reset it.
+int    g_nInstancePoses = 0;
+double g_flInstanceMs = 0.0;
+int    g_nLastInstancePoses = 0;
+double g_flLastInstanceMs = 0.0;
+
+// BuildInstancePose's output. Scratch, like g_BoneToModel below.
+matrix3x4_t g_InstanceBones[MAXSTUDIOBONES];
 bool  g_bDumpPose = false;
 float g_flWorstBoneDrift = 0.0f;
 int   g_nWorstBone = -1;
@@ -574,6 +585,81 @@ void SetDumpPose( bool bEnabled )
 }
 
 //-----------------------------------------------------------------------------
+// One instance's pose, at the shared cycle plus its own phase.
+//
+// The same decode AdvancePoses does - InitPose, AccumulatePose, bind-seeded
+// Studio_BuildMatrices - into a scratch array instead of the shared model, and
+// without any of AdvancePoses' census: those numbers are about the shared
+// pose, and one frame draws the same model several times over.
+//
+// Once per instance, not per skinned batch: the caller builds it before its
+// batch loop. A citizen is one batch today, but a model's batch count is a
+// property of its strips, not of how many skeletons it has.
+//-----------------------------------------------------------------------------
+const matrix3x4_t *BuildInstancePose( const CStudioModel *pModel,
+                                      float flPhaseOffset )
+{
+    if ( !pModel || !g_bPoseEnabled || !g_bAnimateEnabled )
+        return NULL;
+
+    const int nModelBones = pModel->m_Bones.Count();
+    if ( nModelBones <= 1 || nModelBones > MAXSTUDIOBONES )
+        return NULL;
+
+    const PosedModel_t *pPosed = NULL;
+    for ( int i = 0; i < g_Posed.Count(); ++i )
+    {
+        if ( g_Posed[i].m_pModel == pModel )
+        {
+            pPosed = &g_Posed[i];
+            break;
+        }
+    }
+
+    // Not animated: a model with no idle keeps its bind pose, and one whose
+    // idle has no duration keeps the frame ApplyIdlePose baked. Either way the
+    // shared matrices are already the answer, and replacing them with the bind
+    // pose would undo a load-time pose that AdvancePoses never revisits.
+    if ( !pPosed || !pPosed->m_pStudio || pPosed->m_flCyclesPerSec <= 0.0f )
+        return NULL;
+
+    const double flStart = Plat_FloatTime();
+
+    float flCycle = pPosed->m_flCycle + flPhaseOffset;
+    flCycle -= floorf( flCycle );
+    if ( flCycle >= 1.0f )
+        flCycle = 0.0f;
+
+    CStudioHdr &studio = *pPosed->m_pStudio;
+
+    IBoneSetup setup( &studio, BONE_USED_BY_ANYTHING, g_PoseParameter );
+    setup.InitPose( g_Pos, g_Q );
+    setup.AccumulatePose( g_Pos, g_Q, pPosed->m_nSeq, flCycle, 1.0f, 0.0f, NULL );
+
+    // Bind seed, for the reason ApplyIdlePose gives: a bone the mask skips
+    // would otherwise keep another model's matrix.
+    const int nBones = MIN( nModelBones, studio.numbones() );
+    for ( int b = 0; b < nBones; ++b )
+        MatrixCopy( pModel->m_Bones[b].m_BindToModel, g_BoneToModel[b] );
+
+    Studio_BuildMatrices( &studio, vec3_angle, vec3_origin, g_Pos, g_Q,
+                          -1, 1.0f, g_BoneToModel, BONE_USED_BY_ANYTHING );
+
+    for ( int b = 0; b < nBones; ++b )
+        MatrixCopy( g_BoneToModel[b], g_InstanceBones[b] );
+
+    // Bones the animation's skeleton does not reach keep what the shared pose
+    // gives them, exactly as AdvancePoses leaves them.
+    for ( int b = nBones; b < nModelBones; ++b )
+        MatrixCopy( pModel->m_Bones[b].m_PosedToModel, g_InstanceBones[b] );
+
+    ++g_nInstancePoses;
+    g_flInstanceMs += ( Plat_FloatTime() - flStart ) * 1000.0;
+
+    return g_InstanceBones;
+}
+
+//-----------------------------------------------------------------------------
 // Step every posed model's idle forward and rebuild its bone matrices.
 //
 // This is what turns the characters from statues into people. ApplyIdlePose
@@ -596,6 +682,11 @@ void SetDumpPose( bool bEnabled )
 void AdvancePoses( double flCurrentTime )
 {
     g_flAnimMs = 0.0;
+
+    g_nLastInstancePoses = g_nInstancePoses;
+    g_flLastInstanceMs = g_flInstanceMs;
+    g_nInstancePoses = 0;
+    g_flInstanceMs = 0.0;
 
     if ( !g_bPoseEnabled || !g_bAnimateEnabled || g_Posed.Count() <= 0 )
         return;
@@ -757,6 +848,12 @@ void ReportAnimation()
     Msg( "HL2U: anim: %s - %d model(s) animating, %.2f ms\n",
          g_bAnimateEnabled ? "playing" : "FROZEN at cycle 0",
          g_Posed.Count(), g_flAnimMs );
+
+    // What per-instance phase costs on top of that, in the draw. Separate,
+    // because the line above is the shared decode and this one scales with
+    // how many animated instances are on screen, not with how many models.
+    Msg( "HL2U: anim:   instance phase: %d instance pose(s) built last frame, "
+         "%.2f ms\n", g_nLastInstancePoses, g_flLastInstanceMs );
 
     // The cycle itself, for the first few. "N models animating" only says the
     // loop ran; a cycle that is not moving says it ran and did nothing, and

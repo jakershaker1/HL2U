@@ -40,9 +40,12 @@
 #define HL2U_WORLD_MDL_ANIM_H
 
 class IFileSystem;
+struct matrix3x4_t;
 
 namespace world
 {
+
+class CStudioModel;
 
 //-----------------------------------------------------------------------------
 // Pose every loaded skeletal model in a standing idle, and bake it.
@@ -85,6 +88,26 @@ void SetDumpPose( bool bEnabled );
 // frame, before anything draws, with a wall clock in seconds.
 //-----------------------------------------------------------------------------
 void AdvancePoses( double flCurrentTime );
+
+//-----------------------------------------------------------------------------
+// The pose of ONE instance of an animated model, at the model's shared cycle
+// plus flPhaseOffset (0..1), so that two copies of the same model do not
+// breathe in lockstep.
+//
+// Returns model-space bone matrices for every bone of pModel, in the same
+// layout as CStudioModel::m_Bones[b].m_PosedToModel, or NULL when the model's
+// shared pose is the right answer: not animated (no idle, or a one-frame one
+// with no duration), posing off (`nopose`) or animation frozen (`noanim` -
+// which must keep drawing exactly cycle 0 to stay the reference half of the
+// animation A/B).
+//
+// Writes nothing into the model. The shared m_PosedToModel stays the unphased
+// pose AdvancePoses built, because AdvancePoses measures its per-frame bone
+// step against it - a phased pose left there would read as a bone jumping.
+// The returned array is scratch, valid until the next call.
+//-----------------------------------------------------------------------------
+const matrix3x4_t *BuildInstancePose( const CStudioModel *pModel,
+                                      float flPhaseOffset );
 
 //-----------------------------------------------------------------------------
 // One line: whether animation is running, over how many models, and what it

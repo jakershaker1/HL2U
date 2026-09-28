@@ -3708,22 +3708,66 @@ HL2U: frame   TOTAL 17.30
 ```
 
 Half a millisecond for seventeen skeletons - 56 to 72 bones each, fully decoded
-and rebuilt every frame. Frame time unchanged.
+and rebuilt every frame. Frame time unchanged. *(Re-measured 2026-09-28 on the
+same map: 1.03-1.09 ms over five runs, the build before and after 9.15.2's
+change alike. What moved it since this was written is not known.)*
 
 `noanim` in `hl2u_map.txt` freezes it at cycle 0, which is exactly what every
 previous build produced, so the A/B is a frame diff against the old behaviour.
 
-### 9.15.2 The honest limit: one cycle per model, not per instance
+### 9.15.2 One cycle per model, a phase per instance
 
-The pose is baked into the **shared** `CStudioModel`, so every instance of
-`male_01` animates in lockstep. Giving each its own phase needs per-instance
-bone matrices, which needs a per-instance place to keep them - an entity
-animation state, which this port does not have and cannot have without a game
-DLL.
+*(Rewritten 2026-09-28. This section used to record that every instance of a
+model animates in lockstep.)*
 
-Recorded rather than hidden, because it is visible if you look for it: two
-citizens standing together breathe in time. That is a much smaller lie than two
-citizens not breathing.
+The cycle still advances once per model, in `AdvancePoses`, and the shared
+`CStudioModel::m_PosedToModel` is still the pose at that cycle. On top of it
+each drawn instance gets a stable phase, 0..1 - an FNV-1a hash of the model
+name, origin and angles (`HashInstancePhase`, `bsp_render.cpp`) - and
+`DrawModelMeshes` asks `BuildInstancePose` (`mdl_anim.cpp`) for the pose at
+*cycle + phase* before its first skinned batch. That is the same
+`InitPose` / `AccumulatePose` / bind-seeded `Studio_BuildMatrices` decode,
+written into a scratch array, and the batch's bone slots read from it instead
+of from the shared matrices. It stands in for the per-entity `m_flCycle` a
+game DLL would own; it is not that.
+
+Three rules, each one a bug in the first version of this (never committed):
+
+- **Once per instance, not per skinned batch.** A citizen is eight or nine
+  skinned batches (one per mesh), so rebuilding at every batch did 17
+  decodes for the 2 citizens in the default `d1_trainstation_01` view and put
+  the `props` timing up from 2.33 ms to 3.49 ms - more than the whole shared
+  decode. Once per instance: 2 decodes, 0.12 ms, `props` 2.43-2.44 ms; in the
+  `lookat female_07,1.9,0.5` view (44 skinned batches, 5 instances) 5 decodes,
+  0.32 ms. The report line
+  `HL2U: anim:   instance phase: N instance pose(s) built last frame, X ms`
+  carries it.
+- **Never written back into the shared model.** `AdvancePoses` measures each
+  frame's bone step against `m_PosedToModel`; a phased pose left there reads
+  as a jump. Writing it back moved `last decode` from 53 bones / 0.074 units
+  to 138 bones / 1.85 units and `fastest bone` from 0.157 to 1.880
+  units/frame on an unchanged scene. With the scratch array the numbers are
+  back to 53 / 0.075 and 0.131-0.156.
+- **Only for models that animate.** `nopose` and `noanim` get the shared pose
+  (so `noanim` is still exactly cycle 0 - a `d1_trainstation_01` frame is
+  pixel-identical to the pre-change build, apart from the few window-corner
+  pixels that differ between any two Cemu launches; the first version moved
+  5,203 pixels on the two citizens), and so does a model whose idle has no
+  duration: its load-time pose is the answer. The first version reset those
+  to the bind pose instead. `d2_coast_04`'s buggy is one - a one-frame idle
+  that poses it 903% outside its bind bounds (see 9.12.2) - and a run with
+  the first version drew it as a black silhouette in front of the camera,
+  which neither the build before nor this one draws.
+
+Measured that it is visible, not just running: with the `noanim` guard lifted
+for one test build, the default view differs from cycle 0 in 5,203 pixels, all
+on the two citizens (the same count the first version produced), and the
+per-instance log gave the two `female_06` instances phases 0.0044 and 0.3789
+and pose checksums 19418.8 and 19326.8 (one run, one camera). A capture with
+both of one model's instances on screen was not obtained: the second
+`female_06` is behind a wall from the `lookat` view.
+With the guard back in, two captures 3 s apart differ in 5,109 pixels on the
+citizens, as they did before the change (5,746).
 
 ### 9.15.3 Culling a moving model against a still model's box
 
