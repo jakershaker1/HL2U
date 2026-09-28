@@ -29,10 +29,11 @@
 
 #include "mdl_anim.h"
 #include "mdl_load.h"
-#include "studio_glue.h"
 
 #include "studio.h"
 #include "bone_setup.h"
+#include "datacache/imdlcache.h"
+#include "tier3/tier3.h"
 
 #include "mathlib/mathlib.h"
 #include "tier0/dbg.h"
@@ -82,7 +83,8 @@ CUtlVector< Unposed_t > g_Unposed;
 //
 // The CStudioHdr is heap-allocated and kept rather than constructed per frame
 // for exactly that reason; the headers it points into are resident in the
-// studio glue's cache for the life of the map.
+// engine's model cache (g_pMDLCache) for the life of the map - each
+// CStudioModel holds a reference until UnloadModels.
 //-----------------------------------------------------------------------------
 struct PosedModel_t
 {
@@ -286,7 +288,6 @@ void ApplyIdlePose( IFileSystem *pFileSystem )
     if ( !pFileSystem || !g_bPoseEnabled )
         return;
 
-    SetStudioFileSystem( pFileSystem );
     memset( g_PoseParameter, 0, sizeof( g_PoseParameter ) );
 
     for ( int i = 0; i < ModelCacheCount(); ++i )
@@ -297,19 +298,25 @@ void ApplyIdlePose( IFileSystem *pFileSystem )
 
         // The same resident, byte-swapped header mdl_load.cpp built the model
         // from - a cache hit, not a second read.
-        studiohdr_t *pHdr = FindOrLoadGroupFile( pModel->m_Name.Get() );
+        studiohdr_t *pHdr = ( g_pMDLCache && pModel->m_hMDL != MDLHANDLE_INVALID )
+                                ? g_pMDLCache->GetStudioHdr( pModel->m_hMDL )
+                                : NULL;
         if ( !pHdr )
         {
             NoteUnposed( pModel, "header would not load" );
             continue;
         }
 
-        // Constructing this pulls in the $includemodel skeletons: with
-        // numincludemodels != 0 it calls studiohdr_t::GetVirtualModel(), which
-        // is the port's glue, which loads each include model and lets
-        // virtualmodel_t merge the sequence and bone tables by name. That merge
-        // is the thing the hand-rolled version reimplemented.
-        CStudioHdr *pStudio = new CStudioHdr( pHdr, NULL );
+        // Constructing this pulls in the $includemodel skeletons, the way the
+        // engine's own consumers do it (given the cache, for its frame-unlock
+        // counter): CStudioHdr calls studiohdr_t::GetVirtualModel(), which is
+        // datacache's (mdlcache.cpp), which asks the cache with the handle the
+        // header carries. The cache loads each include model and lets
+        // virtualmodel_t merge the sequence and bone tables by name - the
+        // thing the hand-rolled version reimplemented. (Usually the cache has
+        // built it already: mod_forcedata, on by default, makes every model
+        // load build its virtual model and pull in every anim block.)
+        CStudioHdr *pStudio = new CStudioHdr( pHdr, g_pMDLCache );
         CStudioHdr &studio = *pStudio;
         if ( !studio.SequencesAvailable() || studio.GetNumSeq() <= 0 )
         {

@@ -2461,6 +2461,9 @@ it would assert and drop the pointer. `studio_glue.cpp` therefore keys its
 `studio_generic_io.cpp` keys its autoplay lists - not a stylistic preference, a
 requirement this content forces.
 
+(Since §9.19 the side table is gone: models load through datacache, whose
+`ReadFileNative` gives such a header a `studiohdr2_t` to keep its handle in.)
+
 This is section 2.4's lesson again, one file format over: **a versioned format
 is where the 360 pipeline's coverage and this port's needs diverge**, because
 Valve only ever had to swap what their own tools emitted, and this port reads
@@ -4364,6 +4367,93 @@ bind pose - taken three seconds in, they were.
 - **The check is one-sided.** `mdl_anim.cpp` now warns when a section table
   reads block 0 / index 0 past section 0, which catches this exact failure
   loudly. It catches nothing about a section table that is complete and wrong.
+
+## 9.19 Phase 21 â€” Models through the engine's model cache
+
+`src/world/studio_glue.cpp` is gone. The port loads `.mdl` and `.vvd` through
+`g_pMDLCache` (datacache's `CMDLCache`), the same way the engine does, and
+the five `studiohdr_t` / `virtualgroup_t` methods `studio.cpp` leaves to its
+host are now datacache's own. The bring-up record, with link, size and
+module-boundary numbers, is docs/ENGINE_BRINGUP.md Â§9.8. This section covers
+what it means for the model path Â§9.10.8â€“Â§9.10.11 built.
+
+### 9.19.1 What moved where
+
+| was (studio_glue.cpp) | is now |
+|---|---|
+| `FindOrLoadGroupFile`: read, `ByteswapMDL`, keep resident, keyed by path | `IMDLCache::FindMDL` + `GetStudioHdr`; the swap is an `// HL2U:` step in `CMDLCache::ReadFileNative` |
+| `ReadAndSwapVVD` | `IMDLCache::GetVertexData`; `ByteswapVVD` in `ProcessDataIntoCache`, then Valve's `Studio_LoadVertexes` |
+| `ReadAndSwapVTX` | `mdl_load.cpp` reads the `.vtx` itself and calls `StudioByteSwap::ByteswapVTX` (why: Â§9.19.3). The cache's own `.vtx` path swaps too, for when studiorender uses it |
+| the `virtualmodel_t` side table keyed on `studiohdr_t *` | `CMDLCache::GetVirtualModelFast`, keyed on the handle in the header |
+| the five methods (flat-cache versions) | `datacache/mdlcache.cpp`'s, exported from the module for hl2u only |
+| `GetAnimBlock`: whole `.ani` resident, block swapped on first use | `CMDLCache::GetAnimBlock` reads one block; `world::SwapAnimBlock` (`src/world/ani_swap.cpp`, compiled into datacache) swaps it before the cache owns it |
+| `EnsureStudioSwapConfigured` | `CMDLCache::Init`, `// HL2U:` branch next to the 360's |
+| `UnloadStudioGlue` | `IMDLCache::Release` on each model's handle in `UnloadModels` |
+
+### 9.19.2 Where the handle lives on a v44 model
+
+Â§9.10.9 recorded that 2061 of HL2's MDLs have no `studiohdr2_t`, so
+`SetVirtualModel()` has nowhere to store anything, and that this is why the
+flat cache kept a side table. Datacache has the answer already, and it is
+the reason the engine can run this content at all: `ReadFileNative` pads any
+header whose `studiohdr2index` is 0 with a zeroed `studiohdr2_t`, fixes
+`studiohdr2index` and `length`, and `ReadMDLFile` then stores the
+`MDLHandle_t` in its `virtualModel` slot. (Stock Source 2013 kept
+`virtualModel` in `studiohdr_t` itself; this tree moved it into
+`studiohdr2_t` for 64-bit, and added the padding to keep old models working.)
+
+On this host the one constraint is order. The padding reads
+`studiohdr2index` and writes `length`, so it must see native fields. The
+`// HL2U:` swap therefore runs inside `ReadFileNative`, after `ReadFile` and
+before the padding. After that, every model the cache loads has a
+`studiohdr2_t` and a handle, and the methods that key on `VirtualModel()`
+work unchanged.
+
+Content checks made before relying on this, host-side over every MDL in the
+mounted VPKs (`scratchpad` scripts, not in the tree):
+
+- `Studio_ConvertStudioHdrToNewVersion`, which the cache runs and the flat
+  cache never did, changes nothing here. It disables sectioned animations
+  in models older than v46 (0 such models: every sectioned animation is in
+  a v46 or v48 file) and zeroes zero-frame fields and `unused4` below v47
+  (all already 0 in all 2131 such models).
+- The per-block `.ani` walk, bounded by the block rather than the whole
+  file as before, over all 68 models that have anim blocks: 10,611
+  animations or sections walk cleanly, 0 would be refused.
+
+### 9.19.3 Why the `.vtx` does not come from the cache
+
+`IMDLCache` has no accessor for the `.vtx`. Its only consumer is
+`GetHardwareData`, which hands the file to studiorender's `LoadModel`,
+builds studiorender's static meshes and material bindings, and frees the
+file. The port draws models through its own GX2 path, built from the strips,
+so asking for hardware data would build a second copy of every model's
+meshes, through a renderer nothing here drives yet. `mdl_load.cpp` reads the
+file and calls the same vendored `ByteswapVTX`. The swapper is configured by
+`CMDLCache::Init`, so there is still one configuration site. The day
+studiorender draws models, `GetHardwareData` is the path, and its
+`// HL2U:` swap is already in place.
+
+### 9.19.4 What the cache does differently
+
+- **The `.vvd` is not kept.** `GetVertexData` returns the cache's copy after
+  `Studio_LoadVertexes` has applied the fixup table. `mdl_load.cpp` copies
+  what it needs and flushes it (`MDLCACHE_FLUSH_VERTEXES`), as the old
+  transient buffer was dropped. The port's own fixup walk (Â§8.5) is gone:
+  Valve's does the same thing in the same order.
+- **Every anim block of every loaded model is read at load.**
+  `mod_forcedata` is `1` whenever `AsyncMdlCache()` is 0, which is PC
+  behaviour, so each model load builds its virtual model and reads all of
+  its own anim blocks. The flat cache read four `.ani` files whole and
+  swapped only the blocks an idle touched. The cache reads every block of
+  every include model's `.ani`. For the 17 skeletal models the two test
+  maps' anim census lists, that is 16 `.ani` files and 8.49 MB of blocks,
+  against 4 whole files and 4.41 MB before (computed host-side from the
+  headers; `citadel_pods.ani` is among them, because its idle is inline and
+  the flat cache never needed its blocks). That is Valve's default and was
+  kept rather than tuned away.
+- **The four `studio: anim library â€¦` log lines are gone.** They were the
+  flat cache's. A refused animation still logs, from `SwapAnimBlock`.
 
 ---
 

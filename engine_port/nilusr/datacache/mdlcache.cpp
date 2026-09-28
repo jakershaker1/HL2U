@@ -35,6 +35,10 @@
 #include "tier1/lzmaDecoder.h"
 #include "functors.h"
 
+// HL2U: the port's per-block .ani swap (src/world/ani_swap.cpp, compiled into
+// this module). Called from ProcessDataIntoCache's MDLCACHE_ANIMBLOCK case.
+#include "world/ani_swap.h"
+
 // XXX remove this later. (henryg)
 #if 0 && defined(_DEBUG) && defined(_WIN32) && !defined(_X360)
 typedef struct LARGE_INTEGER { unsigned long long QuadPart; } LARGE_INTEGER;
@@ -706,6 +710,24 @@ InitReturnVal_t CMDLCache::Init()
 		// By default, source data is assumed to be non-native to the 360.
 		StudioByteSwap::ActivateByteSwapping( true );
 		StudioByteSwap::SetCollisionInterface( g_pPhysicsCollision );
+	}
+	// HL2U: a big-endian host reading the PC's little-endian .mdl/.vvd/.vtx
+	// directly, with no offline conversion step. The 360 branch above assumes
+	// pre-converted .360.* files and routes through UpdateOrCreate; that is not
+	// this. Here the swap happens on read, in ReadFileNative (.mdl) and
+	// ProcessDataIntoCache (.vvd, .vtx, .ani blocks), so the swapper is
+	// configured once, now, before the first model can load.
+	//
+	// ActivateByteSwapping() also calls SourceIsNative( IsPC() ), and IsPC()
+	// is true on Wii U - wrong for these files, which are foreign to this host.
+	// Hence the override after it. SetVerbose( false ) keeps StudioByteSwap's
+	// per-file chatter out of the log, as the port's loader always has.
+	// docs/WORLD.md 9.10.11.2 is why the override is argued rather than assumed.
+	else if ( IsByteswappedAssetPlatform() )
+	{
+		StudioByteSwap::ActivateByteSwapping( true );
+		StudioByteSwap::SourceIsNative( false );
+		StudioByteSwap::SetVerbose( false );
 	}
 	m_bLostVideoMemory = false;
 	m_bInitialized = true;
@@ -1938,6 +1960,70 @@ int CMDLCache::UpdateOrCreate( studiohdr_t *pHdr, const char *pSourceName, char 
 }
 
 //-----------------------------------------------------------------------------
+// HL2U: StudioByteSwap on read, for a big-endian host.
+//
+// The PC branch of ReadFileNative reads files raw, because every host Valve
+// shipped a PC build for was little-endian like the files. This port is the
+// first big-endian host to read them without the 360's offline conversion, so
+// the swap the 360 tools did at build time happens here at load, through the
+// same vendored StudioByteSwap entry points. CMDLCache::Init configures the
+// swapper for that (source foreign, verbose off).
+//
+// ByteswapMDL needs a separate destination and may grow the file for alignment
+// fixups (BYTESWAP_ALIGNMENT_PADDING is its headroom); it rewrites length to
+// the final size itself. ByteswapVVD / ByteswapVTX do no fixups and keep every
+// offset, so their output is the file's own layout, native.
+//
+// Every HL2-era file this reaches was measured against these swappers before
+// they were trusted (docs/WORLD.md 9.10.8-9.10.9): MDL versions 44-48 against
+// v49 struct sizes, VVD v4, VTX v7.
+//-----------------------------------------------------------------------------
+static bool HL2U_SwapMDLBuffer( const char *pFileName, CUtlBuffer &buf )
+{
+	const int nSize = buf.TellMaxPut();
+	const unsigned char *pRaw = (const unsigned char *)buf.Base();
+
+	// Not a studiomodel (or too short to be one): leave it untouched and let
+	// ReadMDLFile's IDSTUDIOHEADER check reject it, exactly as it would on PC.
+	// ByteswapMDLFile walks the file by its own offsets, so it must not be
+	// handed something that only might be an .mdl.
+	if ( nSize < (int)sizeof( studiohdr_t ) ||
+		 pRaw[0] != 'I' || pRaw[1] != 'D' || pRaw[2] != 'S' || pRaw[3] != 'T' )
+	{
+		return true;
+	}
+
+	CUtlMemory< unsigned char > swapped;
+	swapped.EnsureCapacity( nSize + BYTESWAP_ALIGNMENT_PADDING );
+	const int nFinal = StudioByteSwap::ByteswapMDL( swapped.Base(), pRaw, nSize );
+	if ( nFinal <= 0 )
+	{
+		Warning( "HL2U: MDLCache: ByteswapMDL failed on %s\n", pFileName );
+		return false;
+	}
+
+	buf.Clear();
+	buf.Put( swapped.Base(), nFinal );
+	return true;
+}
+
+// Swap a whole .vvd or .vtx into caller-owned memory. Returns the native copy,
+// or NULL (having said why) if the swap failed.
+typedef int ( *HL2U_StudioSwapFn_t )( void *pDest, const void *pSrc, const int nSize );
+static void *HL2U_SwapSiblingFile( HL2U_StudioSwapFn_t pfnSwap, const char *pszWhat,
+								   const studiohdr_t *pStudioHdr, const void *pData,
+								   int nDataSize, CUtlMemory< unsigned char > &out )
+{
+	out.EnsureCapacity( nDataSize );
+	if ( pfnSwap( out.Base(), pData, nDataSize ) <= 0 )
+	{
+		Warning( "HL2U: MDLCache: Byteswap%s failed for %s\n", pszWhat, pStudioHdr->pszName() );
+		return NULL;
+	}
+	return out.Base();
+}
+
+//-----------------------------------------------------------------------------
 // Purpose: Attempts to read a file native to the current platform
 //-----------------------------------------------------------------------------
 bool CMDLCache::ReadFileNative( char *pFileName, const char *pPath, CUtlBuffer &buf, int nMaxBytes, MDLCacheDataType_t type )
@@ -1955,6 +2041,17 @@ bool CMDLCache::ReadFileNative( char *pFileName, const char *pPath, CUtlBuffer &
 	{
 		// Read the PC version
 		bOk = g_pFullFileSystem->ReadFile( pFileName, pPath, buf, nMaxBytes );
+
+		// HL2U: swap the .mdl to native order here, and it has to be BEFORE the
+		// studiohdr2 padding below: that block reads studiohdr2index and writes
+		// length, and both are little-endian until this runs. The padding is
+		// also what gives the 2061 HL2 models that ship without a studiohdr2
+		// somewhere to keep their MDLHandle_t (SetVirtualModel), so it must see
+		// native fields. See HL2U_SwapMDLBuffer.
+		if ( bOk && type == MDLCACHE_STUDIOHDR && IsByteswappedAssetPlatform() )
+		{
+			bOk = HL2U_SwapMDLBuffer( pFileName, buf );
+		}
 
 		if( bOk && type == MDLCACHE_STUDIOHDR )
 		{
@@ -2663,6 +2760,16 @@ bool CMDLCache::VerifyHeaders( studiohdr_t *pStudioHdr )
 
 	vertexFileHeader_t *pVertexHdr = (vertexFileHeader_t*)vvdHeader.PeekGet();
 
+	// HL2U: a header-only read, so nothing swapped it. Swap just the three
+	// fields compared below. (Only reached at developer >= 2; without this,
+	// every model would fail verification there on a big-endian host.)
+	if ( IsByteswappedAssetPlatform() )
+	{
+		pVertexHdr->id = LittleLong( pVertexHdr->id );
+		pVertexHdr->version = LittleLong( pVertexHdr->version );
+		pVertexHdr->checksum = LittleLong( pVertexHdr->checksum );
+	}
+
 	// check
 	if (( pVertexHdr->id != MODEL_VERTEX_FILE_ID ) ||
 		( pVertexHdr->version != MODEL_VERTEX_FILE_VERSION ) ||
@@ -2686,6 +2793,14 @@ bool CMDLCache::VerifyHeaders( studiohdr_t *pStudioHdr )
 
 	// check
 	OptimizedModel::FileHeader_t *pVtxHdr = (OptimizedModel::FileHeader_t*)vtxHeader.PeekGet();
+
+	// HL2U: as for the .vvd header above.
+	if ( IsByteswappedAssetPlatform() )
+	{
+		pVtxHdr->version = LittleLong( pVtxHdr->version );
+		pVtxHdr->checkSum = LittleLong( pVtxHdr->checkSum );
+	}
+
 	if (( pVtxHdr->version != OPTIMIZED_MODEL_FILE_VERSION ) ||
 		( pVtxHdr->checkSum != pStudioHdr->checksum ))
 	{
@@ -2920,6 +3035,18 @@ bool CMDLCache::ProcessDataIntoCache( MDLHandle_t handle, MDLCacheDataType_t typ
 
 	case MDLCACHE_VERTEXES:
 		{
+			// HL2U: swap the .vvd to native before anything reads its header.
+			// pData is the async read buffer, which ProcessPendingAsync frees
+			// after this returns, so the native copy is a temporary: the cache
+			// keeps what BuildAndCacheVertexData builds from it, not this.
+			CUtlMemory< unsigned char > hl2uSwapped;
+			if ( bDataValid && IsByteswappedAssetPlatform() )
+			{
+				pData = HL2U_SwapSiblingFile( StudioByteSwap::ByteswapVVD, "VVD",
+											  pStudioHdrCurrent, pData, nDataSize, hl2uSwapped );
+				bDataValid = ( pData != NULL );
+			}
+
 			if ( bDataValid )
 			{
 				BuildAndCacheVertexData( pStudioHdrCurrent, (vertexFileHeader_t *)pData );
@@ -2939,6 +3066,20 @@ bool CMDLCache::ProcessDataIntoCache( MDLHandle_t handle, MDLCacheDataType_t typ
 
 	case MDLCACHE_STUDIOHWDATA:
 		{
+			// HL2U: as for the .vvd above. BuildHardwareData hands the file to
+			// studiorender's LoadModel and does not keep it, so a temporary
+			// native copy is all that is needed. (The port's own renderer does
+			// not call GetHardwareData yet - src/world/mdl_load.cpp reads the
+			// .vtx itself - so this is the path studiorender will take, not
+			// one exercised today. docs/ENGINE_BRINGUP.md 9.8.)
+			CUtlMemory< unsigned char > hl2uSwapped;
+			if ( bDataValid && IsByteswappedAssetPlatform() )
+			{
+				pData = HL2U_SwapSiblingFile( StudioByteSwap::ByteswapVTX, "VTX",
+											  pStudioHdrCurrent, pData, nDataSize, hl2uSwapped );
+				bDataValid = ( pData != NULL );
+			}
+
 			if ( bDataValid )
 			{
 				BuildHardwareData( handle, pStudioDataCurrent, pStudioHdrCurrent, (OptimizedModel::FileHeader_t *)pData );
@@ -3021,6 +3162,19 @@ bool CMDLCache::ProcessDataIntoCache( MDLHandle_t handle, MDLCacheDataType_t typ
 						pData = pOriginalData;
 						nDataSize = nOriginalSize;
 					}
+				}
+
+				// HL2U: swap this block's animations to native, in place, before
+				// the cache owns it. Not StudioByteSwap::ByteswapANI: that one
+				// cannot work on a big-endian host reading PC files (it takes a
+				// native header and a foreign payload under one endianness flag;
+				// docs/WORLD.md 9.10.11). pStudioHdrCurrent is this handle's own
+				// header - the model whose animdescs point into this block - and
+				// is already native. A block is only ever handed here freshly
+				// read, so it is swapped exactly once per load.
+				if ( IsByteswappedAssetPlatform() )
+				{
+					world::SwapAnimBlock( pStudioHdrCurrent, iAnimBlock, (unsigned char *)pData, nDataSize );
 				}
 
 				CacheData( &pStudioDataCurrent->m_pAnimBlock[iAnimBlock], pData, nDataSize, pCacheName, MDLCACHE_ANIMBLOCK, MakeCacheID( handle, MDLCACHE_ANIMBLOCK) );
