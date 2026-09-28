@@ -6,9 +6,11 @@ option(HL2U_USE_VENDORED_NILUSR "Use vendored Nilusr tree from engine_port/nilus
 
 # Off by default, and deliberately so. These targets compile the rest of the
 # real engine, the HL2 client DLL, IVP/vphysics, studiorender, datacache and
-# soundsystem, and then try to link all of it into one image. That link is
-# expected to fail; hl2u_linkprobe exists to measure how far off it is, not to
-# produce a runnable RPX. Nothing here is on the hl2u link line.
+# soundsystem, and then link all of it into one image, hl2u_linkprobe, which
+# exists to measure how far that image is from runnable, not to be run. Three
+# of these modules - datacache, studiorender and vphysics, as localised
+# *_module.o objects - are also on hl2u's own link line in this configuration
+# (docs/ENGINE_BRINGUP.md section 9.4 task 1 / section 9.6); nothing else is.
 option(HL2U_FULL_ENGINE
     "Build the vendored engine/client/physics modules and the link probe" OFF)
 
@@ -65,6 +67,9 @@ if(HL2U_USE_VENDORED_NILUSR)
             # into. Every consumer supplies its own - the engine routes through
             # g_pMDLCache, the tools through a flat file cache. This port has no
             # datacache, so it does the flat-cache version over its own MDL load.
+            # (-DHL2U_FULL_ENGINE=ON links nilusr_datacache, but localised and
+            # never initialised, so this file's definitions still win there -
+            # measured, docs/ENGINE_BRINGUP.md section 9.6.)
             src/world/studio_glue.cpp
             src/world/ent_load.cpp
             src/world/sky_draw.cpp
@@ -1313,6 +1318,42 @@ if(HL2U_USE_VENDORED_NILUSR)
             # build still succeeds.
             nilusr_gameui
         )
+        # Archives only a -DHL2U_FULL_ENGINE=ON tree puts on hl2u's line, at a
+        # fixed point in the ordinary (non-whole-archive) part of it. Empty,
+        # and so a no-op, in the default build - the targets do not exist
+        # there. See the "hl2u: datacache, studiorender, vphysics" block
+        # inside the HL2U_FULL_ENGINE section below (docs/ENGINE_BRINGUP.md
+        # section 9.4, task 1) for what is in it and why it sits here.
+        set(HL2U_FULL_ENGINE_HL2U_LIBS)
+        if(HL2U_FULL_ENGINE)
+            # What nilusr_vphysics_module.o needs that hl2u did not already
+            # link, measured from the first link's undefined list: IVP, and
+            # GetTempPolyhedron / CPolyhedron_AllocByNew from
+            # mathlib/polyhedron.cpp. Placed ahead of nilusr_mathlib/tier1/
+            # tier0, which both need, and NOT appended after nilusr_tier0 by
+            # a later target_link_libraries call: every object ld pulls from
+            # them would then sit after tier0's in .ctors and construct
+            # before the allocator does (README, init_priority note). Not
+            # whole-archived: neither registers an interface, so only what
+            # vphysics references is wanted.
+            #
+            # By archive path, not target name, because nilusr_ivp's include
+            # directories and defines (VPHYSICS_EXPORTS, HAVANA_CONSTRAINTS,
+            # HAVOK_MOPP, IVP_VERSION_SDK) are PUBLIC: linked by name, they
+            # propagate to hl2u's own sources and recompile all fifteen of
+            # them with IVP's flags - measured, on the first attempt at this.
+            # $<LINK_ONLY:> would be the idiomatic fix but is ignored here:
+            # it needs policy CMP0131 (CMake 3.24), and this file's
+            # cmake_minimum_required(3.10) leaves that OLD - also measured.
+            # A path carries no usage requirements and no transitive link
+            # dependencies; both archives' own dependencies (mathlib, tier1,
+            # tier0) are already after this point on the line. The build
+            # ordering the target name would have given is restored with
+            # add_dependencies in the HL2U_FULL_ENGINE section.
+            set(HL2U_FULL_ENGINE_HL2U_LIBS
+                $<TARGET_FILE:nilusr_ivp>
+                $<TARGET_FILE:nilusr_mathlib_polyhedron>)
+        endif()
         target_link_libraries(hl2u PRIVATE
             -Wl,--whole-archive
             ${HL2U_WHOLE_ARCHIVE_LIBS}
@@ -1337,16 +1378,20 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_vtf nilusr_bitmap
             nilusr_vpklib nilusr_tier3 nilusr_tier2
             nilusr_studio
+            ${HL2U_FULL_ENGINE_HL2U_LIBS}
             nilusr_mathlib
             nilusr_tier1 nilusr_tier0)
 
         # ==================================================================
         # HL2U_FULL_ENGINE: the rest of the real engine, and the link probe.
         #
-        # Everything below is off by default and is NOT linked into hl2u.
-        # It exists to answer one question with a number: how far is the
-        # vendored engine + the two game DLLs from linking as a single Wii U
-        # image? The answer is hl2u_linkprobe's undefined-symbol list.
+        # Everything below is off by default. None of it is linked into hl2u
+        # except the three module objects in the "hl2u: datacache,
+        # studiorender, vphysics" block (docs/ENGINE_BRINGUP.md section 9.4,
+        # task 1). The rest exists to answer one question with a number: how
+        # far is the vendored engine + the two game DLLs from linking as a
+        # single Wii U image? The answer is hl2u_linkprobe's undefined-symbol
+        # list.
         # See docs/ENGINE_BRINGUP.md.
         # ==================================================================
         if(HL2U_FULL_ENGINE)
@@ -2354,6 +2399,47 @@ if(HL2U_USE_VENDORED_NILUSR)
             "${nilusr_studiorender_MODULE_OBJECT}"
             "${nilusr_vphysics_MODULE_OBJECT}"
             PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+
+        # ---- hl2u: datacache, studiorender, vphysics -------------------------
+        #
+        # docs/ENGINE_BRINGUP.md section 9.4, task 1: the first of the real
+        # engine's systems to reach hl2u's own link line, in a
+        # -DHL2U_FULL_ENGINE=ON tree only. Linked exactly the way
+        # hl2u_linkprobe links them - the localised *_module.o objects from
+        # hl2u_add_game_module above, never the raw archives - so every strong
+        # symbol in them stays local and none can displace a definition hl2u
+        # already has. What each one does contribute is its static
+        # constructors: MDLCache004, VStudioDataCache005, VDataCache003,
+        # VStudioRender025, VPhysics031, VPhysicsCollision007 and
+        # VPhysicsSurfaceProps001 join the one InterfaceReg list (task 2's
+        # CHL2UAppSystemGroup is what will Connect/Init them; nothing does
+        # yet), plus their ConVars.
+        #
+        # As plain objects they are "hl2u's own sources" to the linker: at the
+        # front of the line, so their constructors run last, after tier0's
+        # allocator (README, init_priority note), and no --whole-archive is
+        # needed - an object file is always linked whole. The two archives
+        # they need that hl2u did not already link, nilusr_ivp and
+        # nilusr_mathlib_polyhedron (both for vphysics), are placed in the
+        # ordinary part of hl2u's link line through
+        # HL2U_FULL_ENGINE_HL2U_LIBS (defined next to that line, above) rather
+        # than appended here, for the constructor-order reason given there.
+        #
+        # src/world/studio_glue.cpp is NOT deleted by this, although section
+        # 3.5 planned it: datacache's studiohdr_t/virtualgroup_t methods are
+        # local to nilusr_datacache_module.o, so studio_glue.cpp's are still
+        # the only ones the rest of hl2u can see. Section 9.6 has the measured
+        # reasons and what unblocks the deletion.
+        target_sources(hl2u PRIVATE
+            "${nilusr_datacache_MODULE_OBJECT}"
+            "${nilusr_studiorender_MODULE_OBJECT}"
+            "${nilusr_vphysics_MODULE_OBJECT}")
+        add_dependencies(hl2u
+            nilusr_datacache_module nilusr_studiorender_module
+            nilusr_vphysics_module
+            # linked by archive path through HL2U_FULL_ENGINE_HL2U_LIBS,
+            # so CMake does not infer these two from the link line
+            nilusr_ivp nilusr_mathlib_polyhedron)
 
         # ---- the four single-symbol duplicates -------------------------------
         #

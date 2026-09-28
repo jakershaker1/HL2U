@@ -1182,7 +1182,7 @@ decides all but one.
 
 | symbols | winner | action |
 |---|---|---|
-| the five `studiohdr_t` accessors + `virtualgroup_t::GetStudioHdr` (`src/world/studio_glue.cpp`) | **engine** | delete `studio_glue.cpp`. Its stated reason for existing — "no datacache, so `g_pMDLCache` is NULL" — expires the moment `nilusr_datacache` is on the line |
+| the five `studiohdr_t` accessors + `virtualgroup_t::GetStudioHdr` (`src/world/studio_glue.cpp`) | **engine** | delete `studio_glue.cpp`. Its stated reason for existing — "no datacache, so `g_pMDLCache` is NULL" — expires the moment `nilusr_datacache` is on the line. **Deferred (2026-09-28):** linking the datacache did not make it expire — §9.6 measures why and names the point where the deletion is forced |
 | `host_state`, `CCommonHostState::SetWorldModel` (`src/world/bsp_load.cpp`) | **engine** (`host.cpp`) | the real `host_state` is what `Host_Init` drives; the port's must go when the world load moves to `modelloader.cpp` |
 | `materialSortInfoArray` (`src/world/bsp_load.cpp`) | **engine** (`matsys_interface.cpp`) | same change, same file |
 | `dheader_t`/`lump_t` byteswap datamaps, 6 symbols (`src/world/bsp_swap.cpp`) | **engine** (`modelloader.cpp`) | these are a deliberate verbatim copy (the comment in `bsp_swap.cpp` says so, because `bsplib.h` drags in the compile-tools world). With `modelloader.cpp` compiled, the copy is redundant — delete, do not rename |
@@ -2278,7 +2278,7 @@ which §1 calls "compile-only": built, and **not on `hl2u`'s link line**
 | `NET_Init( false )` | **NO — hard stop** | `net_ws.cpp:3305` calls `OpenSocketInternal( NS_CLIENT, …, bTryAny=true )` with default `flags = USE_IPNAME\|FAIL`; on failure that is `Sys_Exit("Couldn't allocate any client IP port")` (`net_ws.cpp:2633`). `-noip` does not help: its only effect is inside `#if defined(_WIN32)`, and the socket open below it is unconditional. Nothing in the port calls wut's `socket_lib_init()` (`nsysnet/_socket.h:45`); grep finds zero call sites | `Sys_Exit` — a clean quit with a message, which is at least legible, but it is a stop |
 | string tables | unmeasured | `networkstringtable.cpp` is in `nilusr_engine_bootstrap`: compiled, never run. `sv.Init()` creates them | unknown |
 | `g_GameEventManager.Init()` | unmeasured | `GameEventManager.cpp:126` loads `resource/serverevents.res`; no one has checked that it is in the mounted VPKs | returns true regardless (`LoadEventsFromFile`'s result is discarded) — a silent empty event table, which surfaces much later |
-| the datacache | **no — not linked** | `nilusr_datacache` is in `HL2U_LINKPROBE_NEW_LIBS`, not in `HL2U_WHOLE_ARCHIVE_LIBS`. §3.5 already names the consequence: `src/world/studio_glue.cpp` exists because "no datacache, so `g_pMDLCache` is NULL" | `CEngineAPI::Connect` tests `!g_pDataCache \|\| !g_pMDLCache` and returns false |
+| the datacache | **no — not linked** (linked, not initialised, since §9.6) | `nilusr_datacache` is in `HL2U_LINKPROBE_NEW_LIBS`, not in `HL2U_WHOLE_ARCHIVE_LIBS`. §3.5 already names the consequence: `src/world/studio_glue.cpp` exists because "no datacache, so `g_pMDLCache` is NULL" | `CEngineAPI::Connect` tests `!g_pDataCache \|\| !g_pMDLCache` and returns false |
 | `InitMaterialSystem()` | **no** | it calls `UpdateMaterialSystemConfig()` → `materials->UpdateConfig(false)`, the call `main.cpp:1179` documents as having crashed six ways, and `InitWellKnownRenderTargets()`, which creates `_rt_PowerOfTwoFB` and the full-frame/teeny FB textures — render targets are README/WORLD.md §10's *open* item | the six crashes, or a null render target |
 | `SV_InitGameDLL`, `CL_Init`, `EngineVGui()->Init`, `ClientDLL_Init`, `R_Init`, `SCR_Init`, `Decal_Init`, `S_Init` | unmeasured, all of them | every one is in an archive that compiles and has never executed an instruction | unknown, and that is the honest state |
 
@@ -2295,7 +2295,7 @@ next one to have started.
 
 | # | task | acceptance test |
 |---|---|---|
-| 1 | **Put the five missing systems on `hl2u`'s link line**: `nilusr_datacache`, `nilusr_studiorender`, `nilusr_vphysics` (module objects, §2.6) and whatever their `--whole-archive` needs are. Delete `src/world/studio_glue.cpp` at the same time — §3.5 already decided it, and its stated reason ("no datacache") expires here | `hl2u.rpx` builds; `tools/interface_audit.py hl2u.elf` reports no *new* collision; under Cemu the existing world/menu path renders exactly as it does today (same first-frame log lines). Size delta recorded |
+| 1 | **Put the five missing systems on `hl2u`'s link line**: `nilusr_datacache`, `nilusr_studiorender`, `nilusr_vphysics` (module objects, §2.6) and whatever their `--whole-archive` needs are. Delete `src/world/studio_glue.cpp` at the same time — §3.5 already decided it, and its stated reason ("no datacache") expires here | `hl2u.rpx` builds; `tools/interface_audit.py hl2u.elf` reports no *new* collision; under Cemu the existing world/menu path renders exactly as it does today (same first-frame log lines). Size delta recorded. **Link half done, Cemu half pending; `studio_glue.cpp` not deleted — §9.6** |
 | 2 | **Stand up `CHL2UAppSystemGroup`** (§9.5's skeleton, filled in). `Create()` adds the ten systems; `PreInit()` holds the search paths; `main.cpp` calls `Startup()` instead of its `BringUp*` `Connect`/`Init` calls and `Shutdown()` at the end. Nothing else moves | `g_pMatSystemSurface` is non-NULL — log it. Every one of the ten `AddSystem` calls succeeds (the group names the failure otherwise). The port's frame output is unchanged: same menu, same map, same FPS line |
 | 3 | **`Sys_InitMemory` and CPU count**: give `sys_dll.cpp`'s `LINUX` branch a `__WIIU__` branch that reports the application partition instead of reading `/proc/meminfo`, the same way the README's CPU-count note replaced `/proc/cpuinfo` with `OSGetCoreCount()` | a one-file test harness (or `hl2u` itself, behind an option) prints `host_parms.memsize` and does not `Sys_Error`. The number is checked against `wiiu::reportMemory`'s, not asserted |
 | 4 | **`NET_Init`**: call wut's `socket_lib_init()` before it, or give `OpenSocketInternal`'s `NS_CLIENT` call a `__WIIU__` branch that drops `OSOCKET_FLAG_FAIL`. Prefer the first; the second is the fallback if Cemu has no socket stack at all | `NET_Init(false)` returns without `Sys_Exit`, under Cemu, with the result of the socket open logged either way. `NET_ConfigLoopbackBuffers(true)` having run is the part a listen server actually needs |
@@ -2356,3 +2356,212 @@ hl2u_appsystem_group` — in a scratch tree outside the repo, so `build_full`
 was not written to.
 
 `main.cpp` is unchanged. `build/` is unchanged and was not configured.
+
+### 9.6 Task 1 result (2026-09-28): three systems linked, `studio_glue.cpp` kept
+
+**What is on the line now.** In a `-DHL2U_FULL_ENGINE=ON` tree (`build_full`),
+`hl2u` links `nilusr_datacache_module.o`, `nilusr_studiorender_module.o` and
+`nilusr_vphysics_module.o` — the same localised objects `hl2u_linkprobe` has
+linked since §2.6, never the raw archives — plus the two archives the first
+attempt's undefined list asked for: `nilusr_ivp` (124 members pulled) and
+`nilusr_mathlib_polyhedron` (`GetTempPolyhedron`,
+`CPolyhedron_AllocByNew::Allocate`, both from `physics_collide.cpp`). No
+`--whole-archive` is involved: an object file is always linked whole, and
+neither archive registers an interface. The default build (`build/`,
+`HL2U_FULL_ENGINE` off) does not change: a scratch configure of the edited
+`CMakeLists.txt` with the option off produces an `hl2u` `link.txt` and
+`flags.make` byte-identical (modulo the binary-dir path) to `build/`'s.
+
+Two placement details, both measured rather than chosen:
+
+- **The two archives go in the middle of the line, not at the end.** They sit
+  just ahead of `nilusr_mathlib` (through a `HL2U_FULL_ENGINE_HL2U_LIBS`
+  variable that is empty when the option is off), because a
+  `target_link_libraries` call appended after `nilusr_tier0` would put every
+  member ld pulls from them after tier0's in `.ctors`, i.e. constructing
+  *before* the allocator (README, init_priority note). The link map confirms
+  the result: `.ctors` goes from 145 non-empty inputs to 154; the nine new ones
+  are the three module objects (positions 14–16, so they construct last) and
+  five IVP members plus `polyhedron.o` (136–141), all ahead of tier1's four
+  and tier0's four, which are still the last eight before libstdc++/crtend.
+- **By archive path, not target name.** `nilusr_ivp`'s include directories
+  and defines (`VPHYSICS_EXPORTS`, `HAVANA_CONSTRAINTS`, `HAVOK_MOPP`,
+  `IVP_VERSION_SDK`) are `PUBLIC`; linked by name they propagated into
+  `hl2u`'s `flags.make` and recompiled all fifteen of its own sources with
+  IVP's flags. `$<LINK_ONLY:>` would be the idiomatic fix and was tried: it is
+  silently ignored, because it needs policy CMP0131 (CMake 3.24) and this
+  file's `cmake_minimum_required(3.10)` leaves that policy OLD.
+  `$<TARGET_FILE:…>` plus `add_dependencies` carries no usage requirements.
+
+**The image is otherwise unchanged — proven, not inferred.** Relinking
+`build_full`'s current `link.txt` with exactly the five new items removed
+produces an `hl2u.elf` **byte-identical** to the baseline build made before
+this change (same tree, same R8-A working-copy sources — their diff hash was
+checked before and after). So every byte that differs is contributed by the
+five items, and nothing they displaced.
+
+**Link log:** 0 `undefined reference`, 0 `multiple definition`, 0
+`discarded section`.
+
+**Interface registrations:** `tools/interface_audit.py
+build_full/engine_port/hl2u.elf` → 44 call sites, 44 strings, **PASS**. The
+baseline was 37/37 PASS; the seven new strings are exactly the modules' own —
+`MDLCache004`, `VStudioDataCache005`, `VDataCache003` (datacache),
+`VStudioRender025` (studiorender), `VPhysics031`, `VPhysicsCollision007`,
+`VPhysicsSurfaceProps001` (vphysics) — none registered by anything else.
+
+**Module boundary** (docs/TESTING.md §9): `nm --extern-only --defined-only
+<name>_module.o | awk '$2 ~ /^[TDBR]$/'` prints nothing for all five modules;
+all five exports files still hold only the sentinel.
+
+**Global symbols, before → after:** 18,476 → 22,274 defined globals. None
+removed. 3,798 added — 1,833 `T`, 1,268 `W`, 673 `V`, 15 `B`, 9 `D`; every
+strong one is IVP, qhull (inside IVP) or a newly pulled tier1/tier2/libc
+member, and none is a duplicate (the link would have said). **Three changed
+size**, all the same shape: `CFileSystemPassThru::{AsyncRelease,
+AsyncReadMultiple, FreeOptimalReadBuffer}`, inline forwarders from
+`filesystem_passthru.h`, whose COMDAT copy is now `nilusr_datacache_module.o`'s
+(first on the line) instead of `libnilusr_filesystem.a`'s. Disassembled both:
+each is GCC's speculative devirtualisation of the same one-line forwarder
+("while the vtable slot is still the pass-through, unwrap one level; then
+tail-call"), unrolled to a different depth. Same behaviour; not a
+wrong-winner in the §9.10.10 / `materialSortInfoArray` sense.
+
+**Two ConVars stop being dangling references.** Of the 25 ConVar/ConCommand
+names the three modules declare, two already appeared in the baseline image
+as *references* with no definition: `developer` (`tier1/KeyValues.cpp`'s
+`ConVarRef r_developer`) and `r_rootlod` (`gameui/OptionsSubVideo.cpp`'s
+`ConVarRef`; `mdlpanel.cpp`'s definition is in `nilusr_matsys_controls`, which
+`hl2u` does not link). `datacache.cpp` and `mdlcache.cpp` define both, so once
+`ConVar_Register` runs those refs bind to real ConVars. Both default to `"0"`,
+the same value a `ConVarRef` to a missing variable reads, so no first-frame
+behaviour should change; the video-options dialog's model-detail setting now
+has a variable to write to. Nothing else in the modules shares a name with the
+baseline.
+
+#### Size
+
+`build_full/engine_port/hl2u.elf`, same sources either side
+(`powerpc-eabi-size -A`):
+
+| | before | after | delta |
+|---|---:|---:|---:|
+| `.text` | 4,374,152 | 5,849,368 | +1,475,216 |
+| `.rodata` | 1,142,928 | 1,242,316 | +99,388 |
+| `.eh_frame` | 707,116 | 903,560 | +196,444 |
+| `.data` | 85,968 | 103,476 | +17,508 |
+| `.bss` | 587,044 | 4,305,012 | **+3,717,968** |
+| loaded total (`size` dec) | 6,899,084 | 12,405,608 | **+5,506,524** (5.25 MiB) |
+| `hl2u.rpx` | 4,398,125 | 5,512,958 | +1,114,833 |
+| `hl2u.elf` (mostly DWARF) | 84,816,676 | 119,220,704 | +34,404,028 |
+
+`.bss` is almost entirely one object: `g_StudioRender` (studiorender's
+`CStudioRender` singleton, file-static), **3,686,960 bytes** — 99% of the
+`.bss` growth. It is zero-fill, so it costs RPX nothing but is resident from
+boot. Against the ~992 MiB free at boot, the whole delta is about 0.5%.
+
+#### Why `src/world/studio_glue.cpp` was not deleted
+
+§3.5 decided the deletion on the premise that `mdlcache.cpp` would supply the
+real definitions once `nilusr_datacache` was on the line. It does not, for
+seven measured reasons; the first two alone make the deletion a build break.
+
+1. **Datacache's definitions are invisible to `hl2u`.** In
+   `nilusr_datacache_module.o` all five —
+   `studiohdr_t::{FindModel,GetVirtualModel,GetAnimBlock,GetAutoplayList}` and
+   `virtualgroup_t::GetStudioHdr` — are `t` (local): §2.6's localisation, with
+   an exports file that lists nothing. The link map (`-Wl,-Map`, relinked to a
+   scratch path; the relinked `.elf` is byte-identical to the build's) puts
+   all five of datacache's copies under *Discarded input sections*
+   (garbage-collected: nothing live in the module calls them), and every
+   global definition of the four that survive `--gc-sections` comes from
+   `CMakeFiles/hl2u.dir/src/world/studio_glue.o`, at the same sizes as the
+   baseline (`GetAnimBlock` 0x5a0, `GetVirtualModel` 0x328, `FindModel` 0x34,
+   `GetStudioHdr` 0x8; `GetAutoplayList` is collected in both images).
+   **Measured:** relinking with `studio_glue.o` removed fails with 25
+   `undefined reference` lines plus ld's "more undefined references follow":
+   18 for the four methods, from `public/studio.cpp` (12) and
+   `public/studio_virtualmodel.cpp` (6), and 7 for all five `world::` helpers,
+   from `mdl_load.cpp` (5) and `mdl_anim.cpp` (2).
+2. **The `world::` helpers are the port's model loader, not glue.**
+   `FindOrLoadGroupFile`, `ReadAndSwapVVD`, `ReadAndSwapVTX`,
+   `SetStudioFileSystem` and `UnloadStudioGlue` are called from
+   `src/world/mdl_load.cpp` (5 sites) and `src/world/mdl_anim.cpp` (2 sites).
+   Nothing in datacache replaces them for *that* path; they live exactly as
+   long as `mdl_load.cpp` is how models are loaded.
+3. **Datacache's five are not a per-method drop-in even if exported.** Like
+   `engine/ModelInfo.cpp`'s, they key on `VirtualModel()` —
+   `studiohdr2_t::virtualModel` holding an `MDLHandle_t` — and read
+   `virtualgroup_t::cache` as an `MDLHandle_t` (`VoidPtrToMDLHandle`,
+   `& 0xffff`). Every `studiohdr_t` in `hl2u` today comes from
+   `world::FindOrLoadGroupFile`: HL2-era, `studiohdr2index == 0`, so
+   `VirtualModel()` is `nullptr` → handle 0; and the port stores a
+   `studiohdr_t *` in `cache`. The five switch together with the loader, or
+   not at all.
+4. **Nothing initialises the cache.** No code calls
+   `CMDLCache::Connect`/`Init`, so `m_pModelCacheSection` and its siblings are
+   NULL (`CMDLCache::Init` is the only place `g_pDataCache->AddSection` runs)
+   and `g_pMDLCache` itself is still NULL. That is task 2.
+5. **Datacache cannot load a model on this host yet.** `CMDLCache::ReadFileNative`'s
+   non-`IsX360()` branch reads the file raw; the only byteswap in
+   `mdlcache.cpp` is the X360 `UpdateOrCreate` → `MdlcacheCreateCallback` →
+   `StudioByteSwap::ByteswapStudioFile` route, which writes `.360.*` files and
+   for `.ani` calls `ByteswapANI` — the call WORLD.md §9.10.11 measured never
+   returning. Routing models through `g_pMDLCache` therefore needs an `// HL2U:`
+   edit to `mdlcache.cpp` that swaps `.mdl`/`.vvd`/`.vtx` on read (with
+   `studio_glue.cpp`'s `SourceIsNative( !bSwap )` override) and moves the
+   port's per-block `SwapAnimationData` into the anim-block path. One thing
+   this finds in the port's favour: `ReadFileNative` *synthesises* a
+   `studiohdr2_t` when `studiohdr2index == 0` (padding the buffer and fixing
+   `length`), so WORLD.md §9.10.9's "no studiohdr2, so `SetVirtualModel`
+   cannot store the pointer" obstacle disappears for models datacache loads —
+   provided the swap runs *before* that padding, since the padding reads
+   `studiohdr2index` and writes `length` in native order.
+6. **A silent hazard exists from the moment the cache is used, until
+   `studio_glue.cpp` goes.** `nilusr_studio` is not inside the datacache
+   module, so `CMDLCache::GetVirtualModelFast` → `virtualmodel_t::AppendModels`
+   (`studio_virtualmodel.cpp`) → `studiohdr_t::FindModel` resolves to
+   **`studio_glue.cpp`'s** global copy (stores a `studiohdr_t *` in
+   `virtualgroup_t::cache`), while datacache's own code calls **its local**
+   `virtualgroup_t::GetStudioHdr` (reads `cache` as a handle). The first
+   `IMDLCache` call on a model with `$includemodel`s would build a virtual
+   model of pointers and read it back as handles — no error, wrong skeleton.
+   Task 2 may Connect/Init the datacache (that calls none of this) but must
+   not route any model through `g_pMDLCache` while `studio_glue.cpp` exists.
+7. **The deadline is fixed, and loud.** `engine/ModelInfo.cpp` (compiled
+   into `nilusr_engine`, which is not localised) defines all five as strong
+   globals, and registers `IVModelInfo`/`IVModelInfoClient` from static
+   initialisers — so `nilusr_engine` will be whole-archived like every other
+   registering library, and `ModelInfo.o` linked whether referenced or not.
+   The moment it joins `hl2u`'s line — task 9 at the latest, since `Host_Init`
+   is engine code throughout — those collide with `studio_glue.cpp`'s as
+   `multiple definition` errors. §3.5's four-way row already names the
+   engine's copy as the winner.
+
+**So: what unblocks the deletion, and when.** Task 2 is necessary (item 4) and
+not sufficient. The deletion belongs to a task this list does not have yet,
+between 2 and 8: *route `mdl_load.cpp`/`mdl_anim.cpp` through
+`g_pMDLCache->FindMDL`/`GetStudioHdr`/`GetVertexData`/`GetHardwareData`, with
+the `// HL2U:` swap of item 5 in `mdlcache.cpp`, and delete `studio_glue.cpp`
+in the same change* — the same change, because of item 6. Until `nilusr_engine`
+is linked, the five methods then need a global home: listing them in
+`engine_port/linkprobe/nilusr_datacache_exports.txt` is the bridge, and it has
+to be undone when `nilusr_engine` brings `ModelInfo.cpp`'s copies in (that
+pairing is exactly the §2.6 `engine` vs `datacache` duplicate the localisation
+fixed). If that task is skipped, the first task that links `nilusr_engine`
+cannot link, which is the right failure: loud and at build time.
+
+#### Not yet verified
+
+- **Nothing here has run.** The Cemu half of task 1's acceptance test — the
+  world/menu path renders as before, with the same first-frame log lines — is
+  pending. What should differ: nothing visible. The seven interfaces are
+  registered but never requested, IVP's five static constructors and the
+  modules' own run before `main()` for the first time, and two `ConVarRef`s
+  now bind (above).
+- No constructor in the three modules or the five IVP objects has been
+  audited for what it does before `main()`; the placement guarantees only
+  that they run after tier0's allocator exists.
+- `hl2u_linkprobe` was not rebuilt: its `link.txt` and `flags.make` were not
+  regenerated by this change (timestamps unchanged since 2026-09-18/19), so
+  its inputs are unchanged by construction.
