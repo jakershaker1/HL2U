@@ -29,6 +29,7 @@
 #include <gx2/enum.h>
 #include <gx2/registers.h>
 
+#include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialsystem.h"
 #include "shaderapi/ishadershadow.h"
 
@@ -76,6 +77,14 @@ namespace gx2
         ShaderKey_t m_VertexShader;
         ShaderKey_t m_PixelShader;
 
+        // The vertex layout the pass's shader declared through
+        // VertexShaderVertexFormat, VERTEX_FORMAT_VERTEX_SHADER included - the
+        // DX9 backend's ShadowShaderState_t::m_VertexUsage. What
+        // IShaderAPI::ComputeVertexUsage/ComputeVertexFormat aggregate over a
+        // material's passes. It does NOT size or lay out a CGX2Mesh: that is
+        // one fat vertex whatever the format says (gx2_mesh.h).
+        VertexFormat_t m_VertexUsage;
+
         // Bit per sampler that the pass enabled.
         uint32_t m_nSamplerEnableMask;
 
@@ -85,6 +94,13 @@ namespace gx2
         // Applies every register in this snapshot to the current context.
         void Apply() const;
     };
+
+    //------------------------------------------------------------------------
+    // CMeshMgr::ComputeVertexFormat, transcribed from shaderapidx9/meshdx8.cpp.
+    //------------------------------------------------------------------------
+    VertexFormat_t ComputeVertexFormat(unsigned int flags, int nTexCoordArraySize,
+                                       int* pTexCoordDimensions, int numBoneWeights,
+                                       int userDataSize);
 
     //------------------------------------------------------------------------
     // Scratch state that IShaderShadow writes into.
@@ -130,6 +146,8 @@ namespace gx2
 
         void SetVertexShader(const char* pszName, int nStaticIndex);
         void SetPixelShader(const char* pszName, int nStaticIndex);
+        void VertexShaderVertexFormat(unsigned int nFlags, int nTexCoordCount,
+                                      int* pTexCoordDimensions, int nUserDataSize);
 
         void EnableTexture(int nSampler, bool bEnable);
 
@@ -166,6 +184,7 @@ namespace gx2
 
         ShaderKey_t m_VertexShader;
         ShaderKey_t m_PixelShader;
+        VertexFormat_t m_VertexUsage;
         uint32_t m_nSamplerEnableMask;
 
         // Diagnostics only: the hash cannot be turned back into a name.

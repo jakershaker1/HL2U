@@ -4309,7 +4309,7 @@ Independent of the BSP work, and mostly small. These are the changes that stop
 | **`Present()` owns `WHBGfxFinishRender()`** | The engine calls `IShaderDevice::Present()`; `main.cpp` calls `wiiu::endFrame()`. Both is a hang, not a glitch — move them in one change | RENDERER.md §3.2 |
 | **Reconcile resolution** | The framebuffer reports the real TV surface (1080p) while `main.cpp` hardcodes 720p, which is why the VGUI root panel came up 1920×1080. Lock 720p before laying out anything | RENDERER.md §3.5 |
 | **Sub-rect and stencil-obeying clears** | The engine clears sub-rectangles constantly — viewports, 3D skybox. `GX2ClearColor` clears the whole surface. Needs the full-screen-quad clear path | RENDERER.md §3.3 |
-| **`ComputeVertexFormat`** | Returns `VERTEX_POSITION` regardless of snapshot. Benign while the fat vertex ignores it; wrong the moment anything sizes a vertex from it — which static world meshes will | `shaderapiwiiu.cpp` |
+| ~~**`ComputeVertexFormat`**~~ | ~~Returns `VERTEX_POSITION` regardless of snapshot~~ — done: aggregates the formats the passes' shaders declare, with the DX9 backend's logic (RENDERER.md §10) | `shaderapiwiiu.cpp` |
 | **`GetDynamicMesh` override args** | Ignores `pVertexOverride`/`pIndexOverride`, which is how the engine batches static props | `shaderapiwiiu.cpp` |
 | **`BeginCastBuffer` 32-bit indices** | Silently ignored. A large static world mesh is where 16 bits stops being enough | `gx2_mesh.cpp` |
 | **`ModInit()` / `UpdateConfig()`** | Deliberately skipped because they funnel into a full material reload that was unsafe with nothing mounted. Content is mounted now; revisit | `main.cpp` |
@@ -4405,8 +4405,8 @@ Visual inspection via screenshot            <- DONE (9.16) - the log is not enou
 ```
 
 §10's renderer/engine items are independent of all of it except the two that
-block static world meshes (`ComputeVertexFormat`, 32-bit indices), which Phase 5
-needs.
+block static world meshes (`ComputeVertexFormat` - done since - and 32-bit
+indices), which Phase 5 needs.
 
 M4 is met at the end of Phase 4. Everything after it is the difference between
 "a map renders" and "a map renders well".

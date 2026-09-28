@@ -252,7 +252,7 @@ Open items, from [docs/WORLD.md](docs/WORLD.md):
 
 **Renderer (§10, independent of the world):**
 - Render targets (`_rt_fullscreen` / `_rt_camera`) for water reflection/refraction and UI composition.
-- `ComputeVertexFormat` — currently returns `VERTEX_POSITION` regardless of snapshot.
+- ~~`ComputeVertexFormat`~~ — done: aggregates the formats each pass's shader declares, using the DX9 backend's logic.
 - Sub-rect clears and stencil-aware clears (engine clears viewports and 3D skybox regions).
 - Reconcile framebuffer resolution (reports 1080p, config hardcodes 720p).
 

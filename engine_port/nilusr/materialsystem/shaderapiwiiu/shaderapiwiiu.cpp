@@ -17,6 +17,7 @@
 //=============================================================================
 
 #include "materialsystem/imaterialsystem.h"
+#include "materialsystem/imaterial.h"
 #include "materialsystem/idebugtextureinfo.h"
 #include "materialsystem/IHardwareConfigInternal.h"
 #include "shaderapi/ishaderapi.h"
@@ -890,14 +891,100 @@ public:
         m_Matrices[m_MatrixMode] = m_MatrixStack[m_MatrixMode][--nDepth];
     }
 
-    virtual VertexFormat_t ComputeVertexFormat(int numSnapshots, StateSnapshot_t* pIds) const override
+    //--------------------------------------------------------------------------
+    // The vertex format a material's passes declared, aggregated.
+    //
+    // CShaderAPIDx8::ComputeVertexUsage / ComputeVertexFormat
+    // (shaderapidx9/shaderapidx8.cpp), transcribed: flags are OR'd, bone
+    // count and user data size take the last non-zero pass (DX9 warns when two
+    // disagree), and each texcoord slot takes the largest size. Format and
+    // usage are the same value there and here.
+    //
+    // Nothing in the GX2 backend sizes a buffer from this - CGX2Mesh is one fat
+    // vertex whatever it is told - so its consumers are the material system's
+    // own (CMaterial::GetVertexFormat, which the engine's gl_rsurf,
+    // matsys_interface and studiorender read) rather than this backend.
+    //--------------------------------------------------------------------------
+    virtual VertexFormat_t ComputeVertexUsage(int num, StateSnapshot_t* pIds) const override
     {
-        return VERTEX_POSITION;
+        if (num == 0)
+        {
+            return 0;
+        }
+
+        // We don't have to all sorts of crazy stuff if there's only one snapshot
+        if (num == 1)
+        {
+            const gx2::ShadowState_t* pState = g_Snapshots.Get((int)pIds[0]);
+            return pState ? pState->m_VertexUsage : 0;
+        }
+
+        Assert(pIds);
+
+        int userDataSize = 0;
+        int numBones = 0;
+        int texCoordSize[VERTEX_MAX_TEXTURE_COORDINATES] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+        int flags = 0;
+
+        for (int i = num; --i >= 0; )
+        {
+            const gx2::ShadowState_t* pState = g_Snapshots.Get((int)pIds[i]);
+            if (!pState)
+            {
+                continue;
+            }
+            VertexFormat_t fmt = pState->m_VertexUsage;
+            flags |= VertexFlags(fmt);
+
+            // DX9 also reconciles the compression type here. Every format this
+            // backend stores has had COMPRESSED stripped
+            // (gx2::ComputeVertexFormat), so there is nothing to reconcile.
+
+            int newNumBones = NumBoneWeights(fmt);
+            if ((numBones != newNumBones) && (newNumBones != 0))
+            {
+                if (numBones != 0)
+                {
+                    Warning("Encountered a material with two passes that use different numbers of bones!\n");
+                }
+                numBones = newNumBones;
+            }
+
+            int newUserSize = UserDataSize(fmt);
+            if ((userDataSize != newUserSize) && (newUserSize != 0))
+            {
+                if (userDataSize != 0)
+                {
+                    Warning("Encountered a material with two passes that use different user data sizes!\n");
+                }
+                userDataSize = newUserSize;
+            }
+
+            for (int j = 0; j < VERTEX_MAX_TEXTURE_COORDINATES; ++j)
+            {
+                int newSize = TexCoordSize((TextureStage_t)j, fmt);
+                if ((texCoordSize[j] != newSize) && (newSize != 0))
+                {
+                    if (texCoordSize[j] != 0)
+                    {
+                        Warning("Encountered a material with two passes that use different texture coord sizes!\n");
+                    }
+                    if (texCoordSize[j] < newSize)
+                    {
+                        texCoordSize[j] = newSize;
+                    }
+                }
+            }
+        }
+
+        return gx2::ComputeVertexFormat(flags, VERTEX_MAX_TEXTURE_COORDINATES,
+                                        texCoordSize, numBones, userDataSize);
     }
 
-    virtual VertexFormat_t ComputeVertexUsage(int numSnapshots, StateSnapshot_t* pIds) const override
+    virtual VertexFormat_t ComputeVertexFormat(int num, StateSnapshot_t* pIds) const override
     {
-        return VERTEX_POSITION;
+        VertexFormat_t fmt = ComputeVertexUsage(num, pIds);
+        return fmt;
     }
 
     //--------------------------------------------------------------------------
@@ -2455,6 +2542,12 @@ public:
     virtual void SetPixelShader(const char* pFileName, int nStaticPshIndex) override
     {
         g_ShadowBuilder.SetPixelShader(pFileName, nStaticPshIndex);
+    }
+    virtual void VertexShaderVertexFormat(unsigned int nFlags, int nTexCoordCount,
+                                          int* pTexCoordDimensions, int nUserDataSize) override
+    {
+        g_ShadowBuilder.VertexShaderVertexFormat(nFlags, nTexCoordCount, pTexCoordDimensions,
+                                                 nUserDataSize);
     }
 };
 
