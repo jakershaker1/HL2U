@@ -21,6 +21,10 @@
 #include <unistd.h>
 #include <fcntl.h>
 #endif
+#if defined(__WIIU__)
+// HL2U: OSGetMemBound, for Sys_InitMemory's __WIIU__ branch.
+#include <coreinit/memory.h>
+#endif
 
 #if defined( USE_SDL )
 #include "SDL.h"
@@ -676,6 +680,28 @@ void Sys_InitMemory( void )
 	if (sysctl(mib, namelen, &memsize, &len, NULL, 0) < 0) 
 	{
 		memsize = ONE_HUNDRED_TWENTY_EIGHT_MB;
+	}
+#elif defined(__WIIU__)
+	// HL2U: the LINUX branch below reads MemTotal from /proc/meminfo and
+	// Sys_Errors when it cannot open it. CafeOS has no /proc, and LINUX=1 is
+	// defined in this build, so without this branch Sys_InitGame dies before
+	// Host_Init (docs/ENGINE_BRINGUP.md section 9.3, section 9.4 task 3).
+	// The nearest thing to "physical memory this process can have" is the
+	// application's MEM2 arena (1020 MiB under Cemu 2.6, where
+	// wiiu::reportMemory finds 995 MiB free before the filesystem comes up);
+	// it goes into the same quarter-and-clamp arithmetic below as MemTotal
+	// does on Linux, giving ~255 MiB. If the query fails, memsize
+	// keeps the 128 MB default above, which that arithmetic also accepts.
+	// The size is what is tested, not the return code: wut documents 0 for
+	// success, and Cemu 2.6 returned 2 with a valid 1020 MiB arena.
+	{
+		uint32_t nArenaAddr = 0;
+		uint32_t nArenaSize = 0;
+		OSGetMemBound( OS_MEM2, &nArenaAddr, &nArenaSize );
+		if ( nArenaSize > 0 )
+		{
+			memsize = nArenaSize;
+		}
 	}
 #elif defined(LINUX)
 	const int fd = open("/proc/meminfo", O_RDONLY);

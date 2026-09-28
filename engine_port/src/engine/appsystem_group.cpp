@@ -1,12 +1,15 @@
 //=============================================================================
 // appsystem_group.cpp - the CAppSystemGroup docs/ENGINE_BRINGUP.md section 9
-// decided on, as a skeleton.
+// decided on. Create() and PreInit() are filled in (section 9.4 task 2's
+// first half); Main(), PostShutdown() and Destroy() are still stubs.
 //
 // NOT ON THE BOOT PATH. Nothing links this file: it is built only when
 // HL2U_APPSYSTEM_GROUP_SKELETON=ON, into an object library with no consumer,
 // so that the next round starts from something that compiles rather than from
 // a description. engine_port/src/main.cpp is unchanged and still stands every
-// system up by hand.
+// system up by hand - so none of task 2's acceptance tests (g_pMatSystemSurface
+// non-NULL, all ten AddSystem calls succeeding, unchanged frame output) has
+// been run. Compiling is the only thing this file has been shown to do.
 //
 // WHY THIS SHAPE (the short version; section 9 has the measurements)
 //
@@ -84,6 +87,7 @@
 #include "vphysics_interface.h"
 #include "vgui/ISurface.h"
 #include "vgui/IVGui.h"
+#include <whb/sdcard.h>
 
 //-----------------------------------------------------------------------------
 // The port's group.
@@ -138,45 +142,44 @@ public:
 //-----------------------------------------------------------------------------
 bool CHL2UAppSystemGroup::Create()
 {
-    // TODO(section 9, task 2): uncomment, in this order.
-    //
-    // AppModule_t self = LoadModule( Sys_GetFactoryThis() );
-    //
-    // static const char *const pSystems[] =
-    // {
-    //     INPUTSYSTEM_INTERFACE_VERSION,        // hl2u_platform/inputsystem_wiiu.cpp
-    //     FILESYSTEM_INTERFACE_VERSION,         // nilusr_filesystem
-    //     MATERIAL_SYSTEM_INTERFACE_VERSION,    // nilusr_materialsystem
-    //     DATACACHE_INTERFACE_VERSION,          // nilusr_datacache  (not linked yet)
-    //     MDLCACHE_INTERFACE_VERSION,           // nilusr_datacache  (not linked yet)
-    //     STUDIO_DATA_CACHE_INTERFACE_VERSION,  // nilusr_datacache  (not linked yet)
-    //     STUDIO_RENDER_INTERFACE_VERSION,      // nilusr_studiorender (not linked yet)
-    //     VPHYSICS_INTERFACE_VERSION,           // nilusr_vphysics   (not linked yet)
-    //     // Before vgui2, so it replaces vgui2's own surface. Valve's comment,
-    //     // and it is load-bearing here too: vgui2 keeps a private g_pSurface
-    //     // that only CVGui::Connect populates (README).
-    //     VGUI_SURFACE_INTERFACE_VERSION,       // nilusr_vguimatsurface
-    //     VGUI_IVGUI_INTERFACE_VERSION,         // nilusr_vgui2
-    // };
-    //
-    // for ( int i = 0; i < ARRAYSIZE( pSystems ); ++i )
-    // {
-    //     if ( !AddSystem( self, pSystems[i] ) )
-    //         return false;
-    // }
-    //
-    // IMaterialSystem *pMaterials =
-    //     (IMaterialSystem *)FindSystem( MATERIAL_SYSTEM_INTERFACE_VERSION );
-    // if ( !pMaterials )
-    //     return false;
-    //
-    // // Not a file to load: Sys_LoadModule is static here, so this only picks
-    // // which already-registered IShaderAPI the material system asks for.
-    // // Same string main.cpp passes to IMaterialSystem::Init today.
-    // pMaterials->SetShaderAPI( "shaderapiwiiu" );
+    AppModule_t self = LoadModule( Sys_GetFactoryThis() );
+    if ( self == APP_MODULE_INVALID )
+        return false;
 
-    Warning( "HL2U: CHL2UAppSystemGroup::Create is a skeleton - nothing added\n" );
-    return false;
+    static const char *const pSystems[] =
+    {
+        INPUTSYSTEM_INTERFACE_VERSION,        // hl2u_platform/inputsystem_wiiu.cpp
+        FILESYSTEM_INTERFACE_VERSION,         // nilusr_filesystem
+        MATERIAL_SYSTEM_INTERFACE_VERSION,     // nilusr_materialsystem
+        DATACACHE_INTERFACE_VERSION,          // nilusr_datacache  (not linked yet)
+        MDLCACHE_INTERFACE_VERSION,           // nilusr_datacache  (not linked yet)
+        STUDIO_DATA_CACHE_INTERFACE_VERSION,  // nilusr_datacache  (not linked yet)
+        STUDIO_RENDER_INTERFACE_VERSION,      // nilusr_studiorender (not linked yet)
+        VPHYSICS_INTERFACE_VERSION,           // nilusr_vphysics   (not linked yet)
+        // Before vgui2, so it replaces vgui2's own surface. Valve's comment,
+        // and it is load-bearing here too: vgui2 keeps a private g_pSurface
+        // that only CVGui::Connect populates (README).
+        VGUI_SURFACE_INTERFACE_VERSION,       // nilusr_vguimatsurface
+        VGUI_IVGUI_INTERFACE_VERSION,         // nilusr_vgui2
+    };
+
+    for ( int i = 0; i < ARRAYSIZE( pSystems ); ++i )
+    {
+        if ( !AddSystem( self, pSystems[i] ) )
+            return false;
+    }
+
+    IMaterialSystem *pMaterials =
+        (IMaterialSystem *)FindSystem( MATERIAL_SYSTEM_INTERFACE_VERSION );
+    if ( !pMaterials )
+        return false;
+
+    // Not a file to load: Sys_LoadModule is static here, so this only picks
+    // which already-registered IShaderAPI the material system asks for.
+    // Same string main.cpp passes to IMaterialSystem::Init today.
+    pMaterials->SetShaderAPI( "shaderapiwiiu" );
+
+    return true;
 }
 
 //-----------------------------------------------------------------------------
@@ -190,7 +193,10 @@ bool CHL2UAppSystemGroup::Create()
 //
 // What belongs here is exactly what BringUpFileSystem does today from
 // "AddSearchPath(szGameDir, GAME)" onward (main.cpp:947-1030): the three path
-// IDs, the five VPKs, and the platform/ tree with its own VPK. What does NOT
+// IDs, the five VPKs, and the platform/ tree with its own VPK. The body below
+// is a COPY of that block, not a move: main.cpp still runs its own. Whoever
+// wires Startup() into main.cpp has to delete main.cpp's copy in the same
+// change, or every path is mounted twice. What does NOT
 // belong here is WHBMountSdCard() - that has to have happened before Create(),
 // because AddSystem() on the filesystem is already too late to discover the
 // card is missing.
@@ -204,7 +210,73 @@ bool CHL2UAppSystemGroup::Create()
 //-----------------------------------------------------------------------------
 bool CHL2UAppSystemGroup::PreInit()
 {
-    // TODO(section 9, task 5): the search-path block from main.cpp.
+    IFileSystem *pFS = (IFileSystem *)FindSystem( FILESYSTEM_INTERFACE_VERSION );
+    if ( !pFS )
+        return false;
+
+    const char *pszMount = WHBGetSdCardMountPath();
+    if ( !pszMount || !pszMount[0] )
+    {
+        Warning( "HL2U: PreInit needs an SD card mount path before search paths can be added\n" );
+        return false;
+    }
+
+    char szGameDir[512];
+    V_snprintf( szGameDir, sizeof( szGameDir ), "%s/wiiu/hl2u", pszMount );
+    pFS->AddSearchPath( szGameDir, "GAME" );
+    pFS->AddSearchPath( szGameDir, "MOD" );
+    pFS->AddSearchPath( szGameDir, "EXECUTABLE_PATH" );
+    Msg( "HL2U: filesystem search path -> %s\n", szGameDir );
+
+    static const char *const kVPKNames[] =
+    {
+        "hl2_misc",
+        "hl2_textures",
+        "hl2_pak",
+        "hl2_sound_misc",
+        "hl2_sound_vo_english",
+    };
+
+    for ( size_t i = 0; i < ARRAYSIZE( kVPKNames ); ++i )
+    {
+        char szVPK[512];
+        V_snprintf( szVPK, sizeof( szVPK ), "%s/%s_dir.vpk", szGameDir, kVPKNames[i] );
+
+        if ( !pFS->FileExists( szVPK ) )
+        {
+            Warning( "HL2U: VPK not found, skipping: %s\n", szVPK );
+            continue;
+        }
+
+        pFS->AddSearchPath( szVPK, "GAME", PATH_ADD_TO_TAIL );
+        Msg( "HL2U: mounted %s_dir.vpk\n", kVPKNames[i] );
+    }
+
+    {
+        char szPlatformDir[512];
+        V_snprintf( szPlatformDir, sizeof( szPlatformDir ), "%s/platform", szGameDir );
+
+        if ( pFS->IsDirectory( szPlatformDir ) )
+        {
+            pFS->AddSearchPath( szPlatformDir, "GAME", PATH_ADD_TO_TAIL );
+            Msg( "HL2U: platform search path -> %s\n", szPlatformDir );
+
+            char szPlatformVPK[512];
+            V_snprintf( szPlatformVPK, sizeof( szPlatformVPK ),
+                        "%s/platform_misc_dir.vpk", szPlatformDir );
+            if ( pFS->FileExists( szPlatformVPK ) )
+            {
+                pFS->AddSearchPath( szPlatformVPK, "GAME", PATH_ADD_TO_TAIL );
+                Msg( "HL2U: mounted platform_misc_dir.vpk\n" );
+            }
+        }
+        else
+        {
+            Warning( "HL2U: no platform/ directory at %s - the UI scheme will load empty\n",
+                     szPlatformDir );
+        }
+    }
+
     return true;
 }
 
