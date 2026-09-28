@@ -2296,7 +2296,7 @@ next one to have started.
 | # | task | acceptance test |
 |---|---|---|
 | 1 | **Put the five missing systems on `hl2u`'s link line**: `nilusr_datacache`, `nilusr_studiorender`, `nilusr_vphysics` (module objects, §2.6) and whatever their `--whole-archive` needs are. Delete `src/world/studio_glue.cpp` at the same time — §3.5 already decided it, and its stated reason ("no datacache") expires here | `hl2u.rpx` builds; `tools/interface_audit.py hl2u.elf` reports no *new* collision; under Cemu the existing world/menu path renders exactly as it does today (same first-frame log lines). Size delta recorded. **Done 2026-09-28 (link and Cemu A/B); `studio_glue.cpp` not deleted — §9.6, task 2b** |
-| 2 | **Stand up `CHL2UAppSystemGroup`** (§9.5's skeleton, filled in). `Create()` adds the ten systems; `PreInit()` holds the search paths; `main.cpp` calls `Startup()` instead of its `BringUp*` `Connect`/`Init` calls and `Shutdown()` at the end. Nothing else moves | `g_pMatSystemSurface` is non-NULL — log it. Every one of the ten `AddSystem` calls succeeds (the group names the failure otherwise). The port's frame output is unchanged: same menu, same map, same FPS line. **Partly done (2026-09-28, 0a3b0a4):** `Create()` adds the ten systems in the launcher's order and `PreInit()` mounts the search paths. `PreInit()` is a *copy* of `BringUpFileSystem`, not a move. **Nothing calls `Startup()`.** The group builds only into the consumer-less `hl2u_appsystem_group` object library, so none of it has run. Wiring `Startup()` into `main.cpp` has to delete `main.cpp`'s copy in the same change |
+| 2 | **Stand up `CHL2UAppSystemGroup`** (§9.5's skeleton, filled in). `Create()` adds the ten systems; `PreInit()` holds the search paths; `main.cpp` calls `Startup()` instead of its `BringUp*` `Connect`/`Init` calls and `Shutdown()` at the end. Nothing else moves | `g_pMatSystemSurface` is non-NULL — log it. Every one of the ten `AddSystem` calls succeeds (the group names the failure otherwise). The port's frame output is unchanged: same menu, same map, same FPS line. **Done (2026-09-28, 45f83b9), as two groups rather than one — §9.7.** A base group (cvar, filesystem; `PreInit` mounts the search paths, now the only copy) is started where `BringUpFileSystem` ran. `CHL2UAppSystemGroup` is its child (input, materials, vguimatsurface, vgui2, plus datacache ×3, studiorender and vphysics in a `-DHL2U_FULL_ENGINE=ON` image) and is started where `BringUpMaterialSystem` ran. Every `AddSystem` succeeds in both images. `g_pMatSystemSurface` is non-NULL and logged. Under Cemu the `HL2U:` lines differ only in five new startup lines, the moved `cvar system connected` line, seven moved vguimatsurface lines, and timing-dependent `anim:` counters; both maps' pictures match outside the animated citizens and the FPS digits. `Shutdown()` runs child then parent, and was run once per image (§9.7) |
 | 2b | **Route models through `g_pMDLCache`, and delete `src/world/studio_glue.cpp`** (inserted 2026-09-28; §9.6 has the reasons). Depends on 2, which is what Connects/Inits the datacache. Three parts, in one change. (a) `mdl_load.cpp`/`mdl_anim.cpp` load through `g_pMDLCache->FindMDL`/`GetStudioHdr`/`GetVertexData`/`GetHardwareData` instead of `world::FindOrLoadGroupFile`/`ReadAndSwapVVD`/`ReadAndSwapVTX`. (b) An `// HL2U:` edit to `datacache/mdlcache.cpp`. It swaps `.mdl`/`.vvd`/`.vtx` on read, before `ReadFileNative`'s studiohdr2 padding. It also moves the port's per-block `.ani` swap (`SwapAnimationData`) into the anim-block path, because Valve's `ByteswapANI` hangs here (WORLD.md §9.10.11). (c) Delete `studio_glue.cpp` and export the five `studiohdr_t`/`virtualgroup_t` methods from `nilusr_datacache_exports.txt`. That export is a bridge: it has to be undone when `nilusr_engine` brings `ModelInfo.cpp`'s copies. They must be one change: while both definitions are live, the studio code and datacache disagree about what `virtualgroup_t::cache` holds (§9.6 item 6) | `hl2u` links with no `studio_glue.o`. `d1_trainstation_01` shows the same models, poses and `mdl:`/`anim:` census lines as before. That includes a model with `$includemodel`s (a citizen), which is where the two `cache` meanings would part. Must land before the first task that links `nilusr_engine` (9 at the latest), which cannot link while `studio_glue.cpp` exists |
 | 3 | **`Sys_InitMemory` and CPU count**: give `sys_dll.cpp`'s `LINUX` branch a `__WIIU__` branch that reports the application partition instead of reading `/proc/meminfo`, the same way the README's CPU-count note replaced `/proc/cpuinfo` with `OSGetCoreCount()` | a one-file test harness (or `hl2u` itself, behind an option) prints `host_parms.memsize` and does not `Sys_Error`. The number is checked against `wiiu::reportMemory`'s, not asserted. **Branch written, never executed (2026-09-28, 0a3b0a4).** `sys_dll.cpp` has a `__WIIU__` branch ahead of the `LINUX` one. It takes the application's MEM2 arena from `OSGetMemBound( OS_MEM2 )`, which R8-A measured at 1020 MiB under Cemu 2.6. That value then goes through the same quarter-and-clamp arithmetic as Linux's `MemTotal`, so ~255 MiB of `memsize` is expected, not observed. `sys_dll.cpp` is in the compile-only `nilusr_engine_bootstrap`, so no image runs it yet. The CPU-count half was already done (README) |
 | 4 | **`NET_Init`**: find out whether `OpenSocketInternal( NS_CLIENT, … )` succeeds under Cemu. The fix this row used to prescribe, calling `socket_lib_init()`, is already done: wut's `__init_wut` → `__init_wut_socket` calls it before `main()` (§9.3, corrected 2026-09-28), and a plain `socket()` has returned a descriptor under Cemu. That leaves the bind and the `USE_IPNAME` path, which nobody has run. If they fail, the fallback is still a `__WIIU__` branch on that one call that drops `OSOCKET_FLAG_FAIL` | `NET_Init(false)` returns without `Sys_Exit`, under Cemu, with the result of the socket open logged either way. `NET_ConfigLoopbackBuffers(true)` having run is the part a listen server actually needs |
@@ -2357,6 +2357,9 @@ hl2u_appsystem_group` — in a scratch tree outside the repo, so `build_full`
 was not written to.
 
 `main.cpp` is unchanged. `build/` is unchanged and was not configured.
+
+(Superseded by §9.7: the file is now on the boot path, and the option and
+its object library are gone.)
 
 ### 9.6 Task 1 result (2026-09-28): three systems linked, `studio_glue.cpp` kept
 
@@ -2626,3 +2629,250 @@ image size.
 - `hl2u_linkprobe` was not rebuilt: its `link.txt` and `flags.make` were not
   regenerated by this change (timestamps unchanged since 2026-09-18/19), so
   its inputs are unchanged by construction.
+
+### 9.7 Task 2 result (2026-09-28): two groups, started by `main()`
+
+`main()` no longer calls `Connect`/`Init` on any system. Commit 45f83b9
+changed `engine_port/src/engine/appsystem_group.cpp`, a new
+`appsystem_group.h`, `main.cpp` and `engine_port/CMakeLists.txt`:
+
+- **`CHL2UBaseAppSystemGroup`** holds cvar and filesystem. It is the port's
+  `CSteamApplication`. Its `PreInit` mounts the search paths: the three path
+  IDs, the five VPKs and `platform/`. `main.cpp`'s copy is deleted, so
+  `PreInit` is now the only list. `BringUpFileSystem` mounts the SD card,
+  calls `Startup()`, then runs the round-trip probe.
+- **`CHL2UAppSystemGroup`** is the port's `CSourceAppSystemGroup`. Its parent
+  is the base group. Its list is input, materials, then datacache ×3,
+  studiorender and vphysics, then vguimatsurface and vgui2. The five engine
+  systems are compiled in only under `HL2U_LINKS_ENGINE_MODULES`. That define
+  is set on this one source file in the task-1 block, so it is present
+  exactly when the module objects are linked. `Create()` also calls
+  `SetShaderAPI("shaderapiwiiu")`. `main()` starts the group where
+  `BringUpMaterialSystem` used to be called.
+- **What stayed in `main.cpp`.** Everything after the material system's
+  `Init`: `AllowThreading`, the config from `wiiu::getTVSize`, `SetMode`,
+  `SetGamma`, and `Begin`/`EndLightmapAllocation`. `ModInit`/`UpdateConfig`
+  are still not called. `BringUpVGui` keeps its non-`Connect`/`Init` half.
+  `VGui_InitInterfacesList` and `StartGameUI` still take the static factory.
+- **The vgui sound hook** now uses tier3's `g_pMatSystemSurface` instead of
+  the `g_pVGuiSurface->QueryInterface(...)` workaround.
+- **Teardown** is `HL2U_AppSystemGroup()->Shutdown()`, then the base group's.
+  This replaces `pFileSystem->Shutdown()`. `gx2::`, `snd::` and `wiiu::`
+  teardown are where they were.
+- **CMake.** `nilusr_appframework` is now defined outside
+  `HL2U_FULL_ENGINE`, and `hl2u` links it in both configurations, ahead of
+  `nilusr_public_shared`. It is not whole-archived: it registers no
+  interface. `posixapp.o` is not pulled. The `HL2U_APPSYSTEM_GROUP_SKELETON`
+  option and its object library (§9.5) are gone.
+- **The factory.** `HL2U_AppSystemFactory()` exposes the groups' factory,
+  `AppSystemCreateInterfaceFn`. `main.cpp` uses it for the filesystem and the
+  material system. It is only valid after the base group's `Startup()`
+  (§9.2's `s_pCurrentAppSystem` cost).
+
+#### Why two groups, not the one this row asked for
+
+`CAppSystemGroup::Startup()` is one call. It runs `Create`, `Connect` on every
+system, `PreInit`, then `Init` on every system, with no stop in between
+(`AppSystemGroup.cpp:410-446`; `ConnectSystems`/`InitSystems` are private).
+With the filesystem and the material system in one list, `main()` could not
+read a file until materials, vgui2 and vguimatsurface had all run `Init`.
+That moves four things `main.cpp` orders on purpose:
+
+1. `snd::Init` runs before the material system, per its comment, "so a
+   failure here is unambiguously an audio failure".
+2. The BSP probe and load run before it, per its comment, "so a fault in it
+   is unambiguously a BSP fault".
+3. `hl2u_map.txt`'s `vguimessages` word appends `-vguimessages`.
+   `CVGui::Init` is its only reader (`vgui.cpp:1162`), and that `Init` would
+   already have run. The switch would stop working without any error.
+4. The "before material system" memory checkpoint would measure nothing.
+
+Valve's launcher splits the same way. `CSteamApplication::Create`
+(`posixapp.cpp:105`) adds exactly cvar (through `VStdLib_GetICVarFactory()`)
+and the filesystem. `CSourceAppSystemGroup`'s list (`launcher.cpp:668`) has
+no filesystem, and `FindSystem` reaches it through the parent. None of the
+seven constraints in the task brief needed one group; the row's wording did.
+If one group is wanted anyway, it costs the four items above, and the
+"vguimessages" one is a silent loss.
+
+#### `AddSystem`, as built
+
+Every `AddSystem` call succeeds in both images. The group logs each list:
+
+```
+default image:
+HL2U: app system group [base: cvar]: 1 system(s) added: VEngineCvar004
+HL2U: app system group [base: filesystem]: 1 system(s) added: VFileSystem022
+HL2U: app system group [main]: 4 system(s) added: InputSystemVersion001, VMaterialSystem081, VGUI_Surface030, VGUI_ivgui008
+
+-DHL2U_FULL_ENGINE=ON image (base group identical):
+HL2U: app system group [main]: 9 system(s) added: InputSystemVersion001, VMaterialSystem081, VDataCache003, MDLCache004, VStudioDataCache005, VStudioRender025, VPhysics031, VGUI_Surface030, VGUI_ivgui008
+```
+
+After `Startup()`, the port's tier3 globals are logged. Values are from the
+full image's menu run:
+
+```
+HL2U: app system group up: g_pMatSystemSurface=0x1060f180 g_pInputSystem=0x1021471c g_pDataCache=0x102394f4 g_pMDLCache=0x102395a8 g_pStudioRender=0x105be460 g_pPhysicsCollision=0x105bf988
+```
+
+`g_pMatSystemSurface` is non-NULL in both images; the default image's value
+was `0x1023bb80`. The four datacache/studiorender/vphysics pointers are `0x0`
+in the default image, as they should be.
+
+**Datacache is `Init`'d and loads nothing.** `CMDLCache::Init` creates its
+three cache sections. `CStudioRender::Init` creates its debug materials.
+Neither printed a line. `g_pMDLCache` in `hl2u`'s tier3 copy is now
+non-NULL. Nothing in `hl2u` reads it: `src/world/mdl_anim.cpp:312` builds
+its `CStudioHdr` with `NULL`, and `studio_glue.cpp` does not consult it. So
+§9.6 item 6's hazard is not reached. Task 2b still owns the routing.
+
+#### What runs differently
+
+These are the only behavioural differences found. Each was measured, except
+the cause given in the third.
+
+- **The input system's `Init` runs for the first time.** Before this
+  change, nothing called `CInputSystemWiiU::Init` (`inputsystem_wiiu.cpp:59`).
+  So `VPADInit`, `KPADInit` and `WPADEnableURCC` had never been called,
+  although that file's comment says real hardware needs `VPADInit`. Now the
+  group calls it. Cemu logs two new lines, `Unsupported lib call:
+  vpad.VPADInit` and `padscore.WPADEnableURCC` (Cemu stubs both). No input
+  was exercised by these runs.
+- **vguimatsurface's `Init` now runs before `SetMode`, not after.** That
+  order is Valve's; the port's old order was the reverse. It shows in the log
+  as seven lines that moved: `texture 32x32 …` and six `[shadow take -> 0]
+  vs='wiiu_textured_vs' …` lines. They are the `VGUI_White` material and the
+  first font page. They now print before the "app system group up" line
+  instead of after "GX2 device up". The menu draws identically (below).
+- **Mounting the search paths is about 1.3 s faster.** `PreInit` runs
+  between `Connect` and `Init`, so the VPKs are added *before*
+  `CBaseFileSystem::Init`. That is Valve's order too. Before, they were added
+  after it. The seven mounts took 1.28 s after `Init` (100–320 ms each) and
+  23 ms before it. `Connect`+`Init` itself went from 0.73 s to under 10 ms.
+  The likely cause is that `Init`'s `InitAsync` starts the `IOJob` thread
+  pool, and reads issued afterwards take the async path
+  (`filesystem_async.cpp:800`, synchronous only when `!m_pThreadPool`). That
+  is a reading of the code and was not instrumented. The mounted set is the
+  same: all seven `mounted …` lines, and identical world/material/model
+  census lines.
+
+#### Under Cemu: A/B (2026-09-28)
+
+A is HEAD before the change (`c85ec01` sources plus R9-D's comment-only
+`mdl_anim.h`), built in both trees. B is 45f83b9. Each binary ran on
+`background01 freeze` and `d1_trainstation_01 freeze`. Each run was captured
+twice, 3 s apart, starting 6 s after the first frame report, and the log was
+copied. The binaries tested are byte-identical to what `build/` and
+`build_full/` now hold (`cmp`). `hl2u_map.txt` was restored afterwards.
+`settings.xml` has the same MD5 before and after.
+
+- **Logs.** Timestamps, pointers and decimals were stripped, and each log
+  was compared up to its first frame report. B prints four more `HL2U:`
+  lines in every run: menu 586 → 590, d1 840 → 844. The differences are
+  exactly these:
+  - `cvar system connected` now prints after the search paths, not before
+    the first `mem` line. The cvar system is `Connect`ed inside the base
+    group's `Startup()` now.
+  - Five lines are new: the three `app system group […]` lists and
+    `app system group up`.
+  - The seven vguimatsurface lines moved, as described above.
+  - The `anim:` census counters differ, in every A/A pair too. For example,
+    "pose changed on 1191 / 1190 decode(s)" is timing, and so is "last
+    decode: 6 / 0 bone(s)" on the menu map.
+
+  Cemu's own lines match, apart from the two new `Unsupported lib call`
+  lines and the shader-cache count, which is keyed by binary hash. Lines
+  matching error/fail/warn/assert are the same list in A and B.
+- **Screenshots** were compared on the client area (1280×718), counting
+  pixels that differ by more than 8.
+  - Menu, default image: 0 pixels differ, in both shots.
+  - Menu, full image: 0 in the first shot. The second shot differs by 94
+    pixels, all inside the FPS digits (x 654–667, y 20–29), because B's
+    overlay changed between its two shots.
+  - d1: 166 / 781 pixels differ (default) and 635 / 1,924 (full). Every
+    differing pixel is inside the animated citizens' box (x 255–350,
+    y 345–490) or the FPS box. None is outside them.
+  - Liveness: within each d1 run the two shots differ on the citizens and
+    the FPS overlay, so those frames are live. Within each menu run the two
+    shots are identical, except the full image's FPS digits in B. So the
+    menu captures prove liveness only by the process being up and the log
+    having passed its frame report.
+- **FPS / frame time.** Every overlay read 60.00–60.50. The first report's
+  TOTAL was 17.0–17.9 ms on both sides.
+- **Memory.** Every `mem` checkpoint is identical to the MiB on every map in
+  both images. That includes "after material system", which now also covers
+  vgui2's and vguimatsurface's `Init`. For example, default menu reads
+  995/992, 987/984, 907/904 and 841/840 MiB (largest block / 8 MiB-chunk
+  total) in both A and B. Full d1 after map load reads 726/720 in both.
+- **Boot.** Launch to `main()` is 2.96–3.14 s on both sides. `main()` to the
+  first frame report, excluding thread-stall runs:
+
+  | | A | B |
+  |---|---:|---:|
+  | menu, default (11 A / 8 B launches) | 6.19–6.81 s | 4.48–4.82 s |
+  | menu, full | 6.54, 6.60 s | 4.80 s |
+  | d1, default | 7.83, 8.16 s | 5.93 s |
+  | d1, full | 7.70 s | 6.05 s |
+
+  The ~1.9 s saved is the mounting difference above.
+- **Size.** Loaded size (`size`, dec) grew by 11,908 bytes (default) and
+  11,896 bytes (full). `hl2u.rpx` grew by 9,289 and 9,719 bytes.
+  `AppSystemGroup.o`'s one static initializer is an empty function (`blr`).
+- **Link and audit.** Both links show 0 `undefined reference`, 0
+  `multiple definition` and 0 `discarded section`. `tools/interface_audit.py`
+  reports 37/37 PASS (default) and 44/44 PASS (full), the same as the
+  baselines. The full default build (`cmake --build .`, all targets) also
+  succeeds.
+
+#### Teardown, run once per image
+
+The groups' `Shutdown()` had never run: before this change the port's
+teardown shut down only the filesystem. It was exercised with a temporary,
+uncommitted build that called `wiiu::requestExit()` at frame 900 and logged
+each step. In both images, the main group shut down in 19–24 ms and the base
+group in 550–630 ms (stopping the `IOJob` pool). `snd::` and `wiiu::` then
+ran, and Cemu logged `The title terminated the process by calling
+coreinit.exit(0)`.
+
+The only other line was `FSC: File create failed for
+…/sdcard/fs:/vol/external01/platform/config/ingamedialogconfig.vdf`. That is
+`CVGui::Shutdown` → `SaveUserConfigFile` writing to an `fs:`-prefixed path.
+It is the same malformed prefix as the six `CreateDir … sdcard/fs:` lines
+every run already logs at startup. It predates this change; the write simply
+fails.
+
+#### The start-up thread stall, counted
+
+The known flake is a 60 s stall followed by `Thread failed to initialize`.
+That message is `CThread::Start`'s (`public/tier0/threadtools.inl:191`),
+printed when `WaitForCreateComplete` times out after 60 s. In every
+occurrence it is inside the filesystem's `Init`, which is `InitAsync`
+starting the `IOJob` pool. So it moved with `Init`. It used to follow `SD
+card mounted`; it now follows `mounted platform_misc_dir.vpk`. The run then
+continues normally, with one pool thread short.
+
+Counted this session: B stalled on 6 of 19 launches, A on 2 of 19.
+Task 1's A/B (§9.6) recorded 3 of 12 on the old order. Taken together, that
+is 6/19 against 5/31. This is suggestive, not established, and nothing here
+explains why the order of mounting and `Init` would change the odds. It is
+recorded so the next person who counts has a baseline. The wait in
+`CThread::Start` is also a latent use-after-scope: `createComplete` is a
+stack `CThreadEvent` that the child thread signals, possibly after
+`Start` has returned. That is pre-existing, and nothing here touches it.
+
+#### Not verified
+
+- Real hardware. In particular, the first real `VPADInit`/`KPADInit` call
+  has only run under Cemu's stubs, and no controller input was exercised.
+- `vguimessages` still turning the trace on. The order that keeps it
+  working was checked by reading the code (`CVGui::Init` still runs after
+  `hl2u_map.txt` is parsed), not by a run with the word set.
+- The `uitest` scripted menu run, and any run with a pad.
+- Failure paths: a missing SD card, or a group failing at a named stage.
+  Neither was induced.
+- `hl2u_linkprobe` was not rebuilt. `nilusr_appframework` moved in
+  `CMakeLists.txt` with the same sources and flags, and the probe still
+  links it by name.
+- The cause of the faster mounting, and whether the stall rate really
+  changed.
