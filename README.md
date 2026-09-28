@@ -265,7 +265,7 @@ Open items, from [docs/WORLD.md](docs/WORLD.md):
 **Geometry (§9.6, §9.8.4):**
 - Displacement neighbour stitching to eliminate seams between adjacent displacements of differing power.
 - Displacements use one flat normal per displacement rather than per-vertex normals.
-- `sky_camera` `use_angles` parameter (parsed, not yet applied).
+- `sky_camera` `fogblend` (second fog colour mixed in by view direction; `use_angles` only sets that direction and, as in Source, does not rotate the sky view).
 
 **Lighting (§9.14.5):**
 - Per-leaf ambient light lists for props (currently linear scan with early-out).

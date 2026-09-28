@@ -1834,9 +1834,22 @@ Measured:
 | `background01` | `-3266 5192 -2048`, scale 16 | 67 surfaces, 4 models |
 | `d2_coast_01` | `6784 -9664 -3072`, scale 16 | 26 surfaces, 1 model |
 
-`use_angles` is parsed and **not implemented**; a map that sets it says so in
-the log rather than quietly drawing its sky at the wrong orientation. No map in
-the tested set does. The fog keys (`fogstart`/`fogend`/`fogcolor`) are ignored
+`use_angles` does **not** orient the miniature, and the port is right not to
+rotate the sky view for it. *(Corrected 2026-09-28: this paragraph used to say
+that ignoring it drew the sky "at the wrong orientation".)* Source's sky pass
+keeps the main view's angles and changes only the origin
+(`CSkyboxView::DrawInternal`, `game/client/viewrender.cpp`); the only thing
+`CSkyCamera::Activate` (`game/server/SkyCamera.cpp`) does with `use_angles` is
+set the fog blend direction from the entity's angles, which the client reads
+only when `fogblend` is set. What the port lacks is therefore `fogblend`
+(mixing `fogcolor2` in by view direction); a `sky_camera` with `fogblend 1`
+says so in the log. Nine of the 48 `sky_camera`s on the card set `use_angles`
+(`d1_canals_09`-`13`, `d1_eli_01`, `d2_coast_04`, `d3_c17_04`,
+`d3_citadel_01` - the last with pitch 90) and 18 set `fogblend`. Turning the
+sky view to the entity's angles was tried and measured on `d2_coast_04`
+(yaw 45): with the camera unchanged, the skybox pass drew 66 surfaces instead
+of 92, because the pass then looks in a fixed direction whatever the camera
+does. The fog keys (`fogstart`/`fogend`/`fogcolor`) are ignored
 because the port has no fog at all yet - see section 9.8.4.
 
 ### 9.8.3 What the second pass exposed: props and terrain were never PVS-culled
@@ -1904,7 +1917,10 @@ the aperture silhouette. It does neither.
   and every world shader had linear fog the whole time, and nothing was setting
   it from the map.)* `sky_camera` carries `fogstart`, `fogend` and `fogcolor`,
   and the miniature is fogged into the sky at its far edge.
-- **`use_angles`.** Parsed, warned about, not applied.
+- **`fogblend`.** Not implemented: the 3D skybox is fogged with `fogcolor`
+  alone. `use_angles` only supplies this blend's direction - it does not
+  rotate the sky view in Source either (section 9.8.2) - so it needs nothing
+  of its own.
 
 ---
 
