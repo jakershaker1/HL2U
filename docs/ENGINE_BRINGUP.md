@@ -2272,10 +2272,10 @@ which §1 calls "compile-only": built, and **not on `hl2u`'s link line**
 | `gameinfo.txt` parsed | **no — and never attempted** | `BringUpFileSystem` calls `AddSearchPath` directly; `FileSystem_LoadSearchPaths` has zero call sites in `engine_port/src/`. The file itself is on the card (it is part of Steam's `hl2/`) | `COM_InitFilesystem` (`common.cpp:871`) calls it during `CEngineAPI::SetStartupInfo`. Untested code reading an untested file; `com_gamedir` and the mod search path both come out of it |
 | client/server `CreateInterface` handshake | **mechanically yes, never exercised** | `ClientDLL_Load` (`cdll_engine_int.cpp:1727`) calls `g_pFileSystem->LoadModule("client","GAMEBIN",false)`; `CBaseFileSystem::LoadModule` (`basefilesystem.cpp:5099`) falls through to `Sys_LoadModule(pFileName)` when no search path matches, and that returns `SYS_STATIC_SELF_MODULE` (`tier1/interface.cpp:319-326`), which `Sys_GetFactory` maps to `Sys_GetFactoryThis()`. So it works with **no** `GAMEBIN` path registered | `Sys_Error("Could not get client.dll interface from library client")` if `CLIENT_DLL_INTERFACE_VERSION` is not registered — i.e. if `nilusr_game_client_module.o` is not whole-linked |
 | the module signature check | **yes, by being a no-op** | `Host_AllowLoadModule` (`host.cpp:4004`) opens `#if defined(SWDS) \|\| defined(OSX) \|\| defined(LINUX) return true;`, and `LINUX=1` is in this build's `CXX_DEFINES` (`flags.make`) | — |
-| `Sys_InitMemory()` | **NO — hard stop** | `sys_dll.cpp:681`, the `LINUX` branch: `open("/proc/meminfo")`, and `if (fd < 0) Sys_Error("Can't open /proc/meminfo")`. CafeOS has no `/proc`. This runs in `Sys_InitGame` immediately before `Host_Init` | `Sys_Error` — process dies before `Host_Init` is entered. Same class of bug as the README's `/proc/cpuinfo` CPU-count note, same fix shape |
+| `Sys_InitMemory()` | **NO — hard stop** (a `__WIIU__` branch exists since 2026-09-28 and has never run — §9.4 task 3) | `sys_dll.cpp:681`, the `LINUX` branch: `open("/proc/meminfo")`, and `if (fd < 0) Sys_Error("Can't open /proc/meminfo")`. CafeOS has no `/proc`. This runs in `Sys_InitGame` immediately before `Host_Init` | `Sys_Error` — process dies before `Host_Init` is entered. Same class of bug as the README's `/proc/cpuinfo` CPU-count note, same fix shape |
 | `Memory_Init()` (the hunk) | unmeasured, and there is no fallback | `zone.cpp:133` asks `g_HunkMemoryStack.Init` for 48 MB. Its retry loop halves and then errors if the result is below `MINIMUM_WIN_MEMORY`, which `zone.cpp:26` defines as `0x03000000` — 48 MB. So the first halving is already below the floor: it is 48 MB or `Error()`, on the first try. And on this platform that is a real allocation, not a reservation: `CMemoryStack::Init`'s non-`_WIN32` branch (`tier1/memstack.cpp:117`) is `MemAlloc_AllocAligned( m_maxSize, … )`, where Windows reserves address space and commits 2.5 MB | `Error("Failed to allocate minimum memory requirement for game (48 MB)")`. WORLD.md §7 measures 758 MB free with a level loaded, so 48 MB is plausible — but contiguous, from Valve's allocator, and nobody has asked for it |
 | `g_pCVar->Init()` | **yes** | `BringUpCvarSystem` already calls `Connect` then `Init` (`main.cpp:912`) | `Host_Init` calls it a second time; `CCvar::Init` is idempotent, but this is one of the double-Connect hazards §9.2 lists |
-| `NET_Init( false )` | **NO — hard stop** | `net_ws.cpp:3305` calls `OpenSocketInternal( NS_CLIENT, …, bTryAny=true )` with default `flags = USE_IPNAME\|FAIL`; on failure that is `Sys_Exit("Couldn't allocate any client IP port")` (`net_ws.cpp:2633`). `-noip` does not help: its only effect is inside `#if defined(_WIN32)`, and the socket open below it is unconditional. Nothing in the port calls wut's `socket_lib_init()` (`nsysnet/_socket.h:45`); grep finds zero call sites | `Sys_Exit` — a clean quit with a message, which is at least legible, but it is a stop |
+| `NET_Init( false )` | **unmeasured — was "hard stop", and the reason given for that was wrong** | `net_ws.cpp:3305` calls `OpenSocketInternal( NS_CLIENT, …, bTryAny=true )` with default `flags = USE_IPNAME\|FAIL`; on failure that is `Sys_Exit("Couldn't allocate any client IP port")` (`net_ws.cpp:2633`). `-noip` does not help: its only effect is inside `#if defined(_WIN32)`, and the socket open below it is unconditional. This row used to say nothing calls wut's `socket_lib_init()` (`nsysnet/_socket.h:45`), on the strength of grep finding no call site in the port. **Corrected 2026-09-28:** wut calls it before `main()`. `__init_wut` tail-calls `__init_wut_socket` whenever that weak symbol is linked, and `__init_wut_socket`'s first call is `socket_lib_init`. It is linked here (it arrives with `WHBLogUdp`). Checked in `build/engine_port/hl2u.elf`: `nm` shows `__init_wut_socket` (`W`) and `socket_lib_init` (`T`), and `objdump` shows both calls. A temporary `socket()` probe at platform init (R8-A, 2026-09-28, not committed) returned fd 4 under Cemu. So the socket library is up. Whether `OpenSocketInternal`'s bind/`USE_IPNAME` path then succeeds has never been run | if the open fails: `Sys_Exit`. That is a clean quit with a message, so at least it is legible |
 | string tables | unmeasured | `networkstringtable.cpp` is in `nilusr_engine_bootstrap`: compiled, never run. `sv.Init()` creates them | unknown |
 | `g_GameEventManager.Init()` | unmeasured | `GameEventManager.cpp:126` loads `resource/serverevents.res`; no one has checked that it is in the mounted VPKs | returns true regardless (`LoadEventsFromFile`'s result is discarded) — a silent empty event table, which surfaces much later |
 | the datacache | **no — not linked** (linked, not initialised, since §9.6) | `nilusr_datacache` is in `HL2U_LINKPROBE_NEW_LIBS`, not in `HL2U_WHOLE_ARCHIVE_LIBS`. §3.5 already names the consequence: `src/world/studio_glue.cpp` exists because "no datacache, so `g_pMDLCache` is NULL" | `CEngineAPI::Connect` tests `!g_pDataCache \|\| !g_pMDLCache` and returns false |
@@ -2295,10 +2295,11 @@ next one to have started.
 
 | # | task | acceptance test |
 |---|---|---|
-| 1 | **Put the five missing systems on `hl2u`'s link line**: `nilusr_datacache`, `nilusr_studiorender`, `nilusr_vphysics` (module objects, §2.6) and whatever their `--whole-archive` needs are. Delete `src/world/studio_glue.cpp` at the same time — §3.5 already decided it, and its stated reason ("no datacache") expires here | `hl2u.rpx` builds; `tools/interface_audit.py hl2u.elf` reports no *new* collision; under Cemu the existing world/menu path renders exactly as it does today (same first-frame log lines). Size delta recorded. **Link half done, Cemu half pending; `studio_glue.cpp` not deleted — §9.6** |
-| 2 | **Stand up `CHL2UAppSystemGroup`** (§9.5's skeleton, filled in). `Create()` adds the ten systems; `PreInit()` holds the search paths; `main.cpp` calls `Startup()` instead of its `BringUp*` `Connect`/`Init` calls and `Shutdown()` at the end. Nothing else moves | `g_pMatSystemSurface` is non-NULL — log it. Every one of the ten `AddSystem` calls succeeds (the group names the failure otherwise). The port's frame output is unchanged: same menu, same map, same FPS line |
-| 3 | **`Sys_InitMemory` and CPU count**: give `sys_dll.cpp`'s `LINUX` branch a `__WIIU__` branch that reports the application partition instead of reading `/proc/meminfo`, the same way the README's CPU-count note replaced `/proc/cpuinfo` with `OSGetCoreCount()` | a one-file test harness (or `hl2u` itself, behind an option) prints `host_parms.memsize` and does not `Sys_Error`. The number is checked against `wiiu::reportMemory`'s, not asserted |
-| 4 | **`NET_Init`**: call wut's `socket_lib_init()` before it, or give `OpenSocketInternal`'s `NS_CLIENT` call a `__WIIU__` branch that drops `OSOCKET_FLAG_FAIL`. Prefer the first; the second is the fallback if Cemu has no socket stack at all | `NET_Init(false)` returns without `Sys_Exit`, under Cemu, with the result of the socket open logged either way. `NET_ConfigLoopbackBuffers(true)` having run is the part a listen server actually needs |
+| 1 | **Put the five missing systems on `hl2u`'s link line**: `nilusr_datacache`, `nilusr_studiorender`, `nilusr_vphysics` (module objects, §2.6) and whatever their `--whole-archive` needs are. Delete `src/world/studio_glue.cpp` at the same time — §3.5 already decided it, and its stated reason ("no datacache") expires here | `hl2u.rpx` builds; `tools/interface_audit.py hl2u.elf` reports no *new* collision; under Cemu the existing world/menu path renders exactly as it does today (same first-frame log lines). Size delta recorded. **Done 2026-09-28 (link and Cemu A/B); `studio_glue.cpp` not deleted — §9.6, task 2b** |
+| 2 | **Stand up `CHL2UAppSystemGroup`** (§9.5's skeleton, filled in). `Create()` adds the ten systems; `PreInit()` holds the search paths; `main.cpp` calls `Startup()` instead of its `BringUp*` `Connect`/`Init` calls and `Shutdown()` at the end. Nothing else moves | `g_pMatSystemSurface` is non-NULL — log it. Every one of the ten `AddSystem` calls succeeds (the group names the failure otherwise). The port's frame output is unchanged: same menu, same map, same FPS line. **Partly done (2026-09-28, 0a3b0a4):** `Create()` adds the ten systems in the launcher's order and `PreInit()` mounts the search paths. `PreInit()` is a *copy* of `BringUpFileSystem`, not a move. **Nothing calls `Startup()`.** The group builds only into the consumer-less `hl2u_appsystem_group` object library, so none of it has run. Wiring `Startup()` into `main.cpp` has to delete `main.cpp`'s copy in the same change |
+| 2b | **Route models through `g_pMDLCache`, and delete `src/world/studio_glue.cpp`** (inserted 2026-09-28; §9.6 has the reasons). Depends on 2, which is what Connects/Inits the datacache. Three parts, in one change. (a) `mdl_load.cpp`/`mdl_anim.cpp` load through `g_pMDLCache->FindMDL`/`GetStudioHdr`/`GetVertexData`/`GetHardwareData` instead of `world::FindOrLoadGroupFile`/`ReadAndSwapVVD`/`ReadAndSwapVTX`. (b) An `// HL2U:` edit to `datacache/mdlcache.cpp`. It swaps `.mdl`/`.vvd`/`.vtx` on read, before `ReadFileNative`'s studiohdr2 padding. It also moves the port's per-block `.ani` swap (`SwapAnimationData`) into the anim-block path, because Valve's `ByteswapANI` hangs here (WORLD.md §9.10.11). (c) Delete `studio_glue.cpp` and export the five `studiohdr_t`/`virtualgroup_t` methods from `nilusr_datacache_exports.txt`. That export is a bridge: it has to be undone when `nilusr_engine` brings `ModelInfo.cpp`'s copies. They must be one change: while both definitions are live, the studio code and datacache disagree about what `virtualgroup_t::cache` holds (§9.6 item 6) | `hl2u` links with no `studio_glue.o`. `d1_trainstation_01` shows the same models, poses and `mdl:`/`anim:` census lines as before. That includes a model with `$includemodel`s (a citizen), which is where the two `cache` meanings would part. Must land before the first task that links `nilusr_engine` (9 at the latest), which cannot link while `studio_glue.cpp` exists |
+| 3 | **`Sys_InitMemory` and CPU count**: give `sys_dll.cpp`'s `LINUX` branch a `__WIIU__` branch that reports the application partition instead of reading `/proc/meminfo`, the same way the README's CPU-count note replaced `/proc/cpuinfo` with `OSGetCoreCount()` | a one-file test harness (or `hl2u` itself, behind an option) prints `host_parms.memsize` and does not `Sys_Error`. The number is checked against `wiiu::reportMemory`'s, not asserted. **Branch written, never executed (2026-09-28, 0a3b0a4).** `sys_dll.cpp` has a `__WIIU__` branch ahead of the `LINUX` one. It takes the application's MEM2 arena from `OSGetMemBound( OS_MEM2 )`, which R8-A measured at 1020 MiB under Cemu 2.6. That value then goes through the same quarter-and-clamp arithmetic as Linux's `MemTotal`, so ~255 MiB of `memsize` is expected, not observed. `sys_dll.cpp` is in the compile-only `nilusr_engine_bootstrap`, so no image runs it yet. The CPU-count half was already done (README) |
+| 4 | **`NET_Init`**: find out whether `OpenSocketInternal( NS_CLIENT, … )` succeeds under Cemu. The fix this row used to prescribe, calling `socket_lib_init()`, is already done: wut's `__init_wut` → `__init_wut_socket` calls it before `main()` (§9.3, corrected 2026-09-28), and a plain `socket()` has returned a descriptor under Cemu. That leaves the bind and the `USE_IPNAME` path, which nobody has run. If they fail, the fallback is still a `__WIIU__` branch on that one call that drops `OSOCKET_FLAG_FAIL` | `NET_Init(false)` returns without `Sys_Exit`, under Cemu, with the result of the socket open logged either way. `NET_ConfigLoopbackBuffers(true)` having run is the part a listen server actually needs |
 | 5 | **`gameinfo.txt` for real**: replace `BringUpFileSystem`'s hardcoded path list with `FileSystem_LoadSearchPaths`, or prove the two produce the same search path set and keep the hardcoded one | `g_pFullFileSystem->PrintSearchPaths()` before and after are the same set, or the difference is enumerated and justified. This is the last point at which the two sequences can disagree about where content is |
 | 6 | **`videomode` and `game`**: add `CVideoMode_MaterialSystem` and `sys_stubwind.cpp`'s `CGame` to the image, call `game->Init(NULL)` and `videomode->Init()` from the group's `PreInit`, and let `videomode->CreateGameWindow()` do the `SetMode` that `BringUpMaterialSystem` does today | the GX2 device comes up at the same resolution by the same route (`wiiu::getTVSize` is what both call) and the frame still draws. `videomode->GetModeWidth()` agrees with `ISurface::GetScreenSize` — the "two answers to how big is the screen" check `main.cpp:1179` already documents |
 | 7 | **`materials->ModInit()` + `InitMaterialSystemConfig()`**, with content mounted this time. This is the six-crash call chain, re-attempted on the premise §9.1 states and does not assume | it returns, and the standard textures exist without `EndLightmapAllocation()` being used as a lever. If it crashes, the *sixth* crash site is recorded — the previous attempt's value was thrown away when it was abandoned |
@@ -2307,7 +2308,7 @@ next one to have started.
 | 10 | **`Host_Frame` draws one frame**, replacing `main.cpp`'s loop body | one frame through `eng->Frame()`, with `gl_rsurf.cpp` drawing the world rather than `src/world/bsp_render.cpp` — which is what WORLD.md §1 built `worldbrushdata_t` for and has never been exercised |
 
 **The riskiest step is 7**, and it is not close. Every other task either has a
-named mechanism that has been read (1, 2, 4, 6, 8, 9), is a two-line platform
+named mechanism that has been read (1, 2, 2b, 4, 6, 8, 9), is a two-line platform
 branch of a shape the port has made before (3), or is a comparison that can be
 made without committing to either side (5). Task 7 is the only one whose last
 attempt produced six consecutive crashes, each fix moving the fault a few
@@ -2539,8 +2540,8 @@ seven measured reasons; the first two alone make the deletion a build break.
    engine's copy as the winner.
 
 **So: what unblocks the deletion, and when.** Task 2 is necessary (item 4) and
-not sufficient. The deletion belongs to a task this list does not have yet,
-between 2 and 8: *route `mdl_load.cpp`/`mdl_anim.cpp` through
+not sufficient. The deletion belongs to a task this list did not have, now
+inserted as §9.4 task **2b**: *route `mdl_load.cpp`/`mdl_anim.cpp` through
 `g_pMDLCache->FindMDL`/`GetStudioHdr`/`GetVertexData`/`GetHardwareData`, with
 the `// HL2U:` swap of item 5 in `mdlcache.cpp`, and delete `studio_glue.cpp`
 in the same change* — the same change, because of item 6. Until `nilusr_engine`
@@ -2551,14 +2552,74 @@ pairing is exactly the §2.6 `engine` vs `datacache` duplicate the localisation
 fixed). If that task is skipped, the first task that links `nilusr_engine`
 cannot link, which is the right failure: loud and at build time.
 
+#### Under Cemu: A/B, same sources (2026-09-28, HEAD 0a3b0a4)
+
+**B** is `build_full/engine_port/hl2u.rpx`. **A** is its twin: the same
+objects and archives relinked without the five task-1 items, then run through
+`elf2rpl`. That relink was shown above to be byte-identical to a pre-change
+build, so A is "today" for exactly B's sources. Each binary ran twice: once on
+`background01 freeze`, which draws the menu over the world, and once on
+`d1_trainstation_01 freeze`. Each run was captured twice, 3 s apart, and the
+log was copied. Three launches hit the known flake (60 s at "SD card mounted",
+then "Thread failed to initialize") and were relaunched: two of A's and one of
+B's. `hl2u_map.txt` was restored afterwards, and `settings.xml` is unchanged
+(md5).
+
+- **Logs:** the two binaries print the same number of lines (menu 944/944,
+  d1 1287/1287). Four kinds of difference were removed before comparing:
+  timestamps, Cemu's per-binary identity lines (title ID, RPX hash, module
+  name, shader-cache count), pointer values, and decimals.
+  - The `HL2U:` lines then match exactly (580/580, 834/834). One d1 counter
+    differs: the animation line's "pose changed on 1190 / 1189 decode(s),
+    repeated on 119 / 120". That is a timing-dependent count.
+  - Cemu's own lines match exactly.
+  - Every line matching error/fail/warning/assert is the same list on both
+    sides: 10 per run, six of them Cemu's `CreateDir … sdcard/fs:` noise. No
+    module constructor printed anything.
+- **Boot:** launch to `main()` took 2.97–2.99 s for both. `main()` to the
+  first frame report:
+
+  | | A | B |
+  |---|---:|---:|
+  | menu | 6.25 s | 6.28 s |
+  | d1 | 7.63 s | 7.85 s |
+
+- **Memory:** B has 4–5 MiB less in the largest block and 8 MiB less in the
+  8 MiB-chunk total at every `mem` checkpoint. That fits the +5.25 MiB image.
+  Figures are largest block / total in 8 MiB chunks:
+
+  | checkpoint | A | B |
+  |---|---|---|
+  | before filesystem | 995 / 992 MiB | 991 / 984 MiB |
+  | d1, after map load | 730 / 728 MiB | 726 / 720 MiB |
+  | menu map, after map load | 841 / 840 MiB | 836 / 832 MiB |
+
+- **Frame time:** the report's TOTAL was 17.86 / 17.07 ms (menu) and
+  16.89 / 17.04 ms (d1). All four overlays read 60 FPS.
+- **Screenshots:**
+  - Menu, A vs B: 5 pixels differ, all in the window's bottom-left corner
+    (x 0–2, y 717–719). The rest is identical, including the menu text and
+    the FPS box.
+  - d1, A vs B: 1,617 pixels differ by more than 8. 1,605 of them are inside
+    the two animated citizens' box (x 259–347, y 353–488) and 12 are window
+    corners. The second pair differs in 84 pixels: 24 on the citizens and 60
+    in the FPS digits (A read 60.50, B 60.00).
+  - Staleness: within each d1 run the two shots differ on the citizens, and
+    A's FPS went from 60.00 to 60.50, so those are live frames. Within each
+    menu run the two shots are pixel-identical: both read 60.00 and no
+    animated model is in view. The menu captures are therefore not proven
+    live by their pixels, only by the process being up and the log having
+    passed its frame report.
+
+**Task 1 acceptance: met, on Cemu.** Nothing the three modules add shows in
+the log or the picture. The only measurable effects are the memory and the
+image size.
+
 #### Not yet verified
 
-- **Nothing here has run.** The Cemu half of task 1's acceptance test — the
-  world/menu path renders as before, with the same first-frame log lines — is
-  pending. What should differ: nothing visible. The seven interfaces are
-  registered but never requested, IVP's five static constructors and the
-  modules' own run before `main()` for the first time, and two `ConVarRef`s
-  now bind (above).
+- Only Cemu has run this image. The seven new interfaces are registered and
+  still never requested. The two `ConVarRef`s that now bind were not observed
+  directly: the log has no line for them.
 - No constructor in the three modules or the five IVP objects has been
   audited for what it does before `main()`; the placement guarantees only
   that they run after tier0's allocator exists.
