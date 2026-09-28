@@ -1377,6 +1377,14 @@ protected:
 	static sys_lwmutex_t	m_staticMutex;
 	static uint32_t			m_bstaticMutexInitialized;
 	static uint32_t			m_bstaticMutexInitializing;
+#elif defined(POSIX) && defined(__WIIU__)
+	// HL2U: on Cafe OS the event is a native coreinit OSEvent (Win32-style
+	// auto/manual-reset event) rather than a pthread mutex + condition
+	// variable — see the comment above CThreadSyncObject::Wait in
+	// threadtools.cpp for why. Opaque storage keeps wut headers out of this
+	// widely included header; threadtools.cpp asserts it fits an OSEvent.
+	uint32 m_OSEventStorage[10];
+	bool m_bInitalized;
 #elif defined(POSIX)
 	pthread_mutex_t	m_Mutex;
 	pthread_cond_t	m_Condition;

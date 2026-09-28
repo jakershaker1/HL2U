@@ -525,6 +525,7 @@ three rounds of reasoning had got wrong.
 | `FATAL - pure virtual function called` | a generated stub base is out of sync with the vendored headers — regenerate: `python tools/gen_shaderapi_stubs/gen_shaderapi_stubs.py` |
 | Crash with **no output at all**, `LR = __do_global_ctors_aux` | a global constructor allocated before tier0's allocator existed — see below |
 | Black screen, logs otherwise clean | the TV render pass is not paired — check `CGX2Framebuffer::Begin/EndFrame` |
+| 60 s stall at boot, then `Thread failed to initialize` | a lost wakeup in Cemu's `OSFastMutex`/`OSFastCond`. Fixed. If it comes back, something is waiting on a pthread condition variable again. See below |
 
 ### Global constructor ordering (a real trap on this toolchain)
 
@@ -574,6 +575,104 @@ the accessor was converted to construct-on-first-use:
 
 If a new crash lands in `__do_global_ctors_aux`, this is the pattern: find the
 provider and make it a function-local static.
+
+### The 60 s start-up stall (`Thread failed to initialize`)
+
+Before the fix, some Cemu launches froze for exactly 60 s inside the
+filesystem's `Init`. That is `InitAsync` starting the `IOJob` pool. The log
+then showed `Thread failed to initialize` and the launch carried on. This used
+to be written off as "a Cemu flake, relaunch". It was not random. It was a
+lost wakeup, and a few launches hung permanently instead of stalling.
+
+**Mechanism.** `CThread::Start` (`public/tier0/threadtools.inl`) creates the
+thread. It then waits up to 60 s on a stack `CThreadEvent` that the new
+thread `Set()`s once `Init()` has run. On POSIX, tier0 builds that event from
+a pthread mutex and condition variable. devkitPPC's pthreads sit on wut's
+`__syscall_*` layer, so they become `OSFastMutex` and `OSFastCond`
+(`libwut.a:wut_thread.o`).
+
+Cemu's implementation (`coreinit_Synchronization.cpp`, the same in v2.6 and
+on main) has a race between those two:
+
+- `OSFastCond_Wait` releases the mutex while holding only the scheduler
+  lock. It sets `owner = nullptr` and wakes whoever is *already* queued on
+  the mutex.
+- A contended `OSFastMutex_Lock` fails its owner CAS under a separate
+  fast-mutex spinlock. Only after that does it take the scheduler lock and
+  queue itself, and then it sleeps without checking the owner again.
+
+If the release lands in that gap, the locker sleeps on a mutex nobody holds.
+It stays asleep until someone unlocks that mutex again.
+
+In `CThread::Start` the creator holds the event mutex from
+`pthread_mutex_lock` until it enters `pthread_cond_timedwait`, a window of a
+few µs. The new thread reaches `Set()` about 8 µs after it starts running. When
+the two overlap, the new thread sleeps in `pthread_mutex_lock` and the
+creator sleeps in the cond wait. Nothing wakes either one until the 60 s
+timeout. The creator then re-locks, gives up and unlocks, which finally
+wakes the child.
+
+A timeout on an infinite wait cannot recover this way. Those waits hang for
+good: 2 of 30 launches on the pre-fix image hung, in font loading and in BSP
+loading. That they are this same race is inferred, not traced.
+
+**Caught in the act** (temporary `OSGetTime` instrumentation, 2026-09-28):
+
+```
+HL2U-DBG: ThreadProc 'IOJob0' Set() of createComplete took 60000015us (core 0)
+HL2U-DBG: Start 'IOJob0' ok=0 waiterCore=1 ... wait=60000021us | entry=+27us(core 0) beforeSet=+35us
+```
+
+The thread ran 27 µs after `pthread_create` and was in `Set()` at 35 µs.
+`Set()`, which is lock, signal and unlock, took the full 60 s.
+
+**Fix.** On `__WIIU__`, `CThreadEvent` is now backed by coreinit's native
+`OSEvent` (`OSInitEvent`/`OSSignalEvent`/`OSResetEvent`/
+`OSWaitEventWithTimeout`). That is the Win32-style event the `_WIN32` path
+already uses, and Cemu does its whole check-and-sleep under the scheduler
+lock. See the `HL2U:` comments in `tier0/threadtools.cpp` and `threadtools.h`.
+
+tier0's events were the only condition-variable users in the port's own
+code, and `pthread_cond_timedwait` is no longer linked. Fast mutexes on their
+own are safe, because lock and unlock both take the same spinlock.
+
+**One exposure remains**, and it is understood. libsupc++'s `guard.o`
+(`__cxa_guard_acquire`/`__cxa_guard_release`, the code behind thread-safe
+function-local statics) still waits with `pthread_cond_wait`, so it can still
+reach `OSFastCond_Wait`. It only waits when two threads race to run the same
+static's first initialisation. Under Cemu, that race could deadlock both
+threads for good. No such hang has been seen. The fix, if one is ever
+needed, is platform-layer `__cxa_guard_*` definitions that do not use a
+condition variable.
+
+**Measured** on the same Cemu with `background01 freeze`. Both images were
+built from 21666a2, one without the fix and one with it, and the launches
+alternated between them:
+
+| Image | Launches | 60 s stalls | Permanent hangs |
+|---|---|---|---|
+| pre-fix | 30 | 10 | 2 |
+| fixed | 30 | 0 | 0 |
+
+A 30-launch run of the pre-fix image alone, partly during a build, stalled
+0 times. The rate depends on host timing, so count many launches before
+calling a change stall-neutral.
+
+An in-process stress test did 50 000 create-thread / wait / `Set()`
+handshakes per variant per launch, with a 200 ms timeout, over 3 launches:
+
+| Variant | Handshakes | Lost wakeups |
+|---|---|---|
+| verbatim copy of the old pthread event | 150 000 | 464 |
+| `OSEvent`-backed `CThreadEvent` | 150 000 | 0 |
+
+Every lost wakeup had `Set()` blocked for the full timeout.
+
+**If it comes back:** run `nm hl2u.elf | grep pthread_cond`. Today it should
+show only `pthread_cond_wait` and `pthread_cond_broadcast`, both pulled in by
+`guard.o`. Anything that adds another pthread or `std::condition_variable`
+wait brings the race back under Cemu. Real hardware runs Nintendo's own coreinit, which
+this was never tested on.
 
 ---
 
