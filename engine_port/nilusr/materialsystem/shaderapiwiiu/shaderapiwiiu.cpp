@@ -20,7 +20,7 @@
 #include "materialsystem/idebugtextureinfo.h"
 #include "materialsystem/IHardwareConfigInternal.h"
 #include "shaderapi/ishaderapi.h"
-#include "shaderapi/ishaderdevice.h"
+#include "shaderapi/IShaderDevice.h"
 #include "tier1/interface.h"
 #include "tier1/strtools.h"
 #include "pixelwriter.h"                              // CPixelWriter, for TexLock
