@@ -1424,6 +1424,7 @@ const int kReportAfterFrames = 120;
 // catches whatever one-time work happened to land in it.
 //-----------------------------------------------------------------------------
 struct FrameProfile_t {
+    double m_flPlatformBegin = 0.0;
     double m_flClear   = 0.0;
     double m_flWorld   = 0.0;
     double m_flVGui    = 0.0;
@@ -1440,8 +1441,8 @@ struct FrameProfile_t {
         }
         const double k = 1000.0 / (double)m_nFrames;
         Msg("HL2U: frame [%s] over %d frames, ms/frame:\n", pszWhen, m_nFrames);
-        Msg("HL2U: frame   clear %.2f  world %.2f  vgui %.2f\n",
-            m_flClear * k, m_flWorld * k, m_flVGui * k);
+        Msg("HL2U: frame   platform %.2f  clear %.2f  world %.2f  vgui %.2f\n",
+            m_flPlatformBegin * k, m_flClear * k, m_flWorld * k, m_flVGui * k);
         Msg("HL2U: frame   matEndFrame %.2f  present %.2f  TOTAL %.2f\n",
             m_flMatEnd * k, m_flPresent * k, m_flTotal * k);
     }
@@ -2672,6 +2673,8 @@ int main(int argc, char** argv) {
 
         const double flFrameT0 = Plat_FloatTime();
         wiiu::beginFrame();
+        const double flAfterPlatformBegin = Plat_FloatTime();
+        g_FrameProfile.m_flPlatformBegin += flAfterPlatformBegin - flFrameT0;
 
         // Drive the frame through the material system when the device came
         // up, and fall back to the platform layer only when it did not.
@@ -2707,7 +2710,7 @@ int main(int argc, char** argv) {
                 pRC->ClearBuffers(true, true, false);
                 bRenderedViaMaterialSystem = true;
                 const double flAfterClear = Plat_FloatTime();
-                g_FrameProfile.m_flClear += flAfterClear - flFrameT0;
+                g_FrameProfile.m_flClear += flAfterClear - flAfterPlatformBegin;
 
                 // Fog, set per frame the way the engine does at the start of a
                 // view. Latte has no fixed-function fog, so this is state the
