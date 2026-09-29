@@ -285,6 +285,24 @@ void ApplyIdlePose( IFileSystem *pFileSystem )
     g_Posed.Purge();
     g_flLastAdvance = 0.0;
 
+    // The three "worst ..." censuses hold a CStudioModel pointer, and on a map
+    // change UnloadModels has just deleted every model they can point at. Kept
+    // as run peaks, they outlived their models: ReportAnimation then read a
+    // freed CStudioModel's bone table and name, and the title died a few
+    // seconds into the new map whenever the new map's peak had not yet beaten
+    // the old one (docs/ENGINE_BRINGUP.md 9.8, found exercising the uitest map
+    // change; the pre-2b image froze the same way). So they are per map now.
+    // A first map is unaffected: they start at these values.
+    g_flWorstBoneDrift = 0.0f;
+    g_nWorstBone = -1;
+    g_pWorstBoneModel = NULL;
+    g_flWorstLocalPos = 0.0f;
+    g_nWorstLocalPosBone = -1;
+    g_pWorstLocalPosModel = NULL;
+    g_flWorstLocalRot = 0.0f;
+    g_nWorstLocalRotBone = -1;
+    g_pWorstLocalRotModel = NULL;
+
     if ( !pFileSystem || !g_bPoseEnabled )
         return;
 
