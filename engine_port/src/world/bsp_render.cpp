@@ -1179,7 +1179,21 @@ void DrawWorld( IMatRenderContext *pRenderContext )
     //-------------------------------------------------------------------------
     // Gather.
     //-------------------------------------------------------------------------
-    g_SurfaceVisFrame.EnsureCount( pWorld->numsurfaces );
+    // New slots must start at a frame number no pass will ever use. EnsureCount
+    // does not initialise them, and RecurseWorld skips a surface whose slot
+    // already equals this pass's frame - so whatever the heap left there (a 1
+    // or a 2 is common) silently dropped visible surfaces from the first pass
+    // or two of a map. It showed as background01's first-frame census reading
+    // 964 surfaces instead of 967 depending only on earlier allocations
+    // (docs/ENGINE_BRINGUP.md 9.8). g_nVisFrame starts at 0 and is
+    // pre-incremented, so -1 never matches.
+    if ( g_SurfaceVisFrame.Count() < pWorld->numsurfaces )
+    {
+        const int nOld = g_SurfaceVisFrame.Count();
+        g_SurfaceVisFrame.EnsureCount( pWorld->numsurfaces );
+        for ( int i = nOld; i < pWorld->numsurfaces; ++i )
+            g_SurfaceVisFrame[i] = -1;
+    }
     g_VisibleSurfaces.RemoveAll();
     ++g_nVisFrame;
 
