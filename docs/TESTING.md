@@ -752,6 +752,14 @@ powerpc-eabi-nm --extern-only --defined-only build_full/engine_port/<name>_modul
 not list.** All five exports files are empty of real names today, so all
 five commands must print nothing at all.
 
+One more module object, `nilusr_datacache_hl2u_module.o`, is the one hl2u
+links (in every configuration since docs/ENGINE_BRINGUP.md §9.8; build it in
+`build/` too). It is `nilusr_datacache` localised against
+`nilusr_datacache_hl2u_exports.txt`, which lists five names on purpose - the
+`studiohdr_t`/`virtualgroup_t` methods nothing else in hl2u defines until
+`nilusr_engine` is linked. The same command must print exactly those five
+and nothing else.
+
 The `awk` filter is not optional, and dropping it produces a check that
 fails on every single run regardless of whether the boundary holds:
 measured directly, `nilusr_game_client_module.o` alone prints 8057 defined

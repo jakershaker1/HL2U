@@ -327,13 +327,13 @@ public:
 //   - FILESYSTEM_INTERFACE_VERSION is not missing: like the launcher's list,
 //     this one leaves it to the parent (the base group).
 //
-// The three full-engine entries (datacache's three interfaces, studiorender,
-// vphysics) are compiled in only when their module objects are on hl2u's link
-// line, which CMake says with HL2U_LINKS_ENGINE_MODULES (-DHL2U_FULL_ENGINE=ON,
-// section 9.4 task 1). They are Connected and Init'd - which creates the
-// datacache's three sections and studiorender's debug materials - but nothing
-// routes a model through g_pMDLCache: that is task 2b, and until
-// src/world/studio_glue.cpp is gone it would be wrong (section 9.6 item 6).
+// The engine-module entries (datacache's three interfaces, studiorender,
+// vphysics) are compiled in when their module objects are on hl2u's link
+// line, which CMake says with HL2U_LINKS_ENGINE_MODULES - in every
+// configuration since section 9.8 (task 2b). They are Connected and Init'd
+// here, and src/world/mdl_load.cpp loads every model through g_pMDLCache
+// afterwards. CMDLCache::Connect fails unless studiorender and vphysics are
+// connected too, which is why all five come together.
 //
 // MAT_SYSTEM_SURFACE_INTERFACE_VERSION is NOT in this list, and must not be:
 // AddSystem resolves through the module factory, which does not know that

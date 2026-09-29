@@ -4368,14 +4368,14 @@ bind pose - taken three seconds in, they were.
   reads block 0 / index 0 past section 0, which catches this exact failure
   loudly. It catches nothing about a section table that is complete and wrong.
 
-## 9.19 Phase 21 â€” Models through the engine's model cache
+## 9.19 Phase 21 — Models through the engine's model cache
 
 `src/world/studio_glue.cpp` is gone. The port loads `.mdl` and `.vvd` through
 `g_pMDLCache` (datacache's `CMDLCache`), the same way the engine does, and
 the five `studiohdr_t` / `virtualgroup_t` methods `studio.cpp` leaves to its
 host are now datacache's own. The bring-up record, with link, size and
-module-boundary numbers, is docs/ENGINE_BRINGUP.md Â§9.8. This section covers
-what it means for the model path Â§9.10.8â€“Â§9.10.11 built.
+module-boundary numbers, is docs/ENGINE_BRINGUP.md §9.8. This section covers
+what it means for the model path §9.10.8–§9.10.11 built.
 
 ### 9.19.1 What moved where
 
@@ -4383,7 +4383,7 @@ what it means for the model path Â§9.10.8â€“Â§9.10.11 built.
 |---|---|
 | `FindOrLoadGroupFile`: read, `ByteswapMDL`, keep resident, keyed by path | `IMDLCache::FindMDL` + `GetStudioHdr`; the swap is an `// HL2U:` step in `CMDLCache::ReadFileNative` |
 | `ReadAndSwapVVD` | `IMDLCache::GetVertexData`; `ByteswapVVD` in `ProcessDataIntoCache`, then Valve's `Studio_LoadVertexes` |
-| `ReadAndSwapVTX` | `mdl_load.cpp` reads the `.vtx` itself and calls `StudioByteSwap::ByteswapVTX` (why: Â§9.19.3). The cache's own `.vtx` path swaps too, for when studiorender uses it |
+| `ReadAndSwapVTX` | `mdl_load.cpp` reads the `.vtx` itself and calls `StudioByteSwap::ByteswapVTX` (why: §9.19.3). The cache's own `.vtx` path swaps too, for when studiorender uses it |
 | the `virtualmodel_t` side table keyed on `studiohdr_t *` | `CMDLCache::GetVirtualModelFast`, keyed on the handle in the header |
 | the five methods (flat-cache versions) | `datacache/mdlcache.cpp`'s, exported from the module for hl2u only |
 | `GetAnimBlock`: whole `.ani` resident, block swapped on first use | `CMDLCache::GetAnimBlock` reads one block; `world::SwapAnimBlock` (`src/world/ani_swap.cpp`, compiled into datacache) swaps it before the cache owns it |
@@ -4392,7 +4392,7 @@ what it means for the model path Â§9.10.8â€“Â§9.10.11 built.
 
 ### 9.19.2 Where the handle lives on a v44 model
 
-Â§9.10.9 recorded that 2061 of HL2's MDLs have no `studiohdr2_t`, so
+§9.10.9 recorded that 2061 of HL2's MDLs have no `studiohdr2_t`, so
 `SetVirtualModel()` has nowhere to store anything, and that this is why the
 flat cache kept a side table. Datacache has the answer already, and it is
 the reason the engine can run this content at all: `ReadFileNative` pads any
@@ -4439,7 +4439,7 @@ studiorender draws models, `GetHardwareData` is the path, and its
 - **The `.vvd` is not kept.** `GetVertexData` returns the cache's copy after
   `Studio_LoadVertexes` has applied the fixup table. `mdl_load.cpp` copies
   what it needs and flushes it (`MDLCACHE_FLUSH_VERTEXES`), as the old
-  transient buffer was dropped. The port's own fixup walk (Â§8.5) is gone:
+  transient buffer was dropped. The port's own fixup walk (§8.5) is gone:
   Valve's does the same thing in the same order.
 - **Every anim block of every loaded model is read at load.**
   `mod_forcedata` is `1` whenever `AsyncMdlCache()` is 0, which is PC
@@ -4452,7 +4452,7 @@ studiorender draws models, `GetHardwareData` is the path, and its
   headers; `citadel_pods.ani` is among them, because its idle is inline and
   the flat cache never needed its blocks). That is Valve's default and was
   kept rather than tuned away.
-- **The four `studio: anim library â€¦` log lines are gone.** They were the
+- **The four `studio: anim library …` log lines are gone.** They were the
   flat cache's. A refused animation still logs, from `SwapAnimBlock`.
 
 ---

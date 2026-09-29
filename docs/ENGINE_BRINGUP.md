@@ -2297,7 +2297,7 @@ next one to have started.
 |---|---|---|
 | 1 | **Put the five missing systems on `hl2u`'s link line**: `nilusr_datacache`, `nilusr_studiorender`, `nilusr_vphysics` (module objects, §2.6) and whatever their `--whole-archive` needs are. Delete `src/world/studio_glue.cpp` at the same time — §3.5 already decided it, and its stated reason ("no datacache") expires here | `hl2u.rpx` builds; `tools/interface_audit.py hl2u.elf` reports no *new* collision; under Cemu the existing world/menu path renders exactly as it does today (same first-frame log lines). Size delta recorded. **Done 2026-09-28 (link and Cemu A/B); `studio_glue.cpp` not deleted — §9.6, task 2b** |
 | 2 | **Stand up `CHL2UAppSystemGroup`** (§9.5's skeleton, filled in). `Create()` adds the ten systems; `PreInit()` holds the search paths; `main.cpp` calls `Startup()` instead of its `BringUp*` `Connect`/`Init` calls and `Shutdown()` at the end. Nothing else moves | `g_pMatSystemSurface` is non-NULL — log it. Every one of the ten `AddSystem` calls succeeds (the group names the failure otherwise). The port's frame output is unchanged: same menu, same map, same FPS line. **Done (2026-09-28, 45f83b9), as two groups rather than one — §9.7.** A base group (cvar, filesystem; `PreInit` mounts the search paths, now the only copy) is started where `BringUpFileSystem` ran. `CHL2UAppSystemGroup` is its child (input, materials, vguimatsurface, vgui2, plus datacache ×3, studiorender and vphysics in a `-DHL2U_FULL_ENGINE=ON` image) and is started where `BringUpMaterialSystem` ran. Every `AddSystem` succeeds in both images. `g_pMatSystemSurface` is non-NULL and logged. Under Cemu the `HL2U:` lines differ only in five new startup lines, the moved `cvar system connected` line, seven moved vguimatsurface lines, and timing-dependent `anim:` counters; both maps' pictures match outside the animated citizens and the FPS digits. `Shutdown()` runs child then parent, and was run once per image (§9.7) |
-| 2b | **Route models through `g_pMDLCache`, and delete `src/world/studio_glue.cpp`** (inserted 2026-09-28; §9.6 has the reasons). Depends on 2, which is what Connects/Inits the datacache. Three parts, in one change. (a) `mdl_load.cpp`/`mdl_anim.cpp` load through `g_pMDLCache->FindMDL`/`GetStudioHdr`/`GetVertexData`/`GetHardwareData` instead of `world::FindOrLoadGroupFile`/`ReadAndSwapVVD`/`ReadAndSwapVTX`. (b) An `// HL2U:` edit to `datacache/mdlcache.cpp`. It swaps `.mdl`/`.vvd`/`.vtx` on read, before `ReadFileNative`'s studiohdr2 padding. It also moves the port's per-block `.ani` swap (`SwapAnimationData`) into the anim-block path, because Valve's `ByteswapANI` hangs here (WORLD.md §9.10.11). (c) Delete `studio_glue.cpp` and export the five `studiohdr_t`/`virtualgroup_t` methods from `nilusr_datacache_exports.txt`. That export is a bridge: it has to be undone when `nilusr_engine` brings `ModelInfo.cpp`'s copies. They must be one change: while both definitions are live, the studio code and datacache disagree about what `virtualgroup_t::cache` holds (§9.6 item 6) | `hl2u` links with no `studio_glue.o`. `d1_trainstation_01` shows the same models, poses and `mdl:`/`anim:` census lines as before. That includes a model with `$includemodel`s (a citizen), which is where the two `cache` meanings would part. Must land before the first task that links `nilusr_engine` (9 at the latest), which cannot link while `studio_glue.cpp` exists. **Built and linked 2026-09-28, both configurations; not yet run under Cemu — §9.8.** `studio_glue.cpp` is deleted; the default build now links the three modules too (option (a)); the five methods are exported through a hl2u-only variant of the datacache module, because the probe links `ModelInfo.cpp`'s |
+| 2b | **Route models through `g_pMDLCache`, and delete `src/world/studio_glue.cpp`** (inserted 2026-09-28; §9.6 has the reasons). Depends on 2, which is what Connects/Inits the datacache. Three parts, in one change. (a) `mdl_load.cpp`/`mdl_anim.cpp` load through `g_pMDLCache->FindMDL`/`GetStudioHdr`/`GetVertexData`/`GetHardwareData` instead of `world::FindOrLoadGroupFile`/`ReadAndSwapVVD`/`ReadAndSwapVTX`. (b) An `// HL2U:` edit to `datacache/mdlcache.cpp`. It swaps `.mdl`/`.vvd`/`.vtx` on read, before `ReadFileNative`'s studiohdr2 padding. It also moves the port's per-block `.ani` swap (`SwapAnimationData`) into the anim-block path, because Valve's `ByteswapANI` hangs here (WORLD.md §9.10.11). (c) Delete `studio_glue.cpp` and export the five `studiohdr_t`/`virtualgroup_t` methods from `nilusr_datacache_exports.txt`. That export is a bridge: it has to be undone when `nilusr_engine` brings `ModelInfo.cpp`'s copies. They must be one change: while both definitions are live, the studio code and datacache disagree about what `virtualgroup_t::cache` holds (§9.6 item 6) | `hl2u` links with no `studio_glue.o`. `d1_trainstation_01` shows the same models, poses and `mdl:`/`anim:` census lines as before. That includes a model with `$includemodel`s (a citizen), which is where the two `cache` meanings would part. Must land before the first task that links `nilusr_engine` (9 at the latest), which cannot link while `studio_glue.cpp` exists. **Done 2026-09-28 (b3cc479); Cemu acceptance met — §9.8.** Census identical on both maps and both images. Two pre-existing bugs it exposed were fixed on the way: e8c260c and cd1ef3a. `studio_glue.cpp` is deleted; the default build now links the three modules too (option (a)); the five methods are exported through a hl2u-only variant of the datacache module, because the probe links `ModelInfo.cpp`'s |
 | 3 | **`Sys_InitMemory` and CPU count**: give `sys_dll.cpp`'s `LINUX` branch a `__WIIU__` branch that reports the application partition instead of reading `/proc/meminfo`, the same way the README's CPU-count note replaced `/proc/cpuinfo` with `OSGetCoreCount()` | a one-file test harness (or `hl2u` itself, behind an option) prints `host_parms.memsize` and does not `Sys_Error`. The number is checked against `wiiu::reportMemory`'s, not asserted. **Branch written, never executed (2026-09-28, 0a3b0a4).** `sys_dll.cpp` has a `__WIIU__` branch ahead of the `LINUX` one. It takes the application's MEM2 arena from `OSGetMemBound( OS_MEM2 )`, which R8-A measured at 1020 MiB under Cemu 2.6. That value then goes through the same quarter-and-clamp arithmetic as Linux's `MemTotal`, so ~255 MiB of `memsize` is expected, not observed. `sys_dll.cpp` is in the compile-only `nilusr_engine_bootstrap`, so no image runs it yet. The CPU-count half was already done (README) |
 | 4 | **`NET_Init`**: find out whether `OpenSocketInternal( NS_CLIENT, … )` succeeds under Cemu. The fix this row used to prescribe, calling `socket_lib_init()`, is already done: wut's `__init_wut` → `__init_wut_socket` calls it before `main()` (§9.3, corrected 2026-09-28), and a plain `socket()` has returned a descriptor under Cemu. That leaves the bind and the `USE_IPNAME` path, which nobody has run. If they fail, the fallback is still a `__WIIU__` branch on that one call that drops `OSOCKET_FLAG_FAIL` | `NET_Init(false)` returns without `Sys_Exit`, under Cemu, with the result of the socket open logged either way. `NET_ConfigLoopbackBuffers(true)` having run is the part a listen server actually needs |
 | 5 | **`gameinfo.txt` for real**: replace `BringUpFileSystem`'s hardcoded path list with `FileSystem_LoadSearchPaths`, or prove the two produce the same search path set and keep the hardcoded one | `g_pFullFileSystem->PrintSearchPaths()` before and after are the same set, or the difference is enumerated and justified. This is the last point at which the two sequences can disagree about where content is |
@@ -2846,6 +2846,13 @@ fails.
 
 #### The start-up thread stall, counted
 
+**Superseded (2aaa6eb): this was not a Cemu flake, and relaunching was the
+wrong advice.** It is a lost wakeup in Cemu's `OSFastMutex`/`OSFastCond`,
+which tier0's pthread-backed `CThreadEvent` sat on; on `__WIIU__` that event
+now uses coreinit's `OSEvent`, and the stall went from 10/30 launches to
+0/30. docs/TESTING.md, "The 60 s start-up stall", has the mechanism and the
+counts. What follows is the record as it stood before that.
+
 The known flake is a 60 s stall followed by `Thread failed to initialize`.
 That message is `CThread::Start`'s (`public/tier0/threadtools.inl:191`),
 printed when `WaitForCreateComplete` times out after 60 s. In every
@@ -2877,7 +2884,8 @@ stack `CThreadEvent` that the child thread signals, possibly after
   `CMakeLists.txt` with the same sources and flags, and the probe still
   links it by name.
 - The cause of the faster mounting, and whether the stall rate really
-  changed.
+  changed. (The stall is explained and fixed since: see the note at the top
+  of "The start-up thread stall, counted".)
 
 ### 9.8 Task 2b result (2026-09-28): models through `g_pMDLCache`, `studio_glue.cpp` deleted
 
@@ -2886,8 +2894,8 @@ gets the `.mdl` and `.vvd` from `g_pMDLCache`, and `mdl_anim.cpp` builds
 its `CStudioHdr` from the cache's header. The five `studiohdr_t` /
 `virtualgroup_t` methods are datacache's own. The default build links
 datacache, studiorender and vphysics too, so there is one model path.
-**Built and linked in both configurations. Not yet run under Cemu**:
-"Not verified" below lists what the run has to show.
+**Built, linked and accepted under Cemu in both configurations**
+("Under Cemu" below).
 
 #### The design
 
@@ -2902,7 +2910,7 @@ datacache, studiorender and vphysics too, so there is one model path.
   `.vtx` consumer is `GetHardwareData`, which builds studiorender's meshes
   and frees the file, and the port does not draw through studiorender.
   `mdl_load.cpp` reads the `.vtx` itself and calls the vendored
-  `StudioByteSwap::ByteswapVTX`. (WORLD.md Â§9.19.3.)
+  `StudioByteSwap::ByteswapVTX`. (WORLD.md §9.19.3.)
 - **Where the handle lives on a v44 model.** It goes in a `studiohdr2_t`
   that datacache synthesises. `CMDLCache::ReadFileNative` already pads any
   header with `studiohdr2index == 0` with a zeroed `studiohdr2_t`, and
@@ -2910,7 +2918,7 @@ datacache, studiorender and vphysics too, so there is one model path.
   keeps `virtualModel` in `studiohdr2_t`, not in `studiohdr_t` as stock
   2013 does, so without the padding its old models would have nowhere to
   keep one. That removes the reason for studio_glue's side table
-  (WORLD.md Â§9.10.9). The one constraint is order: the byteswap has to run
+  (WORLD.md §9.10.9). The one constraint is order: the byteswap has to run
   before the padding, because the padding reads `studiohdr2index` and
   writes `length`.
 - **The byteswap, in `datacache/mdlcache.cpp` under `// HL2U:`.** There are
@@ -2925,7 +2933,7 @@ datacache, studiorender and vphysics too, so there is one model path.
      refuses anything that does not start `IDST`, so `ReadMDLFile`'s own id
      check still rejects non-models.
   3. and 4. `VerifyHeaders` swaps the fields it compares in its header-only
-     `.vvd`/`.vtx` reads. This code runs only at `developer` â‰¥ 2. Without
+     `.vvd`/`.vtx` reads. This code runs only at `developer` ≥ 2. Without
      the swap, every model would fail verification there.
   5. `ProcessDataIntoCache`'s `MDLCACHE_VERTEXES` case runs `ByteswapVVD`
      into a temporary, before `BuildAndCacheVertexData` checks
@@ -2936,7 +2944,7 @@ datacache, studiorender and vphysics too, so there is one model path.
      reaches this case today; it is the path studiorender will take.
   7. `MDLCACHE_ANIMBLOCK` swaps the block in place with
      `world::SwapAnimBlock`, before `CacheData`. That is the port's
-     per-block `.ani` swap (WORLD.md Â§9.10.11), moved verbatim into
+     per-block `.ani` swap (WORLD.md §9.10.11), moved verbatim into
      `src/world/ani_swap.cpp`. The cache reads one block at a time, so the
      walk is now bounded by the block, and it needs no "already swapped"
      flag: each load is a fresh read. `ani_swap.cpp` is compiled into
@@ -2956,11 +2964,11 @@ datacache, studiorender and vphysics too, so there is one model path.
   variant. The probe keeps `nilusr_datacache_module.o`, whose exports file
   is unchanged and still exports nothing. **This is a bridge.** When
   `nilusr_engine` joins hl2u's line (task 9 at the latest), delete the
-  variant and let `ModelInfo.cpp`'s copies win, as Â§3.5's table already
+  variant and let `ModelInfo.cpp`'s copies win, as §3.5's table already
   says. That exports file carries the same instruction. The two sets
   differ only in `g_MDLCache` versus `g_pMDLCache`: they read the same
   handle and call into the same cache.
-- **Â§9.6 item 6's hazard is closed by construction.** The one image now
+- **§9.6 item 6's hazard is closed by construction.** The one image now
   has a single definition of each method, and `FindModel` stores what
   `GetStudioHdr` reads: an `MDLHandle_t`, in both.
 
@@ -2968,7 +2976,7 @@ datacache, studiorender and vphysics too, so there is one model path.
 
 `studio_glue.cpp` could only be deleted if the default image had
 somewhere else to get models. The alternative was to keep it for the
-default build only: two model paths, with Â§9.6 item 6's two meanings of
+default build only: two model paths, with §9.6 item 6's two meanings of
 `virtualgroup_t::cache` kept alive in one of them. That would have defeated
 the task. So `nilusr_studiorender`, `nilusr_datacache`,
 `nilusr_mathlib_polyhedron`, `nilusr_ivp`, `nilusr_vphysics`,
@@ -2977,7 +2985,7 @@ block moved out of `if(HL2U_FULL_ENGINE)` unchanged, apart from the edits
 named above. `HL2U_FULL_ENGINE_HL2U_LIBS` became the unconditional
 `HL2U_ENGINE_MODULE_LIBS`. `HL2U_LINKS_ENGINE_MODULES` is now set in both
 configurations, so the default image's main group Connects/Inits the same
-nine systems Â§9.7 lists for the full image. vphysics cannot be left out:
+nine systems §9.7 lists for the full image. vphysics cannot be left out:
 `CMDLCache::Connect` fails unless `g_pPhysicsCollision` and
 `g_pStudioRender` are connected.
 
@@ -2995,7 +3003,7 @@ modulo paths), with R10-B's uncommitted instrumentation absent:
 | loaded (`size` dec) | 6,918,044 | 12,420,560 | **+5,502,516** (5.25 MiB) |
 | `hl2u.rpx` | 4,408,082 | 5,519,495 | +1,111,413 |
 
-These are Â§9.6's task-1 numbers again, now paid by the default image:
+These are §9.6's task-1 numbers again, now paid by the default image:
 `.bss` is almost entirely `g_StudioRender` (3.69 MB, zero-fill). Build
 time at `-j8`: a clean default build of HEAD took 3 min 50 s, and the
 incremental build to "after" took another 2 min 42 s, almost all of it
@@ -3010,7 +3018,7 @@ of which hl2u links.
   `cmake --build .`, all targets, 14 min 24 s from clean): 0 `undefined
   reference`, 0 `multiple definition`, 0 `discarded section`.
 - **`tools/interface_audit.py`:** default **44/44 PASS** (was 37/37; the
-  seven new strings are the three modules' own, as in Â§9.6). Full
+  seven new strings are the three modules' own, as in §9.6). Full
   **44/44 PASS** (unchanged).
 - **Who wins the five**, from a link map of the default image (relinked to
   a scratch path, byte-identical to the build's output). `FindModel`,
@@ -3021,15 +3029,15 @@ of which hl2u links.
   `world::SwapAnimBlock` is live, from the same module. In
   `hl2u_linkprobe.elf` the five are `ModelInfo.o`'s, and the probe's
   `nilusr_datacache_module.o` still has them as `t`.
-- **Module boundary.** `nm --extern-only --defined-only â€¦ | awk '$2 ~
+- **Module boundary.** `nm --extern-only --defined-only … | awk '$2 ~
   /^[TDBR]$/'` prints exactly the five for `nilusr_datacache_hl2u_module.o`
-  and nothing for the other four modules. docs/TESTING.md Â§9 says "nothing
+  and nothing for the other four modules. docs/TESTING.md §9 says "nothing
   for all five modules" and now needs that exception written in.
   `world::SwapAnimBlock` is `t`.
 - **Full image size.** Against `build_full`'s HEAD image, identical to
-  Â§9.7's: `.text` âˆ’3,628 bytes (studio_glue's code out; datacache's four
+  §9.7's: `.text` −3,628 bytes (studio_glue's code out; datacache's four
   methods kept, since they are now referenced; `ani_swap` and the
-  `// HL2U:` helpers in). Loaded total 12,424,300 â†’ 12,420,624. `.data`
+  `// HL2U:` helpers in). Loaded total 12,424,300 → 12,420,624. `.data`
   differs by a few hundred bytes of `__FILE__` strings because the after
   image was built under a longer path, so it is not a real delta.
 
@@ -3054,43 +3062,119 @@ observations of a run:
   4 MB more is expected after a map load, on top of the default image's
   5.25 MiB.
 
-#### Not verified â€” the Cemu run this needs
+#### Under Cemu (2026-09-28): acceptance met
 
-Nothing here has executed. The run is `background01 freeze` and
-`d1_trainstation_01 freeze` on both images (`art/def_after.rpx` and
-`art/full_after.rpx`, built clean from HEAD + this change). It should be
-compared against Â§9.7's post-change logs of the same maps. The log has to
-show:
+**Images.** `build/` (default) and `build_full` (full), built in-tree. The
+census and memory runs used HEAD 2aaa6eb: b3cc479 plus R10-B's `OSEvent`
+thread fix. The final confirmation runs used e8c260c plus the `mdl_anim.cpp`
+fix below. Both images now differ in loaded size by 0 bytes (12,418,048
+each). **Before** is §9.7's post-change logs and screenshots of the same two
+maps (task 2's images). Each run was `background01 freeze` or
+`d1_trainstation_01 freeze`, captured twice, 3 s apart, starting 6 s after
+the first frame report. `hl2u_map.txt` and `settings.xml` were restored at
+the end (MD5 checked). None of the 45 launches of an image carrying the thread fix stalled (the pre-2b image, which predates it, stalled 2 of 3), in line with the
+thread fix.
 
-1. **Unchanged census.** The `mdl:`/`world:`/`anim:` lines are identical
-   apart from the timing counters Â§9.7 already names. On d1 that means
-   86 prop models loaded, 0 failed; 155 models, 307 materials resolved,
-   0 unresolved; 48 materials outside the first texture directory; 0
-   tristrips, 0 triangles rejected; 17 skeletal models, most bones 72;
-   `bind pose x poseToBone worst deviation from identity 0.000023 - OK`;
-   155 static meshes built; `posing ON - 17 model(s) posed, 0 left in the
-   bind pose`, with every per-model line (`female_07 -> idle_subtle (72/72
-   bones)` and the rest) the same. This includes citizens, whose
-   `$includemodel`s are where Â§9.6 item 6's two meanings of `cache` would
-   have parted.
-2. **No new warnings:** no `HL2U: MDLCache: Byteswapâ€¦ failed`, no
-   `refused as malformed`, no `would not load` / `no usable .vvd` /
-   `fixup(s)`, no `MDLCache: â€¦ needs to be recompiled`, and no `Failed
-   load of .VVD`.
-3. **Expected differences:** the four `HL2U: studio: anim library â€¦` lines
-   are gone (they were studio_glue's). The default image's `app system
-   group [main]` line lists 9 systems, and its `g_pMDLCache` and friends
-   are non-NULL.
-4. **Memory and time:** the `mem` checkpoints, especially "after map
-   load" (Â§9.7: default d1 730/728 MiB, full d1 726/720), with the delta
-   attributed. Map-load time, since every anim block is now read and
-   swapped at load.
-5. **Pictures:** screenshots match outside the citizens' box and the FPS
-   digits, as in Â§9.7.
+- **Census.** `mdl:`/`world:`/`anim:` lines were compared with
+  `scratchpad/r10a/census.py`, which drops the timing counters §9.7 already
+  names (clock, decodes, cycle/pose checksum, last-decode bones).
+  - **d1, both images: identical, 150 of 150 lines.** That covers 86 prop
+    models loaded, 0 failed; 155 models, 307 materials, 0 unresolved; 48
+    outside the first texture directory; 0 tristrips, 0 rejected; 17
+    skeletons, most bones 72; `bind pose x poseToBone worst deviation from
+    identity 0.000023 - OK`; 155 static meshes; `posing ON - 17 model(s)
+    posed, 0 left in the bind pose`. Every per-model pose line matches,
+    citizens included (`female_07 -> idle_subtle (72/72 bones)` and the
+    rest).
+  - **background01, both images:** 93 of 93 lines identical, once the fix
+    below was in. Before it, the *first* frame's
+    `frustum ON pvs ON - 967 of 1811 surface(s) gathered, drew 1004 … 2826
+    triangle(s)` read 964 / 1001 / 2813 (with 4815 dynamic verts instead of
+    4834) in 6 of 11 post-2b runs. The same HEAD with 2b reverted gave 967
+    in 5 of 5. That is too consistent to call noise, although R8-A had once
+    seen 963 at an older HEAD. The cause was not in the model path.
+    `DrawWorld` grew `g_SurfaceVisFrame` with `EnsureCount`, which leaves
+    new slots uninitialised, and `RecurseWorld` skips a surface whose slot
+    equals the current pass number. So whatever the heap left there dropped
+    visible surfaces from a map's first pass or two. The model cache
+    changes what the heap holds, so it made the hit frequent. Fixed in
+    **e8c260c** (new slots start at −1): 967 in 9 of 9 runs since.
+- **No new warnings** in any run. There are no `MDLCache: Byteswap… failed`,
+  `refused as malformed`, `would not load`, `no usable .vvd`, `fixup(s)`,
+  `needs to be recompiled` or `Failed load of .VVD` lines. The four
+  `studio: anim library …` lines are gone, as expected. Both images list
+  9 systems in `app system group [main]`, and `g_pMDLCache` is non-NULL in
+  both.
+- **Pictures** were compared on the client area (the baselines are whole
+  window captures, aligned at +8,+51), counting pixels that differ by more
+  than 8.
+  - Menu: 2 pixels, on the bottom edge row, in every pair.
+  - d1: every other differing pixel is inside the animated citizens' box
+    or the FPS digits.
+  - The one exception was a Cemu toast ("default" / "Player 1: steam")
+    caught top-left in one shot, which is Cemu's, not the port's.
+- **Memory**, as largest block / total in 8 MiB chunks, after map load:
 
-Also not verified: `ThreadInMainThread()` being true on the loading thread
-(the cache's `ProcessPendingAsync` returns early otherwise, which would
-show as `no usable .vvd`); `AsyncRead` with `FSASYNC_FLAGS_SYNC` on a file
-inside a VPK at a non-zero offset (anim blocks), which the port had never
-exercised; and teardown (`UnloadModels` releasing handles on a map change,
-and `CMDLCache::Shutdown` at exit).
+  | | before (§9.7) | after | |
+  |---|---|---|---|
+  | d1, full image | 726 / 720 MiB | 722 / 720 MiB | −4 MiB largest block, with the image unchanged: the extra anim blocks (8.49 MB read vs 4.41 MB, predicted +4.1 MB) |
+  | d1, default image | 730 / 728 | 722 / 720 | −8: +5.25 MiB image plus the same blocks |
+  | background01, full | 836 / 832 | 834 / 832 | −2 |
+  | background01, default | 841 / 840 | 834 / 832 | −7 |
+
+  "Before filesystem" moved 995/992 → 991/984 in the default image. That is
+  the image growth §9.6 measured for the full image.
+- **Time**, from launch timestamps. Launch to `main()` was 3.00 s both ways.
+  `main()` to the first frame report went from 5.93 to 5.45 s (default d1)
+  and from 6.05 to 5.40 s (full d1). BSP start to "posed" went from 2.41 to
+  2.35 s and from 2.39 to 2.30 s. The citizens' phase is the only one that
+  got slower, 0.54 → 0.75 s, which is every anim block now being read and
+  swapped at load. The overall gain is the thread fix's mounting time, not
+  this change's.
+
+**Map change without a restart.** The port has one: `uitest` scripts NEW
+GAME → chapter picker → Play, which execs `cfg/chapter1.cfg` → `map
+d1_trainstation_01` → `ChangeMap` → `UnloadModels` (releases every handle) →
+load.
+
+- It works in both images: after the change, 86 props loaded, 0 failed, and
+  17 models posed. The d1 load-census lines are identical to a fresh d1
+  boot.
+- It exposed a second pre-existing bug. `mdl_anim.cpp`'s three `worst …`
+  censuses were run-long peaks that held `CStudioModel` pointers, so after
+  `UnloadModels` they pointed at freed models. `ReportAnimation`
+  dereferenced them, and the title froze about 3 s into the new map
+  whenever the new map had not yet beaten the old peak. The pre-2b image
+  froze the same way; the post-2b quit image froze 2 of 2. They are reset
+  per map now (cd1ef3a). With that, 3 of 3 map changes stayed live and reached exit.
+- **Handle release is shown directly.** A temporary build logged
+  `CMDLCache::Shutdown`'s dictionary at exit. After `background01` → d1 it
+  held **170 MDLs with 197 references outstanding**, exactly what a fresh
+  d1 boot holds (155 loader models plus 15 `$includemodel`s). Nothing from
+  the menu map survived the change.
+- Memory after the change: 834 → 649 MiB. The same map change with the
+  pre-2b image reads 841 → 657 MiB, so the 73 MiB that a changed-to d1 sits
+  below a fresh d1 boot predates this and is not the model cache.
+
+**Exit path.** A temporary, uncommitted build requested exit at frame 900
+and logged each step.
+
+- Fresh d1 run: the loop left with 155 models held, and
+  `CMDLCache::Shutdown` flushed 170 MDLs / 197 references in about 6 ms.
+  The main group shut down in 37 ms and the base group in 396–425 ms, then
+  `coreinit.exit(0)`. The same happens after a map change (main group 39 ms,
+  base group 236–362 ms).
+- The only other line is the known `ingamedialogconfig.vdf` write failure
+  (§9.7).
+- `main()` never calls `UnloadModels` at exit. The cache's `Shutdown` frees
+  everything with the references still held, and `Release` after that is a
+  no-op, as designed.
+
+#### Not verified
+
+- Real hardware.
+- The `.vtx` swap on the `GetHardwareData` path, which nothing calls yet.
+  `.phy` is not swapped either, and nothing calls `GetVCollide` yet.
+- `developer` ≥ 2, which is where `VerifyHeaders`' header swaps run.
+- Maps other than the two above, and content that hits a refused animation
+  (the host-side walk predicts none).
