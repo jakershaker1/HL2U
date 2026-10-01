@@ -2304,7 +2304,7 @@ next one to have started.
 | 3 | **`Sys_InitMemory` and CPU count**: give `sys_dll.cpp`'s `LINUX` branch a `__WIIU__` branch that reports the application partition instead of reading `/proc/meminfo`, the same way the README's CPU-count note replaced `/proc/cpuinfo` with `OSGetCoreCount()` | a one-file test harness (or `hl2u` itself, behind an option) prints `host_parms.memsize` and does not `Sys_Error`. The number is checked against `wiiu::reportMemory`'s, not asserted. **Branch written, never executed (2026-09-28, 0a3b0a4).** `sys_dll.cpp` has a `__WIIU__` branch ahead of the `LINUX` one. It takes the application's MEM2 arena from `OSGetMemBound( OS_MEM2 )`, which R8-A measured at 1020 MiB under Cemu 2.6. That value then goes through the same quarter-and-clamp arithmetic as Linux's `MemTotal`, so ~255 MiB of `memsize` is expected, not observed. `sys_dll.cpp` is in the compile-only `nilusr_engine_bootstrap`, so no image runs it yet. The CPU-count half was already done (README) |
 | 4 | **`NET_Init`**: find out whether `OpenSocketInternal( NS_CLIENT, … )` succeeds under Cemu. The fix this row used to prescribe, calling `socket_lib_init()`, is already done: wut's `__init_wut` → `__init_wut_socket` calls it before `main()` (§9.3, corrected 2026-09-28), and a plain `socket()` has returned a descriptor under Cemu. That leaves the bind and the `USE_IPNAME` path, which nobody has run. If they fail, the fallback is still a `__WIIU__` branch on that one call that drops `OSOCKET_FLAG_FAIL` | `NET_Init(false)` returns without `Sys_Exit`, under Cemu, with the result of the socket open logged either way. `NET_ConfigLoopbackBuffers(true)` having run is the part a listen server actually needs |
 | 5 | **`gameinfo.txt` for real**: replace `BringUpFileSystem`'s hardcoded path list with `FileSystem_LoadSearchPaths`, or prove the two produce the same search path set and keep the hardcoded one | `g_pFullFileSystem->PrintSearchPaths()` before and after are the same set, or the difference is enumerated and justified. This is the last point at which the two sequences can disagree about where content is. **Measured 2026-10-01, list kept — §9.10.** Valve's loader mounts no VPK here: the devoptab-prefixed `getcwd()` makes its base directory relative, and the card is not in the Steam layout its `gameinfo.txt` describes. Eight differences enumerated; the three changes that would close them are listed there |
-| 6 | **`videomode` and `game`**: add `CVideoMode_MaterialSystem` and `sys_stubwind.cpp`'s `CGame` to the image, call `game->Init(NULL)` and `videomode->Init()` from the group's `PreInit`, and let `videomode->CreateGameWindow()` do the `SetMode` that `BringUpMaterialSystem` does today | the GX2 device comes up at the same resolution by the same route (`wiiu::getTVSize` is what both call) and the frame still draws. `videomode->GetModeWidth()` agrees with `ISurface::GetScreenSize` — the "two answers to how big is the screen" check `main.cpp:1179` already documents |
+| 6 | **`videomode` and `game`**: add `CVideoMode_MaterialSystem` and `sys_stubwind.cpp`'s `CGame` to the image, call `game->Init(NULL)` and `videomode->Init()` from the group's `PreInit`, and let `videomode->CreateGameWindow()` do the `SetMode` that `BringUpMaterialSystem` does today | the GX2 device comes up at the same resolution by the same route (`wiiu::getTVSize` is what both call) and the frame still draws. `videomode->GetModeWidth()` agrees with `ISurface::GetScreenSize` — the "two answers to how big is the screen" check `main.cpp:1179` already documents. **Stopped at the link measurement 2026-10-01 — §9.11.** `sys_getmodes.cpp` pulls 188 of `nilusr_engine`'s 217 objects, leaves 80 symbols undefined and collides 32 times (21 with the world module): it is task 9's link |
 | 7 | **`materials->ModInit()` + `InitMaterialSystemConfig()`**, with content mounted this time. This is the six-crash call chain, re-attempted on the premise §9.1 states and does not assume | it returns, and the standard textures exist without `EndLightmapAllocation()` being used as a lever. If it crashes, the *sixth* crash site is recorded — the previous attempt's value was thrown away when it was abandoned. **Done 2026-09-30 — §9.9.** The cause was not content: the GX2 backend answered `IsUsingGraphics()` true before `SetMode`, which sent the first config update down the live-device path. With that fixed, `ModInit`, the config and `UpdateConfig` run in Valve's order and return; `SetMode` creates the standard textures; `EndLightmapAllocation()` is no longer used as a lever; frames, census and memory unchanged |
 | 8 | **`Sys_InitGame` up to but not including `Host_Init`**: `InitMathlib`, `Sys_Init`, `Sys_InitMemory`, with `host_parms` filled in from the group | the function reaches the `TRACEINIT( Host_Init… )` line. Logged, then returned from early behind a temporary flag |
 | 9 | **`Host_Init(false)`**, reached through `CModAppSystemGroup` so that `ClientDLL_Load`/`ServerDLL_Load` and the shared-app-system merge run for real | `host_initialized == true`. Every one of the 33 `TRACEINIT` steps logged as entered and returned; the first one that does not is the next task |
@@ -3591,3 +3591,96 @@ run per map.
 - **Memory.** Every checkpoint is identical.
 
 The experiment build is not committed.
+
+### 9.11 Task 6 (2026-10-01): stopped at the link measurement
+
+Task 6 is not done. Nothing about it is committed except this record. It
+asked for `CVideoMode_MaterialSystem` (`engine/sys_getmodes.cpp`) and
+`CGame` (`engine/sys_stubwind.cpp`) on `hl2u`'s link line. It also said to
+stop if that link turned out to be large or to collide with the world module
+(§3.3), because then it is task 9's link. It is both.
+
+#### What was measured
+
+- `sys_getmodes.cpp` was compiled standalone with `nilusr_engine`'s flags.
+  It compiles cleanly, as §5's note says, and needs 65 symbols. 16 of them
+  are not in `hl2u.elf`:
+  - `g_pMaterialSystemConfig`, `OverrideMaterialSystemConfig`,
+    `InitStartupScreen` and `g_LostVideoMemory`, from `matsys_interface.o`
+  - `ClientDLL_HudVidInit`, from `cdll_engine_int.o`
+  - `CL_GetBackgroundLevelName` and `g_pVideoRecorder`, from `cl_main.o`
+  - `Cbuf_AddText`, from `cmd.o`
+  - `Shader_SwapBuffers`, from `gl_shader.o`
+  - `Sys_Error` and `g_bTextMode`, from `sys_dll.o`
+  - `va`, from `common.o`
+  - `g_pFileSystem`, from `filesystem_engine.o`
+  - `g_pHammer`, from `sys_dll2.o`
+  - `game`, from `sys_stubwind.o`
+  - `TGAWriter::WriteToBuffer`, from `nilusr_bitmap` (already linked)
+- `sys_stubwind.o` on its own is self-contained. It needs only
+  `operator delete` and two typeinfo vtables. Its `CGame::Init` is
+  `return true`.
+- **The probe link.** `hl2u`'s own `link.txt`, plus the two objects, plus
+  `libnilusr_engine_bootstrap.a` and `build_full`'s `libnilusr_engine.a`,
+  added as ordinary (not whole) archives so the linker pulls only what is
+  referenced. The result:
+  - **188 of `libnilusr_engine.a`'s 217 objects and 16 of the bootstrap
+    archive's 19** are pulled in. That includes `cl_main`, `sv_main`,
+    `host`, `cdll_engine_int`, `gl_rsurf`, `modelloader`, `snd_dma`,
+    `matchmaking*` and `hltv*`. That is the engine, not a video-mode
+    object.
+  - **80 distinct undefined symbols.** They are libraries the engine needs
+    and `hl2u` does not link: 33 from displacement/BSP common code
+    (`CCoreDispInfo`, `CDispUtilsHelper`, `CPowerInfo`, …), 20 from
+    `matsys_controls` (`CProceduralTexturePanel`, `CCurveEditorPanel`), 9
+    from `dmxloader`, 8 from `zip_utils`, 5 tier0 platform functions (clock
+    speed, page size, CPU frequency), 4 from `CBlockingUDPSocket`, and
+    `Plat_GetPagedPoolInfo`.
+  - **32 multiple definitions.** 21 are against the port's world module:
+    - `bsp_load.cpp`: `host_state`, `CCommonHostState::SetWorldModel`,
+      `materialSortInfoArray`
+    - `bsp_render.cpp`: `r_surfacevisframe`, `d_lightstylevalue`,
+      `SurfHasBumpedLightmaps`, `DispInfo_IndexArray`,
+      `CDebugOverlay::AddLineOverlay`
+    - `bsp_swap.cpp`: the `dheader_t`/`lump_t` datadesc transcription, 8
+      symbols
+    - `sky_draw.cpp`: `g_CurrentView*` and `mat_loadtextures`
+
+    The other 11:
+    - 5 are the §9.8 bridge: `studiohdr_t`/`virtualgroup_t` methods
+      against `nilusr_datacache_hl2u_module.o`
+    - 2 are against `engine_vgui.cpp` (`vgui_nav_lock*`)
+    - 4 are against vendored libraries: `COM_GetModDirectory`
+      (materialsystem's `shadersystem.cpp`), `mat_debugalttab`
+      (`cmaterialsystem.cpp`), `cl_language` (vgui_surfacelib's
+      `linuxfont.cpp`) and `g_pSourceVR` (gameui)
+
+  `build_full`'s `libnilusr_engine.a` dates from 2026-09-28 and was not
+  rebuilt for this probe. Its object list may lag HEAD by a file or two;
+  the shape of the result does not depend on that.
+
+#### Reading
+
+`CVideoMode_MaterialSystem` cannot come in alone. Its first undefined
+symbols reach `matsys_interface.o` and `sys_dll.o`, and from there the link
+pulls in the client, the server and the renderer. Every one of the 21
+world-module collisions is a symbol that §3.5's table already gives to the
+engine. Resolving them is the world-module retirement, and the 80 missing
+symbols are the libraries that `hl2u_linkprobe` already links. That is task
+9's link.
+
+Stand-ins for the 16 symbols, written into the port, would make task 6 link
+on its own. They would be port re-implementations of `matsys_interface.cpp`,
+`cmd.cpp` and `cl_main.cpp` functions, each one a future collision. The
+keep-1:1 rule argues against that, and the lead's brief said to stop here.
+`CGame` alone could be linked cheaply (`sys_stubwind.o` needs nothing).
+That alone would buy a `game->Init(NULL)` that returns true, and it would
+need `nilusr_engine_bootstrap` or that one object on `hl2u`'s line, which is
+a CMake change.
+
+#### State
+
+- `main.cpp` still does `SetMode` itself, in Valve's order (§9.9).
+- Its placeholder comment already names `sys_getmodes.cpp` as the file the
+  block stands in for.
+- No source change was made for this task.
