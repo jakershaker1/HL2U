@@ -66,15 +66,10 @@ extern void HL2U_ReportInputPolls();
 #include <cstdint>
 #include <cstring>
 
-// Owned by materialsystem, whose header is not on this target's include path.
-// Declared rather than included so the one call below does not require opening
-// that directory up.
+// Owned by materialsystem (colorspace.cpp), whose header is not on this
+// target's include path. Read once, to log that ColorSpace::SetGamma has run:
+// CMaterialSystem::OverrideConfig's no-device branch builds it during ModInit.
 extern float g_LinearToVertex[4096];
-namespace ColorSpace
-{
-    void SetGamma(float screenGamma, float texGamma,
-                  float overbright, bool allowCheats, bool linearFrameBuffer);
-}
 
 namespace {
 
@@ -1091,25 +1086,67 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
     // second thread — which none of the GX2 layer is ready for yet.
     pMaterials->AllowThreading(false, -1);
 
-    // NOT calling ModInit()/UpdateConfig() here, deliberately.
+    // The engine's material-system startup, in the engine's order, as far as
+    // it reaches the material system. Three steps, three owners:
     //
-    // Both funnel into ReadConfigFromConVars() -> ReloadMaterials(), which
-    // uncaches and rebuilds every material and texture. That is a response to
-    // a config change *at runtime*; at first boot there is nothing to reload -
-    // no material has ever been loaded. Running it walks the texture manager's
-    // bookkeeping in a state upstream never sees (zero content mounted, so
-    // every standard texture is unreferenced the moment it is created), and it
-    // crashed six different ways in a row, each fix moving the fault a few
-    // instructions further along the same call chain.
+    //   1. CEngineAPI::OnStartup (engine/sys_dll2.cpp): materials->ModInit(),
+    //      then InitMaterialSystemConfig() (engine/matsys_interface.cpp).
+    //   2. CEngineAPI::ModInit -> videomode->CreateGameWindow ->
+    //      CVideoMode_MaterialSystem::SetMode (engine/sys_getmodes.cpp):
+    //      materials->SetMode with a copy of g_pMaterialSystemConfig.
+    //   3. Host_Init -> InitMaterialSystem -> UpdateMaterialSystemConfig:
+    //      materials->UpdateConfig(false).
     //
-    // SetMode() below is what actually brings the device up, and it does not
-    // need any of that. The MaterialSystem_Config_t constructor already
-    // supplies sane defaults, so build one directly rather than asking for the
-    // generated config. The m_bGeneratedConfig asserts this skips are all
-    // compiled out in release.
-    MaterialSystem_Config_t config;
+    // matsys_interface.cpp and sys_getmodes.cpp are not on this image's link
+    // line yet, so the material-system calls they make are spelled out below
+    // and nothing else is. This block is a placeholder for those files, to be
+    // deleted when task 9 (docs/ENGINE_BRINGUP.md section 9.4) reaches
+    // Host_Init.
+    //
+    // ModInit/UpdateConfig used to be skipped here: they "crashed six
+    // different ways in a row". The cause was the GX2 backend reporting
+    // IsUsingGraphics() == true before SetMode, which sent the first config
+    // update down the live-device path (reload every material, draw a
+    // triangle per texture) with no device. With the backend answering
+    // honestly, the first config update takes OverrideConfig's no-device
+    // branch, and SetMode's first-mode-set branch allocates the standard
+    // textures. docs/ENGINE_BRINGUP.md section 9.9 has the reconstruction.
 
-    // The TV surface is the single source of truth for size.
+    // 1a. ModInit: GenerateConfigFromConfigKeyValues + UpdateConfig(false) +
+    //     ShaderSystem()->ModInit().
+    pMaterials->ModInit();
+
+    // 1b. InitMaterialSystemConfig( false ). Its registry reads and writes
+    //     (ReadVideoConfigInt and friends) and the command-line overrides
+    //     have no meaning on this console and are left out; what reaches the
+    //     material system is the following.
+    const MaterialSystem_Config_t* pSystemConfig =
+        &pMaterials->GetCurrentConfigForVideoCard();
+    {
+        MaterialSystem_Config_t config = *pSystemConfig;
+
+        // OverrideMaterialSystemConfig: the mod decides flashlight support
+        // when mat_supportflashlight is still -1. hl2 is not in the list
+        // that disables it.
+        ConVarRef mat_supportflashlight("mat_supportflashlight");
+        if (mat_supportflashlight.GetInt() == -1) {
+            mat_supportflashlight.SetValue(true);
+        }
+        config.m_bSupportFlashlight = mat_supportflashlight.GetBool();
+        pMaterials->OverrideConfig(config, false);
+
+        // "Force the convars to update -- need this due to threading".
+        g_pCVar->ProcessQueuedMaterialThreadConVarSets();
+
+        // UpdateMaterialSystemConfig().
+        pMaterials->UpdateConfig(false);
+    }
+    Msg("HL2U: material system ModInit + config done (dxlevel %d, %s)\n",
+        pSystemConfig->dxSupportLevel,
+        g_LinearToVertex[1024] != 0.0f ? "colour space tables built"
+                                       : "colour space tables EMPTY");
+
+    // 2. The mode set. The TV surface is the single source of truth for size.
     //
     // CGX2Framebuffer does not allocate a backbuffer, it borrows WHBGfx's,
     // whose size is whatever scan mode the console is in - 1080p under Cemu's
@@ -1131,6 +1168,12 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
                 nModeWidth, nModeHeight);
     }
 
+    // CVideoMode_MaterialSystem::SetMode starts from the generated config,
+    // not from a default-constructed one. That matters: SetMode writes the
+    // config it is given back into the mat_* convars, so a config that
+    // disagreed with g_config would make step 3's UpdateConfig see a change
+    // and take the live-device path after all.
+    MaterialSystem_Config_t config = *pSystemConfig;
     config.m_VideoMode.m_Width = nModeWidth;
     config.m_VideoMode.m_Height = nModeHeight;
     config.m_VideoMode.m_Format = IMAGE_FORMAT_RGBA8888;
@@ -1139,6 +1182,12 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
 
     // hwnd is meaningless on CafeOS; the GX2 backend ignores it and takes its
     // surfaces from WHBGfx.
+    //
+    // This is also where the standard textures (white, black, grey, flat
+    // normal, the fullbright lightmaps, the gamma tables) are created: it is
+    // the first mode set, so CMaterialSystem::SetMode restores the textures
+    // made before it and calls AllocateStandardTextures. The backend logs each
+    // one ("standard texture [...]").
     if (!pMaterials->SetMode(nullptr, config)) {
         Warning("HL2U: IMaterialSystem::SetMode FAILED - no GX2 device\n");
         return nullptr;
@@ -1146,48 +1195,32 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
     Msg("HL2U: GX2 device up at %dx%d\n",
         config.m_VideoMode.m_Width, config.m_VideoMode.m_Height);
 
-    // Build the colour-space tables.
-    //
-    // ColorSpace::LinearToLightmap converts every lightmap texel through
-    // g_LinearToVertex, and that table is filled by ColorSpace::SetGamma and
-    // nothing else. SetGamma is reached only from OverrideConfig, and only
-    // when it decides textures or lightmaps need redownloading - so the table
-    // stayed all zeros here and every lightmap texel converted to black.
-    // Uniformly black, with no error anywhere, which in a lit level reads as a
-    // lighting bug rather than a missing initialisation.
-    //
-    // Called directly rather than through OverrideConfig: the config path
-    // reaches this as a side effect of decisions about reloading, and a forced
-    // config update to get one table built is a large lever for a small job.
-    // Declared here rather than including materialsystem's private header,
-    // which is not on this target's include path.
-    {
-        ColorSpace::SetGamma(2.2f, 2.2f, OVERBRIGHT, false, false);
-        Msg("HL2U: colour space tables built (g_LinearToVertex[1024] = %f)\n",
-            g_LinearToVertex[1024]);
-    }
+    // 3. Host_Init's UpdateMaterialSystemConfig(). Expected to find nothing
+    //    to change: SetMode wrote g_config back into the convars.
+    const bool bLightmapsChanged = pMaterials->UpdateConfig(false);
+    Msg("HL2U: UpdateConfig after SetMode -> %s\n",
+        bLightmapsChanged ? "lightmaps need reloading" : "no change");
 
-    // Force the standard textures into existence.
-    //
-    // white, black, grey, flat-normal and the fullbright lightmap are created
-    // by CMaterialSystem::AllocateStandardTextures, which is private and is
-    // only reached from the device-restore and config-update paths - the same
-    // ModInit()/UpdateConfig() machinery this port deliberately skips, because
-    // both funnel into a full material reload that is unsafe with no content
-    // mounted.
-    //
-    // EndLightmapAllocation() calls it, and that is public. This is what the
-    // engine does at level load, so it is the intended route rather than a way
-    // round the encapsulation.
-    //
-    // Without it m_WhiteTextureHandle stays INVALID_SHADERAPI_TEXTURE_HANDLE,
-    // so BindStandardTexture(TEXTURE_WHITE) binds nothing at all - and a
-    // sampler with nothing bound does not read white, it reads whatever
-    // texture the previous draw left in that unit. Every VGUI fill then comes
-    // out modulated by a stray texel of some unrelated image.
-    pMaterials->BeginLightmapAllocation();
-    pMaterials->EndLightmapAllocation();
-    Msg("HL2U: standard textures allocated\n");
+    // Which named textures exist now. The first six are the texture
+    // manager's own. _rt_FullScreen is the material system's only render
+    // target, and it exists only with MATERIAL_INIT_ALLOCATE_FULLSCREEN_TEXTURE,
+    // which the engine's videomode asks for and this port does not. The
+    // _rt_* targets shaders sample (_rt_PowerOfTwoFB, _rt_FullFrameFB, ...)
+    // are the engine's InitWellKnownRenderTargets, run by Host_Init's
+    // InitMaterialSystem - so "no" is the expected answer for those here.
+    {
+        static const char* const s_ppTextures[] = {
+            "error", "white", "black", "grey", "greyalphazero", "normalize",
+            "_rt_FullScreen", "_rt_PowerOfTwoFB", "_rt_FullFrameFB",
+        };
+        char szLine[512];
+        int nLen = 0;
+        for (const char* pName : s_ppTextures) {
+            nLen += V_snprintf(szLine + nLen, sizeof(szLine) - nLen, " %s=%s",
+                               pName, pMaterials->IsTextureLoaded(pName) ? "yes" : "no");
+        }
+        Msg("HL2U: textures after mode set:%s\n", szLine);
+    }
 
     // Ask for a material that will not resolve, to confirm the material
     // dictionary and VMT lookup path run and fall back cleanly rather

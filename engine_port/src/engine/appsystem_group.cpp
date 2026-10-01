@@ -67,8 +67,9 @@
 //   game->Init, videomode->Init, InitRegistry and materials->ModInit +
 //   InitMaterialSystemConfig; section 9.4 tasks 6 and 7 re-open the first and
 //   last on their own terms. main.cpp still runs everything the material
-//   system needs *after* Init (AllowThreading, SetMode, SetGamma, the
-//   standard textures) itself, after this group's Startup().
+//   system needs *after* Init itself, after this group's Startup():
+//   AllowThreading, ModInit and the config (task 7, section 9.9), SetMode,
+//   and Host_Init's UpdateConfig.
 //=============================================================================
 
 #include "engine/appsystem_group.h"

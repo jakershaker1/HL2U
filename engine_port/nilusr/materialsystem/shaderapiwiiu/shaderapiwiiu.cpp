@@ -228,20 +228,19 @@ public:
     //--------------------------------------------------------------------------
     // Brings up everything that needs only GX2, without needing a video mode.
     //
-    // The material system creates and downloads textures during its own Init()
-    // and ModInit() - well before anyone calls SetMode(). If the texture
-    // manager does not exist by then, CanDownloadTextures() is false, every
-    // standard texture (error/white/black/grey/...) is created but never
-    // realised, and they all sit at refcount 0. The first config update then
-    // reaches CTextureManager::RemoveUnusedTextures(), which destroys and
-    // removes *all* of them in a single pass while iterating - and
-    // ITextureInternal::Destroy mutates the same map, invalidating the
-    // precomputed iNext. The loop then walks off the end of the map.
-    //
     // Only the framebuffer genuinely needs a mode set: it borrows WHBGfx's TV
     // colour/depth buffers. The texture, shader and render-state managers just
     // need GX2 itself, which wiiu::init() already brought up via WHBGfxInit()
     // before main() touches the material system. So create those on demand.
+    //
+    // History: this was added (61263b7) while IsUsingGraphics() still answered
+    // true before SetMode. That made the material system create, download
+    // and even draw before SetMode - ModInit's first config update reloaded
+    // every material and drew one triangle per texture through
+    // ForceAllTexturesIntoHardware - and with no managers that faulted.
+    // Building the managers early let that path survive; it did not make it
+    // the right path. Since IsUsingGraphics() reports the device honestly,
+    // nothing downloads or draws before SetMode, and SetMode itself calls this.
     //--------------------------------------------------------------------------
     void EnsureManagers()
     {
@@ -414,7 +413,30 @@ public:
     // IShaderDevice
     //--------------------------------------------------------------------------
     virtual int GetCurrentAdapter() const override { return 0; }
-    virtual bool IsUsingGraphics() const override { return true; }
+
+    // "Is there a device yet?" - true once SetMode has built the framebuffer,
+    // false before it. shaderapidx9 answers the same question the same way
+    // (CShaderDeviceDx8::IsUsingGraphics is IsActive(), g_pD3DDevice != NULL,
+    // and the D3D device is created by SetMode).
+    //
+    // This used to return true unconditionally, and the material system reads
+    // it as a branch on its own state, not as a capability:
+    //   - CMaterialSystem::OverrideConfig takes its "no device yet" branch
+    //     (store the config, build the gamma tables, return) only when this is
+    //     false. Answering true sent ModInit's first UpdateConfig down the
+    //     live-device branch instead: ReloadMaterials, CacheUsedMaterials,
+    //     ForceAllTexturesIntoHardware drawing a triangle per texture, then
+    //     Release/RestoreShaderObjects - all before SetMode, with no device.
+    //     That is the call chain behind the six crashes main.cpp used to
+    //     describe (docs/ENGINE_BRINGUP.md section 9.9).
+    //   - CMaterialSystem::SetMode allocates the standard textures, restores
+    //     the textures created before it and builds nothing else on the first
+    //     mode set - which it detects by this being false on entry. Answering
+    //     true made every mode set look like a second one, so the standard
+    //     textures never came from there.
+    //   - CTexture::DownloadTexture and CMaterial's Precache paths defer work
+    //     while this is false; SetMode's restore pass picks it up afterwards.
+    virtual bool IsUsingGraphics() const override { return m_pFramebuffer != NULL; }
     virtual void SpewDriverInfo() const override {}
     virtual ImageFormat GetBackBufferFormat() const override { return IMAGE_FORMAT_RGBA8888; }
 
@@ -453,9 +475,9 @@ public:
         (void)info;
 
         // The texture/shader/render-state managers may already exist -
-        // EnsureManagers() builds them the first time the material system
-        // asks for a texture, which happens well before this point. Only the
-        // framebuffer is genuinely mode-dependent, so only it is rebuilt here.
+        // EnsureManagers() is idempotent and CreateTexture() also calls it.
+        // Only the framebuffer is genuinely mode-dependent, so only it is
+        // rebuilt here. Building it is what turns IsUsingGraphics() true.
         EnsureManagers();
 
         if (m_pFramebuffer)
@@ -1054,6 +1076,17 @@ public:
         // the memory to a CPixelWriter in those terms, and the GX2 format it
         // was mapped to does not carry enough to get back here.
         m_pTextureManager->SetSourceFormat(handle.m_nID, (int)dstImageFormat);
+
+        // CMaterialSystem::AllocateStandardTextures names its textures in
+        // brackets ("[WHITE_TEXID]", ...); the only other bracketed names are
+        // the lightmap pages ("[lightmap N]"), which are left out. Logging
+        // them here is how a run shows which route created them, and when.
+        if (pDebugName && pDebugName[0] == '[' &&
+            V_strncmp(pDebugName, "[lightmap", 9) != 0)
+        {
+            Msg("HL2U: standard texture %s -> handle %u (%dx%d)\n",
+                pDebugName, (unsigned)handle.m_nID, width, height);
+        }
 
         return (ShaderAPITextureHandle_t)handle.m_nID;
     }
@@ -2031,8 +2064,10 @@ public:
 
     // Gates real texture uploads: ctexture.cpp skips the download entirely
     // when this is false, so leaving it at the stub default would mean no
-    // texture ever reaches the GPU. Upstream this tracks "device not lost";
-    // here it just means SetMode() has run.
+    // texture ever reaches the GPU. Upstream (CShaderAPIDx8) it is "device
+    // exists and is not lost"; here that is "SetMode() has run", the same
+    // condition as IsUsingGraphics(). Before SetMode it used to answer true
+    // as well, which made ReloadMaterials believe the device was ready.
     //
     // NOTE: cmaterialsystem.cpp also reads this as its "device ready" signal
     // when picking a thread mode, so returning true makes queued rendering
@@ -2041,7 +2076,7 @@ public:
     virtual bool CanDownloadTextures() const override
     {
         const_cast<CWiiUShaderAPI*>(this)->EnsureManagers();
-        return m_pTextureManager != NULL;
+        return IsUsingGraphics() && m_pTextureManager != NULL;
     }
 
     //--------------------------------------------------------------------------
@@ -2394,10 +2429,33 @@ public:
         info.m_nMaxDXSupportLevel = 90;
     }
 
+    // What CShaderDeviceMgrBase::GetRecommendedConfigurationInfo does when
+    // there is no dxsupport.cfg: refuse a dx level above the adapter's
+    // maximum, otherwise succeed and add nothing. There is no card table to
+    // match a console against, so this backend never reads the file.
+    //
+    // It used to return false. CMaterialSystem::GenerateConfigFromConfigKeyValues
+    // (run by ModInit) treats false as "no config for this card" and returns
+    // before it writes the config's flags, writes the convars, or sets
+    // m_bGeneratedConfig - so the first UpdateConfig compared a
+    // half-generated config against the convars and found differences
+    // (trilinear, anisotropy, AA samples, shadow depth texture) that each
+    // ask for a reload.
     virtual bool GetRecommendedConfigurationInfo(int nAdapter, int nDXLevel,
                                                  KeyValues* pConfiguration) override
     {
-        return false;
+        (void)pConfiguration;
+        MaterialAdapterInfo_t info;
+        GetAdapterInfo(nAdapter, info);
+        if (nDXLevel == 0)
+        {
+            nDXLevel = info.m_nDXSupportLevel;
+        }
+        if (nDXLevel < ABSOLUTE_MINIMUM_DXLEVEL)
+        {
+            nDXLevel = ABSOLUTE_MINIMUM_DXLEVEL;
+        }
+        return nDXLevel <= info.m_nMaxDXSupportLevel;
     }
 
     virtual int GetModeCount(int nAdapter) const override { return 1; }
