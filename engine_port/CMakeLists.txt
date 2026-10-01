@@ -1269,6 +1269,38 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_materialsystem nilusr_studio nilusr_tier3 nilusr_tier2
             nilusr_mathlib nilusr_build_settings)
 
+        # ------------------------------------------------------------------
+        # hl2u_rlight: Valve's render-BSP ray, R_LightVec, compiled unmodified.
+        #
+        # src/world/bsp_render.cpp uses it for the visibility test on the
+        # world lights it picks for each model - "can this point see the
+        # sky / reach this lamp" - which is what stopped indoor props being
+        # lit by the sun (docs/WORLD.md 9.14.6). Valve asks that question of
+        # the collision BSP, but the vendored cmodel*.cpp cannot link here
+        # without modelloader.cpp and every port-vs-engine collision that
+        # brings (measured, same section); gl_rlight.cpp links on its own.
+        #
+        # Same arrangement as hl2u_glwarp above, for the same reasons: hl2u's
+        # include list verbatim, not whole-archived (no InterfaceReg; every
+        # symbol used is referenced by name). The five symbols it needs that
+        # no linked library provides - r_surfacevisframe, d_lightstylevalue,
+        # CDebugOverlay::AddLineOverlay, SurfHasBumpedLightmaps and
+        # DispInfo_IndexArray - are defined in bsp_render.cpp, each marked
+        # with where its real definition lives. nilusr_engine excludes
+        # engine/gl_rlight.cpp by name because this target compiles it.
+        # ------------------------------------------------------------------
+        add_library(hl2u_rlight STATIC nilusr/engine/gl_rlight.cpp)
+        target_include_directories(hl2u_rlight PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${HL2U_VENDORED_NILUSR_DIR}/public"
+            "${HL2U_VENDORED_NILUSR_DIR}/engine"
+            "${HL2U_VENDORED_NILUSR_DIR}/public/engine"
+            "${HL2U_VENDORED_NILUSR_DIR}/common")
+        target_link_libraries(hl2u_rlight PUBLIC
+            nilusr_materialsystem nilusr_tier2 nilusr_tier1
+            nilusr_mathlib nilusr_build_settings)
+
         # ---- nilusr_appframework -------------------------------------------
         #
         # CAppSystemGroup - Source's application framework: the object that
@@ -1402,6 +1434,8 @@ if(HL2U_USE_VENDORED_NILUSR)
             # have it too. Ahead of the vgui/material stack because gl_warp.cpp
             # calls into materialsystem and tier2, not the other way round.
             hl2u_glwarp
+            # R_LightVec, for bsp_render.cpp's model-light visibility test.
+            hl2u_rlight
             nilusr_vgui_controls
             nilusr_vgui_surfacelib
             # CAppSystemGroup, for src/engine/appsystem_group.cpp. Ahead of
@@ -1859,6 +1893,10 @@ if(HL2U_USE_VENDORED_NILUSR)
             #     (src/world/sky_draw.cpp is the adapter around it), so it
             #     would collide with the executable's own objects.
             gl_warp.cpp
+
+            # --- compiled by hl2u_rlight for bsp_render.cpp's model-light
+            #     visibility test; the probe links that library instead.
+            gl_rlight.cpp
 
             # --- other-platform audio/voice device backends. None has a Wii U
             #     equivalent and the port already has its own AX backend at
@@ -2642,6 +2680,8 @@ if(HL2U_USE_VENDORED_NILUSR)
             # have it too. Ahead of the vgui/material stack because gl_warp.cpp
             # calls into materialsystem and tier2, not the other way round.
             hl2u_glwarp
+            # R_LightVec, for bsp_render.cpp's model-light visibility test.
+            hl2u_rlight
             nilusr_vgui_controls
             nilusr_vgui_surfacelib
             # The compile-once public/ sources, placed by measurement rather

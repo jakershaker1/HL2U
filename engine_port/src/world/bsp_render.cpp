@@ -21,6 +21,9 @@
 
 #include "gl_model_private.h"
 #include "gl_matsysiface.h"
+#include "r_local.h"
+#include "debugoverlay.h"
+#include "worldsize.h"
 
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialsystem.h"
@@ -29,8 +32,96 @@
 #include "mathlib/vmatrix.h"
 #include "tier0/dbg.h"
 #include "tier1/strtools.h"
+#include "tier1/utlmap.h"
 
 #include <string.h>
+
+//-----------------------------------------------------------------------------
+// HL2U: the five symbols the vendored engine/gl_rlight.cpp needs from the
+// rest of the engine, which hl2u does not link.
+//
+// gl_rlight.cpp is compiled unmodified as hl2u_rlight (engine_port/
+// CMakeLists.txt, beside hl2u_glwarp) for R_LightVec - Valve's own ray against
+// the render BSP - which the model-light visibility test below uses. Linked
+// against hl2u, it needs exactly these five and collides with nothing
+// (measured with powerpc-eabi-nm -u on the object hl2u_rlight builds, and on
+// the link; docs/WORLD.md 9.14.6). Each is a duplicate definition the moment the full
+// engine joins the link, the same way sky_draw.cpp's g_CurrentView* are for
+// gl_warp.cpp: delete them then, together with this module's model lighting,
+// which engine/lightcache.cpp replaces.
+//-----------------------------------------------------------------------------
+
+// HL2U: real definition engine/gl_rsurf.cpp:138. R_LightVec pre-increments it
+// once per trace; AddDisplacementsInLeafToTestList compares a displacement's
+// parent-surface visframe against it so each displacement is tested once per
+// trace. That is its only use in gl_rlight.cpp, and nothing in hl2u reads it
+// (the port's own per-pass surface marks are g_SurfaceVisFrame, a separate
+// array), so a plain counter starting at 0 is the whole of its semantics.
+int r_surfacevisframe = 0;
+
+// HL2U: real definition engine/matsys_interface.cpp:65. R_ResetLightStyles
+// (engine/gl_rmisc.cpp:131) sets all 256 entries to 264 at level load - style
+// 'm', "normal", which LightStyleValue (r_local.h) divides by 264 to give 1.0.
+// (256 is what R_AnimateLight writes for a style whose string is EMPTY; the
+// level-load value is 264.) The port ticks no lightstyle table - R_AnimateLight
+// needs the client's string table - so the level-load value holds throughout.
+// ResetModelLightCache writes it before any trace. R_LightVec reads it only on
+// its colour path (LightStyleValue in ComputeLightmapColor[FromAverage]); the
+// visibility test uses the hit surface, not the colour.
+int d_lightstylevalue[256];
+
+// Not defined here: r_avglight (engine/lightcache.cpp:262). gl_rlight.cpp
+// reads it only under #ifdef USE_CONVARS, which hl2u_rlight's flags do not
+// define, so FindIntersectionAtSurface compiles to its "if ( 1 )" branch - the
+// averaged-lightmap path, which is also what r_avglight's default of 1
+// selects. The object does not reference the symbol, so defining it would
+// only add a future duplicate against lightcache.cpp.
+
+// HL2U: real definition engine/debugoverlay.cpp:739. Reached only while
+// r_visualizelighttraces is set; hl2u has no debug overlay to draw into.
+namespace CDebugOverlay
+{
+void AddLineOverlay( const Vector &, const Vector &, int, int, int, int, bool, float )
+{
+}
+}
+
+// HL2U: real definition engine/gl_matsysiface.cpp:554, copied verbatim. Only
+// ComputeLightmapColor calls it - the r_avglight 0 path, which this build of
+// gl_rlight.cpp never takes (see above) - but the call is still in the
+// object, so the symbol must exist.
+bool SurfHasBumpedLightmaps( SurfaceHandle_t surfID )
+{
+	ASSERT_SURF_VALID( surfID );
+	bool hasBumpmap = false;
+	if( ( MSurf_TexInfo( surfID )->flags & SURF_BUMPLIGHT ) &&
+		( !( MSurf_TexInfo( surfID )->flags & SURF_NOLIGHT ) ) &&
+		( host_state.worldbrush->lightdata ) &&
+		( MSurf_Samples( surfID ) ) )
+	{
+		hasBumpmap = true;
+	}
+	return hasBumpmap;
+}
+
+// HL2U: real definition engine/disp_interface.cpp:1287. gl_rlight.cpp reaches
+// it through exactly one path: AddDisplacementsInLeafToTestList ->
+// MLeaf_Disaplcement (gl_model_private.h:408), inside a loop that runs
+// pLeaf->dispCount times for each leaf the ray passes through. The port's
+// LoadLeafs writes dispCount = 0 for every leaf of every map (bsp_load.cpp,
+// "out[i].dispCount = 0") because the port draws displacements itself and
+// never builds IDispInfo objects - so this is unreachable on every map,
+// including maps that DO have displacements. The consequence is that the
+// trace does not see displacement terrain at all (docs/WORLD.md 9.14.6). If a
+// loader change ever fills dispCount, this has to stop the game loudly rather
+// than hand R_LightVec a NULL to dereference.
+IDispInfo *DispInfo_IndexArray( HDISPINFOARRAY, int iElement )
+{
+    Error( "HL2U: DispInfo_IndexArray( %d ) reached from R_LightVec - a leaf has "
+           "a non-zero dispCount and hl2u has no IDispInfo (bsp_render.cpp)\n",
+           iElement );
+    return NULL;
+}
 
 namespace
 {
@@ -122,6 +213,22 @@ int   g_nAmbientSampled = 0;
 int   g_nAmbientNeighborFallback = 0;
 int   g_nAmbientGreyFallback = 0;
 int   g_nModelLightsSet = 0;
+
+// Why world lights did NOT reach this frame's models (SelectModelLights), and
+// what the per-instance cache did. Summed over the instances gathered, like
+// the ambient counters above; the traces and resolves are non-zero only on
+// frames that meet an instance for the first time.
+int   g_nModelLightsPvsCulled = 0;   // light's cluster not in the model's PVS,
+                                     // or (sun) the model's leaf sees no sky
+int   g_nModelLightsOccluded = 0;    // R_LightVec trace blocked
+int   g_nModelLightsInCube = 0;      // DWL_FLAGS_INAMBIENTCUBE, already baked
+int   g_nModelsSunlit = 0;
+int   g_nModelsSunNoSkyLeaf = 0;
+int   g_nModelsSunOccluded = 0;
+int   g_nModelLightTraces = 0;
+int   g_nModelLightsResolved = 0;
+double g_flModelLightResolveMs = 0.0;       // this frame
+double g_flModelLightResolveWorstMs = 0.0;  // worst frame since the map loaded
 int g_nDispDrawn = 0;
 int g_nDispSkippedPvs = 0;
 int g_nPropTriangles = 0;
@@ -899,6 +1006,15 @@ void BeginWorldFrame()
     g_nAmbientNeighborFallback = 0;
     g_nAmbientGreyFallback = 0;
     g_nModelLightsSet = 0;
+    g_nModelLightsPvsCulled = 0;
+    g_nModelLightsOccluded = 0;
+    g_nModelLightsInCube = 0;
+    g_nModelsSunlit = 0;
+    g_nModelsSunNoSkyLeaf = 0;
+    g_nModelsSunOccluded = 0;
+    g_nModelLightTraces = 0;
+    g_nModelLightsResolved = 0;
+    g_flModelLightResolveMs = 0.0;
 
     g_flWorldDrawMs = 0.0;
     g_flPropDrawMs = 0.0;
@@ -2092,16 +2208,262 @@ float LightContributionAt( const dworldlight_t &light, const Vector &vPos )
 }
 
 //-----------------------------------------------------------------------------
+// Can a model at one point see a world light? Valve's rules, transcribed.
+//
+// The port's selection used to have no visibility test at all: the scoring
+// above ranks by falloff and facing only, so on d1_trainstation_01 a prop
+// inside the station, under a roof, still took the map's one emit_skylight -
+// the sun - as its strongest light, and every indoor model looked sunlit.
+//
+// What Valve does for a model's static lighting is AddStaticLighting ->
+// AddWorldLightToLightingState (engine/lightcache.cpp:1822, :1350), per light:
+//
+//   - style != 0 is animated and cached separately         (port: skipped)
+//   - emit_surface with DWL_FLAGS_INAMBIENTCUBE is skipped when the leaf
+//     ambient cube was used - vrad already baked it into that cube, so taking
+//     it again as a local light counts it twice (lightcache.cpp:1855)
+//   - only one skylight counts (m_LightingStateHasSkylight)
+//   - FastRejectLightSource (lightcache.cpp:1310): a skylight is rejected
+//     unless the LEAF the point is in has LEAF_FLAGS_SKY or LEAF_FLAGS_SKY2D
+//     (vrad sets these on leaves that can see sky); every other light is
+//     rejected unless its cluster is >= 0 and in the point's cluster PVS.
+//     The skylight is deliberately not PVS-tested: vrad gives it cluster -1
+//     (d1_trainstation_01's is), so a PVS test would drop the sun everywhere.
+//   - LightIntensityAndDirectionAtPoint (lightcache.cpp:809/910): a skylight
+//     counts only if a ray from the point, AGAINST the light's direction, out
+//     to COORD_EXTENT * 1.74, hits a sky surface first; any other light only
+//     if a ray from the point to the light is not blocked more than 8 units
+//     short of it ("(1 - fraction) * dist > 8").
+//
+// Valve traces those rays against the collision BSP (g_pEngineTraceClient ->
+// CM_BoxTrace, MASK_OPAQUE, world only). hl2u has no collision BSP - linking
+// the vendored cmodel*.cpp drags in modelloader.cpp and with it every one of
+// ENGINE_BRINGUP 3.3's port-vs-engine collisions (docs/WORLD.md 9.14.6) - so
+// the rays here go through R_LightVec instead: Valve's own ray against the
+// render BSP, vendored unmodified (engine/gl_rlight.cpp, hl2u_rlight), which
+// Valve's ambient sampler uses for exactly this question ("did this ray reach
+// the sky?", ComputeAmbientFromSurface). The differences from a brush trace
+// are listed in docs/WORLD.md 9.14.6.
+//-----------------------------------------------------------------------------
+
+// What R_LightVec walks. The port has no world model_t (host_state.worldmodel
+// is NULL, bsp_load.cpp), so R_LightVecUseModel is pointed at this for the
+// duration of one trace and cleared straight after: nothing outside
+// LightVecTrace ever sees it set, so it cannot dangle across a map unload.
+model_t g_LightVecWorld;
+
+SurfaceHandle_t LightVecTrace( const Vector &vStart, const Vector &vEnd )
+{
+    worldbrushdata_t *pWorld = WorldBrush();
+    if ( !pWorld || !pWorld->nodes || pWorld != host_state.worldbrush )
+        return SURFACE_HANDLE_INVALID;
+
+    g_LightVecWorld.brush.pShared = pWorld;
+    g_LightVecWorld.brush.firstnode = 0;
+    R_LightVecUseModel( &g_LightVecWorld );
+
+    Vector vColour;
+    const SurfaceHandle_t surfID = R_LightVec( vStart, vEnd, false, vColour );
+
+    R_LightVecUseModel( NULL );
+    g_LightVecWorld.brush.pShared = NULL;
+
+    ++g_nModelLightTraces;
+    return surfID;
+}
+
+// Where a segment first enters a solid leaf of the render tree, as a fraction
+// of the segment, or a value above 1 if it never does.
+//
+// The point-ray case of CM_RecursiveHullCheckImpl's descent (engine/
+// cmodel.cpp:1921) - front child first, split at the plane crossing - asked
+// of the render BSP's leaf contents instead of the collision BSP's brushes.
+// It exists for one reason, given in SkyVisibleFrom: R_LightVec does not stop
+// at solid, and Valve's trace does.
+float FirstSolidLeafFrac( const mnode_t *pNode, float t0, float t1,
+                          const Vector &vStart, const Vector &vDelta )
+{
+    while ( pNode )
+    {
+        if ( pNode->contents >= 0 )
+            return ( pNode->contents & CONTENTS_SOLID ) ? t0 : 2.0f;
+
+        const cplane_t *pPlane = pNode->plane;
+        const float d0 = DotProduct( vStart, pPlane->normal ) - pPlane->dist;
+        const float dd = DotProduct( vDelta, pPlane->normal );
+        const float f0 = d0 + t0 * dd;
+        const float f1 = d0 + t1 * dd;
+
+        // Same side convention as PointInLeaf: <= 0 is children[1].
+        if ( f0 > 0.0f && f1 > 0.0f )
+        {
+            pNode = pNode->children[0];
+            continue;
+        }
+        if ( f0 <= 0.0f && f1 <= 0.0f )
+        {
+            pNode = pNode->children[1];
+            continue;
+        }
+
+        const int nSide = ( f0 > 0.0f ) ? 0 : 1;
+        const float tMid = t0 + ( t1 - t0 ) * ( f0 / ( f0 - f1 ) );
+
+        const float tNear = FirstSolidLeafFrac( pNode->children[nSide], t0, tMid,
+                                                vStart, vDelta );
+        if ( tNear <= 1.0f )
+            return tNear;
+
+        pNode = pNode->children[nSide ^ 1];
+        t0 = tMid;
+    }
+    return 2.0f;
+}
+
+// emit_skylight: LightIntensityAndDirectionAtPoint's "check to see if you can
+// hit the sky texture". R_LightVec returns a sky surface only when the ray
+// crossed one and hit no lit surface, so indoors the ceiling wins.
+//
+// One correction to how R_LightVec is used here. Valve's trace stops at the
+// first solid it enters and asks whether THAT surface is sky. R_LightVec does
+// not stop at solid: it walks the whole segment, and the sun's segment is
+// COORD_EXTENT * 1.74 long, so a low sun's ray that leaves the world through
+// the sky can go on to cross the planes of rooms elsewhere in the map, whose
+// faces it would report as a hit (FindIntersectionSurfaceAtNode does not cull
+// by facing). So the segment is cut two units past the first solid leaf it
+// enters: the face it entered through is still crossed, and nothing beyond
+// it is. Measured on d1_trainstation_01 this changes no instance's answer
+// (13 of 19 sunlit around train002 with and without it); it is here because
+// it is what Valve's trace does, not because a case was seen.
+bool SkyVisibleFrom( const Vector &vPos, const Vector &vLightNormal )
+{
+    Vector vEnd;
+    VectorMA( vPos, -COORD_EXTENT * 1.74f, vLightNormal, vEnd );
+
+    worldbrushdata_t *pWorld = WorldBrush();
+    if ( pWorld && pWorld->nodes )
+    {
+        const Vector vDelta = vEnd - vPos;
+        const float flLength = vDelta.Length();
+        const float flSolid = FirstSolidLeafFrac( pWorld->nodes, 0.0f, 1.0f,
+                                                  vPos, vDelta );
+        if ( flSolid <= 0.0f )
+            return false;   // starts in solid; Valve's trace would start solid too
+        if ( flSolid <= 1.0f && flLength > 0.0f )
+        {
+            const float flCut = flSolid + 2.0f / flLength;
+            if ( flCut < 1.0f )
+                VectorMA( vPos, flCut, vDelta, vEnd );
+        }
+    }
+
+    const SurfaceHandle_t surfID = LightVecTrace( vPos, vEnd );
+    return IS_SURF_VALID( surfID ) && ( MSurf_Flags( surfID ) & SURFDRAW_SKY );
+}
+
+// Every other light: the point -> light trace and Valve's 8-unit allowance
+// (a light sits on or just off the surface that emits it, so a ray that
+// stops right at the light has reached it). R_LightVec does not hand back
+// the hit fraction, so it is recomputed from the hit surface's plane - which
+// is exact, because R_LightVec only reports a surface where the ray crosses
+// that surface's own plane.
+//
+// A SKY surface coming back is not a hit: R_LightVec records any sky face on
+// a node plane the ray crosses without testing that the crossing lies on the
+// face (FindIntersectionSurfaceAtNode), and returns it only when nothing lit
+// was hit. For "can this ray reach the sky" that is its purpose; for "is
+// anything between here and a lamp" it would be a false block.
+bool LightOccluded( const Vector &vPos, const Vector &vLight )
+{
+    const SurfaceHandle_t surfID = LightVecTrace( vPos, vLight );
+    if ( !IS_SURF_VALID( surfID ) || ( MSurf_Flags( surfID ) & SURFDRAW_SKY ) )
+        return false;
+
+    const Vector vDelta = vLight - vPos;
+    const cplane_t &plane = MSurf_Plane( surfID );
+    const float flDen = DotProduct( vDelta, plane.normal );
+
+    float flFrac = 0.0f;
+    if ( flDen > 1e-6f || flDen < -1e-6f )
+        flFrac = ( plane.dist - DotProduct( vPos, plane.normal ) ) / flDen;
+    flFrac = clamp( flFrac, 0.0f, 1.0f );
+
+    return ( 1.0f - flFrac ) * vDelta.Length() > 8.0f;
+}
+
+// The point's cluster PVS, decompressed once per cluster and kept until the
+// next point lands in a different one. Mirrors CM_ClusterPVS -> CM_Vis:
+// cluster -1 (the point is in solid) sees NOTHING (CM_Vis memsets zero),
+// which is the opposite of what DecompressVis does for its own callers - so
+// that case is handled here rather than passed through. NULL means the map
+// has no vis at all, and then every cluster counts as visible.
+CUtlVector< unsigned char > g_ModelLightPvs;
+int g_nModelLightPvsCluster = -2;
+
+const unsigned char *ModelLightPvs( int nCluster )
+{
+    const int nClusters = NumClusters();
+    if ( nClusters <= 0 )
+        return NULL;
+
+    const int nBytes = ( nClusters + 7 ) >> 3;
+    if ( g_nModelLightPvsCluster == nCluster && g_ModelLightPvs.Count() == nBytes )
+        return g_ModelLightPvs.Base();
+
+    g_ModelLightPvs.SetCount( nBytes );
+    if ( nCluster < 0 || nCluster >= nClusters )
+        memset( g_ModelLightPvs.Base(), 0, nBytes );
+    else
+        DecompressVis( nCluster, g_ModelLightPvs.Base(), nBytes );
+
+    g_nModelLightPvsCluster = nCluster;
+    return g_ModelLightPvs.Base();
+}
+
+// Why lights did not make it, per instance. Summed into the frame census.
+struct ModelLightCensus_t
+{
+    short m_nPvsCulled;     // FastRejectLightSource: not in the point's PVS
+                            // (for the sun: the point's leaf sees no sky)
+    short m_nOccluded;      // failed the R_LightVec trace
+    short m_nInAmbientCube; // DWL_FLAGS_INAMBIENTCUBE, already in the cube
+    bool  m_bSunlit;        // the skylight was kept
+    bool  m_bSunNoSkyLeaf;  // the skylight fell to the leaf-flag test
+    bool  m_bSunOccluded;   // the skylight fell to the trace
+};
+
+//-----------------------------------------------------------------------------
 // Choose the four lights that matter for a model standing at vPos.
 //
-// Called once per instance per frame, from the gather. Not from the draw: a
-// model is drawn twice, and the answer cannot change between the two.
+// Called once per instance per MAP, not per frame: ResolveModelLighting
+// caches the answer, because the traces are not free and a model that has not
+// moved cannot get a different one. bLeafAmbientCube says the ambient cube
+// came from vrad's leaf data (as opposed to the grey fallback), which is
+// Valve's condition for skipping lights already baked into it.
+//
+// Traces are made only for lights that would enter the current top four -
+// the list only ever gets brighter, so a light that does not qualify when it
+// is reached never would, and tracing it could not change the answer. That
+// keeps the census's "occluded" count to lights that would otherwise have
+// been used.
 //-----------------------------------------------------------------------------
-int SelectModelLights( const Vector &vPos, LightDesc_t *pOut )
+int SelectModelLights( const Vector &vPos, bool bLeafAmbientCube,
+                       LightDesc_t *pOut, ModelLightCensus_t &census )
 {
     BuildLightCull();
 
+    memset( &census, 0, sizeof( census ) );
+
     const int nWorldLights = WorldLightCount();
+
+    worldbrushdata_t *pWorld = WorldBrush();
+    const mleaf_t *pLeaf = ( pWorld && pWorld->nodes ) ? PointInLeaf( pWorld, vPos ) : NULL;
+    const int nCluster = pLeaf ? pLeaf->cluster : -1;
+    const unsigned char *pVis = ModelLightPvs( nCluster );
+    const int nClusters = NumClusters();
+    const bool bSkyLeaf =
+        pLeaf && ( pLeaf->flags & ( LEAF_FLAGS_SKY | LEAF_FLAGS_SKY2D ) ) != 0;
+    bool bHasSkylight = false;
 
     int   nBest[kMaxModelLights];
     float flBest[kMaxModelLights];
@@ -2128,15 +2490,67 @@ int SelectModelLights( const Vector &vPos, LightDesc_t *pOut )
         if ( pLight->style != 0 )
             continue;
 
+        // lightcache.cpp:1855 - already in the leaf cube this model uses.
+        if ( bLeafAmbientCube && ( pLight->flags & DWL_FLAGS_INAMBIENTCUBE ) )
+        {
+            ++census.m_nInAmbientCube;
+            continue;
+        }
+
+        const bool bSky = ( pLight->type == emit_skylight );
+
+        // Only one skylight (vrad can make several out of one light_environment).
+        if ( bSky && bHasSkylight )
+            continue;
+
+        // FastRejectLightSource.
+        if ( bSky )
+        {
+            if ( !bSkyLeaf )
+            {
+                ++census.m_nPvsCulled;
+                census.m_bSunNoSkyLeaf = true;
+                continue;
+            }
+        }
+        else if ( pVis )
+        {
+            const int c = pLight->cluster;
+            if ( c < 0 || c >= nClusters || !( pVis[c >> 3] & ( 1 << ( c & 7 ) ) ) )
+            {
+                ++census.m_nPvsCulled;
+                continue;
+            }
+        }
+
         const float flAmount = LightContributionAt( *pLight, vPos );
         if ( flAmount <= 0.0f )
             continue;
 
-        // Insertion sort into the top four.
+        // Would it make the top four? If not, it never will; see above.
         int nAt = ( nFound < kMaxModelLights ) ? nFound : kMaxModelLights - 1;
         if ( nFound == kMaxModelLights && flAmount <= flBest[nAt] )
             continue;
 
+        // LightIntensityAndDirectionAtPoint's occlusion test.
+        if ( bSky )
+        {
+            if ( !SkyVisibleFrom( vPos, pLight->normal ) )
+            {
+                ++census.m_nOccluded;
+                census.m_bSunOccluded = true;
+                continue;
+            }
+            bHasSkylight = true;
+            census.m_bSunlit = true;
+        }
+        else if ( LightOccluded( vPos, pLight->origin ) )
+        {
+            ++census.m_nOccluded;
+            continue;
+        }
+
+        // Insertion sort into the top four.
         while ( nAt > 0 && flBest[nAt - 1] < flAmount )
         {
             flBest[nAt] = flBest[nAt - 1];
@@ -2147,6 +2561,16 @@ int SelectModelLights( const Vector &vPos, LightDesc_t *pOut )
         nBest[nAt] = i;
         if ( nFound < kMaxModelLights )
             ++nFound;
+    }
+
+    // A kept skylight that was then pushed out of the four is not lighting
+    // the model.
+    if ( census.m_bSunlit )
+    {
+        bool bKept = false;
+        for ( int i = 0; i < nFound; ++i )
+            bKept = bKept || ( WorldLight( nBest[i] )->type == emit_skylight );
+        census.m_bSunlit = bKept;
     }
 
     for ( int i = 0; i < nFound; ++i )
@@ -2183,8 +2607,6 @@ int SelectModelLights( const Vector &vPos, LightDesc_t *pOut )
             desc.m_Attenuation2 = light.quadratic_attn;
             desc.m_Range = light.radius;
         }
-
-        ++g_nModelLightsSet;
     }
 
     return nFound;
@@ -2781,6 +3203,195 @@ float HashInstancePhase( const CStudioModel *pModel, const Vector &vOrigin,
 }
 
 //-----------------------------------------------------------------------------
+// Per-instance model lighting, resolved once and kept.
+//
+// The ambient cube and the four lights depend only on where a model's centre
+// is, and nothing in the port moves a model: static props never do, and map
+// entities stand where the entity lump put them. So the answer is computed the
+// first time an instance is gathered and replayed every frame after that.
+// This is what pays for the visibility traces: a trace per candidate light per
+// instance is fine once, and would not be fine sixty times a second.
+//
+// Keyed by the exact sample point. Something that did move would simply miss
+// and get a new entry; the table is capped so that cannot grow without bound,
+// and past the cap an instance is resolved uncached rather than dropped.
+// Everything is thrown away when the loaded map changes (CheckModelLightCache).
+//-----------------------------------------------------------------------------
+struct ModelLighting_t
+{
+    Vector              m_vPos;
+    Vector4D            m_AmbientCube[6];
+    LightDesc_t         m_Lights[kMaxModelLights];
+    int                 m_nLights;
+
+    // SampleAmbientCube's fallback counters are per frame; what this sample
+    // added to them is replayed on every frame it is used.
+    int                 m_nAmbientNeighbor;
+    int                 m_nAmbientGrey;
+
+    ModelLightCensus_t  m_Census;
+};
+
+const int kMaxModelLightCache = 4096;
+
+CUtlVector< ModelLighting_t > g_ModelLightCache;
+CUtlMap< unsigned int, int > g_ModelLightIndex( DefLessFunc( unsigned int ) );
+
+// Which map the cache (and BuildLightCull's table) belongs to.
+const worldbrushdata_t *g_pModelLightWorld = NULL;
+int  g_nModelLightWorldLights = -1;
+char g_szModelLightMap[128] = "";
+
+// Per-map cap on the per-instance "modellight" log line.
+int g_nModelLightLogged = 0;
+
+void ResetModelLightCache()
+{
+    g_ModelLightCache.Purge();
+    g_ModelLightIndex.Purge();
+    g_ModelLightPvs.Purge();
+    g_nModelLightPvsCluster = -2;
+    g_LightCull.Purge();
+    g_nLightCullFor = -1;
+    g_nModelLightLogged = 0;
+    g_flModelLightResolveWorstMs = 0.0;
+
+    // R_ResetLightStyles (engine/gl_rmisc.cpp:131), which the engine runs at
+    // level load. See d_lightstylevalue at the top of this file.
+    for ( int i = 0; i < 256; ++i )
+        d_lightstylevalue[i] = 264;
+}
+
+void CheckModelLightCache()
+{
+    const worldbrushdata_t *pWorld = WorldBrush();
+    const char *pszMap = LoadedMapName();
+    if ( !pszMap )
+        pszMap = "";
+
+    if ( pWorld == g_pModelLightWorld &&
+         WorldLightCount() == g_nModelLightWorldLights &&
+         V_strcmp( pszMap, g_szModelLightMap ) == 0 )
+        return;
+
+    ResetModelLightCache();
+    g_pModelLightWorld = pWorld;
+    g_nModelLightWorldLights = WorldLightCount();
+    V_strncpy( g_szModelLightMap, pszMap, sizeof( g_szModelLightMap ) );
+}
+
+void ResolveModelLightingUncached( const CStudioModel *pModel, const Vector &vPos,
+                                   ModelLighting_t &out )
+{
+    const double flStart = Plat_FloatTime();
+
+    out.m_vPos = vPos;
+
+    const int nNeighborBefore = g_nAmbientNeighborFallback;
+    const int nGreyBefore = g_nAmbientGreyFallback;
+    SampleAmbientCube( vPos, out.m_AmbientCube );
+    out.m_nAmbientNeighbor = g_nAmbientNeighborFallback - nNeighborBefore;
+    out.m_nAmbientGrey = g_nAmbientGreyFallback - nGreyBefore;
+
+    // Valve's bAddedLeafAmbientCube: the cube is vrad's, not the grey stand-in.
+    const bool bLeafCube = ( out.m_nAmbientGrey == 0 );
+    out.m_nLights = SelectModelLights( vPos, bLeafCube, out.m_Lights, out.m_Census );
+
+    ++g_nModelLightsResolved;
+    g_flModelLightResolveMs += ( Plat_FloatTime() - flStart ) * 1000.0;
+    if ( g_flModelLightResolveMs > g_flModelLightResolveWorstMs )
+        g_flModelLightResolveWorstMs = g_flModelLightResolveMs;
+
+    // One line per instance, the first time it is resolved - the input to
+    // the host-side witness (scratch lightsel.py) and the answer to "why does
+    // this model look like that". Capped, because a map could have thousands.
+    if ( g_nModelLightLogged < 256 )
+    {
+        ++g_nModelLightLogged;
+
+        char szKept[96];
+        szKept[0] = 0;
+        for ( int i = 0; i < out.m_nLights; ++i )
+        {
+            const LightDesc_t &d = out.m_Lights[i];
+            V_strncat( szKept,
+                       d.m_Type == MATERIAL_LIGHT_DIRECTIONAL ? " sun" : " pt",
+                       sizeof( szKept ) );
+        }
+
+        const ModelLightCensus_t &c = out.m_Census;
+        Msg( "HL2U: world: modellight %s at (%.1f %.1f %.1f) - sun %s, "
+             "%d PVS-culled, %d occluded, %d in cube%s; kept %d:%s\n",
+             pModel ? V_UnqualifiedFileName( pModel->m_Name.Get() ) : "?",
+             vPos.x, vPos.y, vPos.z,
+             c.m_bSunlit ? "LIT" : ( c.m_bSunOccluded ? "occluded"
+                                   : ( c.m_bSunNoSkyLeaf ? "no-sky-leaf" : "-" ) ),
+             c.m_nPvsCulled, c.m_nOccluded, c.m_nInAmbientCube,
+             bLeafCube ? "" : " (grey cube)",
+             out.m_nLights, szKept[0] ? szKept : " none" );
+    }
+}
+
+void ResolveModelLighting( const CStudioModel *pModel, const Vector &vPos,
+                           VisibleModel_t &inst )
+{
+    unsigned int nKey = HashBytes( 2166136261u, &vPos, sizeof( vPos ) );
+
+    const ModelLighting_t *pLit = NULL;
+    static ModelLighting_t s_Uncached;     // the rare uncacheable case
+
+    const unsigned short nIndex = g_ModelLightIndex.Find( nKey );
+    if ( g_ModelLightIndex.IsValidIndex( nIndex ) )
+    {
+        const ModelLighting_t &cached = g_ModelLightCache[ g_ModelLightIndex[nIndex] ];
+        if ( cached.m_vPos == vPos )
+        {
+            // Replay what this sample added to the per-frame counters.
+            g_nAmbientNeighborFallback += cached.m_nAmbientNeighbor;
+            g_nAmbientGreyFallback += cached.m_nAmbientGrey;
+            pLit = &cached;
+        }
+    }
+
+    if ( !pLit )
+    {
+        // A hash that collides with a different point, or a full table, is
+        // resolved every time rather than cached - correct, just slower.
+        if ( !g_ModelLightIndex.IsValidIndex( nIndex ) &&
+             g_ModelLightCache.Count() < kMaxModelLightCache )
+        {
+            const int nNew = g_ModelLightCache.AddToTail();
+            ResolveModelLightingUncached( pModel, vPos, g_ModelLightCache[nNew] );
+            g_ModelLightIndex.Insert( nKey, nNew );
+            pLit = &g_ModelLightCache[nNew];
+        }
+        else
+        {
+            ResolveModelLightingUncached( pModel, vPos, s_Uncached );
+            pLit = &s_Uncached;
+        }
+    }
+
+    for ( int i = 0; i < 6; ++i )
+        inst.m_AmbientCube[i] = pLit->m_AmbientCube[i];
+    inst.m_nLights = pLit->m_nLights;
+    for ( int i = 0; i < pLit->m_nLights; ++i )
+        inst.m_Lights[i] = pLit->m_Lights[i];
+
+    const ModelLightCensus_t &c = pLit->m_Census;
+    g_nModelLightsSet += pLit->m_nLights;
+    g_nModelLightsPvsCulled += c.m_nPvsCulled;
+    g_nModelLightsOccluded += c.m_nOccluded;
+    g_nModelLightsInCube += c.m_nInAmbientCube;
+    if ( c.m_bSunlit )
+        ++g_nModelsSunlit;
+    if ( c.m_bSunNoSkyLeaf )
+        ++g_nModelsSunNoSkyLeaf;
+    if ( c.m_bSunOccluded )
+        ++g_nModelsSunOccluded;
+}
+
+//-----------------------------------------------------------------------------
 // Add one instance to this frame's list if it survives culling.
 //-----------------------------------------------------------------------------
 void GatherModel( const CStudioModel *pModel, const Vector &vOrigin,
@@ -2822,8 +3433,7 @@ void GatherModel( const CStudioModel *pModel, const Vector &vOrigin,
     // solid leaf below about as often as in the room above it - which returns
     // no cube at all. The centre is also what the engine samples.
     const Vector vCentre = vOrigin + ( pModel->m_vMins + pModel->m_vMaxs ) * 0.5f;
-    SampleAmbientCube( vCentre, inst.m_AmbientCube );
-    inst.m_nLights = SelectModelLights( vCentre, inst.m_Lights );
+    ResolveModelLighting( pModel, vCentre, inst );
 
     {
         // Mean luminance over the six faces, tracked so the log can say
@@ -2851,6 +3461,9 @@ void GatherModel( const CStudioModel *pModel, const Vector &vOrigin,
 void DrawStaticProps( IMatRenderContext *pRenderContext )
 {
     const double flPropStart = Plat_FloatTime();
+
+    // Per-instance lighting is cached per map; drop it when the map changed.
+    CheckModelLightCache();
 
     const int nProps = StaticPropCount();
     if ( !pRenderContext || nProps <= 0 )
@@ -3228,6 +3841,13 @@ void ReportLastFrame()
          g_nAmbientSampled, g_flAmbientMin, g_flAmbientMax,
          WorldLightCount(), g_nModelLightsSet,
          g_nAmbientNeighborFallback, g_nAmbientGreyFallback );
+    Msg( "HL2U: world: model lights - %d PVS-culled, %d occluded, %d in leaf cube; "
+         "sun on %d, sun cut by leaf %d / by trace %d; %d trace(s), %d resolved, "
+         "%d cached; resolve %.2f ms this frame, %.2f ms worst\n",
+         g_nModelLightsPvsCulled, g_nModelLightsOccluded, g_nModelLightsInCube,
+         g_nModelsSunlit, g_nModelsSunNoSkyLeaf, g_nModelsSunOccluded,
+         g_nModelLightTraces, g_nModelLightsResolved, g_ModelLightCache.Count(),
+         g_flModelLightResolveMs, g_flModelLightResolveWorstMs );
     Msg( "HL2U: world: prop draw calls %d (%d material bind(s))\n",
          g_nPropDrawCalls, g_nPropMaterialBinds );
     Msg( "HL2U: world: prop meshes %d opaque, %d translucent across %d prop(s), "

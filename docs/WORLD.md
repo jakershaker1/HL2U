@@ -3653,9 +3653,9 @@ both of which genuinely reach everywhere.
 Style 0 only, for the same reason the lightmaps take style 0 only: the others
 are animated and need a lightstyle table ticking every frame.
 
-Both the cube and the lights are resolved **per instance** - the cube at gather
-time, the lights at draw time - because which light reaches a model is a
-property of where it stands. Two crates in the same room but different corners
+Both the cube and the lights are resolved **per instance** - since §9.14.6, once,
+the first time the instance is gathered, and cached - because which light
+reaches a model is a property of where it stands. Two crates in the same room but different corners
 are lit differently, and that is what stops a prop reading as a sticker on the
 scene.
 
@@ -3670,9 +3670,9 @@ d1_trainstation_01:  1273 world lights, 29 props, luminance 0.147..0.171
   searches neighbouring leaves when a leaf has no sample
   (`Mod_LeafAmbientColorAtPos`); this takes the leaf it lands in or nothing.
 - **Spotlight cones** are spill, per above.
-- **2.57 ms is still 2 ms above the unlit baseline.** The reject is a linear
-  scan with an early out; a per-leaf light list would make it a lookup. Worth
-  doing when a map with more props than trainstation's 29 turns up.
+- ~~**2.57 ms is still 2 ms above the unlit baseline.**~~ Superseded by §9.14.6:
+  selection now runs once per instance per map and is replayed from a cache,
+  so the steady-state cost is a lookup, not a scan.
 - **Leaf version 1 maps** store several samples per leaf with positions, and the
   loader still collapses them to one per leaf. The nearest-sample walk in
   `SampleAmbientCube` is written for the multi-sample case already, so this is a
@@ -3680,6 +3680,167 @@ d1_trainstation_01:  1273 world lights, 29 props, luminance 0.147..0.171
   `dleafambientlighting_t` is 28 bytes, not the cube's 24 - which is fixed here;
   it had never fired because nothing sampled these and the guard only accepted a
   one-sample-per-leaf map.
+
+### 9.14.6 Mistake five: no visibility test - indoor models lit by the sun
+
+Reported on d1_trainstation_01: props and NPCs inside the station looked sunlit.
+The selection in §9.14.3 ranks by falloff and facing and nothing else, and the
+skylight has a falloff of 1 everywhere, so the sun was in the top four of every
+model on the map - under a roof or not. The backend makes this worse than it
+sounds: `CommitLights` (shaderapiwiiu.cpp) honours **only directional lights**
+and writes the rest as black, so the one light that actually reached a model's
+pixels was precisely the wrong one.
+
+**Valve's rule** is in `AddStaticLighting` -> `AddWorldLightToLightingState`
+(engine/lightcache.cpp:1822, :1350), now transcribed in `SelectModelLights`:
+
+| light | Valve | port now |
+|---|---|---|
+| any, `style != 0` | cached separately (lightstyles) | skipped, as before |
+| `emit_surface` with `DWL_FLAGS_INAMBIENTCUBE` | skipped when the leaf cube was used (lightcache.cpp:1855) - vrad already baked it into that cube | same; "leaf cube used" = not the grey fallback |
+| `emit_skylight` | only one counts; `FastRejectLightSource`: rejected unless the point's **leaf** has `LEAF_FLAGS_SKY`/`SKY2D`; then a ray from the point **against** the light's direction, `COORD_EXTENT * 1.74` long, must hit a sky surface first | same, ray through `R_LightVec` (below) |
+| `emit_skyambient` | always ignored | same (§9.14.3) |
+| point / spot / surface | rejected unless `cluster >= 0` and in the point's cluster PVS; then a point -> light ray, blocked if `(1 - frac) * dist > 8` | same, ray through `R_LightVec` |
+
+Two facts measured on the BSP that the rule depends on. The skylight's cluster
+is **-1** on d1_trainstation_01, so the obvious "PVS-test every light" drops the
+sun everywhere - Valve PVS-tests every light *except* the sky, which goes
+through the leaf flags instead. And **1072 of the 1208** `emit_surface` lights
+carry `DWL_FLAGS_INAMBIENTCUBE`: most of what §9.14.3 was ranking was already in
+the cube, counted twice.
+
+**The trace.** Valve traces against the collision BSP (`CM_BoxTrace`,
+`MASK_OPAQUE`, world only). Measured, not read: link probes against hl2u's own
+link line, with the symbols forced live by `-Wl,--undefined`:
+
+- `engine/cmodel.cpp` + `cmodel_bsp.cpp` + `cmodel_disp.cpp` (`CM_LoadMap`,
+  `CM_BoxTrace`): 15 `CMapLoadHelper` methods plus `Sys_Error`, `Hunk_Alloc`
+  and `g_iServerGameDLLVersion` undefined. Supplying those from their vendored
+  homes (`modelloader.o`, `nilusr_engine_bootstrap`, `libnilusr_engine.a`)
+  gives exactly ENGINE_BRINGUP §3.3's 23 duplicate definitions plus 48 new
+  undefined symbols (DMX, zip, UDP sockets, curve-editor panels). That is
+  ENGINE_BRINGUP §9.4 tasks 9-10, not a lighting fix; the only other way is a
+  port-written byteswapping `CMapLoadHelper` and a second resident copy of the
+  brush data. Rejected.
+- `engine/gl_rlight.cpp` (`R_LightVec`, Valve's ray against the *render* BSP,
+  which Valve's own ambient sampler uses to ask "did this ray reach the sky",
+  `ComputeAmbientFromSurface`): **0 duplicate definitions** and a handful of
+  undefined symbols. Taken: it is compiled unmodified as `hl2u_rlight`
+  (engine_port/CMakeLists.txt, on the `hl2u_glwarp` precedent) and
+  `nilusr_engine` excludes it by name.
+
+Compiled with `hl2u_rlight`'s flags, `gl_rlight.o` needs exactly **five**
+symbols nothing linked provides, defined at the top of bsp_render.cpp, each
+marked `// HL2U:` with where its real definition lives:
+
+| symbol | real definition | stand-in |
+|---|---|---|
+| `r_surfacevisframe` | engine/gl_rsurf.cpp:138 | plain counter; R_LightVec's only use is per-trace displacement de-dup |
+| `d_lightstylevalue[256]` | engine/matsys_interface.cpp:65 | all 264 (`R_ResetLightStyles`, gl_rmisc.cpp:131 = style 'm', `LightStyleValue` 1.0), written at map change; read only on R_LightVec's colour path |
+| `CDebugOverlay::AddLineOverlay` | engine/debugoverlay.cpp:739 | no-op; only reached with `r_visualizelighttraces` |
+| `SurfHasBumpedLightmaps` | engine/gl_matsysiface.cpp:554 | verbatim copy |
+| `DispInfo_IndexArray` | engine/disp_interface.cpp:1287 | `Error()`s if reached. Only path is `MLeaf_Disaplcement` from `AddDisplacementsInLeafToTestList`, looping `dispCount` times, and the port's `LoadLeafs` writes `dispCount = 0` for every leaf of every map - unreachable, including on maps with displacements |
+
+`r_avglight` (engine/lightcache.cpp:262) is *not* among them: gl_rlight.cpp reads
+it only under `#ifdef USE_CONVARS`, which these flags do not define, so the
+object compiles to the average-colour branch (what its default of 1 selects)
+and does not reference it - `powerpc-eabi-nm -u` on the object. **These five
+belong in ENGINE_BRINGUP §3.3's port-vs-engine table** as future duplicate
+definitions for when the full engine links (they are listed here until that
+document is free to edit); like sky_draw.cpp's `g_CurrentView*`, they go
+when the engine's own lightcache.cpp replaces this module's model lighting.
+
+`R_LightVec` walks `host_state.worldmodel`, which the port leaves NULL, so
+`LightVecTrace` points `R_LightVecUseModel` at a port `model_t` for the length
+of one call and clears it straight after - nothing can dangle across a map
+unload.
+
+**Where R_LightVec answers differently from a brush trace**, found by a host
+witness (a script that reads the BSP and applies Valve's rule with a real
+brush trace, `MASK_OPAQUE`, for the device's own sample points):
+
+- It does not stop at solid. Valve's ray stops at the first solid and asks if
+  that surface is sky; R_LightVec walks the whole 28,000-unit segment, and
+  `FindIntersectionSurfaceAtNode` does not cull by facing. The sun ray is cut
+  two units past the first solid leaf it enters (`FirstSolidLeafFrac`, the
+  point case of `CM_RecursiveHullCheckImpl`'s descent over render-leaf
+  contents). It changed no answer on this map; it is there because it is what
+  Valve's trace does.
+- **Lit non-opaque brushes block it.** `MASK_OPAQUE` passes `CONTENTS_WINDOW`
+  and `CONTENTS_GRATE`; R_LightVec reports any face with a lightmap. The
+  trainstation's alpha-tested truss lattices are grates, so 3 of the 19 models
+  around train002 lose the sun the brush trace gives them.
+- **Displacement base faces block it** when a sample point is below them: the
+  base face of a terrain displacement sits on a node and is tested like any
+  other. Traintrack006c's bounds centre is under the grass displacement, 5 units
+  below its base face. (A brush trace would meet the displacement's own
+  collision there, so Valve may shadow it too; not verified against PC.)
+- It does not see displacement *surfaces* at all (no `IDispInfo`, above), nor
+  props - Valve's static-prop path does not either (`fFlags` 0, world filter).
+
+Result: 53/53 sun decisions agree with the witness in the female_07 view (every
+one "occluded" - the station interior), 15/19 in the train002 view.
+
+**Cost.** Selection used to run per instance per frame. It now runs once per
+instance per map: `ResolveModelLighting` caches the cube, the four lights and
+the census per sample point (models do not move in the port), cleared when the
+map changes. Traces are made only for lights that would enter the current top
+four, which cannot change the answer. Cemu instance B, same build pair, same
+views:
+
+```
+view            props before   props after   one-time resolve (first frame)
+female_07       6.03 ms        1.16 ms       14.97 ms, 53 instances, 263 traces
+lockers         0.62 ms        0.15 ms        5.11 ms, 12 instances
+train002        0.96 ms        0.21 ms        5.50 ms, 19 instances
+```
+
+(6.03 rather than §9.14.4's 2.57: the map has gained skinned NPCs since.) The
+one-time cost lands in the frame that first sees an instance - the boot frame,
+already ~40 ms for loading.
+
+**Census.** A new line beside `model ambient`, which is unchanged:
+
+```
+HL2U: world: model lights - 1287 PVS-culled, 236 occluded, 6856 in leaf cube; sun on 0,
+  sun cut by leaf 0 / by trace 53; 0 trace(s), 0 resolved, 53 cached; resolve 0.00 ms
+  this frame, 14.97 ms worst
+```
+
+plus one `HL2U: world: modellight <model> at (x y z) - sun LIT|occluded|
+no-sky-leaf, N PVS-culled, N occluded, N in cube; kept N: sun pt ...` line per
+instance the first time it is resolved (capped at 256 per map) - the input the
+host witness reads. `slot(s) filled` in `model ambient` fell from 212 to 27 in
+the female_07 view: the ones that remain are the lights that really reach.
+
+**What it looks like.** Screenshots (B, before/after, 20 s after boot): the
+world is unchanged - in the female_07 view the floor and wall regions have the
+same mean values to the unit, and the changed-pixel mask is exactly the models. Indoors the citizen and the cage fences lose the
+yellow sun; the push cart beside the lockers loses its sunlit orange top;
+around train002 the tank car keeps the sun, as it should.
+
+**The cube, checked rather than assumed.** With the sun gone, indoor models are
+lit by the leaf cube alone - and, because `CommitLights` drops point lights, by
+nothing else. The host decode of leaf 491 (female_07) gives a mean luminance of
+0.166 against the device's 0.147..0.172 across the view, so the right leaf and
+the right conversion are being read. Whether that is the right *brightness*
+relative to the lightmapped world is not settled: the cube's up face is 0.458
+there while the floor luxel below, through `TexLightToLinear`, is 0.230, and the
+two pass through different shaders and different overbright conventions. The
+citizen reads darker than the floor beside her.
+
+**Still open from this:**
+
+- **Point and spot lights do not render** (`CommitLights`, directional only),
+  so the lights this now selects correctly indoors have no visible effect yet.
+  That is the backend's job (RENDERER.md), not selection's.
+- **Sample points under terrain**: track props whose bounds centre is below the
+  displacement lose the sun and read nearly black (their cube is sampled there
+  too). Valve uses the same centre, so this may be faithful; it needs a PC
+  comparison before it is "fixed".
+- **Grates and windows** block the sun here and not in Valve (above).
+- Valve folds the lights that do not make the four into the ambient cube
+  (`AddWorldLightToLightCube`); the port drops them.
 
 ---
 
