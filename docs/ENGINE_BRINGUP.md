@@ -2164,7 +2164,10 @@ before that. There is no `-noconfig`. Whatever shape is chosen, this has to be
 re-attempted rather than avoided — with the difference that the six crashes
 happened with **no content mounted**, and `Host_Init` runs it after
 `COM_InitFilesystem` has mounted the mod tree. That is a plausible reason the
-outcome would differ and it is not evidence that it will.
+outcome would differ and it is not evidence that it will. **Resolved 2026-09-30 (§9.9): the premise was
+wrong.** Content was not the variable; the GX2 backend reporting a device
+before `SetMode` was. With content mounted and that answer restored to the
+August one, the chain still crashes.
 
 ### 9.2 The decision: adopt the group, keep the sequence
 
@@ -2279,7 +2282,7 @@ which §1 calls "compile-only": built, and **not on `hl2u`'s link line**
 | string tables | unmeasured | `networkstringtable.cpp` is in `nilusr_engine_bootstrap`: compiled, never run. `sv.Init()` creates them | unknown |
 | `g_GameEventManager.Init()` | unmeasured | `GameEventManager.cpp:126` loads `resource/serverevents.res`; no one has checked that it is in the mounted VPKs | returns true regardless (`LoadEventsFromFile`'s result is discarded) — a silent empty event table, which surfaces much later |
 | the datacache | **no — not linked** (linked, not initialised, since §9.6) | `nilusr_datacache` is in `HL2U_LINKPROBE_NEW_LIBS`, not in `HL2U_WHOLE_ARCHIVE_LIBS`. §3.5 already names the consequence: `src/world/studio_glue.cpp` exists because "no datacache, so `g_pMDLCache` is NULL" | `CEngineAPI::Connect` tests `!g_pDataCache \|\| !g_pMDLCache` and returns false |
-| `InitMaterialSystem()` | **no** | it calls `UpdateMaterialSystemConfig()` → `materials->UpdateConfig(false)`, the call `main.cpp:1179` documents as having crashed six ways, and `InitWellKnownRenderTargets()`, which creates `_rt_PowerOfTwoFB` and the full-frame/teeny FB textures — render targets are README/WORLD.md §10's *open* item | the six crashes, or a null render target |
+| `InitMaterialSystem()` | **half** (2026-09-30: its `UpdateConfig( false )` runs and returns "no change" — §9.9; `InitWellKnownRenderTargets` is still open) | it calls `UpdateMaterialSystemConfig()` → `materials->UpdateConfig(false)`, the call `main.cpp:1179` documents as having crashed six ways, and `InitWellKnownRenderTargets()`, which creates `_rt_PowerOfTwoFB` and the full-frame/teeny FB textures — render targets are README/WORLD.md §10's *open* item | the six crashes, or a null render target |
 | `SV_InitGameDLL`, `CL_Init`, `EngineVGui()->Init`, `ClientDLL_Init`, `R_Init`, `SCR_Init`, `Decal_Init`, `S_Init` | unmeasured, all of them | every one is in an archive that compiles and has never executed an instruction | unknown, and that is the honest state |
 
 Three of these are **stops before the first `Host_Init` line runs or during
@@ -2302,7 +2305,7 @@ next one to have started.
 | 4 | **`NET_Init`**: find out whether `OpenSocketInternal( NS_CLIENT, … )` succeeds under Cemu. The fix this row used to prescribe, calling `socket_lib_init()`, is already done: wut's `__init_wut` → `__init_wut_socket` calls it before `main()` (§9.3, corrected 2026-09-28), and a plain `socket()` has returned a descriptor under Cemu. That leaves the bind and the `USE_IPNAME` path, which nobody has run. If they fail, the fallback is still a `__WIIU__` branch on that one call that drops `OSOCKET_FLAG_FAIL` | `NET_Init(false)` returns without `Sys_Exit`, under Cemu, with the result of the socket open logged either way. `NET_ConfigLoopbackBuffers(true)` having run is the part a listen server actually needs |
 | 5 | **`gameinfo.txt` for real**: replace `BringUpFileSystem`'s hardcoded path list with `FileSystem_LoadSearchPaths`, or prove the two produce the same search path set and keep the hardcoded one | `g_pFullFileSystem->PrintSearchPaths()` before and after are the same set, or the difference is enumerated and justified. This is the last point at which the two sequences can disagree about where content is |
 | 6 | **`videomode` and `game`**: add `CVideoMode_MaterialSystem` and `sys_stubwind.cpp`'s `CGame` to the image, call `game->Init(NULL)` and `videomode->Init()` from the group's `PreInit`, and let `videomode->CreateGameWindow()` do the `SetMode` that `BringUpMaterialSystem` does today | the GX2 device comes up at the same resolution by the same route (`wiiu::getTVSize` is what both call) and the frame still draws. `videomode->GetModeWidth()` agrees with `ISurface::GetScreenSize` — the "two answers to how big is the screen" check `main.cpp:1179` already documents |
-| 7 | **`materials->ModInit()` + `InitMaterialSystemConfig()`**, with content mounted this time. This is the six-crash call chain, re-attempted on the premise §9.1 states and does not assume | it returns, and the standard textures exist without `EndLightmapAllocation()` being used as a lever. If it crashes, the *sixth* crash site is recorded — the previous attempt's value was thrown away when it was abandoned |
+| 7 | **`materials->ModInit()` + `InitMaterialSystemConfig()`**, with content mounted this time. This is the six-crash call chain, re-attempted on the premise §9.1 states and does not assume | it returns, and the standard textures exist without `EndLightmapAllocation()` being used as a lever. If it crashes, the *sixth* crash site is recorded — the previous attempt's value was thrown away when it was abandoned. **Done 2026-09-30 — §9.9.** The cause was not content: the GX2 backend answered `IsUsingGraphics()` true before `SetMode`, which sent the first config update down the live-device path. With that fixed, `ModInit`, the config and `UpdateConfig` run in Valve's order and return; `SetMode` creates the standard textures; `EndLightmapAllocation()` is no longer used as a lever; frames, census and memory unchanged |
 | 8 | **`Sys_InitGame` up to but not including `Host_Init`**: `InitMathlib`, `Sys_Init`, `Sys_InitMemory`, with `host_parms` filled in from the group | the function reaches the `TRACEINIT( Host_Init… )` line. Logged, then returned from early behind a temporary flag |
 | 9 | **`Host_Init(false)`**, reached through `CModAppSystemGroup` so that `ClientDLL_Load`/`ServerDLL_Load` and the shared-app-system merge run for real | `host_initialized == true`. Every one of the 33 `TRACEINIT` steps logged as entered and returned; the first one that does not is the next task |
 | 10 | **`Host_Frame` draws one frame**, replacing `main.cpp`'s loop body | one frame through `eng->Frame()`, with `gl_rsurf.cpp` drawing the world rather than `src/world/bsp_render.cpp` — which is what WORLD.md §1 built `worldbrushdata_t` for and has never been exercised |
@@ -3178,3 +3181,304 @@ and logged each step.
 - `developer` ≥ 2, which is where `VerifyHeaders`' header swaps run.
 - Maps other than the two above, and content that hits a refused animation
   (the host-side walk predicts none).
+
+### 9.9 Task 7 result (2026-09-30): `ModInit` + the config, in Valve's order
+
+`main.cpp` now runs the material system's part of `CEngineAPI::OnStartup`,
+`CVideoMode_MaterialSystem::SetMode` and `Host_Init`'s
+`UpdateMaterialSystemConfig`, in that order. All three return. The standard
+textures come from `CMaterialSystem::SetMode`, and the
+`Begin`/`EndLightmapAllocation()` lever and the direct `ColorSpace::SetGamma`
+call are gone. Frames, census lines and memory checkpoints are unchanged on
+both test maps.
+
+The cause of the old crashes was one wrong answer in the GX2 backend.
+`IShaderDevice::IsUsingGraphics()` returned `true` before `SetMode`. It was
+not content. §9.1's premise, that mounted content might change the outcome,
+was tested directly and is false (experiment X1c below).
+
+#### The six crashes, reconstructed
+
+Git holds less than the old comment implied. The crash sites were never
+recorded. What survives is the following.
+
+- **e7d1c79 (2026-08-16)** ran `Init("shaderapiwiiu")`, then `ModInit()`,
+  `AllowThreading(false)`, `UpdateConfig(true)`,
+  `GetCurrentConfigForVideoCard()` and `SetMode`. No content was mounted.
+- **61263b7 (2026-08-19)** removed `ModInit` and `UpdateConfig`, added the
+  "six different ways" comment, and landed the fixes made along the way.
+  They are all in one squashed commit, so no intermediate state exists:
+  1. `CWiiUShaderAPI::EnsureManagers()`, called from
+     `CanDownloadTextures()`, `CreateTexture()` and `SetMode()`. It built
+     the texture, shader and render-state managers and the dynamic mesh
+     before `SetMode`, because the material system was creating, downloading
+     and drawing before it.
+  2. `CTextureManager::RemoveUnusedTextures` rewritten as collect-then-destroy.
+     Its comment says the walk dereferenced element index `0xffff`
+     (`InvalidIndex`).
+  3. A NULL-entry diagnostic in `CTextureManager::ReleaseTextures`.
+  4. A NULL guard in `RestoreNonRenderTargetTextures`.
+  5. A NULL guard in `RestoreRenderTargets`.
+  6. A NULL guard in `ReloadTextures`.
+
+  It also added a `m_bInFrame` guard to `CGX2Framebuffer::Begin/EndFrame`
+  ("the material system can call BeginFrame/EndFrame unevenly during
+  startup").
+- It is an inference, not a record, that these six fix sites are the six
+  crashes. Every one of them is on one chain:
+  `UpdateConfig` → `OverrideConfig` → `ReloadMaterials` →
+  `CacheUsedMaterials` / `ReleaseShaderObjects` / `RestoreShaderObjects` →
+  the texture manager's list walks. That is the code `OverrideConfig` runs
+  only when it believes a device exists.
+
+#### The state model
+
+These are the questions `ModInit`, `UpdateConfig` and `SetMode` ask the
+backend, and the answers that decide which branch runs:
+
+| what the material system asks | `shaderapidx9` before `SetMode` | GX2 backend before this change | GX2 backend now |
+|---|---|---|---|
+| `IsUsingGraphics()`: does a device exist? `OverrideConfig` takes its no-device branch (store `g_config`, build the gamma tables, return) only on false. `SetMode` runs its first-mode-set work (restore earlier textures, `AllocateStandardTextures`, `WarmTextureCache`) only on false | false: `IsActive()` is `g_pD3DDevice != NULL`, and `SetMode` creates the device | **true, always** | true once `SetMode` has built the framebuffer |
+| `CanDownloadTextures()`: can `CTexture::Download` and `ReloadMaterials` use the device? | false: same `IsActive()` | true from the first call (`EnsureManagers`) | same condition as `IsUsingGraphics()` |
+| `GetRecommendedConfigurationInfo`: `GenerateConfigFromConfigKeyValues` returns early on false, before it writes the flags and convars or sets `m_bGeneratedConfig` | true. With no `dxsupport.cfg` it adds nothing | **false** | true, adds nothing (the no-cfg path) |
+| `GetAdapterInfo` / `GetMaxDXSupportLevel`: dx level | from caps | 90 | 90 (unchanged) |
+| `GetDynamicMesh`: `ForceAllTexturesIntoHardware` draws through it | a real mesh | `m_pDynamicMesh`, NULL until `EnsureManagers` | unchanged, but nothing draws before `SetMode` now |
+| `ChangeVideoMode`, `SetDefaultState`, `SetAnisotropicLevel`, `DXSupportLevelChanged`, `SetHardwareGammaRamp` | real | no-ops | unchanged (no longer reached at boot) |
+
+With the old answers, `ModInit` went like this. `GenerateConfig` stopped
+early, so `g_config` stayed at the constructor's defaults plus dx level 90.
+`UpdateConfig` then read the convars into a copy, and the copy differed from
+`g_config` in four places: trilinear (1 against 0), anisotropy (0 against
+1), AA samples (1 against 0) and `m_bShadowDepthTexture` (false against
+`r_flashlightdepthtexture 1`). Because "the device exists", the shadow-depth
+difference forced a full update: `ReloadMaterials` uncached and recached
+every material. Then `CacheUsedMaterials` →
+`ForceAllTexturesIntoHardware` drew one triangle per texture, and
+`ReleaseShaderObjects`/`RestoreShaderObjects` released and re-created every
+texture, the standard textures and the lightmaps. All of this ran before
+`SetMode`, with no framebuffer and no TV render pass.
+
+`SetMode` then saw `IsUsingGraphics()` true on entry, treated the call as a
+second mode set, and skipped `AllocateStandardTextures`. That is why the port
+needed the `EndLightmapAllocation()` lever. The same wrong answer is why
+`ColorSpace::SetGamma` had to be called by hand: `OverrideConfig`'s
+no-device branch is where it runs at boot.
+
+#### Experiments, before any fix
+
+Each experiment was one Cemu A run on `background01 freeze`. All of them
+used temporary code, and none of it is committed.
+
+- **X1**: HEAD b4ed825, plus `ModInit`, `OverrideConfig` and
+  `UpdateConfig(false)` before `SetMode`, with the old backend and the old
+  lever left in. **It returned.** The log shows the live-device path doing
+  exactly what the model predicts:
+  - 24 `Material "…" uses unknown shader` errors from the debug materials
+    being recached;
+  - `[draw] first DrawMeshInternal, material=engine/preloadtexture`, which
+    is `ForceAllTexturesIntoHardware` drawing before `SetMode`;
+  - all ten standard textures created inside `ModInit` by
+    `RestoreShaderObjects`.
+
+  The menu still rendered: outside the FPS digits, the picture matched
+  baseline.
+- **X1b**: X1 with 61263b7's `texturemanager.cpp` edits (items 2–6)
+  reverse-applied. **It returned**, and the picture was again unchanged.
+  So at HEAD those five vendored edits are not what keeps this path alive.
+- **X1c**: X1b, with `EnsureManagers()` also removed from `CreateTexture`
+  and `CanDownloadTextures`. That is e7d1c79's backend semantics on this
+  chain, with content mounted. **It crashed.** Cemu raised a host access
+  violation, with the PPC instance at `IP 0x0219d2dc`, `r3 = 0`. Mapped with
+  `powerpc-eabi-addr2line -f -C -i` on that build's ELF (`.text` at
+  `0x02000000`, as Cemu loads it):
+
+  ```
+  0x0219d2dc  CMeshBuilder::Begin                        public/materialsystem/imesh.h:3472
+              inlined in ForceTextureIntoHardware        materialsystem/texturemanager.cpp:1916
+  0x021a1994  CTextureManager::ForceAllTexturesIntoHardware  texturemanager.cpp:1961
+  0x021c2d80  CMaterialSystem::ReloadMaterials           cmaterialsystem.cpp:3257 (CacheUsedMaterials, inlined)
+  0x021cc0c0  CMaterialSystem::OverrideConfig            cmaterialsystem.cpp:2551 (the ReloadMaterials call)
+  0x021ccc68  CMaterialSystem::UpdateConfig              cmaterialsystem.cpp:2659
+  0x021c0748  CMaterialSystem::ModInit                   cmaterialsystem.cpp:989
+  0x0200605c  main
+  ```
+
+  `pMesh` is NULL because `GetDynamicMesh` returns `m_pDynamicMesh`, and
+  only `EnsureManagers` creates it. Cemu's own stack walk also names
+  `CMaterialSystem::Unlock`, `free` and `KeyValues::RemoveEverything`
+  frames. Those are stale words on the stack, not callers. This is the
+  crash site the previous attempt threw away, or one of them. Content
+  mounted, the material system draws before the device exists and faults
+  the moment the backend stops papering over it.
+
+#### The fix
+
+It is in the port-owned backend, `shaderapiwiiu.cpp`. No vendored file is
+edited.
+
+- `IsUsingGraphics()` returns `m_pFramebuffer != NULL`, which is
+  `shaderapidx9`'s "device exists". **This is the cause.** With it,
+  `ModInit`'s `UpdateConfig` takes `OverrideConfig`'s no-device branch.
+  `SetMode` takes its first-mode-set branch: it downloads the textures made
+  before it, then calls `AllocateStandardTextures` and `WarmTextureCache`.
+- `CanDownloadTextures()` follows the same condition, as
+  `CShaderAPIDx8::CanDownloadTextures` does. `EnsureManagers` stays: it is
+  idempotent, and `SetMode`/`CreateTexture` still call it. Its comment now
+  records why it was added.
+- `GetRecommendedConfigurationInfo` succeeds as
+  `CShaderDeviceMgrBase::GetRecommendedConfigurationInfo` does without a
+  `dxsupport.cfg`: false only above the max dx level. This one is a fidelity
+  fix and not the cause, because with the device answer fixed, config
+  differences no longer trigger anything before `SetMode`. It lets
+  `GenerateConfigFromConfigKeyValues` finish, which sets
+  `m_bGeneratedConfig`; `SetMode`, `OverrideConfig` and `BeginFrame` all
+  assert that flag in a debug build. Only the build with both changes was
+  run.
+- A log line for each standard texture, `HL2U: standard texture [NAME] ->
+  handle N (WxH)`. Bracketed debug names are `AllocateStandardTextures`'
+  own; the lightmap pages (`[lightmap N]`) are left out.
+
+`main.cpp`'s `BringUpMaterialSystem` now does the following, after
+`AllowThreading(false)`:
+
+1. `ModInit()`. Then the material-system half of
+   `InitMaterialSystemConfig`: take `GetCurrentConfigForVideoCard()`, apply
+   `OverrideMaterialSystemConfig`'s `mat_supportflashlight` rule, call
+   `OverrideConfig`, then `ProcessQueuedMaterialThreadConVarSets`, then
+   `UpdateConfig(false)`. The registry and command-line parts have no meaning
+   here and are left out.
+2. `SetMode` with a copy of the generated config and the TV size, as
+   `CVideoMode_MaterialSystem::SetMode` does. Building it from a
+   default-constructed config would make `SetMode` write mismatched values
+   into the `mat_*` convars, and step 3 would then take the live-device path
+   after all.
+3. `UpdateConfig(false)`, `Host_Init`'s `UpdateMaterialSystemConfig`.
+
+The block is marked as a placeholder for `matsys_interface.cpp` and
+`sys_getmodes.cpp`, to be deleted when task 9 reaches `Host_Init`.
+`ShaderSystem()->ModInit()` loads no mod shader DLLs. `COM_GetModDirectory()`
+is `"hl2"` without `-game`, and `LoadModShaderDLLs` returns early for that.
+
+What a run prints (menu; d1 is identical apart from the map):
+
+```
+HL2U: material system ModInit + config done (dxlevel 90, colour space tables built)
+HL2U: TV surface is 1920x1080
+HL2U: GX2Framebuffer initialized (1920x1080 format=0x0000001a)
+HL2U: standard texture [FULLBRIGHT_LIGHTMAP_TEXID] -> handle 4105 (1x1)
+HL2U: standard texture [BLACK_TEXID] -> handle 4106 (1x1)
+HL2U: standard texture [WHITE_TEXID] -> handle 4107 (1x1)
+HL2U: standard texture [GREY_TEXID] -> handle 4108 (1x1)
+HL2U: standard texture [GREYALPHAZERO_TEXID] -> handle 4109 (1x1)
+HL2U: standard texture [FLAT_NORMAL_TEXTURE] -> handle 4110 (1x1)
+HL2U: standard texture [FULLBRIGHT_BUMPED_LIGHTMAP_TEXID] -> handle 4111 (1x1)
+HL2U: standard texture [LINEAR_TO_GAMMA_LOOKUP_SRGBON_TEXID] -> handle 4112 (512x1)
+HL2U: standard texture [LINEAR_TO_GAMMA_LOOKUP_SRGBOFF_TEXID] -> handle 4113 (256x1)
+HL2U: standard texture [MAXDEPTH_TEXID] -> handle 4114 (1x1)
+HL2U: GX2 device up at 1920x1080
+HL2U: UpdateConfig after SetMode -> no change
+HL2U: textures after mode set: error=yes white=yes black=yes grey=yes greyalphazero=yes normalize=yes _rt_FullScreen=no _rt_PowerOfTwoFB=no _rt_FullFrameFB=no
+```
+
+**`_rt_*` do not exist, and that is expected.** The material system's only
+render target, `_rt_FullScreen`, is allocated only with
+`MATERIAL_INIT_ALLOCATE_FULLSCREEN_TEXTURE`. The engine's videomode passes
+that flag; the port does not. `_rt_PowerOfTwoFB`, `_rt_FullFrameFB` and the
+others the shaders sample come from the engine's
+`InitWellKnownRenderTargets`, the other half of `InitMaterialSystem()`
+(§9.3). Both remain open. Task 7 did not cover them.
+
+#### A/B under Cemu (2026-09-30)
+
+- **Images.** Both sides are built at HEAD 9948995 (R11-L's lighting
+  commit), in `build/`. A is HEAD as committed; B is HEAD plus this change.
+  The binary tested is byte-identical to what `build/` holds after a full
+  `cmake --build .` (md5 `daa66a0e…`).
+- **Runs.** Each map (`background01 freeze`, `d1_trainstation_01 freeze`)
+  ran twice per image, captured twice 3 s apart starting 12 s after the
+  first frame report. (6 s was too early: Cemu's account toast and a
+  0.00 FPS overlay were still on screen.) An earlier B build, differing only
+  in the lightmap-page exclusion of the new log line, ran twice more per map,
+  with the same results.
+- **Census.** `mdl:`/`world:`/`anim:` lines are identical: menu 147/147,
+  d1 181/181. The one exception is d1's `worst LOCAL rot delta …
+  174.0` / `173.9 deg`, which flips the same way between two A runs (timing).
+- **All `HL2U:` lines up to the first frame report.** These are the only
+  differences:
+  - **New lines:** the material-system line, the ten `standard texture` lines,
+    `UpdateConfig after SetMode -> no change` and the `textures after mode set`
+    line.
+  - **Removed lines:** `colour space tables built (…)` and `standard textures
+    allocated`.
+  - **Textures made before `SetMode` are now downloaded inside it**, by its
+    restore pass, not at creation. Their `texture WxH` lines moved from
+    before `app system group up` to after `GX2Framebuffer initialized`.
+  - **Two textures are no longer created:** the 512×1 lightmap page that the
+    lever's `Begin`/`EndLightmapAllocation` made, and a 32×32 error texture
+    from a debug material referencing `_rt_FullScreen` (`couldn't find
+    materials/_rt_fullscreen.vtf` is gone; that material is no longer
+    precached eagerly). As a result, later texture handles are one lower
+    (lightmap 4192 → 4191 on the menu), and later `[snapshot N]` indices are
+    one lower too, because one fewer distinct snapshot is created early.
+  - **The six logged `[shadow take -> 0]` lines are now different
+    materials.** `TakeSnapshot` logs only the first six snapshots. Before,
+    those were materials precached eagerly during vguimatsurface's `Init`
+    (`cull=0`). Now they are gameui's, precached at first use (`cull=1`).
+    Materials created before `SetMode` are precached lazily, as on PC.
+  - The `anim:` timing counters, as in every A/A pair.
+
+  Lines matching error/warn/fail/assert are the same list in A and B, apart
+  from the new `textures after mode set` line, which contains "error=yes".
+- **Screenshots** (client area 1280×720, pixels differing by more than 8).
+  The menu is identical except the FPS digits, and one pair is 0 pixels. In
+  d1 every differing pixel is in the FPS digits or the animated citizens'
+  box (x 250–355, y 340–495). Both pictures also differ by 6–22 pixels in
+  the window's bottom corners (y ≥ 714, x ≤ 5 or ≥ 1274). That also happens
+  between two A runs: it is Windows 11's rounded-corner compositing, not the
+  game. d1's two shots differ on the citizens, so those frames are live; the
+  menu with nothing animated proves liveness only by the FPS overlay
+  changing.
+- **Memory.** Every checkpoint is identical in every run. The menu reads
+  991/984, 982/976, 903/896 and 834/832 MiB; d1 reads 991/984, 975/968,
+  897/896 and 722/720.
+- **FPS.** The first report's TOTAL is 16.96–17.55 ms on both sides.
+- **Boot.** The "before material system" → "after material system" span went
+  from 29–36 ms to 49–138 ms. About 90 ms of that falls between the last
+  standard texture and `GX2 device up` in B. That is `SetMode`'s
+  `WarmTextureCache`. This is attributed by position in the log, not
+  instrumented. It runs because tier0's POSIX `GetMemoryInformation` returns
+  false. It tries `tf2_texture_cache.vpk` (missing, so `AddVPKFile` adds no
+  search path) and `texture_preload_list.txt`, and loads nothing. That is
+  Valve's Linux behaviour; `-no_texture_stream` would skip it. `main()` to
+  first frame was 4.2–4.9 s (menu) and 5.5–6.7 s (d1) across all runs. Cemu B
+  was running on the same machine, so the spread is not a measurement of this
+  change.
+- **Link and audit.** `hl2u` and the full default build (all targets): 0
+  `undefined reference`, 0 `multiple definition`, 0 `discarded section`.
+  `tools/interface_audit.py build/engine_port/hl2u.elf`: 44/44 PASS.
+
+#### Left as found, deliberately
+
+- **61263b7's five `texturemanager.cpp` edits** (collect-then-destroy in
+  `RemoveUnusedTextures`, and NULL guards in four walks). Boot no longer
+  reaches them, and X1b shows that even the old live-device path survives
+  at HEAD without them. They are vendored edits without a `// HL2U:` marker
+  and are now candidates for reverting under the keep-1:1 rule. They also
+  sit on the runtime path a `mat_*` change takes, so reverting them is its
+  own change, with its own test (for example `mat_picmip` changed at the
+  console).
+- **WORLD.md's open-items row** "`ModInit()` / `UpdateConfig()` …
+  revisit" is now stale. WORLD.md belongs to another change.
+
+#### Not verified
+
+- Real hardware.
+- A debug build, where `m_bGeneratedConfig`'s asserts are live.
+- A run with only the `IsUsingGraphics()` fix, without the
+  `GetRecommendedConfigurationInfo` change.
+- A runtime config change (`mat_*` from the console). That is now the only
+  way into `OverrideConfig`'s live-device branch, and it is untested.
+- Device loss and alt-tab paths (`Release`/`RestoreShaderObjects`). They
+  have no meaning on this console and nothing calls them now.
+- That the six historical crashes were each on this chain. The six fix
+  sites are; the crash sites themselves were never recorded.

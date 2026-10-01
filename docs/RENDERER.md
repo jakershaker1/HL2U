@@ -641,9 +641,20 @@ choice.
 ### 7.5 Standard textures
 
 `BindStandardTexture( sampler, id )` must return real textures for `white`,
-`black`, `grey`, flat normal, lightmap and fullscreen. Today the `white` texture
-is created and destroyed before first use — VGUI leans on it for every solid
-fill, so this is an M2 blocker, not a cleanup.
+`black`, `grey`, flat normal, lightmap and fullscreen. VGUI leans on `white`
+for every solid fill.
+
+They come from `CMaterialSystem::AllocateStandardTextures`, which Valve's
+`CMaterialSystem::SetMode` calls on the *first* mode set — and it detects
+"first" by `IShaderDevice::IsUsingGraphics()` being false on entry. Until
+2026-09-30 this backend answered `true` unconditionally, so the call never
+happened there and `main.cpp` forced it through `EndLightmapAllocation()`.
+`IsUsingGraphics()` now means "SetMode has built the framebuffer", as in
+`shaderapidx9`, and the standard textures come from `SetMode`; the backend logs
+each one as `standard texture [NAME] -> handle N`. ENGINE_BRINGUP.md §9.9 has
+the whole story. `fullscreen` (`_rt_FullScreen`) still does not exist: it is
+allocated only with `MATERIAL_INIT_ALLOCATE_FULLSCREEN_TEXTURE`, which the
+engine's videomode passes and the port does not yet (§8).
 
 ---
 
@@ -902,6 +913,7 @@ and verified on device; they are kept because the reasoning is the useful part.
 | ~~`gx2_mesh.cpp:264,298`~~ | ~~`Unlock` never calls `GX2Invalidate`~~ — fixed, both paths flush the written span |
 | ~~One shared dynamic mesh, no ring~~ | ~~Corrupts in-flight draws~~ — fixed, three-slice ring (`DYNAMIC_FRAME_SLICES`) |
 | ~~`main.cpp` hardcodes 720p~~ | ~~while the TV surface may be 1080p~~ — fixed, `wiiu::getTVSize()` |
+| ~~`IsUsingGraphics()` returns `true` before `SetMode`~~ | ~~The material system reads it as "the device exists": the first `UpdateConfig` took the live-device path (reload every material, draw a triangle per texture) with no device, and `SetMode` skipped its first-mode-set work~~ — fixed 2026-09-30: true once the framebuffer exists, as `CShaderDeviceDx8::IsActive()`. `CanDownloadTextures()` follows it, and `GetRecommendedConfigurationInfo` now succeeds as `CShaderDeviceMgrBase`'s does without a `dxsupport.cfg`. `ModInit`/`UpdateConfig` run in Valve's order since (ENGINE_BRINGUP.md §9.9) |
 | ~~`gx2_texture.cpp` linear `memcpy` into a tiled surface~~ | — surfaces are `LINEAR_ALIGNED`; the copy is block- and slice-aware |
 | ~~`imesh.h:1920` vertex colours are ARGB~~ | — handled by the attribute mask `.yzwx` with `GX2_ENDIAN_SWAP_NONE` (§6.3) |
 | ~~Model matrix overwrites bone 0~~ | ~~`VERTEX_SHADER_MODEL` is register 58, which is also bone slot 0~~ — fixed, `CommitModelMatrix` skips when skinning |
