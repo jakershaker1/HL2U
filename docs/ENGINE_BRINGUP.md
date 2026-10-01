@@ -2303,7 +2303,7 @@ next one to have started.
 | 2b | **Route models through `g_pMDLCache`, and delete `src/world/studio_glue.cpp`** (inserted 2026-09-28; §9.6 has the reasons). Depends on 2, which is what Connects/Inits the datacache. Three parts, in one change. (a) `mdl_load.cpp`/`mdl_anim.cpp` load through `g_pMDLCache->FindMDL`/`GetStudioHdr`/`GetVertexData`/`GetHardwareData` instead of `world::FindOrLoadGroupFile`/`ReadAndSwapVVD`/`ReadAndSwapVTX`. (b) An `// HL2U:` edit to `datacache/mdlcache.cpp`. It swaps `.mdl`/`.vvd`/`.vtx` on read, before `ReadFileNative`'s studiohdr2 padding. It also moves the port's per-block `.ani` swap (`SwapAnimationData`) into the anim-block path, because Valve's `ByteswapANI` hangs here (WORLD.md §9.10.11). (c) Delete `studio_glue.cpp` and export the five `studiohdr_t`/`virtualgroup_t` methods from `nilusr_datacache_exports.txt`. That export is a bridge: it has to be undone when `nilusr_engine` brings `ModelInfo.cpp`'s copies. They must be one change: while both definitions are live, the studio code and datacache disagree about what `virtualgroup_t::cache` holds (§9.6 item 6) | `hl2u` links with no `studio_glue.o`. `d1_trainstation_01` shows the same models, poses and `mdl:`/`anim:` census lines as before. That includes a model with `$includemodel`s (a citizen), which is where the two `cache` meanings would part. Must land before the first task that links `nilusr_engine` (9 at the latest), which cannot link while `studio_glue.cpp` exists. **Done 2026-09-28 (b3cc479); Cemu acceptance met — §9.8.** Census identical on both maps and both images. Two pre-existing bugs it exposed were fixed on the way: e8c260c and cd1ef3a. `studio_glue.cpp` is deleted; the default build now links the three modules too (option (a)); the five methods are exported through a hl2u-only variant of the datacache module, because the probe links `ModelInfo.cpp`'s |
 | 3 | **`Sys_InitMemory` and CPU count**: give `sys_dll.cpp`'s `LINUX` branch a `__WIIU__` branch that reports the application partition instead of reading `/proc/meminfo`, the same way the README's CPU-count note replaced `/proc/cpuinfo` with `OSGetCoreCount()` | a one-file test harness (or `hl2u` itself, behind an option) prints `host_parms.memsize` and does not `Sys_Error`. The number is checked against `wiiu::reportMemory`'s, not asserted. **Branch written, never executed (2026-09-28, 0a3b0a4).** `sys_dll.cpp` has a `__WIIU__` branch ahead of the `LINUX` one. It takes the application's MEM2 arena from `OSGetMemBound( OS_MEM2 )`, which R8-A measured at 1020 MiB under Cemu 2.6. That value then goes through the same quarter-and-clamp arithmetic as Linux's `MemTotal`, so ~255 MiB of `memsize` is expected, not observed. `sys_dll.cpp` is in the compile-only `nilusr_engine_bootstrap`, so no image runs it yet. The CPU-count half was already done (README) |
 | 4 | **`NET_Init`**: find out whether `OpenSocketInternal( NS_CLIENT, … )` succeeds under Cemu. The fix this row used to prescribe, calling `socket_lib_init()`, is already done: wut's `__init_wut` → `__init_wut_socket` calls it before `main()` (§9.3, corrected 2026-09-28), and a plain `socket()` has returned a descriptor under Cemu. That leaves the bind and the `USE_IPNAME` path, which nobody has run. If they fail, the fallback is still a `__WIIU__` branch on that one call that drops `OSOCKET_FLAG_FAIL` | `NET_Init(false)` returns without `Sys_Exit`, under Cemu, with the result of the socket open logged either way. `NET_ConfigLoopbackBuffers(true)` having run is the part a listen server actually needs |
-| 5 | **`gameinfo.txt` for real**: replace `BringUpFileSystem`'s hardcoded path list with `FileSystem_LoadSearchPaths`, or prove the two produce the same search path set and keep the hardcoded one | `g_pFullFileSystem->PrintSearchPaths()` before and after are the same set, or the difference is enumerated and justified. This is the last point at which the two sequences can disagree about where content is |
+| 5 | **`gameinfo.txt` for real**: replace `BringUpFileSystem`'s hardcoded path list with `FileSystem_LoadSearchPaths`, or prove the two produce the same search path set and keep the hardcoded one | `g_pFullFileSystem->PrintSearchPaths()` before and after are the same set, or the difference is enumerated and justified. This is the last point at which the two sequences can disagree about where content is. **Measured 2026-10-01, list kept — §9.10.** Valve's loader mounts no VPK here: the devoptab-prefixed `getcwd()` makes its base directory relative, and the card is not in the Steam layout its `gameinfo.txt` describes. Eight differences enumerated; the three changes that would close them are listed there |
 | 6 | **`videomode` and `game`**: add `CVideoMode_MaterialSystem` and `sys_stubwind.cpp`'s `CGame` to the image, call `game->Init(NULL)` and `videomode->Init()` from the group's `PreInit`, and let `videomode->CreateGameWindow()` do the `SetMode` that `BringUpMaterialSystem` does today | the GX2 device comes up at the same resolution by the same route (`wiiu::getTVSize` is what both call) and the frame still draws. `videomode->GetModeWidth()` agrees with `ISurface::GetScreenSize` — the "two answers to how big is the screen" check `main.cpp:1179` already documents |
 | 7 | **`materials->ModInit()` + `InitMaterialSystemConfig()`**, with content mounted this time. This is the six-crash call chain, re-attempted on the premise §9.1 states and does not assume | it returns, and the standard textures exist without `EndLightmapAllocation()` being used as a lever. If it crashes, the *sixth* crash site is recorded — the previous attempt's value was thrown away when it was abandoned. **Done 2026-09-30 — §9.9.** The cause was not content: the GX2 backend answered `IsUsingGraphics()` true before `SetMode`, which sent the first config update down the live-device path. With that fixed, `ModInit`, the config and `UpdateConfig` run in Valve's order and return; `SetMode` creates the standard textures; `EndLightmapAllocation()` is no longer used as a lever; frames, census and memory unchanged |
 | 8 | **`Sys_InitGame` up to but not including `Host_Init`**: `InitMathlib`, `Sys_Init`, `Sys_InitMemory`, with `host_parms` filled in from the group | the function reaches the `TRACEINIT( Host_Init… )` line. Logged, then returned from early behind a temporary flag |
@@ -3482,3 +3482,112 @@ others the shaders sample come from the engine's
   have no meaning on this console and nothing calls them now.
 - That the six historical crashes were each on this chain. The six fix
   sites are; the crash sites themselves were never recorded.
+
+### 9.10 Task 5 result (2026-10-01): gameinfo.txt measured, hardcoded list kept
+
+The port keeps its hand-written search paths in `CHL2UBaseAppSystemGroup::PreInit`.
+Valve's `FileSystem_LoadSearchPaths` was run against the real card. It
+mounted no VPK, so it cannot replace the hand-written list yet. The two
+blockers are measured below, together with every difference between the
+port's set and the set `gameinfo.txt` describes. `PreInit` now ends with
+`PrintSearchPaths()`, so every boot logs the set it built. That printout is
+the "before" that any switch has to reproduce.
+
+#### What Valve's loader did here
+
+There was one temporary experiment, an uncommitted build that replaced the
+list with `FileSystem_LoadSearchPaths` (`m_pDirectoryName` =
+`/vol/external01/wiiu/hl2u`, english, no low violence). Run on
+`background01`, it logged:
+
+```
+HL2U: X5 getcwd='fs:/vol/external01' argv0='hl2u.rpx' exedir(1)='fs:/vol/external01/bin'
+filesystem BaseDir: fs:/vol/external01
+HL2U: X5 FileSystem_LoadSearchPaths -> 0 (ok) modpath='/vol/external01/wiiu/hl2u'
+"/vol/external01/wiiu/hl2u/" "mod"
+"/vol/external01/wiiu/hl2u/" "mod_write"
+"/vol/external01/wiiu/hl2u/" "default_write_path"
+"fs:/vol/external01/fs:/vol/external01/fs:/vol/external01/hl2/" "game"
+"fs:/vol/external01/fs:/vol/external01/fs:/vol/external01/hl2/" "game_write"
+"fs:/vol/external01/fs:/vol/external01/fs:/vol/external01/hl2/bin/" "gamebin"
+"fs:/vol/external01/fs:/vol/external01/fs:/vol/external01/platform/" "platform"
+```
+
+It returned `FS_OK` and mounted nothing usable. The run then crashed later,
+with no content. There are two independent causes:
+
+1. **The base directory.** `FileSystem_GetBaseDir` builds it from
+   `argv[0]` (`hl2u.rpx`, made absolute against `getcwd()`), appends `bin`,
+   then strips that again. `getcwd()` on this platform is the SD root *with
+   its devoptab prefix*, `fs:/vol/external01`. Source's POSIX path code does
+   not treat `fs:/…` as absolute. `V_MakeAbsolutePath` and then the
+   filesystem's own absolutisation each prepend the cwd again, which gives
+   the triple nesting above. This is also the whole of the gameui CONFIG
+   bug that WORLD.md §8.7.11 records. `CGameUI::Start` builds the platform
+   directory from `getcwd()` + `platform/`, so it gets
+   `fs:/vol/external01/platform/config`, which then becomes Cemu's
+   `sdcard/fs:/vol/external01/platform/config`.
+2. **The card layout is not the layout gameinfo.txt describes.** The card's
+   `gameinfo.txt` is Steam's current one. Its paths are relative to an
+   install root: `hl2/hl2_pak.vpk`, `hl2`, `hl2/bin`, and `platform` beside
+   `hl2/`. This card keeps hl2's own files directly in `wiiu/hl2u`, which is
+   also where `gameinfo.txt` sits, and keeps `platform/` *inside* that
+   directory. So no choice of base directory makes `hl2/…` and `platform/`
+   both resolve. Only the `|gameinfo_path|.` line (mod, mod_write,
+   default_write_path) comes out right, because it is relative to
+   `gameinfo.txt` itself.
+
+#### The two sets, compared
+
+The comparison is between the port's set (logged on every boot, in order)
+and what `FileSystem_LoadSearchPaths` would build from this `gameinfo.txt`
+on a Steam-shaped install (root `B`, `B/hl2` = this card's `wiiu/hl2u`,
+`B/platform`):
+
+| # | difference | port | gameinfo.txt | does it matter now? |
+|---|---|---|---|---|
+| 1 | search order | loose `wiiu/hl2u/` first, then the five VPKs | VPKs first, then loose `hl2` | Only where a file is both loose and packed. Measured host-side over all 29,925 VPK entries: 9 are. Six are `models/weapons/{v,w}_*.mdl` (missile, hands, crossbow, bugbait), plus `whitelist.cfg`, `modelsounds.cache` and `stats.txt`. Neither test map draws them. In-game weapon models would come from the loose copy here and from the VPK on PC |
+| 2 | VPK path IDs | all five `GAME` | `hl2_sound_vo_english` and `hl2_pak` are `GAME`+`MOD`; the other three `GAME` | Only for lookups by `MOD` |
+| 3 | `MOD` | the loose dir | the loose dir, plus the two VPKs above, and **by request only** | By-request-only means a `NULL` path-ID lookup skips it. Here every `NULL` lookup stats the same directory up to three times (GAME, MOD, EXECUTABLE_PATH) |
+| 4 | `EXECUTABLE_PATH` | the loose dir | not from gameinfo: `FileSystem_SetBasePaths` sets it to the exe's `bin/`, by request only | Read by `dxsupport.cfg` lookup (not used, §9.9) and `LoadModule` (static here) |
+| 5 | write paths | none | `mod_write`, `game_write`, `default_write_path` = the loose dir | Writes with no path ID have no default target. Nothing writes during these runs; saves and `config.cfg` will |
+| 6 | `GAMEBIN` | none | `hl2/bin`, by request only | `Sys_LoadModule` is static here (§9.3) |
+| 7 | platform | `wiiu/hl2u/platform/` and `platform_misc.vpk` under **`GAME`** | `platform/` and `platform_misc.vpk` under **`PLATFORM`** only | The port's choice is deliberate (the `#base "SourceSchemeBase.res"` note in `PreInit`). With PLATFORM only, the UI scheme loads empty unless something else adds platform to GAME |
+| 8 | `custom/*`, `game_lv`, language variants | none | `hl2/custom/*` (none on the card), `hl2_lv.vpk` (low violence only), `_<language>` copies (english needs none) | No |
+
+Path-ID case (`game` against `GAME`) is not a difference: path IDs go
+through the filesystem's case-insensitive symbol table.
+
+#### What switching would take
+
+All three changes are needed. None is in this commit.
+
+- **A cwd without the devoptab prefix**, and set to the install root. That
+  is a platform-layer change, either a `getcwd` wrapper that strips `fs:` or
+  a `chdir` plus such a wrapper. It fixes cause 1 and the CONFIG path
+  together. It probably needs `-Wl,--wrap=getcwd`, which is a CMake change.
+- **`argv[0]` pointing into the install root.** `main()` owns the command
+  line it passes to `CreateCmdLine`. For example
+  `/vol/external01/wiiu/hl2u/hl2u.rpx` gives base `…/wiiu/hl2u`.
+- **The card in Steam's shape**: hl2's files moved down into
+  `wiiu/hl2u/hl2/`, with `platform/` staying beside it. That is a change to
+  user content shared by every Cemu run, and to every port path that names
+  `wiiu/hl2u` directly (`hl2u_map.txt`, the BSP probe). It is the lead's
+  call, not this task's.
+
+Once all three are done, rows 1–6 come out Valve's way by construction.
+Row 7 then needs its own decision.
+
+#### A/B under Cemu (2026-10-01)
+
+A is HEAD 9c5ae0e. Its image is byte-identical to §9.9's B, and those runs
+are reused. B is A plus the `PrintSearchPaths()` call and the comment. One
+run per map.
+
+- **Log.** The only difference is the 12 new lines of the path printout.
+  The census is identical (menu 147/147, d1 181/181).
+- **Screenshots.** Pixels differ only in the FPS digits, the citizens and
+  the window corners.
+- **Memory.** Every checkpoint is identical.
+
+The experiment build is not committed.

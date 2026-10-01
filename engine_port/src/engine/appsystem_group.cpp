@@ -191,11 +191,20 @@ bool CHL2UBaseAppSystemGroup::Create()
 // discovering here that the card is missing would be too late to skip the
 // filesystem, and CafeOS has nothing else to mount.
 //
-// Whether these hand-written AddSearchPath calls stay, or become
-// FileSystem_LoadSearchPaths() reading the gameinfo.txt already on the card,
-// is section 9.4 task 5. Host_Init reaches gameinfo.txt through
-// CEngineAPI::SetStartupInfo -> COM_InitFilesystem (common.cpp:871), so the
-// two will have to agree.
+// These hand-written AddSearchPath calls stay for now, rather than
+// FileSystem_LoadSearchPaths() reading the gameinfo.txt on the card. That was
+// measured (docs/ENGINE_BRINGUP.md section 9.10). Run here, Valve's loader
+// mounts no VPK at all, for two reasons:
+//   - its base directory comes from argv[0] and getcwd(), which are
+//     "hl2u.rpx" and "fs:/vol/external01". The devoptab prefix makes every
+//     derived path relative, so it nests: "fs:/vol/external01/fs:/vol/...".
+//   - the card's gameinfo.txt is Steam's. It names "hl2/hl2_pak.vpk" and
+//     "platform/" under an install root, but this card keeps hl2's files
+//     directly in wiiu/hl2u, with platform/ inside that directory.
+// Host_Init reaches gameinfo.txt through CEngineAPI::SetStartupInfo ->
+// COM_InitFilesystem (common.cpp:871), so the two will have to agree before
+// task 9. Section 9.10 lists every difference between this list and what
+// gameinfo.txt asks for, and what it would take to close them.
 //-----------------------------------------------------------------------------
 bool CHL2UBaseAppSystemGroup::PreInit()
 {
@@ -295,6 +304,10 @@ bool CHL2UBaseAppSystemGroup::PreInit()
         }
     }
 
+
+    // The set as built, in search order. This is the "before" that a switch to
+    // FileSystem_LoadSearchPaths has to reproduce (section 9.4 task 5).
+    pFS->PrintSearchPaths();
     return true;
 }
 
