@@ -75,6 +75,12 @@ if(HL2U_USE_VENDORED_NILUSR)
             src/world/ent_load.cpp
             src/world/sky_draw.cpp
 
+            # The vphysics/IVP smoke test, off unless hl2u_map.txt says
+            # "physics" (docs/PHYSICS.md). ivp_probe.cpp is built with IVP's
+            # own include directories and defines - see the vphysics block.
+            src/physics/phys_smoke.cpp
+            src/physics/ivp_probe.cpp
+
             # nilusr/engine/gl_warp.cpp used to be listed here. It is the
             # hl2u_glwarp library now, for the same reason hl2u_platform
             # exists: R_DrawSkyBox/R_LoadSkys/R_UnloadSkys were undefined in
@@ -1785,6 +1791,16 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_game_module(nilusr_datacache hl2u)
         hl2u_add_game_module(nilusr_studiorender)
         hl2u_add_game_module(nilusr_vphysics)
+        # src/physics/ivp_probe.cpp reads compact surfaces through IVP's own
+        # classes and calls IVP's inline float code, so it is compiled exactly
+        # as nilusr_ivp's sources are: IVP's include directories and its four
+        # PUBLIC defines, on this one file (linking nilusr_ivp by name would
+        # put them on every hl2u source - see HL2U_ENGINE_MODULE_LIBS).
+        set_property(SOURCE src/physics/ivp_probe.cpp APPEND PROPERTY
+            INCLUDE_DIRECTORIES ${HL2U_NILUSR_IVP_INCLUDES})
+        set_property(SOURCE src/physics/ivp_probe.cpp APPEND PROPERTY
+            COMPILE_DEFINITIONS VPHYSICS_EXPORTS=1 HAVANA_CONSTRAINTS=1
+            HAVOK_MOPP=1 IVP_VERSION_SDK=1)
         set_source_files_properties(
             "${nilusr_datacache_hl2u_MODULE_OBJECT}"
             "${nilusr_studiorender_MODULE_OBJECT}"

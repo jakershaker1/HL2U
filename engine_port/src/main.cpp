@@ -58,6 +58,7 @@ extern void HL2U_ReportInputPolls();
 // "engine" it has to be hosted by. See engine_port/src/engine/engine_host.h.
 #include "engine/engine_host.h"
 #include "engine/appsystem_group.h"
+#include "physics/phys_smoke.h"
 #include "appframework/IAppSystemGroup.h"
 
 #include <whb/sdcard.h>
@@ -1558,6 +1559,10 @@ void FinishMapLoad(IFileSystem* pFileSystem, IMaterialSystem* pMaterialSystem,
     if (g_szLookAtProp[0]) {
         world::PointCameraAtProp(g_szLookAtProp);
     }
+
+    // The vphysics smoke test, when hl2u_map.txt asks for it. Last, because
+    // it borrows prop_physics entities and moves the camera (docs/PHYSICS.md).
+    physics::SmokeTestMapLoaded(pFileSystem, world::LoadedMapName());
 }
 
 //-----------------------------------------------------------------------------
@@ -1597,6 +1602,7 @@ bool ChangeMap(IFileSystem* pFileSystem, IMaterialSystem* pMaterialSystem,
     // Models first: they hold no reference to the BSP, but the prop list they
     // were loaded for does, and unloading in the other order would leave the
     // model cache keyed to instances that no longer exist.
+    physics::SmokeTestShutdown();
     world::UnloadModels();
     world::UnloadBsp();
 
@@ -2028,6 +2034,15 @@ int main(int argc, char** argv) {
                         if ((unsigned char)*q <= ' ') { *q = 0; break; }
                     }
                     Msg("HL2U: bsp: lookat '%s'\n", g_szLookAtProp);
+                }
+                // "physics" / "physicsall" / "physslow <n>": the vphysics
+                // smoke test (docs/PHYSICS.md).
+                if (Q_stristr(szFromFile, "physics")) {
+                    const char* pszSlow = Q_stristr(szFromFile, "physslow ");
+                    physics::SetSmokeTest(true,
+                        Q_stristr(szFromFile, "physicsall") != NULL,
+                        pszSlow ? atoi(pszSlow + 9) : 1);
+                    Msg("HL2U: bsp: physics smoke test ARMED\n");
                 }
                 if (Q_stristr(szFromFile, "uitest")) {
                     g_bUiSelfTest = true;
@@ -2719,6 +2734,10 @@ int main(int argc, char** argv) {
                     // 3D skybox pass below calls DrawWorld a second time and
                     // shares its dynamic vertex budget.
                     world::BeginWorldFrame();
+
+                    // Step the physics smoke test, if armed, before anything
+                    // reads the entity poses it drives.
+                    physics::SmokeTestFrame();
 
                     // Sky first: it writes no depth and tests none, so
                     // everything after it covers it. Drawing it last would put
