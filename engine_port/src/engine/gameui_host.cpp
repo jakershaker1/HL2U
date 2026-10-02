@@ -44,10 +44,42 @@ void SetGameUIVisibleInternal( bool bVisible );
 void SetGameDirectory( const char *pszDir );
 void SetGameUIFuncsResolution( int nWide, int nTall );
 void DecayNavLocks();
+void *FindClientInterface( const char *pszVersion );
+void *FindVGuiInterface( const char *pszVersion );
+void *FindMiscInterface( const char *pszVersion );
+
+//-----------------------------------------------------------------------------
+void *FindPortInterface( const char *pszVersion )
+{
+    if ( !pszVersion )
+        return NULL;
+    if ( void *p = FindClientInterface( pszVersion ) )
+        return p;
+    if ( void *p = FindVGuiInterface( pszVersion ) )
+        return p;
+    return FindMiscInterface( pszVersion );
+}
 
 namespace
 {
 IGameUI *g_pGameUI = NULL;
+
+//-----------------------------------------------------------------------------
+// The factory gameui is initialised with: the port's six engine interfaces
+// first, then the image's one global factory for everything else (vgui,
+// filesystem, cvar, material system, ...). See engine_host.h for why the six
+// are not in the global InterfaceReg list.
+//-----------------------------------------------------------------------------
+void *GameUIFactory( const char *pszVersion, int *pReturnCode )
+{
+    if ( void *p = FindPortInterface( pszVersion ) )
+    {
+        if ( pReturnCode )
+            *pReturnCode = IFACE_OK;
+        return p;
+    }
+    return Sys_GetFactoryThis()( pszVersion, pReturnCode );
+}
 }
 
 //-----------------------------------------------------------------------------
@@ -56,7 +88,7 @@ bool StartGameUI( IFileSystem *pFileSystem )
     if ( g_pGameUI )
         return true;
 
-    CreateInterfaceFn factory = Sys_GetFactoryThis();
+    CreateInterfaceFn factory = GameUIFactory;
 
     g_pGameUI = (IGameUI *)factory( GAMEUI_INTERFACE_VERSION, NULL );
     if ( !g_pGameUI )

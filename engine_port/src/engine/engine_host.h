@@ -17,9 +17,16 @@
 //   IEngineSound   inert; there is no sound system yet
 //   IMatchmaking   inert
 //
-// Everything here is registered through the port's single static factory, the
-// same way every other interface in the image is, so gameui's
-// factory( VENGINE_CLIENT_INTERFACE_VERSION ) finds it with no special casing.
+// None of the six is registered through InterfaceReg. nilusr_engine is on
+// hl2u's link line (docs/ENGINE_BRINGUP.md section 9.13) and registers its own
+// CEngineClient, CEngineVGui, CGameUIFuncs, CXboxSystem, CEngineSoundClient
+// and CMatchmaking under the same six version strings; the engine is the
+// authority for those strings, and two registrations of one string would be a
+// coin flip (section 3.4). The port yields the strings and keeps the objects:
+// StartGameUI hands gameui a factory that asks FindPortInterface first and the
+// image's global factory for everything else, so gameui talks to exactly the
+// objects it talked to before the engine was linked. All of this retires when
+// the engine starts gameui itself (EngineVGui()->Init, after Host_Init).
 //
 // See docs/WORLD.md section 8.7.
 //=============================================================================
@@ -113,6 +120,13 @@ void SetLoadedMap( const char *pszMapName, bool bIsBackgroundMap );
 // into or the menu is laid out for the wrong resolution.
 //-----------------------------------------------------------------------------
 void SetScreenSize( int nWide, int nTall );
+
+//-----------------------------------------------------------------------------
+// The port's six engine interfaces, by version string - IVEngineClient,
+// IEngineVGui, IGameUIFuncs, IXboxSystem, IEngineSound, IMatchmaking - or NULL
+// for any other string. See the note at the top of this file.
+//-----------------------------------------------------------------------------
+void *FindPortInterface( const char *pszVersion );
 
 } // namespace enginehost
 

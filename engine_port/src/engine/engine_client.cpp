@@ -331,9 +331,18 @@ public:
 };
 
 static CEngineClientWiiU g_EngineClient;
-EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CEngineClientWiiU, IVEngineClient,
-                                   VENGINE_CLIENT_INTERFACE_VERSION,
-                                   g_EngineClient );
+
+// HL2U: not registered through InterfaceReg. nilusr_engine registers the
+// real one under the same version string, and the engine is the authority for
+// that string (docs/ENGINE_BRINGUP.md sections 3.4 and 9.13). gameui reaches
+// this object through FindPortInterface (engine_host.h), which the factory
+// StartGameUI hands it consults before the global one.
+void *FindClientInterface( const char *pszVersion )
+{
+    if ( !V_strcmp( pszVersion, VENGINE_CLIENT_INTERFACE_VERSION ) )
+        return static_cast< IVEngineClient * >( &g_EngineClient );
+    return NULL;
+}
 
 //-----------------------------------------------------------------------------
 // Port-facing side.

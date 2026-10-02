@@ -44,90 +44,42 @@
 
 //-----------------------------------------------------------------------------
 // HL2U: the five symbols the vendored engine/gl_rlight.cpp needs from the
-// rest of the engine, which hl2u does not link.
+// rest of the engine.
 //
 // gl_rlight.cpp is compiled unmodified as hl2u_rlight (engine_port/
 // CMakeLists.txt, beside hl2u_glwarp) for R_LightVec - Valve's own ray against
-// the render BSP - which the model-light visibility test below uses. Linked
-// against hl2u, it needs exactly these five and collides with nothing
-// (measured with powerpc-eabi-nm -u on the object hl2u_rlight builds, and on
-// the link; docs/WORLD.md 9.14.6). Each is a duplicate definition the moment the full
-// engine joins the link, the same way sky_draw.cpp's g_CurrentView* are for
-// gl_warp.cpp: delete them then, together with this module's model lighting,
-// which engine/lightcache.cpp replaces.
+// the render BSP - which the model-light visibility test below uses. It needs
+// five symbols from the rest of the engine, and this file used to define all
+// five because no engine object was on hl2u's link line (docs/WORLD.md
+// 9.14.6). nilusr_engine is linked now (docs/ENGINE_BRINGUP.md section 9.13),
+// so the port yields and these are the engine's own:
+//
+//   r_surfacevisframe        engine/gl_rsurf.cpp:138, an int starting at 0
+//   d_lightstylevalue[256]   engine/matsys_interface.cpp:65 (declared in
+//                            r_local.h). ResetModelLightCache below still
+//                            writes the level-load value 264 into it: the port
+//                            fills the engine's array instead of its own
+//   SurfHasBumpedLightmaps   engine/gl_matsysiface.cpp:554; the port's copy
+//                            was that function verbatim
+//   CDebugOverlay::AddLineOverlay  engine/debugoverlay.cpp:739, reached only
+//                            while r_visualizelighttraces is set
+//   DispInfo_IndexArray      engine/disp_interface.cpp:1287. Unreachable from
+//                            here: the port's LoadLeafs writes dispCount = 0
+//                            for every leaf (bsp_load.cpp), so R_LightVec's
+//                            displacement loop never runs. The port's copy
+//                            Error()ed if that ever changed; the engine's
+//                            indexes the array it is handed, so that guard is
+//                            now the dispCount = 0 in LoadLeafs alone
+//
+// Not defined here either: r_avglight (engine/lightcache.cpp:262).
+// gl_rlight.cpp reads it only under #ifdef USE_CONVARS, which hl2u_rlight's
+// flags do not define, so FindIntersectionAtSurface compiles to its "if ( 1 )"
+// branch - the averaged-lightmap path, which is also what r_avglight's
+// default of 1 selects.
+//
+// All of this goes with this module's model lighting, which
+// engine/lightcache.cpp replaces (task 10).
 //-----------------------------------------------------------------------------
-
-// HL2U: real definition engine/gl_rsurf.cpp:138. R_LightVec pre-increments it
-// once per trace; AddDisplacementsInLeafToTestList compares a displacement's
-// parent-surface visframe against it so each displacement is tested once per
-// trace. That is its only use in gl_rlight.cpp, and nothing in hl2u reads it
-// (the port's own per-pass surface marks are g_SurfaceVisFrame, a separate
-// array), so a plain counter starting at 0 is the whole of its semantics.
-int r_surfacevisframe = 0;
-
-// HL2U: real definition engine/matsys_interface.cpp:65. R_ResetLightStyles
-// (engine/gl_rmisc.cpp:131) sets all 256 entries to 264 at level load - style
-// 'm', "normal", which LightStyleValue (r_local.h) divides by 264 to give 1.0.
-// (256 is what R_AnimateLight writes for a style whose string is EMPTY; the
-// level-load value is 264.) The port ticks no lightstyle table - R_AnimateLight
-// needs the client's string table - so the level-load value holds throughout.
-// ResetModelLightCache writes it before any trace. R_LightVec reads it only on
-// its colour path (LightStyleValue in ComputeLightmapColor[FromAverage]); the
-// visibility test uses the hit surface, not the colour.
-int d_lightstylevalue[256];
-
-// Not defined here: r_avglight (engine/lightcache.cpp:262). gl_rlight.cpp
-// reads it only under #ifdef USE_CONVARS, which hl2u_rlight's flags do not
-// define, so FindIntersectionAtSurface compiles to its "if ( 1 )" branch - the
-// averaged-lightmap path, which is also what r_avglight's default of 1
-// selects. The object does not reference the symbol, so defining it would
-// only add a future duplicate against lightcache.cpp.
-
-// HL2U: real definition engine/debugoverlay.cpp:739. Reached only while
-// r_visualizelighttraces is set; hl2u has no debug overlay to draw into.
-namespace CDebugOverlay
-{
-void AddLineOverlay( const Vector &, const Vector &, int, int, int, int, bool, float )
-{
-}
-}
-
-// HL2U: real definition engine/gl_matsysiface.cpp:554, copied verbatim. Only
-// ComputeLightmapColor calls it - the r_avglight 0 path, which this build of
-// gl_rlight.cpp never takes (see above) - but the call is still in the
-// object, so the symbol must exist.
-bool SurfHasBumpedLightmaps( SurfaceHandle_t surfID )
-{
-	ASSERT_SURF_VALID( surfID );
-	bool hasBumpmap = false;
-	if( ( MSurf_TexInfo( surfID )->flags & SURF_BUMPLIGHT ) &&
-		( !( MSurf_TexInfo( surfID )->flags & SURF_NOLIGHT ) ) &&
-		( host_state.worldbrush->lightdata ) &&
-		( MSurf_Samples( surfID ) ) )
-	{
-		hasBumpmap = true;
-	}
-	return hasBumpmap;
-}
-
-// HL2U: real definition engine/disp_interface.cpp:1287. gl_rlight.cpp reaches
-// it through exactly one path: AddDisplacementsInLeafToTestList ->
-// MLeaf_Disaplcement (gl_model_private.h:408), inside a loop that runs
-// pLeaf->dispCount times for each leaf the ray passes through. The port's
-// LoadLeafs writes dispCount = 0 for every leaf of every map (bsp_load.cpp,
-// "out[i].dispCount = 0") because the port draws displacements itself and
-// never builds IDispInfo objects - so this is unreachable on every map,
-// including maps that DO have displacements. The consequence is that the
-// trace does not see displacement terrain at all (docs/WORLD.md 9.14.6). If a
-// loader change ever fills dispCount, this has to stop the game loudly rather
-// than hand R_LightVec a NULL to dereference.
-IDispInfo *DispInfo_IndexArray( HDISPINFOARRAY, int iElement )
-{
-    Error( "HL2U: DispInfo_IndexArray( %d ) reached from R_LightVec - a leaf has "
-           "a non-zero dispCount and hl2u has no IDispInfo (bsp_render.cpp)\n",
-           iElement );
-    return NULL;
-}
 
 namespace
 {

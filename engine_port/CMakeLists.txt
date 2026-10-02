@@ -4,18 +4,20 @@ project(engine_port)
 option(WIIU_BUILD "Enable WiiU-specific build settings" OFF)
 option(HL2U_USE_VENDORED_NILUSR "Use vendored Nilusr tree from engine_port/nilusr" ON)
 
-# Off by default, and deliberately so. These targets compile the rest of the
-# real engine, the HL2 client and server DLLs and soundsystem, and then link
-# all of it into one image, hl2u_linkprobe, which exists to measure how far
-# that image is from runnable, not to be run.
+# Off by default. What it adds is the link probe, hl2u_linkprobe - an empty
+# main() linked against everything, which exists to measure how far that image
+# is from runnable, not to be run - and soundsystem, which only the probe's
+# history needs.
 #
-# datacache, studiorender and vphysics (with IVP) are NOT behind this option
-# any more: they are on hl2u's own link line in every configuration, as
-# localised *_module.o objects, because the model cache is how hl2u loads
-# models (docs/ENGINE_BRINGUP.md section 9.8, task 2b - the default build used
-# to have no datacache, and a second model path to go with it).
+# The real engine itself is NOT behind this option any more. datacache,
+# studiorender and vphysics (with IVP) joined hl2u's own link line in every
+# configuration in docs/ENGINE_BRINGUP.md section 9.8 (task 2b); the rest of
+# the engine (nilusr_engine, nilusr_engine_bootstrap), the HL2 client and
+# server DLLs (localised *_module.o objects) and the libraries they need
+# joined it in section 9.13 (task 9's link). hl2u links the engine; nothing
+# calls Host_Init yet.
 option(HL2U_FULL_ENGINE
-    "Build the vendored engine/client/physics modules and the link probe" OFF)
+    "Build the link probe (and soundsystem) on top of the engine hl2u links" OFF)
 
 set(HL2U_VENDORED_NILUSR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/nilusr")
 
@@ -68,8 +70,9 @@ if(HL2U_USE_VENDORED_NILUSR)
             # cache plus its own definitions of the five studiohdr_t /
             # virtualgroup_t methods studio.cpp leaves to its host. Retired in
             # docs/ENGINE_BRINGUP.md section 9.8 (task 2b): models load through
-            # g_pMDLCache now, and those five come from datacache/mdlcache.cpp
-            # (see nilusr_datacache_hl2u below). Its .ani swap moved with the
+            # g_pMDLCache now, and those five came from datacache/mdlcache.cpp
+            # until section 9.13 linked engine/ModelInfo.cpp, whose they are
+            # now (same g_pMDLCache calls). Its .ani swap moved with the
             # anim-block load, into src/world/ani_swap.cpp, which is compiled
             # into nilusr_datacache rather than here.
             src/world/ent_load.cpp
@@ -112,10 +115,11 @@ if(HL2U_USE_VENDORED_NILUSR)
             # engine/gl_model_private.h and the headers that reaches:
             # host.h, cmodel.h, idispinfo.h, shadowmgr.h, studio.h, Overlay.h.
             #
-            # These are headers only. No engine object is linked, and
-            # nilusr_engine_bootstrap stays compile-only - gl_model_private.h
-            # was checked to compile standalone against exactly this set before
-            # the loader was written.
+            # These were headers only when the loader was written:
+            # gl_model_private.h was checked to compile standalone against
+            # exactly this set. Since docs/ENGINE_BRINGUP.md section 9.13 the
+            # engine objects behind them are linked too, and bsp_load.cpp
+            # fills the engine's host_state instead of defining its own.
             "${HL2U_VENDORED_NILUSR_DIR}/engine"
             "${HL2U_VENDORED_NILUSR_DIR}/public/engine"
             "${HL2U_VENDORED_NILUSR_DIR}/common"
@@ -1006,8 +1010,9 @@ if(HL2U_USE_VENDORED_NILUSR)
             NO_STEAM=1
             NO_WARN_X86_INTRINSICS=1
             VERSION_SAFE_STEAM_API_INTERFACES=1)
-        # Keep this target compile-only until the static module link order and
-        # interface ownership are deliberately assembled in the executable.
+        # Linked into hl2u since docs/ENGINE_BRINGUP.md section 9.13, as the
+        # localised nilusr_game_server_module.o (hl2u_add_game_module below),
+        # never as this raw archive.
         target_link_libraries(nilusr_game_server PRIVATE nilusr_build_settings)
 
         # tier3: the appsystem glue layer VGUI sits on. vgui2's CVGui derives
@@ -1429,12 +1434,49 @@ if(HL2U_USE_VENDORED_NILUSR)
         #
         # (Called HL2U_FULL_ENGINE_HL2U_LIBS, and empty in the default build,
         # until section 9.8 put these modules in every configuration.)
+        #
+        # mathlib_simd (randsse/ssenoise) and tier0_extra (fasttimer,
+        # cpumonitoring, systeminformation - g_ClockSpeed, the page size, the
+        # CPU frequency and Plat_GetPagedPoolInfo) joined this list with the
+        # engine (docs/ENGINE_BRINGUP.md section 9.13), placed here for the same
+        # reason: ahead of the mathlib and tier0 they need, never after tier0.
         set(HL2U_ENGINE_MODULE_LIBS
             $<TARGET_FILE:nilusr_ivp>
-            $<TARGET_FILE:nilusr_mathlib_polyhedron>)
+            $<TARGET_FILE:nilusr_mathlib_polyhedron>
+            $<TARGET_FILE:nilusr_mathlib_simd>
+            $<TARGET_FILE:nilusr_tier0_extra>)
+        # The real engine (docs/ENGINE_BRINGUP.md section 9.13, task 9's link):
+        # see the "hl2u: the rest of the engine" block further down for what
+        # and why. Whole-archived, after HL2U_WHOLE_ARCHIVE_LIBS so that
+        # hl2u_platform stays first in the group; on this toolchain that means
+        # the engine's static constructors run after tier0's, tier1's and the
+        # rest of the line's and before the group's own (README, init_priority
+        # note) - engine.dll is likewise loaded before materialsystem.dll and
+        # the others on PC. By archive path, like HL2U_ENGINE_MODULE_LIBS, so
+        # none of nilusr_engine's PUBLIC include directories (engine/,
+        # public/tier0, common/, ...) reach hl2u's own sources' flags.
+        set(HL2U_ENGINE_WHOLE_ARCHIVE_LIBS
+            $<TARGET_FILE:nilusr_engine>
+            $<TARGET_FILE:nilusr_engine_bootstrap>)
+        # What the engine and the two game modules reference that hl2u did
+        # not otherwise link: the particle runtime, matsys_controls' panels,
+        # DMX, the choreo object model, displacement building/collision and
+        # the XZip/lump-file/UDP helpers. The libraries hl2u_linkprobe
+        # whole-archives; here ordinary archives, because none of them
+        # registers an interface, so only what something references is
+        # pulled. Ahead of vgui_controls/appframework/public_shared and the
+        # tier libraries they all call into. By path, as above.
+        set(HL2U_ENGINE_SUPPORT_LIBS
+            $<TARGET_FILE:nilusr_particles>
+            $<TARGET_FILE:nilusr_matsys_controls>
+            $<TARGET_FILE:nilusr_dmxloader>
+            $<TARGET_FILE:nilusr_choreoobjects>
+            $<TARGET_FILE:nilusr_public_disp>
+            $<TARGET_FILE:nilusr_public_netutils>)
         target_link_libraries(hl2u PRIVATE
             -Wl,--whole-archive
             ${HL2U_WHOLE_ARCHIVE_LIBS}
+            ${HL2U_ENGINE_WHOLE_ARCHIVE_LIBS}
             -Wl,--no-whole-archive
             # Valve's skybox, moved out of hl2u's own sources so the probe can
             # have it too. Ahead of the vgui/material stack because gl_warp.cpp
@@ -1442,6 +1484,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             hl2u_glwarp
             # R_LightVec, for bsp_render.cpp's model-light visibility test.
             hl2u_rlight
+            ${HL2U_ENGINE_SUPPORT_LIBS}
             nilusr_vgui_controls
             nilusr_vgui_surfacelib
             # CAppSystemGroup, for src/engine/appsystem_group.cpp. Ahead of
@@ -1657,7 +1700,8 @@ if(HL2U_USE_VENDORED_NILUSR)
         # them. The static-link equivalent is a partial link followed by a
         # whitelist:
         #
-        #   ld -r --whole-archive <archive>            -> <name>_partial.o
+        #   ld -r --force-group-allocation --whole-archive <archive>
+        #                                              -> <name>_partial.o
         #   objcopy --keep-global-symbols=<exports>    -> <name>_module.o
         #
         # The partial link is what makes it correct rather than the objcopy
@@ -1674,82 +1718,73 @@ if(HL2U_USE_VENDORED_NILUSR)
         # definition and no one else provides it; the audit in
         # docs/TESTING.md section 9 is what keeps that honest.
         #
-        # They live under linkprobe/ because the probe is the only thing that
-        # links these objects today. When hl2u links them too - section 6 -
-        # they belong beside it, not beside the measurement.
+        # They live under linkprobe/ because the probe was the first thing to
+        # link these objects. hl2u links all five since docs/ENGINE_BRINGUP.md
+        # section 9.13; the files stayed where they were.
         #
-        # docs/ENGINE_BRINGUP.md section 2.6 found and fixed one more thing
-        # this function has to do, discovered only once the probe's
-        # undefined and duplicate counts both reached zero and the link
-        # STILL failed: --keep-global-symbols does not distinguish a weak
-        # (COMDAT/vague-linkage - template instantiations, RTTI, key-function-
-        # less vtables) symbol from a strong one. It localised every one of
-        # those too, and a WEAK symbol's whole purpose is to let the SAME
-        # instantiation appear in more than one translation unit and be
-        # folded into one by the final link, by NAME, across object files -
-        # which requires that name to still be externally visible on both
-        # sides. Made local independently in two different *_module.o files,
-        # the two are no longer the same symbol as far as cross-file COMDAT
-        # folding is concerned, and ld discards one of them (silently choosing
-        # by link order) while leaving the OTHER file's own reference to ITS
-        # copy pointing at nothing: "referenced ... in section ...: defined in
-        # discarded section ... of <the other module>" - a hard link error,
-        # thousands of them once nilusr_game_client and nilusr_game_server
-        # are both on the line, because CUtlMemory<T>, CUtlVector<T>,
-        # CFmtStrN<N>, CRefCounted1<T> and friends are instantiated
-        # independently, identically, in both. None of these were ever part
-        # of the 1789 "multiple definition" reports B2 exists to fix - a weak
-        # duplicate was always silently resolved by the linker, which is
-        # exactly why the fix is to leave weak symbols alone rather than to
-        # rethink the mechanism: every symbol that was weak in the partial
-        # link stays global (still weak, not un-hidden into a real export -
-        # keep-global-symbols does not change a listed symbol's binding,
-        # only whether it stays global at all), and only the exports file's
-        # curated strong names - or their absence - still decide what is
-        # visible in the sense section 3.5 means by "exports". Verified: none
-        # of these weak names were ever among the reports section 3
-        # catalogued, so nothing this restores was meant to be hidden.
+        # COMDAT groups, and why every weak symbol is localised too
+        # (docs/ENGINE_BRINGUP.md sections 2.6 and 9.13). The partial link
+        # runs with --force-group-allocation, which dissolves the archive's
+        # COMDAT section groups into ordinary sections - folding duplicate
+        # instantiations INSIDE the module, as a DLL's own link does - and
+        # then the objcopy keeps nothing global but the exports file's names.
         #
-        # This does mean docs/TESTING.md section 9's audit, as written
-        # ("nm --extern-only <name>_module.o must print only what its
-        # exports file lists"), now also has to expect every weak/COMDAT
-        # symbol nm reports alongside the exports file's own names - it
-        # never claimed to check binding, and this comment is the record of
-        # why a literal string-for-string match would now be wrong.
+        # Section 2.6 met the first half of this problem without the second:
+        # localising a weak (COMDAT) symbol while its section group survived
+        # left the group's signature global, ld discarded one module's copy of
+        # e.g. CUtlMemory<char>::Grow by signature in favour of another
+        # module's, and the first module's now-local reference pointed into a
+        # discarded section. The fix then was to keep every weak symbol
+        # global. That linked, but it is not what a DLL does: a weak symbol
+        # left global is folded by NAME with every other definition of that
+        # name in the image, and two modules can define the same name
+        # differently. Section 9.13 found it at runtime - game/server's
+        # CGameUI entity (game_ui.cpp) and gameui's CGameUI both have a weak
+        # vtable _ZTV7CGameUI; the server module's won, gameui's object was
+        # built with the entity's vtable, and IGameUI::PostInit ran
+        # CGameUI::~CGameUI from game_ui.cpp. Measured by size alone there were
+        # 22 such mismatched names between the modules and the rest of hl2u
+        # (CBasePanel's and CMessage's vtables among them) and 47 between the
+        # client and server modules (CSoundEmitterSystem, CCollisionEvent,
+        # CPlayerLocalData, ...), and same-sized mismatches cannot be counted
+        # that way at all. With the groups dissolved there is no signature
+        # left to discard by, so localising weak symbols is safe, and each
+        # module keeps its own copy of every inline function, template
+        # instantiation, vtable and typeinfo - DLL semantics. What that
+        # un-shares, measured: no weak data in vphysics, one assert-once flag
+        # each in datacache and studiorender, and in the game modules
+        # assert-once flags, CUtlRBTree sentinels, const lookup tables, the
+        # AllocTempVector ring, and vgui message/key-map pointers that are
+        # filled from vgui_controls' one global dictionary either way - all
+        # harmless to duplicate. typeinfo is compared by name on this target
+        # (__GXX_MERGED_TYPEINFO_NAMES is 0), so dynamic_cast across a module
+        # boundary still works.
         #
-        # An optional second argument names a VARIANT: the same archive,
-        # localised against a different exports file,
-        # linkprobe/<target>_<variant>_exports.txt, into
-        # <target>_<variant>_module.o (custom target <target>_<variant>_module,
-        # variable <target>_<variant>_MODULE_OBJECT). It exists for exactly one
-        # case, nilusr_datacache_hl2u: hl2u needs datacache's five
-        # studiohdr_t/virtualgroup_t methods global until nilusr_engine brings
-        # engine/ModelInfo.cpp's, while hl2u_linkprobe - which already links
-        # ModelInfo.cpp - must keep them local or collide. One exports file
-        # cannot say both (docs/ENGINE_BRINGUP.md section 9.8).
+        # So docs/TESTING.md section 9's audit can again be read literally:
+        # nm --extern-only --defined-only <name>_module.o prints exactly what
+        # the exports file lists.
+        #
+        # (This function used to take an optional VARIANT argument, for
+        # nilusr_datacache_hl2u: a second localisation of datacache that
+        # exported its five studiohdr_t/virtualgroup_t methods to hl2u while
+        # no engine/ModelInfo.cpp was on hl2u's line - docs/ENGINE_BRINGUP.md
+        # section 9.8. ModelInfo.cpp is on it since section 9.13, so hl2u
+        # links the same nilusr_datacache_module.o as the probe and the
+        # variant is gone.)
         function(hl2u_add_game_module _target)
             set(_name "${_target}")
-            if(ARGC GREATER 1)
-                set(_name "${_target}_${ARGV1}")
-            endif()
             set(_exports
                 "${CMAKE_CURRENT_SOURCE_DIR}/linkprobe/${_name}_exports.txt")
             set(_partial "${CMAKE_CURRENT_BINARY_DIR}/${_name}_partial.o")
-            set(_weak_keep "${CMAKE_CURRENT_BINARY_DIR}/${_name}_weak_keep.txt")
-            set(_combined_keep "${CMAKE_CURRENT_BINARY_DIR}/${_name}_keep_combined.txt")
             set(_module  "${CMAKE_CURRENT_BINARY_DIR}/${_name}_module.o")
             add_custom_command(
                 OUTPUT "${_module}"
-                COMMAND ${CMAKE_LINKER} -r
+                COMMAND ${CMAKE_LINKER} -r --force-group-allocation
                         --whole-archive "$<TARGET_FILE:${_target}>"
                         --no-whole-archive
                         -o "${_partial}"
-                # Every symbol nm reports as weak/COMDAT (nm type w/W/v/V)
-                # must stay in the keep-global list alongside the curated
-                # exports file's own names, for the reason above.
-                COMMAND sh -c "${CMAKE_NM} --extern-only --defined-only '${_partial}' | awk '$2 ~ /[wWvV]/ {print $3}' > '${_weak_keep}' && cat '${_exports}' '${_weak_keep}' > '${_combined_keep}'"
                 COMMAND ${CMAKE_OBJCOPY}
-                        "--keep-global-symbols=${_combined_keep}"
+                        "--keep-global-symbols=${_exports}"
                         "${_partial}" "${_module}"
                 DEPENDS ${_target} "${_exports}"
                 COMMENT "Localising ${_target} into ${_name}_module.o"
@@ -1767,12 +1802,11 @@ if(HL2U_USE_VENDORED_NILUSR)
         # path. Linked the way hl2u_linkprobe links them - the localised
         # *_module.o objects from hl2u_add_game_module above, never the raw
         # archives - so every strong symbol in them stays local and none can
-        # displace a definition hl2u already has, with one deliberate
-        # exception: nilusr_datacache_hl2u_module.o exports datacache's five
-        # studiohdr_t/virtualgroup_t methods, which studio.cpp,
-        # studio_virtualmodel.cpp and bone_setup.cpp (nilusr_studio) need a
-        # host to define. linkprobe/nilusr_datacache_hl2u_exports.txt says
-        # why, and that it is undone when nilusr_engine joins hl2u's line. What each one does contribute is its static
+        # displace a definition hl2u already has. (Until section 9.13 there was
+        # one deliberate exception, nilusr_datacache_hl2u_module.o, exporting
+        # datacache's five studiohdr_t/virtualgroup_t methods for nilusr_studio
+        # because no engine/ModelInfo.cpp was linked. It is, now, and those
+        # five are ModelInfo.cpp's - the same g_pMDLCache calls.) What each one does contribute is its static
         # constructors: MDLCache004, VStudioDataCache005, VDataCache003,
         # VStudioRender025, VPhysics031, VPhysicsCollision007 and
         # VPhysicsSurfaceProps001 join the one InterfaceReg list (task 2's
@@ -1788,7 +1822,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         # ordinary part of hl2u's link line through HL2U_ENGINE_MODULE_LIBS
         # (defined next to that line, above) rather than appended here, for
         # the constructor-order reason given there.
-        hl2u_add_game_module(nilusr_datacache hl2u)
+        hl2u_add_game_module(nilusr_datacache)
         hl2u_add_game_module(nilusr_studiorender)
         hl2u_add_game_module(nilusr_vphysics)
         # src/physics/ivp_probe.cpp reads compact surfaces through IVP's own
@@ -1802,12 +1836,12 @@ if(HL2U_USE_VENDORED_NILUSR)
             COMPILE_DEFINITIONS VPHYSICS_EXPORTS=1 HAVANA_CONSTRAINTS=1
             HAVOK_MOPP=1 IVP_VERSION_SDK=1)
         set_source_files_properties(
-            "${nilusr_datacache_hl2u_MODULE_OBJECT}"
+            "${nilusr_datacache_MODULE_OBJECT}"
             "${nilusr_studiorender_MODULE_OBJECT}"
             "${nilusr_vphysics_MODULE_OBJECT}"
             PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
         target_sources(hl2u PRIVATE
-            "${nilusr_datacache_hl2u_MODULE_OBJECT}"
+            "${nilusr_datacache_MODULE_OBJECT}"
             "${nilusr_studiorender_MODULE_OBJECT}"
             "${nilusr_vphysics_MODULE_OBJECT}")
         # ...and the main app system group Connects and Inits them (section
@@ -1816,23 +1850,24 @@ if(HL2U_USE_VENDORED_NILUSR)
         set_property(SOURCE src/engine/appsystem_group.cpp APPEND PROPERTY
             COMPILE_DEFINITIONS HL2U_LINKS_ENGINE_MODULES=1)
         add_dependencies(hl2u
-            nilusr_datacache_hl2u_module nilusr_studiorender_module
+            nilusr_datacache_module nilusr_studiorender_module
             nilusr_vphysics_module
             # linked by archive path through HL2U_ENGINE_MODULE_LIBS,
             # so CMake does not infer these two from the link line
             nilusr_ivp nilusr_mathlib_polyhedron)
 
         # ==================================================================
-        # HL2U_FULL_ENGINE: the rest of the real engine, and the link probe.
+        # The rest of the real engine: nilusr_engine, the HL2 client DLL and
+        # the libraries the engine needs.
         #
-        # Everything below is off by default. None of it is linked into hl2u
-        # (the three engine modules hl2u does link are defined above). It
-        # exists to answer one question with a number: how far is the
-        # vendored engine + the two game DLLs from linking as a single Wii U
-        # image? The answer is hl2u_linkprobe's undefined-symbol list.
-        # See docs/ENGINE_BRINGUP.md.
+        # Built and linked into hl2u in every configuration since
+        # docs/ENGINE_BRINGUP.md section 9.13 (task 9's link). Until then
+        # everything from here down was behind HL2U_FULL_ENGINE and existed to
+        # answer one question with a number - how far is the vendored engine
+        # + the two game DLLs from linking as a single Wii U image - which
+        # hl2u_linkprobe answered. The probe (and soundsystem) are still
+        # behind that option, further down.
         # ==================================================================
-        if(HL2U_FULL_ENGINE)
 
         # ---- nilusr_choreoobjects -------------------------------------------
         #
@@ -1879,11 +1914,10 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_link_libraries(nilusr_choreoobjects PUBLIC
             nilusr_tier2 nilusr_mathlib nilusr_build_settings)
 
-        # nilusr_game_server (the compile-only target above, defined before
-        # this HL2U_FULL_ENGINE guard so it always compiles) is extended
-        # here rather than at its own add_library site: nilusr_choreoobjects
-        # only exists when HL2U_FULL_ENGINE is ON, and this call is
-        # therefore only reached in that case too. Whichever of this and
+        # nilusr_game_server (the target above) is extended here rather than
+        # at its own add_library site because nilusr_choreoobjects is defined
+        # here, after it. (This block was behind HL2U_FULL_ENGINE until
+        # docs/ENGINE_BRINGUP.md section 9.13; it is unconditional now.) Whichever of this and
         # nilusr_game_client's own target_link_libraries CMake evaluates
         # second is what makes ai_baseactor.cpp's and c_baseflex.cpp's
         # CChoreoScene/CChoreoEvent calls resolve against the one archive.
@@ -2204,11 +2238,15 @@ if(HL2U_USE_VENDORED_NILUSR)
 
         # ---- nilusr_soundsystem ---------------------------------------------
         #
+        # HL2U_FULL_ENGINE only: nothing links it (see HL2U_LINKPROBE_NEW_LIBS
+        # below for why the probe stopped), so it is not built by default.
+        #
         # WAV I/O, the audio-source abstraction and the mixing math. The other
         # three files in this module are the Win32 waveOut device backend and
         # its mmreg.h-dependent wave-format/ADPCM helpers; they #include
         # <windows.h> unguarded and call real winmm APIs, and the port already
         # has an AX backend, so they are replaced rather than ported.
+        if(HL2U_FULL_ENGINE)
         add_library(nilusr_soundsystem STATIC
             nilusr/soundsystem/soundsystem.cpp
             nilusr/soundsystem/snd_audio_source.cpp
@@ -2224,6 +2262,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             SOUNDSYSTEM_EXPORTS=1)
         target_link_libraries(nilusr_soundsystem PUBLIC
             nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+        endif() # HL2U_FULL_ENGINE (nilusr_soundsystem)
 
         # ---- nilusr_dmxloader --------------------------------------------------
         #
@@ -2525,18 +2564,16 @@ if(HL2U_USE_VENDORED_NILUSR)
         # to nilusr_studiorender stops being PUBLIC (see its target_link_libraries
         # call above) so it cannot drag the un-localised archive back in.
         #
-        # nilusr_studiorender and nilusr_vphysics are localised above, outside
-        # HL2U_FULL_ENGINE, because hl2u links them too. nilusr_datacache is
-        # localised twice: here with its own exports file, which keeps all
-        # five studiohdr_t/virtualgroup_t methods local because the probe
-        # links engine/ModelInfo.cpp's, and above as nilusr_datacache_hl2u for
-        # hl2u, which exports them (section 9.8).
-        hl2u_add_game_module(nilusr_datacache)
+        # All three are localised above, in the "hl2u: datacache,
+        # studiorender, vphysics" block, and hl2u and the probe link the same
+        # three objects. (nilusr_datacache used to be localised twice, the
+        # second time as nilusr_datacache_hl2u exporting the five
+        # studiohdr_t/virtualgroup_t methods for hl2u, which had no
+        # engine/ModelInfo.cpp - section 9.8. It has since section 9.13.)
 
         set_source_files_properties(
             "${nilusr_game_client_MODULE_OBJECT}"
             "${nilusr_game_server_MODULE_OBJECT}"
-            "${nilusr_datacache_MODULE_OBJECT}"
             PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
 
         # ---- the four single-symbol duplicates -------------------------------
@@ -2594,12 +2631,17 @@ if(HL2U_USE_VENDORED_NILUSR)
         # archive, no risk of the archive appearing twice on some link line
         # and self-colliding the way a bare merged object did.
         #
-        # Gated to HL2U_FULL_ENGINE like everything else in this file below
-        # the "the rest of the real engine" banner: build/ never attaches
-        # this, so its nilusr_materialsystem/nilusr_vgui_surfacelib/
-        # nilusr_gameui stay untouched. Only build_full's copies are
-        # weakened, and build_full's own hl2u was rebuilt after this pass
-        # (docs/ENGINE_BRINGUP.md section 2.6) to confirm it still links.
+        # Attached in every configuration since docs/ENGINE_BRINGUP.md section
+        # 9.13, because hl2u links nilusr_engine/nilusr_engine_bootstrap in
+        # every configuration now and the four collide on hl2u's line exactly
+        # as they did on the probe's (it was gated to HL2U_FULL_ENGINE before,
+        # when only the probe linked the engine). In hl2u the engine's strong
+        # copies win. All four are the same definition on both sides (same
+        # body, same ConVar name/default/flags, same NULL), and on PC the
+        # engine is the module that owns each: COM_ is engine/common.cpp's
+        # utility namespace, mat_debugalttab is the engine's Alt-Tab state,
+        # cl_language is client state cl_main.cpp sets, and g_pSourceVR is
+        # the VR hook sys_dll2.cpp fills.
         function(hl2u_weaken_symbols _target)
             set(_symlist
                 "${CMAKE_CURRENT_SOURCE_DIR}/linkprobe/${_target}_weaken.txt")
@@ -2622,6 +2664,45 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_weaken_symbols(nilusr_vgui_surfacelib)
         hl2u_weaken_symbols(nilusr_gameui)
 
+        # ---- hl2u: the rest of the engine -------------------------------------
+        #
+        # docs/ENGINE_BRINGUP.md section 9.4 task 9, the link half (section
+        # 9.13): hl2u links what hl2u_linkprobe has linked since section 2.6.
+        #
+        #  - nilusr_engine and nilusr_engine_bootstrap, whole-archived, through
+        #    HL2U_ENGINE_WHOLE_ARCHIVE_LIBS on hl2u's link line above. Nothing
+        #    in hl2u calls into the engine yet, so an ordinary archive link
+        #    would pull nothing; and the engine's interfaces (VEngineClient,
+        #    VEngineServer, VEngineVGui, ...) register from static
+        #    constructors that only a whole-archive link keeps - the same
+        #    reason HL2U_WHOLE_ARCHIVE_LIBS exists.
+        #  - the libraries the engine needs that hl2u did not link, as
+        #    ordinary archives (HL2U_ENGINE_SUPPORT_LIBS above): none of them
+        #    registers an interface, so only what the engine references is
+        #    wanted.
+        #  - the two game DLLs, as the localised objects hl2u_add_game_module
+        #    made above - here, as hl2u's own sources, like the three modules
+        #    in the "hl2u: datacache, studiorender, vphysics" block.
+        #
+        # Nothing calls Host_Init: main() still drives every frame through the
+        # port's renderer. What this adds at runtime is static constructors -
+        # ConVars, InterfaceRegs, entity and panel factories - which section
+        # 9.13 measures under Cemu.
+        target_sources(hl2u PRIVATE
+            "${nilusr_game_client_MODULE_OBJECT}"
+            "${nilusr_game_server_MODULE_OBJECT}")
+        add_dependencies(hl2u
+            nilusr_game_client_module nilusr_game_server_module
+            # linked by archive path (HL2U_ENGINE_WHOLE_ARCHIVE_LIBS,
+            # HL2U_ENGINE_SUPPORT_LIBS, HL2U_ENGINE_MODULE_LIBS), so CMake
+            # does not infer these from the link line
+            nilusr_engine nilusr_engine_bootstrap
+            nilusr_particles nilusr_matsys_controls nilusr_dmxloader
+            nilusr_choreoobjects nilusr_public_disp nilusr_public_netutils
+            nilusr_mathlib_simd nilusr_tier0_extra)
+
+        if(HL2U_FULL_ENGINE)
+
         # ---- hl2u_linkprobe ---------------------------------------------------
         #
         # An empty main() linked --whole-archive against every module above
@@ -2629,9 +2710,9 @@ if(HL2U_USE_VENDORED_NILUSR)
         # last. This target is EXPECTED TO FAIL to link. The undefined-symbol
         # list it produces is the measurement; see docs/ENGINE_BRINGUP.md.
         #
-        # nilusr_game_server is included even though hl2u does not link it:
-        # the question being measured is "engine + both game DLLs as one
-        # image", and the server half is half of that.
+        # (Written when hl2u linked none of this. hl2u links the engine and
+        # both game modules too since docs/ENGINE_BRINGUP.md section 9.13; the
+        # probe stays as the empty-main() measurement of the same set.)
         set(HL2U_LINKPROBE_NEW_LIBS
             nilusr_engine
             nilusr_engine_bootstrap

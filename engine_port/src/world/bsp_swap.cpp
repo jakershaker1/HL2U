@@ -11,10 +11,10 @@
 // Do not include bsplib.h to get them instead: that header drags in cmdlib,
 // scriplib, physdll and the rest of the compile-tools world.
 //
-// One duplicate-symbol hazard to know about: engine/modelloader.cpp defines
-// its own dheader_t and lump_t datadescs. It is not in any target linked into
-// hl2u today (nilusr_engine_bootstrap does not list it). If it ever is, one of
-// the two definitions has to go, and it should be this file's - keep the
+// Two of them are not here: engine/modelloader.cpp defines its own dheader_t
+// and lump_t datadescs, identical to bsplib.cpp's, and nilusr_engine is on
+// hl2u's link line (docs/ENGINE_BRINGUP.md section 9.13). The engine's are the
+// ones in the image; this file's copies were deleted, not renamed - keep the
 // vendored engine unpatched where there is a choice.
 //
 // The datadesc block ends at "From gamebspfile.h" in bsplib.cpp. The static
@@ -71,19 +71,8 @@ CByteswap &BspSwapper()
 
 // Data descriptions for byte swapping - only needed
 // for structures that are written to file for use by the game.
-BEGIN_BYTESWAP_DATADESC( dheader_t )
-	DEFINE_FIELD( ident, FIELD_INTEGER ),
-	DEFINE_FIELD( version, FIELD_INTEGER ),
-	DEFINE_EMBEDDED_ARRAY( lumps, HEADER_LUMPS ),
-	DEFINE_FIELD( mapRevision, FIELD_INTEGER ),
-END_BYTESWAP_DATADESC()
-
-BEGIN_BYTESWAP_DATADESC( lump_t )
-	DEFINE_FIELD( fileofs, FIELD_INTEGER ),
-	DEFINE_FIELD( filelen, FIELD_INTEGER ),
-	DEFINE_FIELD( version, FIELD_INTEGER ),
-	DEFINE_FIELD( uncompressedSize, FIELD_INTEGER ),
-END_BYTESWAP_DATADESC()
+// HL2U: dheader_t and lump_t (bsplib.cpp:39-52) deleted here; the image has
+// engine/modelloader.cpp's, field for field the same. See the file header.
 
 BEGIN_BYTESWAP_DATADESC( dflagslump_t )
 	DEFINE_FIELD( m_LevelFlags, FIELD_INTEGER ),

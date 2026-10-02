@@ -12,6 +12,7 @@
 #include "bsp_swap.h"
 
 #include "gl_model_private.h"
+#include "gl_matsysiface.h"
 #include "bspfile.h"
 #include "gamebspfile.h"
 #include "filesystem.h"
@@ -26,40 +27,28 @@
 #include <string.h>
 
 //-----------------------------------------------------------------------------
-// host_state, which the engine defines in host.cpp.
+// host_state and materialSortInfoArray: the engine's, filled by this loader.
 //
-// Every MSurf_* accessor in gl_model_private.h takes
-// "worldbrushdata_t *pData = host_state.worldbrush" as a default argument, so
-// this global is not incidental - it is the interface those accessors are
-// written against, and populating it is what lets Valve's own surface code be
-// dropped in later unmodified.
+// host_state (engine/host.cpp, declared in host.h): every MSurf_* accessor in
+// gl_model_private.h takes "worldbrushdata_t *pData = host_state.worldbrush"
+// as a default argument, so this global is not incidental - it is the
+// interface those accessors are written against, and populating it is what
+// lets Valve's own surface code be dropped in later unmodified.
 //
-// host.cpp is compiled by nilusr_engine_bootstrap but that target is
-// compile-only and is not on hl2u's link line, so there is no duplicate here
-// today. If it is ever linked, this definition is the one to delete - keep the
-// vendored engine unpatched where there is a choice. Same rule as the
-// dheader_t datadesc in bsp_swap.cpp.
-//-----------------------------------------------------------------------------
-CCommonHostState host_state;
-
-//-----------------------------------------------------------------------------
-// materialSortInfoArray, which the engine defines in matsys_interface.cpp:201.
+// materialSortInfoArray (engine/matsys_interface.cpp:201, declared in
+// gl_matsysiface.h): the global gl_rsurf.cpp, gl_lightmap.cpp and
+// gl_matsysiface.cpp read to turn a surface's sort id into a lightmap page.
+// AllocateLightmaps fills it.
 //
-// Same reasoning as host_state: this is the global gl_rsurf.cpp,
-// gl_lightmap.cpp and gl_matsysiface.cpp read to turn a surface's sort id into
-// a lightmap page, so populating it is part of being a drop-in replacement for
-// the loader rather than an implementation detail. AllocateLightmaps fills it.
+// HL2U: this file used to define both, plus CCommonHostState::SetWorldModel,
+// because no engine object was on hl2u's link line. nilusr_engine and
+// nilusr_engine_bootstrap are linked now (docs/ENGINE_BRINGUP.md section
+// 9.13), so the port yields: it writes the engine's objects instead of
+// defining its own. Both start zeroed either way, nothing in the engine
+// writes them before Host_Init (which does not run yet), and nothing here
+// ever called SetWorldModel. This loader itself retires at task 10, when
+// modelloader.cpp loads the world.
 //-----------------------------------------------------------------------------
-MaterialSystem_SortInfo_t *materialSortInfoArray = NULL;
-
-void CCommonHostState::SetWorldModel( model_t *pModel )
-{
-    // The port has no model_t for the world yet; nothing calls this. Defined
-    // rather than left out because host.h declares it and a caller appearing
-    // later should fail to link loudly rather than silently pick up something
-    // else.
-    worldmodel = pModel;
-}
 
 namespace
 {

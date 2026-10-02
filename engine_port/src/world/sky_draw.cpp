@@ -32,27 +32,27 @@
 #include "tier1/strtools.h"
 
 //-----------------------------------------------------------------------------
-// The engine globals gl_warp.cpp reads, defined here because the files that own
-// them upstream are not linked.
+// The engine globals gl_warp.cpp reads, and the camera this file hands it:
 //
 //   g_CurrentView*    engine/gl_draw.cpp
-//   mat_loadtextures  engine/modelloader.cpp
+//   mat_loadtextures  engine/modelloader.cpp (gl_warp reads it; nothing here)
 //
-// Same arrangement as host_state and materialSortInfoArray in bsp_load.cpp, and
-// the same rule applies: if either of those engine files is ever linked, these
-// definitions are the ones to delete - keep the vendored tree unpatched where
-// there is a choice.
+// HL2U: this file used to define all five, because neither engine file was on
+// hl2u's link line. nilusr_engine is linked now (docs/ENGINE_BRINGUP.md
+// section 9.13), so the port yields: the definitions are gone and DrawSky below
+// writes the port's camera into the engine's objects. The engine's have the
+// same initial values, and mat_loadtextures the same default and flags, as the
+// port's copies did. All of this goes when the render path becomes
+// gl_rsurf.cpp's (task 10), which sets g_CurrentView* itself.
 //
 // CurrentViewForward() is what R_DrawSkyBox backface-culls against and
 // CurrentViewOrigin() is what MakeSkyVec centres the box on, so both have to be
 // current before the draw, not merely non-zero.
 //-----------------------------------------------------------------------------
-Vector g_CurrentViewOrigin( 0.0f, 0.0f, 0.0f );
-Vector g_CurrentViewForward( 1.0f, 0.0f, 0.0f );
-Vector g_CurrentViewRight( 0.0f, -1.0f, 0.0f );
-Vector g_CurrentViewUp( 0.0f, 0.0f, 1.0f );
-
-ConVar mat_loadtextures( "mat_loadtextures", "1", FCVAR_CHEAT );
+extern Vector g_CurrentViewOrigin;
+extern Vector g_CurrentViewForward;
+extern Vector g_CurrentViewRight;
+extern Vector g_CurrentViewUp;
 
 // From engine/gl_warp.cpp. Declared rather than included: gl_warp has no header
 // of its own, and the engine headers that would carry these drag in the view

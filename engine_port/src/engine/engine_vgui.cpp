@@ -32,11 +32,11 @@
 #include "ienginevgui.h"
 #include "tier1/interface.h"
 #include "tier1/convar.h"
+#include "tier1/strtools.h"
 #include "tier0/dbg.h"
 
 //-----------------------------------------------------------------------------
-// Two ConVars vgui_controls requires, defined here because this is the port's
-// stand-in for the engine and the engine is where they live
+// Two ConVars vgui_controls requires. The engine owns them
 // (engine/vgui_basepanel.cpp, decayed per tick in CBasePanel::OnTick).
 //
 // They are not optional and not cosmetic. vgui_controls looks both up with
@@ -56,12 +56,15 @@
 // same vgui_controls navigation code, so it would hang in exactly the same
 // place.
 //
-// If nilusr/engine is ever linked in, these two definitions are the ones to
-// delete.
+// HL2U: this file used to define both, as the port's stand-in for the engine.
+// nilusr_engine is linked now (docs/ENGINE_BRINGUP.md section 9.13), so the
+// port yields and uses vgui_basepanel.cpp's: same names, same "0" default,
+// same FCVAR_DEVELOPMENTONLY. Nothing ticks the engine's CBasePanel yet, so
+// DecayNavLocks below still does the per-frame decay - on the engine's
+// objects. It goes when the engine's own CBasePanel::OnTick runs (task 10).
 //-----------------------------------------------------------------------------
-ConVar vgui_nav_lock( "vgui_nav_lock", "0", FCVAR_DEVELOPMENTONLY );
-ConVar vgui_nav_lock_default_button( "vgui_nav_lock_default_button", "0",
-                                     FCVAR_DEVELOPMENTONLY );
+extern ConVar vgui_nav_lock;
+extern ConVar vgui_nav_lock_default_button;
 
 namespace enginehost
 {
@@ -174,8 +177,18 @@ public:
 };
 
 static CEngineVGuiWiiU g_EngineVGui;
-EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CEngineVGuiWiiU, IEngineVGui,
-                                   VENGINE_VGUI_VERSION, g_EngineVGui );
+
+// HL2U: not registered through InterfaceReg. nilusr_engine registers the
+// real one under the same version string, and the engine is the authority for
+// that string (docs/ENGINE_BRINGUP.md sections 3.4 and 9.13). gameui reaches
+// this object through FindPortInterface (engine_host.h), which the factory
+// StartGameUI hands it consults before the global one.
+void *FindVGuiInterface( const char *pszVersion )
+{
+    if ( !V_strcmp( pszVersion, VENGINE_VGUI_VERSION ) )
+        return static_cast< IEngineVGui * >( &g_EngineVGui );
+    return NULL;
+}
 
 //-----------------------------------------------------------------------------
 bool CreatePanelLayers( int nScreenWide, int nScreenTall )
