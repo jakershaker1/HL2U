@@ -20,6 +20,14 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#if defined( __WIIU__ )
+// HL2U: glibc's <netinet/in.h> also declares htons; wut's declares it only in
+// <arpa/inet.h>, POSIX's own header for it (used at the harvester sockaddr
+// below). Without it this file did not compile here, so CUploadGameStats -
+// "ServerUploadGameStats001", which both game DLLs' Init require - was not in
+// the image (docs/ENGINE_BRINGUP.md section 9.14).
+#include <arpa/inet.h>
+#endif
 //$ #include <uuid/uuid.h>
 #ifdef OSX
 #include <uuid/uuid.h>

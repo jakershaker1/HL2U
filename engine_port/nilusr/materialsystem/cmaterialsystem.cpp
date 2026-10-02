@@ -38,7 +38,17 @@
 #endif
 
 // this is hooked into the engines convar
+#if defined( __WIIU__ )
+// HL2U: and in this one image it IS the engine's: engine/matsys_interface.cpp
+// defines it (same name, default and flags) and is always linked. A weakened
+// second definition here still ran its constructor on the engine's object,
+// re-linking it into the static ConVar list and leaving every ConVar built
+// after it unregistered (see vgui_surfacelib/linuxfont.cpp's cl_language,
+// the same fault; docs/ENGINE_BRINGUP.md section 9.14).
+extern ConVar mat_debugalttab;
+#else
 ConVar mat_debugalttab( "mat_debugalttab", "0", FCVAR_CHEAT );
+#endif
 
 ConVar mat_forcemanagedtextureintohardware( "mat_forcemanagedtextureintohardware", "1", FCVAR_HIDDEN | FCVAR_ALLOWED_IN_COMPETITIVE );
 

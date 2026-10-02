@@ -3348,6 +3348,14 @@ bool CParticleSystemMgr::ReadParticleConfigFile( const char *pFileName, bool bPr
 	}
 
 	CUtlBuffer buf( 0, 0, 0 );
+#if defined( __WIIU__ )
+	// HL2U: the X360 branch's reason holds here - a big-endian host reading
+	// the PC's little-endian binary .pcf. Without it UnserializeDMX read
+	// byte-reversed values: every particle file failed ("UtlBuffer is the
+	// wrong type!") and the server DLL's ParseParticleEffects did not return
+	// (docs/ENGINE_BRINGUP.md section 9.14).
+	buf.ActivateByteSwapping( true );
+#endif
 	if ( IsX360() )
 	{
 		// fell through, load as pc particle resource file

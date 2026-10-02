@@ -11,12 +11,17 @@
 #endif
 
 void TraceInit( const char *i, const char *s, int list );
-#ifdef _XBOX
+#if defined( _XBOX ) || defined( __WIIU__ )
 void TraceInitFinish( const char *i );
 #endif
 void TraceShutdown( const char *s, int list );
 
-#ifndef _XBOX
+// HL2U: Wii U takes the _XBOX shape - TraceInitFinish after each init function
+// - so every TRACEINIT step logs both entered and returned. The first engine
+// start-up on this console has no debugger attached; the last "enter" line
+// without its "return" names the step that failed (docs/ENGINE_BRINGUP.md
+// section 9.14).
+#if !defined( _XBOX ) && !defined( __WIIU__ )
 #define TRACEINITNUM( initfunc, shutdownfunc, num )	\
 	TraceInit( #initfunc, #shutdownfunc, num );		\
 	initfunc;

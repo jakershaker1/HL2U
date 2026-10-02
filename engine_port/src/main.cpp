@@ -33,6 +33,10 @@
 // input system has no header, and one function does not justify inventing one.
 extern void HL2U_ReportInputPolls();
 
+// From src/engine/engine_launcher.cpp: Valve's engine start-up, selected by the
+// word "engine" in hl2u_map.txt. One function; same reasoning as above.
+extern int HL2U_RunEngine(bool bParkAfterHostInit);
+
 #include "audio/snd_wiiu.h"
 #include "audio/snd_wiiu.h"
 #include "VGuiMatSurface/IMatSystemSurface.h"
@@ -1897,6 +1901,30 @@ int main(int argc, char** argv) {
     // bulk.
     wiiu::reportMemory("before filesystem");
     IFileSystem* pFileSystem = BringUpFileSystem();
+
+    // The word "engine" in hl2u_map.txt selects Valve's start-up instead of
+    // everything below: CEngineAPI -> RunListenServer -> CModAppSystemGroup
+    // -> Sys_InitGame -> Host_Init (src/engine/engine_launcher.cpp,
+    // docs/ENGINE_BRINGUP.md section 9.14). Checked before snd::Init and the
+    // BSP load, which are the port's stand-ins for S_Init and the engine's
+    // model loader and must not run beside them. "enginepark" also holds the
+    // engine inside Sys_InitGame once Host_Init has returned.
+    if (pFileSystem) {
+        CUtlBuffer buf(0, 0, CUtlBuffer::TEXT_BUFFER);
+        if (pFileSystem->ReadFile("hl2u_map.txt", "GAME", buf)) {
+            buf.PutChar(0);
+            const char* pszFile = (const char*)buf.Base();
+            if (Q_stristr(pszFile, "engine")) {
+                Msg("HL2U: engine: hl2u_map.txt = '%s'\n", pszFile);
+                const int nRet = HL2U_RunEngine(Q_stristr(pszFile, "enginepark") != NULL);
+                if (g_bBaseAppSystemsStarted) {
+                    HL2U_BaseAppSystemGroup()->Shutdown();
+                }
+                wiiu::shutdown();
+                return nRet;
+            }
+        }
+    }
 
     // Sound, as soon as there is a filesystem for it to read from.
     //

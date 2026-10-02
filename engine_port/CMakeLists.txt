@@ -107,6 +107,10 @@ if(HL2U_USE_VENDORED_NILUSR)
             # on each system by hand. Needs nilusr_appframework, which is on
             # hl2u's link line below in every configuration.
             src/engine/appsystem_group.cpp
+
+            # Valve's engine start-up through CEngineAPI, behind the word
+            # "engine" in hl2u_map.txt (docs/ENGINE_BRINGUP.md section 9.14).
+            src/engine/engine_launcher.cpp
         )
         target_include_directories(hl2u PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -563,6 +567,25 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_link_libraries(nilusr_soundemitter PUBLIC
             nilusr_tier1 nilusr_mathlib nilusr_build_settings)
 
+        # scenefilecache: SceneFileCache002, the resident image of compiled
+        # VCDs (scenes/scenes.image, in hl2_pak.vpk). Both game DLLs list it
+        # in their shared app systems (IServerDLLSharedAppSystems /
+        # IClientDLLSharedAppSystems), so CModAppSystemGroup::Create fails
+        # without it (docs/ENGINE_BRINGUP.md section 9.14). Upstream it is
+        # its own DLL over tier0/tier1 (scenefilecache/wscript); choreoscene.h
+        # is used for SCENE_BINARY_TAG only. Linked as a localised module
+        # object (hl2u_add_game_module, below), like datacache: it defines
+        # IsBufferBinaryVCD, which game/shared/choreoscene.cpp also defines,
+        # and a DLL does not export it.
+        add_library(nilusr_scenefilecache STATIC
+            nilusr/scenefilecache/SceneFileCache.cpp
+        )
+        target_include_directories(nilusr_scenefilecache PUBLIC
+            "${HL2U_VENDORED_NILUSR_DIR}/game/shared"
+        )
+        target_link_libraries(nilusr_scenefilecache PUBLIC
+            nilusr_tier1 nilusr_mathlib nilusr_build_settings)
+
         # Sixth slice: vpklib + filesystem — VPK archive reading and the
         # filesystem_stdio implementation the engine mounts content
         # through. Source lists mirror upstream vpklib/ and filesystem/
@@ -767,7 +790,10 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_vertexlit.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_modulate.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_water.cpp
-            nilusr/materialsystem/shaderwiiu/wiiu_character.cpp)
+            nilusr/materialsystem/shaderwiiu/wiiu_character.cpp
+            # Wireframe_DX9: the material system's missing-shader fallback,
+            # which the engine's debug materials need (section 9.14).
+            nilusr/materialsystem/shaderwiiu/wiiu_wireframe.cpp)
         target_include_directories(nilusr_shaderwiiu PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
         )
@@ -1825,6 +1851,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_game_module(nilusr_datacache)
         hl2u_add_game_module(nilusr_studiorender)
         hl2u_add_game_module(nilusr_vphysics)
+        hl2u_add_game_module(nilusr_scenefilecache)
         # src/physics/ivp_probe.cpp reads compact surfaces through IVP's own
         # classes and calls IVP's inline float code, so it is compiled exactly
         # as nilusr_ivp's sources are: IVP's include directories and its four
@@ -1839,11 +1866,13 @@ if(HL2U_USE_VENDORED_NILUSR)
             "${nilusr_datacache_MODULE_OBJECT}"
             "${nilusr_studiorender_MODULE_OBJECT}"
             "${nilusr_vphysics_MODULE_OBJECT}"
+            "${nilusr_scenefilecache_MODULE_OBJECT}"
             PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
         target_sources(hl2u PRIVATE
             "${nilusr_datacache_MODULE_OBJECT}"
             "${nilusr_studiorender_MODULE_OBJECT}"
-            "${nilusr_vphysics_MODULE_OBJECT}")
+            "${nilusr_vphysics_MODULE_OBJECT}"
+            "${nilusr_scenefilecache_MODULE_OBJECT}")
         # ...and the main app system group Connects and Inits them (section
         # 9.4 task 2). On the one source that needs it, so no other hl2u
         # object's flags change between the two configurations.
@@ -1851,7 +1880,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             COMPILE_DEFINITIONS HL2U_LINKS_ENGINE_MODULES=1)
         add_dependencies(hl2u
             nilusr_datacache_module nilusr_studiorender_module
-            nilusr_vphysics_module
+            nilusr_vphysics_module nilusr_scenefilecache_module
             # linked by archive path through HL2U_ENGINE_MODULE_LIBS,
             # so CMake does not infer these two from the link line
             nilusr_ivp nilusr_mathlib_polyhedron)
@@ -2024,7 +2053,10 @@ if(HL2U_USE_VENDORED_NILUSR)
             # this target's exact flags: MSG_NOSIGNAL was the only error, and
             # it is now defined for __WIIU__ alongside OSX in the file's own
             # #if chain. Defines RCONServer() and the CRConServer methods.
-            sv_uploadgamestats.cpp         # htons used without <arpa/inet.h>
+            # sv_uploadgamestats.cpp is no longer excluded: <arpa/inet.h> is
+            # now included for __WIIU__ (wut declares htons only there), and
+            # both game DLLs' Init require the ServerUploadGameStats001 it
+            # registers (docs/ENGINE_BRINGUP.md section 9.14).
             # sv_steamauth.cpp is no longer excluded: its Steam #if now has a
             # Wii U branch (commit ea85ef0), so CSteam3Server and Steam3Server()
             # - 63 of the probe's reference sites on their own - come from the

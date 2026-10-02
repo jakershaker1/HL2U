@@ -10,12 +10,14 @@
 # without also hiding them from hl2u is not available the way it was for
 # nilusr_datacache/studiorender/vphysics above).
 #
-# `cl_language` (vgui2/vgui_surfacelib/linuxfont.cpp's copy). A ConVar
-# engine/cl_main.cpp (nilusr_engine) also declares - the client's language
-# setting is engine-owned client state; linuxfont.cpp's font backend reads
-# it and declares its own copy defensively for builds with no engine to
-# ask. Weakening leaves linuxfont.cpp's own copy in place and usable for
-# hl2u's baseline link (which has no engine on it - see
-# nilusr_materialsystem_weaken.txt), while letting nilusr_engine's strong
-# copy win once hl2u_linkprobe puts both on the line.
-cl_language
+# `cl_language` used to be listed here, and is not any more
+# (docs/ENGINE_BRINGUP.md section 9.14). Weakening a ConVar chooses which
+# SYMBOL wins, but both objects' static constructors still run - on the one
+# winning object. The second ConCommandBase::CreateBase re-linked the
+# engine's cl_language into the static ConVar list, cutting off every ConVar
+# constructed after it: ~245 of the engine's (sv_cheats, host_thread_mode,
+# ...) were never registered, and the server DLL's DLLInit failed on
+# FindVar( "sv_cheats" ). linuxfont.cpp now declares it extern on __WIIU__;
+# the engine is on hl2u's line in every configuration since section 9.13.
+# Only names with no constructor - functions, constant-initialised pointers -
+# can be weakened safely.

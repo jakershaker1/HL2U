@@ -408,7 +408,21 @@ bool CLinuxFont::CreateFromMemory(const char *windowsFontName, void *data, int d
 }
 
 #include "tier1/convar.h"
+#if defined( __WIIU__ )
+// HL2U: one image, not two DLLs - engine/cl_main.cpp defines this same ConVar
+// (same name, default, flags and help) and is always linked. A second
+// definition here was weakened (engine_port/CMakeLists.txt,
+// hl2u_weaken_symbols), which picks one symbol but still runs BOTH static
+// constructors on the one object: the second ConCommandBase::CreateBase
+// re-linked it into the static ConVar list, and every ConVar constructed
+// after it (sv_cheats, host_thread_mode and ~240 more of the engine's) was
+// never registered - the server's DLLInit failed on FindVar( "sv_cheats" )
+// (docs/ENGINE_BRINGUP.md section 9.14). A declaration is what a ConVar owned
+// by another module is.
+extern ConVar cl_language;
+#else
 ConVar cl_language( "cl_language", "english", FCVAR_USERINFO, "Language (from HKCU\\Software\\Valve\\Steam\\Language)" );
+#endif
 
 #if !HAVE_FC
 char *TryFindFont(const char *winFontName, bool bBold, int italic)

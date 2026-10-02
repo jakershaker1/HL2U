@@ -17,7 +17,72 @@
 #include "tier0/memdbgon.h"
 
 IFileSystem	*filesystem = NULL;
-																				
+
+#if defined( __WIIU__ )
+//-----------------------------------------------------------------------------
+// HL2U: the card carries the PC's scenes/scenes.image (hl2_pak.vpk), written
+// little-endian. Valve's big-endian console read a separate pre-swapped image
+// (scenes.360.image); the Wii U reads the PC one and swaps it in place on load.
+// The fields are exactly the ones CSceneImage::CreateSceneImageFile
+// (game/shared/sceneimage.cpp) BigLong()s for its !bLittleEndian image: the
+// header's five ints, the string offset table, each directory entry's four
+// fields, and each summary's msecs, numSounds and sound string ids. The scene
+// data blobs are left alone: they are LZMA (lzma_header_t is read through
+// LittleLong) around the binary VCD the choreo reader parses.
+//-----------------------------------------------------------------------------
+static bool HL2U_SwapSceneImage( CUtlBuffer &image )
+{
+	byte *pBase = (byte *)image.Base();
+	const int nSize = image.TellMaxPut();
+	if ( nSize < (int)sizeof( SceneImageHeader_t ) )
+		return false;
+
+	SceneImageHeader_t *pHeader = (SceneImageHeader_t *)pBase;
+	pHeader->nId = LittleLong( pHeader->nId );
+	pHeader->nVersion = LittleLong( pHeader->nVersion );
+	pHeader->nNumScenes = LittleLong( pHeader->nNumScenes );
+	pHeader->nNumStrings = LittleLong( pHeader->nNumStrings );
+	pHeader->nSceneEntryOffset = LittleLong( pHeader->nSceneEntryOffset );
+
+	const int nTableEnd = (int)sizeof( SceneImageHeader_t ) + pHeader->nNumStrings * (int)sizeof( unsigned int );
+	const int nEntriesEnd = pHeader->nSceneEntryOffset + pHeader->nNumScenes * (int)sizeof( SceneImageEntry_t );
+	if ( pHeader->nNumStrings < 0 || pHeader->nNumScenes < 0 || nTableEnd > nSize ||
+		 pHeader->nSceneEntryOffset < nTableEnd || nEntriesEnd > nSize )
+		return false;
+
+	unsigned int *pTable = (unsigned int *)( pBase + sizeof( SceneImageHeader_t ) );
+	for ( int i = 0; i < pHeader->nNumStrings; ++i )
+	{
+		pTable[i] = LittleDWord( pTable[i] );
+	}
+
+	SceneImageEntry_t *pEntries = (SceneImageEntry_t *)( pBase + pHeader->nSceneEntryOffset );
+	for ( int i = 0; i < pHeader->nNumScenes; ++i )
+	{
+		SceneImageEntry_t &entry = pEntries[i];
+		entry.crcFilename = LittleDWord( entry.crcFilename );
+		entry.nDataOffset = LittleLong( entry.nDataOffset );
+		entry.nDataLength = LittleLong( entry.nDataLength );
+		entry.nSceneSummaryOffset = LittleLong( entry.nSceneSummaryOffset );
+
+		if ( entry.nSceneSummaryOffset < nEntriesEnd ||
+			 entry.nSceneSummaryOffset + (int)( 2 * sizeof( int ) ) > nSize )
+			return false;
+		SceneImageSummary_t *pSummary = (SceneImageSummary_t *)( pBase + entry.nSceneSummaryOffset );
+		pSummary->msecs = LittleDWord( pSummary->msecs );
+		pSummary->numSounds = LittleLong( pSummary->numSounds );
+		if ( pSummary->numSounds < 0 ||
+			 entry.nSceneSummaryOffset + (int)( 2 + pSummary->numSounds ) * (int)sizeof( int ) > nSize )
+			return false;
+		for ( int j = 0; j < pSummary->numSounds; ++j )
+		{
+			pSummary->soundStrings[j] = LittleLong( pSummary->soundStrings[j] );
+		}
+	}
+	return true;
+}
+#endif
+
 bool IsBufferBinaryVCD( char *pBuffer, int bufferSize )
 {	
 	if ( bufferSize > 4 && *(int *)pBuffer == SCENE_BINARY_TAG )
@@ -84,7 +149,18 @@ InitReturnVal_t CSceneFileCache::Init()
 		if ( filesystem->ReadFile( pSceneImageName, "GAME", m_SceneImageFile ) )
 		{
 			SceneImageHeader_t *pHeader = (SceneImageHeader_t *)m_SceneImageFile.Base();
-			if ( pHeader->nId != SCENE_IMAGE_ID || 
+#if defined( __WIIU__ )
+			// HL2U: a little-endian (PC) image reads its id byte-reversed here.
+			if ( m_SceneImageFile.TellMaxPut() >= (int)sizeof( SceneImageHeader_t ) &&
+				 pHeader->nId == (int)DWordSwap( (uint32)SCENE_IMAGE_ID ) )
+			{
+				if ( !HL2U_SwapSceneImage( m_SceneImageFile ) )
+				{
+					Error( "CSceneFileCache: Bad scene image file %s (byte swap)\n", pSceneImageName );
+				}
+			}
+#endif
+			if ( pHeader->nId != SCENE_IMAGE_ID ||
 				pHeader->nVersion != SCENE_IMAGE_VERSION )
 			{
 				Error( "CSceneFileCache: Bad scene image file %s\n", pSceneImageName );

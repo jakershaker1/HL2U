@@ -1,0 +1,390 @@
+//=============================================================================
+// engine_launcher.cpp - Valve's engine start-up, reached the way the launcher
+// reaches it (docs/ENGINE_BRINGUP.md section 9.14).
+//
+// Selected by the word "engine" in hl2u_map.txt; without it main() runs the
+// port's own path and nothing in this file executes.
+//
+// The launcher's sequence (LauncherMain -> CSteamApplication ->
+// CSourceAppSystemGroup), and where each step happens here:
+//
+//   CSteamApplication: cvar + filesystem      the port's base group
+//                                               (appsystem_group.cpp),
+//                                               started by main()
+//   CSourceAppSystemGroup::Create/Connect/    CHL2UEngineGroup below, a child
+//     PreInit (SetStartupInfo)/Init/Main        of the base group, Run() by
+//     (g_pEngineAPI->Run())                     HL2U_RunEngine
+//   CEngineAPI::Run -> RunListenServer ->     Valve's code, unchanged
+//     CModAppSystemGroup -> eng->Load ->
+//     Sys_InitGame -> Host_Init
+//
+// CEngineAPI has to be a *system in a group* and not an object the port
+// calls: CModAppSystemGroup's factory (g_AppSystemFactory, which the client
+// and server DLLs are initialised with) finds engine interfaces such as
+// VEngineClient013 only through FindSystem's walk up the parent chain calling
+// each system's QueryInterface, and CEngineAPI::QueryInterface is the system
+// that answers for all of them (sys_dll2.cpp: "Loading the engine DLL mounts
+// *all* engine interfaces"). The chain is
+//   CModAppSystemGroup -> CHL2UEngineGroup -> base group.
+//=============================================================================
+
+#include "engine/appsystem_group.h"
+#include "platform_wiiu.h"
+
+#include "appframework/IAppSystemGroup.h"
+#include "datacache/idatacache.h"
+#include "datacache/imdlcache.h"
+#include "inputsystem/iinputsystem.h"
+#include "istudiorender.h"
+#include "vphysics_interface.h"
+#include "vgui/ISurface.h"
+#include "vgui/IVGui.h"
+#include "engine_launcher_api.h"
+#include "filesystem.h"
+#include "filesystem_init.h"
+#include "icvar.h"
+#include "materialsystem/imaterialsystem.h"
+#include "tier0/dbg.h"
+#include "tier0/icommandline.h"
+#include "tier1/interface.h"
+#include "tier1/strtools.h"
+#include "tier2/tier2.h"
+#include "tier3/tier3.h"
+
+#include <coreinit/debug.h>
+#include <coreinit/thread.h>
+#include <coreinit/time.h>
+#include <sys/iosupport.h>
+#include <whb/log.h>
+#include <whb/sdcard.h>
+
+#include <stdio.h>
+#include <string.h>
+
+// The engine's own state, read for the log after Host_Init (engine/host.cpp,
+// engine/zone.cpp). Declared here rather than by including host.h, which
+// drags in the engine's private include set.
+extern bool host_initialized;
+struct engineparms_t
+{
+    char *basedir;
+    char *mod;
+    char *game;
+    unsigned int memsize;
+};
+extern engineparms_t host_parms;
+int Hunk_Size();
+int Hunk_MallocSize();
+
+namespace
+{
+
+bool g_bParkAfterHostInit = false;
+
+//-----------------------------------------------------------------------------
+// The engine's console output, to the system log.
+//
+// Sys_InitGame replaces the spew function with Sys_SpewFunc (sys_dll.cpp),
+// whose outputs are Con_ColorPrintf -> ICvar::ConsoleColorPrintf -> the
+// installed IConsoleDisplayFunc list, plus printf() under -textmode. Nothing
+// is installed until the vgui console exists, so without this everything the
+// engine says from Sys_InitGame on goes nowhere. A display func is Valve's
+// own mechanism for exactly this (the dedicated server's text console is
+// one).
+//-----------------------------------------------------------------------------
+class CHL2UConsoleDisplay : public IConsoleDisplayFunc
+{
+public:
+    virtual void ColorPrint( const Color &, const char *pMessage ) OVERRIDE { Out( pMessage ); }
+    virtual void Print( const char *pMessage ) OVERRIDE { Out( pMessage ); }
+    virtual void DPrint( const char *pMessage ) OVERRIDE { Out( pMessage ); }
+
+private:
+    // WHBLogPrintf formats again downstream (main.cpp's HL2USpewOutput has
+    // the history), so a '%' in engine text is doubled first.
+    static void Out( const char *pMessage )
+    {
+        if ( !pMessage || !pMessage[0] )
+            return;
+        char szEscaped[2048];
+        size_t o = 0;
+        for ( const char *p = pMessage; *p && o + 2 < sizeof( szEscaped ); ++p )
+        {
+            szEscaped[o++] = *p;
+            if ( *p == '%' )
+                szEscaped[o++] = '%';
+        }
+        szEscaped[o] = 0;
+        WHBLogPrintf( "%s", szEscaped );
+    }
+};
+CHL2UConsoleDisplay g_ConsoleDisplay;
+
+//-----------------------------------------------------------------------------
+// stdout/stderr, to the system log. The engine prints with printf in a few
+// places that matter here (Plat_DebugString on POSIX, Sys_Error's re-entry
+// path); newlib's default devoptab for them discards the text.
+//-----------------------------------------------------------------------------
+ssize_t StdioWrite( struct _reent *, void *, const char *ptr, size_t len )
+{
+    char szBuf[512];
+    size_t nDone = 0;
+    while ( nDone < len )
+    {
+        size_t n = len - nDone;
+        if ( n > sizeof( szBuf ) - 1 )
+            n = sizeof( szBuf ) - 1;
+        memcpy( szBuf, ptr + nDone, n );
+        szBuf[n] = 0;
+        OSReport( "%s", szBuf );
+        nDone += n;
+    }
+    return (ssize_t)len;
+}
+
+devoptab_t g_StdioDevoptab;
+
+void RouteStdioToLog()
+{
+    memset( &g_StdioDevoptab, 0, sizeof( g_StdioDevoptab ) );
+    g_StdioDevoptab.name = "hl2u_stdio";
+    g_StdioDevoptab.write_r = StdioWrite;
+    devoptab_list[STD_OUT] = &g_StdioDevoptab;
+    devoptab_list[STD_ERR] = &g_StdioDevoptab;
+    setvbuf( stdout, NULL, _IOLBF, 0 );
+    setvbuf( stderr, NULL, _IONBF, 0 );
+}
+
+//=============================================================================
+// CHL2UEngineGroup: CSourceAppSystemGroup (launcher/launcher.cpp), as far as
+// it has meaning on this console. Parented to the port's base group (cvar,
+// filesystem: CSteamApplication's two systems, posixapp.cpp).
+//=============================================================================
+class CHL2UEngineGroup : public CAppSystemGroup
+{
+    typedef CAppSystemGroup BaseClass;
+
+public:
+    explicit CHL2UEngineGroup( CAppSystemGroup *pParent )
+        : BaseClass( pParent ), m_pEngineAPI( NULL ) {}
+
+    virtual bool Create() OVERRIDE;
+    virtual bool PreInit() OVERRIDE;
+    virtual int  Main() OVERRIDE;
+    virtual void PostShutdown() OVERRIDE {}
+    virtual void Destroy() OVERRIDE { m_pEngineAPI = NULL; }
+
+private:
+    IEngineAPI *m_pEngineAPI;
+    char m_szBaseDir[MAX_PATH];
+    char m_szModDir[MAX_PATH];
+};
+
+//-----------------------------------------------------------------------------
+// CSourceAppSystemGroup::Create's list (launcher.cpp:668), in its order:
+//
+//   engine          CVAR_QUERY_INTERFACE_VERSION     "must be first"
+//   inputsystem     InputSystemVersion001            platform/wiiu/inputsystem_wiiu.cpp
+//   materialsystem  VMaterialSystem081
+//   datacache       VDataCache003, MDLCache004, VStudioDataCache005
+//   studiorender    VStudioRender025
+//   vphysics        VPhysics031
+//   video_services  - left out: no target compiles it, nothing plays Bink
+//   vguimatsurface  VGUI_Surface030                  before vgui2 (Valve's comment)
+//   vgui2           VGUI_ivgui008
+//   engine          VENGINE_LAUNCHER_API_VERSION004  CEngineAPI, last
+//
+// sourcevr, QUEUEDLOADER_INTERFACE_VERSION, p4lib and hammer have no meaning
+// here. Every module is this image (Sys_LoadModule is static).
+//
+// These are the port's main group's systems (appsystem_group.cpp) plus the
+// two engine entries. That group is not started in the engine path, so
+// nothing is Connected twice. One list, not the main group plus a child group
+// holding CEngineAPI, because CEngineAPI::Connect has to come before the
+// material system's Init: its Shader_Connect calls
+// materials->SetAdapter( 0, MATERIAL_INIT_ALLOCATE_FULLSCREEN_TEXTURE ), and
+// CMaterialSystem::Init passes those flags to TextureManager()->Init - which
+// is what allocates _rt_FullScreen. Connect-all-then-Init-all is the group
+// protocol's order, so only one group gives it.
+//-----------------------------------------------------------------------------
+bool CHL2UEngineGroup::Create()
+{
+    AppModule_t self = LoadModule( Sys_GetFactoryThis() );
+    if ( self == APP_MODULE_INVALID )
+        return false;
+
+    static const char *const kSystems[] =
+    {
+        CVAR_QUERY_INTERFACE_VERSION,
+        INPUTSYSTEM_INTERFACE_VERSION,
+        MATERIAL_SYSTEM_INTERFACE_VERSION,
+        DATACACHE_INTERFACE_VERSION,
+        MDLCACHE_INTERFACE_VERSION,
+        STUDIO_DATA_CACHE_INTERFACE_VERSION,
+        STUDIO_RENDER_INTERFACE_VERSION,
+        VPHYSICS_INTERFACE_VERSION,
+        VGUI_SURFACE_INTERFACE_VERSION,
+        VGUI_IVGUI_INTERFACE_VERSION,
+        VENGINE_LAUNCHER_API_VERSION,
+    };
+
+    char szList[768] = { 0 };
+    for ( int i = 0; i < (int)ARRAYSIZE( kSystems ); ++i )
+    {
+        if ( !AddSystem( self, kSystems[i] ) )
+            return false;
+        V_strncat( szList, i ? ", " : "", sizeof( szList ) );
+        V_strncat( szList, kSystems[i], sizeof( szList ) );
+    }
+    Msg( "HL2U: engine: app system group [engine]: %d system(s) added: %s\n",
+         (int)ARRAYSIZE( kSystems ), szList );
+
+    IMaterialSystem *pMaterials = (IMaterialSystem *)FindSystem( MATERIAL_SYSTEM_INTERFACE_VERSION );
+    m_pEngineAPI = (IEngineAPI *)FindSystem( VENGINE_LAUNCHER_API_VERSION );
+    if ( !pMaterials || !m_pEngineAPI )
+        return false;
+
+    // launcher.cpp: "Load up the appropriate shader DLL. This has to be done
+    // before connection." Static here: picks the registered IShaderAPI.
+    pMaterials->SetShaderAPI( "shaderapiwiiu" );
+    return true;
+}
+
+//-----------------------------------------------------------------------------
+// CSourceAppSystemGroup::PreInit: after every Connect, before any Init.
+//
+// Its ConnectTier1/2/3Libraries and ConVar_Register already ran, inside the
+// systems' own CTier{1,2,3}AppSystem::Connect, with this group's factory. Its
+// content mount (FileSystem_SetupSteamEnvironment, FileSystem_MountContent,
+// the PLATFORM path) is the base group's PreInit. What is left is the
+// StartupInfo_t and SetStartupInfo:
+//
+//   m_pBaseDirectory  Valve: the executable's directory. Here the same base
+//                     directory FileSystem_LoadSearchPaths computes.
+//   m_pInitialMod     Valve: -game, default "hl2", relative to the base. Here
+//                     the directory gameinfo.txt is in, absolute: the card
+//                     keeps hl2's files in wiiu/hl2u, not in <base>/hl2.
+//                     COM_InitFilesystem hands it to FileSystem_LoadSearchPaths,
+//                     which reads gameinfo.txt from it.
+//   m_pInitialGame    Valve: -defaultgamedir, default "hl2".
+//   m_pParentAppSystemGroup  this group: CModAppSystemGroup's parent.
+//-----------------------------------------------------------------------------
+bool CHL2UEngineGroup::PreInit()
+{
+    Msg( "HL2U: engine: group connected: g_pMatSystemSurface=%p g_pDataCache=%p "
+         "g_pMDLCache=%p g_pStudioRender=%p g_pInputSystem=%p\n",
+         (void *)g_pMatSystemSurface, (void *)g_pDataCache, (void *)g_pMDLCache,
+         (void *)g_pStudioRender, (void *)g_pInputSystem );
+
+    // The port's one platform decision ahead of the engine: the GX2 backend
+    // is not ready to be driven from a material-system thread (main.cpp,
+    // BringUpMaterialSystem). Before Init this only clears
+    // m_bAllowQueuedRendering; Host_Init asks again through
+    // Host_AllowQueuedMaterialSystem.
+    materials->AllowThreading( false, -1 );
+
+    const char *pszMount = WHBGetSdCardMountPath();
+    V_snprintf( m_szModDir, sizeof( m_szModDir ), "%s/wiiu/hl2u",
+                pszMount ? pszMount : "/vol/external01" );
+    // FileSystem_GetBaseDir (static in filesystem_init.cpp): the executable
+    // directory, with the "bin" it appends stripped again.
+    if ( FileSystem_GetExecutableDir( m_szBaseDir, sizeof( m_szBaseDir ) ) )
+        V_StripFilename( m_szBaseDir );
+    else
+        V_strncpy( m_szBaseDir, m_szModDir, sizeof( m_szBaseDir ) );
+
+    StartupInfo_t info;
+    info.m_pInstance = NULL;
+    info.m_pBaseDirectory = m_szBaseDir;
+    info.m_pInitialMod = CommandLine()->ParmValue( "-game", m_szModDir );
+    info.m_pInitialGame = CommandLine()->ParmValue( "-defaultgamedir", "hl2" );
+    info.m_pParentAppSystemGroup = this;
+    info.m_bTextMode = false;
+
+    Msg( "HL2U: engine: SetStartupInfo base='%s' mod='%s' game='%s'\n",
+         info.m_pBaseDirectory, info.m_pInitialMod, info.m_pInitialGame );
+    m_pEngineAPI->SetStartupInfo( info );
+    Msg( "HL2U: engine: SetStartupInfo returned\n" );
+    return true;
+}
+
+// CSourceAppSystemGroup::Main.
+int CHL2UEngineGroup::Main()
+{
+    Msg( "HL2U: engine: group initialised (CEngineAPI::Init returned); calling Run\n" );
+    wiiu::reportMemory( "before CEngineAPI::Run" );
+    const int nRet = m_pEngineAPI->Run();
+    Msg( "HL2U: engine: CEngineAPI::Run returned %d\n", nRet );
+    return nRet;
+}
+
+CHL2UEngineGroup *EngineGroup()
+{
+    // Construct-on-first-use, for the same reason as the port's two groups
+    // (appsystem_group.cpp): CAppSystemGroup's constructor allocates.
+    static CHL2UEngineGroup s_Group( HL2U_BaseAppSystemGroup() );
+    return &s_Group;
+}
+
+} // namespace
+
+//-----------------------------------------------------------------------------
+// TRACEINIT's return hook (engine/traceinit.cpp, __WIIU__). Called after every
+// TRACEINIT'd init function returns; acts only on Host_Init.
+//-----------------------------------------------------------------------------
+extern "C" void HL2U_OnTraceInitReturn( const char *pszInit )
+{
+    if ( V_strncmp( pszInit, "Host_Init(", 10 ) != 0 )
+        return;
+
+    OSReport( "HL2U: engine: Host_Init returned, host_initialized=%s\n",
+              host_initialized ? "true" : "false" );
+    // Integers only: OSReport's formatter under Cemu is not trusted with %f.
+    OSReport( "HL2U: engine: host_parms.memsize=%u KiB, hunk used %d KiB of %d KiB committed\n",
+              host_parms.memsize / 1024, Hunk_Size() / 1024, Hunk_MallocSize() / 1024 );
+    wiiu::reportMemory( "after Host_Init" );
+
+    if ( g_bParkAfterHostInit )
+    {
+        // "enginepark": hold here, inside Sys_InitGame, rather than go on to
+        // CEngineAPI::MainLoop and Host_Frame (section 9.4 task 10).
+        OSReport( "HL2U: engine: parked after Host_Init (enginepark)\n" );
+        while ( wiiu::isRunning() )
+            OSSleepTicks( OSMillisecondsToTicks( 100 ) );
+    }
+}
+
+//-----------------------------------------------------------------------------
+// The engine path. Called by main() after the base group (cvar, filesystem)
+// is up, in place of everything the port's own path does after that.
+//-----------------------------------------------------------------------------
+int HL2U_RunEngine( bool bParkAfterHostInit )
+{
+    g_bParkAfterHostInit = bParkAfterHostInit;
+    Msg( "HL2U: engine: Valve start-up path (hl2u_map.txt 'engine'%s)\n",
+         bParkAfterHostInit ? ", park after Host_Init" : "" );
+    RouteStdioToLog();
+
+    // How many ConVars/ConCommands the cvar system holds before the engine
+    // starts. Every one of the image's static ConVars should be in it: a
+    // weakened duplicate definition once cut ~360 of the engine's off the
+    // static list (section 9.14; 2294 then, 2652 with the fix), and this is
+    // the number that moved.
+    {
+        int nCommands = 0;
+        for ( const ConCommandBase *p = g_pCVar->GetCommands(); p; p = p->GetNext() )
+            ++nCommands;
+        Msg( "HL2U: engine: %d ConVars/ConCommands registered before the engine group\n", nCommands );
+    }
+
+    // Before Sys_InitGame takes over spew.
+    g_pCVar->InstallConsoleDisplayFunc( &g_ConsoleDisplay );
+
+    wiiu::reportMemory( "before material system" );
+    const int nRet = EngineGroup()->Run();
+    const int nStage = EngineGroup()->GetErrorStage();
+    Msg( "HL2U: engine: engine group Run() -> %d (error stage %d)\n", nRet, nStage );
+
+    g_pCVar->RemoveConsoleDisplayFunc( &g_ConsoleDisplay );
+    return nRet;
+}

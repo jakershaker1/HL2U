@@ -32,13 +32,11 @@
 #    same function upstream's materialsystem.dll only carries its own copy
 #    of because on PC it has no engine to ask - not two different things
 #    that happen to share a name.
-#  - `mat_debugalttab` (materialsystem/cmaterialsystem.cpp's copy). A
-#    ConVar engine/matsys_interface.cpp (nilusr_engine) also declares, for
-#    the same reason; the two ConVar objects still both construct and
-#    register under the same name either way (section 3.2's point that this
-#    is normal Source behaviour, unaffected by which storage a direct
-#    C++ reference resolves to), so what weakening decides is only which
-#    object materialsystem's OWN code that reads mat_debugalttab directly
-#    (rather than through the ConVar system) is talking about.
+#  - `mat_debugalttab` used to be listed here too, and is not any more
+#    (docs/ENGINE_BRINGUP.md section 9.14). The old note said the two ConVar
+#    objects "still both construct and register" - they do not: weakened,
+#    there is ONE object and two constructors run on it, and the second
+#    re-linked it into the static ConVar list, orphaning every ConVar built
+#    after it (see nilusr_vgui_surfacelib_weaken.txt, cl_language, the same
+#    fault). cmaterialsystem.cpp now declares it extern on __WIIU__.
 _Z19COM_GetModDirectoryv
-mat_debugalttab
