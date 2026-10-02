@@ -267,6 +267,19 @@ int WorldBytesAllocated();
 //-----------------------------------------------------------------------------
 int LightDataBytes();
 
+//-----------------------------------------------------------------------------
+// Read the map's LUMP_PHYSCOLLIDE into buf, headers swapped to native order
+// and the IVP data behind them left in disk order (world::SwapBspLump's
+// SwapPhysCollide), ready for IPhysicsCollision::VCollideLoad( ..., true ).
+//
+// Not part of LoadBsp: the renderer has no use for collision, and the lump is
+// a megabyte on d1_trainstation_01. src/physics reads it on demand, the way
+// CM_LoadMap would. Returns the byte count, 0 if the map has none, -1 on
+// failure.
+//-----------------------------------------------------------------------------
+int ReadPhysCollideLump( IFileSystem *pFileSystem, const char *pszMapName,
+                         CUtlVector< unsigned char > &buf );
+
 } // namespace world
 
 #endif // HL2U_WORLD_BSP_LOAD_H

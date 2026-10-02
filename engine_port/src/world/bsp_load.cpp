@@ -2898,4 +2898,26 @@ bool LoadBsp( IFileSystem *pFileSystem, const char *pszMapName )
     return true;
 }
 
+//-----------------------------------------------------------------------------
+int ReadPhysCollideLump( IFileSystem *pFileSystem, const char *pszMapName,
+                         CUtlVector< unsigned char > &buf )
+{
+    buf.RemoveAll();
+    if ( !pFileSystem || !pszMapName || !pszMapName[0] )
+        return -1;
+
+    char szPath[MAX_PATH];
+    V_snprintf( szPath, sizeof( szPath ), "maps/%s.bsp", pszMapName );
+
+    CLumpReader lump;
+    if ( !lump.Open( pFileSystem, szPath ) )
+        return -1;
+
+    // Read() swaps through SwapBspLump, which for this lump is
+    // SwapPhysCollide; a malformed lump comes back as -1.
+    if ( lump.Read( LUMP_PHYSCOLLIDE, buf ) < 0 )
+        return -1;
+    return buf.Count();
+}
+
 } // namespace world
