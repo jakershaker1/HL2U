@@ -101,10 +101,14 @@ bool StartGameUI( IFileSystem *pFileSystem )
 
     // gameui reads gameinfo.txt and the platform directory relative to the
     // game dir, so tell the engine side where that is before Initialize runs.
+    //
+    // The game dir is the directory gameinfo.txt is in, which gameinfo.txt
+    // itself names as the one MOD_WRITE path (|gameinfo_path|.). "GAME" cannot
+    // be asked: with Steam's order its first entry is a VPK.
     if ( pFileSystem )
     {
         char szGameDir[MAX_PATH] = { 0 };
-        if ( pFileSystem->GetSearchPath( "GAME", false, szGameDir,
+        if ( pFileSystem->GetSearchPath( "MOD_WRITE", false, szGameDir,
                                          sizeof( szGameDir ) ) )
         {
             // GetSearchPath hands back a ';'-separated list; the game dir is

@@ -233,6 +233,14 @@ of a single `#base "SourceSchemeBase.res"`, and that file lives in
 success - KeyValues treats a missing `#base` as a warning - it just comes back
 with no fonts, no colours and no borders.
 
+Third, **`assets/gameinfo/gameinfo.txt` from this repository replaces the
+`gameinfo.txt` in `sd:/wiiu/hl2u`** (keep Steam's as `gameinfo_steam.txt` if you
+like). Steam's file describes a `hl2/` + `platform/` layout this card does not
+have; the port's own file describes the layout it does have, and Valve's
+`FileSystem_LoadSearchPaths` builds the search paths from it at startup. Without
+it the filesystem group fails to start. Why each line is what it is:
+`docs/ENGINE_BRINGUP.md` section 9.12.
+
 Use the **PC** assets, not the Xbox 360 ones: the port reads stock
 little-endian formats and byte-swaps them itself, and the 360 files are a
 different asset variant (pre-tiled textures, culled mips) that would load

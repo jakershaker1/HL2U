@@ -3490,6 +3490,8 @@ others the shaders sample come from the engine's
 
 ### 9.10 Task 5 result (2026-10-01): gameinfo.txt measured, hardcoded list kept
 
+> Superseded by section 9.12: the loader now runs, over the port's own gameinfo.txt.
+
 The port keeps its hand-written search paths in `CHL2UBaseAppSystemGroup::PreInit`.
 Valve's `FileSystem_LoadSearchPaths` was run against the real card. It
 mounted no VPK, so it cannot replace the hand-written list yet. The two
@@ -3689,6 +3691,159 @@ a CMake change.
 - Its placeholder comment already names `sys_getmodes.cpp` as the file the
   block stands in for.
 - No source change was made for this task.
+
+### 9.12 Task 5 follow-up (2026-10-02): `PreInit` runs `FileSystem_LoadSearchPaths` over the port's own gameinfo.txt
+
+§9.10 measured why Valve's loader mounted nothing. Both causes are now fixed
+and `CHL2UBaseAppSystemGroup::PreInit` uses the loader. The hand-written
+`AddSearchPath` list is gone.
+
+#### What changed
+
+- **`getcwd` without the devoptab prefix.** Measured under Cemu, with a
+  throwaway probe after the SD mount: `getcwd()` returns `fs:/vol/external01`,
+  `chdir()` accepts `/vol/external01/wiiu/hl2u`, `fs:/vol/external01/wiiu/hl2u`
+  and a relative `wiiu/hl2u` alike, and `getcwd()` afterwards is always
+  `fs:/vol/external01/wiiu/hl2u`; `fopen` takes the prefixed and unprefixed
+  spellings alike. So the prefix carries nothing the filesystem needs, and
+  stripping it is safe. `__wrap_getcwd` in `platform/wiiu/libc_compat_wiiu.cpp`
+  does it, and `target_link_options(hl2u PRIVATE -Wl,--wrap=getcwd)` routes
+  every call to it (commit a4e5de3). Nothing else about `getcwd` changes.
+- **The working directory is the install root.** `PreInit` calls
+  `chdir("/vol/external01/wiiu/hl2u")`. `argv[0]` needs no change: the loader
+  makes `hl2u.rpx` absolute against the cwd at the moment it runs, so the
+  executable dir is `<root>/bin` and the base dir is the root
+  (`filesystem BaseDir: /vol/external01/wiiu/hl2u`). `main.cpp` is untouched.
+- **`assets/gameinfo/gameinfo.txt`**, the port's own, replaces Steam's on the
+  card (installed on Cemu A, B and C; Steam's kept beside it as
+  `gameinfo_steam.txt`). Every path is `|gameinfo_path|`-relative.
+- **`PreInit`** sets `FS_ERRORMODE_NONE` (the default runs vconfig and
+  `Error()`), calls the loader with `m_pLanguage = "english"`, fails the group
+  with the loader's message if it fails, and keeps `PrintSearchPaths()`.
+- **`gameui_host.cpp`** asked `GetSearchPath("GAME")` for the game directory
+  and took the first entry. With Steam's order that entry is a VPK, and gameui
+  then crashed Cemu. It now asks `MOD_WRITE`, which the gameinfo.txt names as
+  exactly `|gameinfo_path|.`.
+
+#### The set, before and after
+
+Before (hand-written, in order):
+
+```
+"/vol/external01/wiiu/hl2u/" "GAME"
+"/vol/external01/wiiu/hl2u/" "MOD"
+"/vol/external01/wiiu/hl2u/" "EXECUTABLE_PATH"
+"GAME" (VPK) hl2_misc, hl2_textures, hl2_pak, hl2_sound_misc, hl2_sound_vo_english
+"/vol/external01/wiiu/hl2u/platform/" "GAME"
+"GAME" (VPK) platform/platform_misc.vpk
+```
+
+After (`FileSystem_LoadSearchPaths`, in order):
+
+```
+"game" (VPK) hl2_misc, hl2_textures, hl2_pak [also "mod"],
+             hl2_sound_misc, hl2_sound_vo_english [also "mod"]
+"/vol/external01/wiiu/hl2u/" "mod", "mod_write", "default_write_path", "game", "game_write"
+"game" (VPK) platform/platform_misc.vpk
+"/vol/external01/wiiu/hl2u/platform/" "game"
+```
+
+#### The two decisions, with the measurements
+
+**(a) Search order: packed content first, as Valve.** Kept, with one
+constraint found by measuring. Over the card, nine names exist both loose and
+packed. Six are `models/weapons/{v,w}_{missile,hands,crossbow,bugbait}.mdl`
+and are **0 bytes loose** (dated April, from card preparation), against
+1.5 to 37 KB packed. Loose-first would serve an empty weapon model, so
+VPK-first is not just Valve's order, it is the correct one for this card.
+`whitelist.cfg` (loose 3,175 bytes, packed 18,563) and `modelsounds.cache`
+(loose 11,648, packed 16) also differ in content; neither is read by the
+default path. The five VPKs share no names (29,532 distinct entries), so
+their order among themselves is behaviour-neutral.
+
+The constraint: **platform/ must come after the loose root, not before it.**
+`platform/resource/SourceScheme.res` is a full 19 KB scheme and the loose
+`resource/SourceScheme.res` is the `#base` stub; whichever is searched first
+wins. VPKs, loose root, platform was within noise of the old set on
+`d1_trainstation_01`; VPKs, platform, loose root drew 5,407 differing pixels.
+
+**(b) platform/ under GAME, not PLATFORM.** The port's choice stays, and
+Valve's does not work on this card, for two reasons that were each measured:
+
+- gameui does not look platform up for the scheme. `Scheme.cpp:383` loads
+  `resource/SourceScheme.res` under the GAME path ID and the `#base` include
+  inherits that ID. With platform mounted only as PLATFORM,
+  `FileExists("resource/SourceSchemeBase.res", "GAME")` is 0; under PLATFORM
+  it is 1, under NULL 1.
+- **Mounting platform as PLATFORM changes the UI.** `VGuiSystemModuleLoader`
+  looks `steam/games/PlatformMenu.vdf` up under PLATFORM (false before, true
+  after) and tries to load the Steam server browser module:
+  `Platform Error: module version ('serverbrowser.dll, VGuiModuleServerBrowser001)
+  invalid, not loading`. On `d1_trainstation_01` the screenshot then differs
+  in 511,764 pixels: the in-game menu's items are gone and the title logo and a
+  dim layer appear, in a steady state (every 10 s from 20 s to 130 s).
+  `platform+game` entries reproduce it; `game` alone does not.
+
+#### Other differences from the old set (all expected)
+
+| difference | effect here |
+|---|---|
+| `EXECUTABLE_PATH` absent | Valve's loader does not add it from gameinfo.txt (`FileSystem_SetBasePaths` does, and is not called). Nothing the default path does reads it |
+| `MOD` is the loose dir plus pak and English speech, by request only | a NULL path-ID lookup no longer stats the same directory three times |
+| write paths exist (`mod_write`, `game_write`, `default_write_path`) | `CreateDirHierarchy("", "CONFIG")` and later saves have a target |
+| `gamebin`, `custom/*`, `game_lv`, language copies absent | nothing on the card; english needs none |
+
+#### gameui's CONFIG path
+
+`Steam config directory: /vol/external01/wiiu/hl2u/platform/config`, which
+exists (`ingamedialogconfig.vdf`, `serverbrowser.vdf`). Before, with the cwd
+at the SD root and the prefix on, it was `fs:/vol/external01/platform/config`
+and every run logged six `CreateDir: Failed to create ...sdcard/fs:...` lines.
+There are now none (0 `CreateDir` lines in every log of this task). The
+`ingamedialogconfig.vdf` write at shutdown was not exercised: every run here is
+ended by killing Cemu, so that half of the acceptance is unverified.
+
+#### A/B under Cemu (2026-10-02, both images built at 7aca320)
+
+A = HEAD, the old `PreInit` (with the getcwd wrap, so no `fs:` noise).
+B = A plus this change, gameinfo.txt installed. Two runs of each per map.
+
+- **Log.** Differences after removing timing counters: the search-path
+  printout and its lead-in lines, and the CONFIG line. The census is
+  identical (menu and d1), and so are all four `mem [...]` checkpoints
+  (971/963/883/814 MiB largest block on the menu map).
+- **Screenshots** (PrintWindow, so other Cemu windows cannot cover it). Below
+  the title bar: `background01 freeze`, 0 pixels differ;
+  `d1_trainstation_01 freeze`, 379 pixels in a 83x135 box around the two
+  citizens (A against A: 148).
+- **The link and the audit.** 0 undefined, 0 multiple, 0 discarded;
+  `interface_audit.py` PASS (172/172 at 8edf91f).
+- **Engine path.** With `engine` in the map file (§9.14) the run goes through
+  `COM_InitFilesystem` over the same gameinfo.txt; `Host_Init` returns and
+  `host_initialized=true`. Nothing interacts.
+
+Two other measurements are worth keeping. The PLATFORM variant above also moved
+the `mem [after material system]` largest block by 2 MiB (883 to 881, total
+chunks unchanged); the final set does not. And two intermediate variants (the
+loose root first, and `mod` IDs on the VPKs) matched the old set, so neither
+the VPK `MOD` IDs nor request-only `MOD` matter.
+
+#### Not resolved: an intermittent Cemu crash at the 41712a8 image
+
+On the 41712a8 image, with Valve's loader in place, about three runs in four
+ended with Cemu itself dying (exception 0xc0000409 or 0xc0000005 in
+`Cemu.exe`) a moment after `Steam config directory:`. Cemu's crash log pins it
+to the guest: `CBaseFileSystem::FindOrAddPathIDInfo`, called from
+`AddSearchPathInternal`, reading an element of `m_PathIDInfos` whose pointer
+is `0xff62725f`. That is gameui's first `AddSearchPath(..., "CONFIG")` (a new
+path ID; the vector held nine entries). It reproduced from the same call made
+at the end of `PreInit`, and not at all with the old `PreInit` plus the
+`chdir`. It stopped on any code-layout change (extra `Msg` calls inside the
+filesystem, or the 7aca320 image): no crash in the last 30-odd runs of this
+task, on several gameinfo variants. A heap overwrite of the pointer array is the
+likely shape, and nothing found says where; it is a latent bug that this change
+makes reachable, not one it fixes. If `FindOrAddPathIDInfo` crashes again, the
+crash log's `PPC stack trace` section is the place to start.
 
 ### 9.13 Task 9, the link half (2026-10-02): the engine in `hl2u`'s image
 

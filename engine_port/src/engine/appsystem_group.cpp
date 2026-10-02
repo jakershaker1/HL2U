@@ -91,7 +91,10 @@
 #include "vphysics_interface.h"
 #include "vgui/ISurface.h"
 #include "vgui/IVGui.h"
+#include "filesystem_init.h"
 #include <whb/sdcard.h>
+#include <errno.h>
+#include <unistd.h>
 
 //-----------------------------------------------------------------------------
 // What both groups share: AddSystem over a list, logging what was added so
@@ -191,20 +194,27 @@ bool CHL2UBaseAppSystemGroup::Create()
 // discovering here that the card is missing would be too late to skip the
 // filesystem, and CafeOS has nothing else to mount.
 //
-// These hand-written AddSearchPath calls stay for now, rather than
-// FileSystem_LoadSearchPaths() reading the gameinfo.txt on the card. That was
-// measured (docs/ENGINE_BRINGUP.md section 9.10). Run here, Valve's loader
-// mounts no VPK at all, for two reasons:
-//   - its base directory comes from argv[0] and getcwd(), which are
-//     "hl2u.rpx" and "fs:/vol/external01". The devoptab prefix makes every
-//     derived path relative, so it nests: "fs:/vol/external01/fs:/vol/...".
-//   - the card's gameinfo.txt is Steam's. It names "hl2/hl2_pak.vpk" and
-//     "platform/" under an install root, but this card keeps hl2's files
-//     directly in wiiu/hl2u, with platform/ inside that directory.
-// Host_Init reaches gameinfo.txt through CEngineAPI::SetStartupInfo ->
-// COM_InitFilesystem (common.cpp:871), so the two will have to agree before
-// task 9. Section 9.10 lists every difference between this list and what
-// gameinfo.txt asks for, and what it would take to close them.
+// The search paths are Valve's FileSystem_LoadSearchPaths over the gameinfo.txt
+// in the install root (assets/gameinfo/gameinfo.txt in the repo). It is the
+// port's own, not Steam's: the card keeps hl2's files directly in wiiu/hl2u
+// with platform/ inside it, where Steam's file expects hl2/ and platform/ side
+// by side. docs/ENGINE_BRINGUP.md section 9.12 has the set and the two
+// differences from the hand-written list this replaced.
+//
+// Two things the loader needs from the platform, both done here:
+//   - a working directory in the install root. FileSystem_GetBaseDir builds
+//     the base from argv[0] ("hl2u.rpx") made absolute against getcwd(), and
+//     CGameUI::Start / FindPlatformDirectory build the platform and CONFIG
+//     directories from getcwd() too. chdir() is accepted on the plain
+//     "/vol/external01/..." spelling. getcwd() itself answers with a devoptab
+//     prefix, "fs:/vol/...", which Source does not read as absolute; the
+//     link wraps it (__wrap_getcwd, libc_compat_wiiu.cpp).
+//   - FS_ERRORMODE_NONE: the default is to run vconfig and Error() on a
+//     missing gameinfo.txt, neither of which exists here. The failure is
+//     returned and PreInit fails the group with the loader's message.
+//
+// Host_Init reaches the same gameinfo.txt through CEngineAPI::SetStartupInfo ->
+// COM_InitFilesystem (common.cpp:871), so the port and the engine agree on it.
 //-----------------------------------------------------------------------------
 bool CHL2UBaseAppSystemGroup::PreInit()
 {
@@ -221,92 +231,31 @@ bool CHL2UBaseAppSystemGroup::PreInit()
 
     char szGameDir[512];
     V_snprintf( szGameDir, sizeof( szGameDir ), "%s/wiiu/hl2u", pszMount );
-    pFS->AddSearchPath( szGameDir, "GAME" );
-    pFS->AddSearchPath( szGameDir, "MOD" );
-    pFS->AddSearchPath( szGameDir, "EXECUTABLE_PATH" );
-    Msg( "HL2U: filesystem search path -> %s\n", szGameDir );
 
-    // The VPKs.
-    //
-    // Loose files are already searched (the directory above), and they take
-    // priority because they were added first - which matches how a Source
-    // install behaves and means a file dropped on the SD card overrides the
-    // packed one.
-    //
-    // AddSearchPath recognises a .vpk path and routes it to AddVPKFile;
-    // CPackedStore then strips "_dir" and reopens the set, picking up the
-    // numbered parts alongside it. So the directory file is the right thing to
-    // name here, not the basename.
-    //
-    // The sound VPKs are mounted because mounting reads only the directory
-    // file (113 KiB and 97 KiB, a sixth of hl2_misc's); the archives are read
-    // one sound at a time, on demand.
-    //
-    // The VPK directory is byte-swapped in place on load (README endianness
-    // notes); if that goes wrong, it goes wrong here.
-    static const char *const kVPKNames[] =
+    if ( chdir( szGameDir ) != 0 )
     {
-        "hl2_misc",              // resource/, materials/vgui, models, scripts
-        "hl2_textures",          // the bulk of the world and model textures
-        "hl2_pak",               // maps' embedded content
-        "hl2_sound_misc",        // UI, weapons, ambients, physics - and music
-        "hl2_sound_vo_english",  // speech
-    };
-
-    for ( size_t i = 0; i < ARRAYSIZE( kVPKNames ); ++i )
-    {
-        char szVPK[512];
-        V_snprintf( szVPK, sizeof( szVPK ), "%s/%s_dir.vpk", szGameDir, kVPKNames[i] );
-
-        // Checked rather than assumed: AddSearchPath on a missing VPK is
-        // silent, and a missing pack would otherwise show up much later as
-        // materials that will not resolve.
-        if ( !pFS->FileExists( szVPK ) )
-        {
-            Warning( "HL2U: VPK not found, skipping: %s\n", szVPK );
-            continue;
-        }
-
-        pFS->AddSearchPath( szVPK, "GAME", PATH_ADD_TO_TAIL );
-        Msg( "HL2U: mounted %s_dir.vpk\n", kVPKNames[i] );
+        Warning( "HL2U: chdir(%s) failed (errno %d)\n", szGameDir, errno );
+        return false;
     }
 
-    // The platform tree, searched under the same "GAME" path ID.
-    //
-    // A Source install is two trees: the mod's own and the shared platform/,
-    // both game search paths in gameinfo.txt. The UI is what needs the second:
-    // hl2/resource/SourceScheme.res is a single `#base "SourceSchemeBase.res"`
-    // line, and that file lives in platform/resource/. Without this path the
-    // scheme still "loads" - KeyValues treats a missing #base as a warning -
-    // with no fonts, colours or borders in it.
+    FileSystem_SetErrorMode( FS_ERRORMODE_NONE );
+
+    CFSSearchPathsInit initInfo;
+    initInfo.m_pDirectoryName = szGameDir;
+    initInfo.m_pFileSystem = pFS;
+    initInfo.m_pLanguage = "english";
+    initInfo.m_bLowViolence = false;
+
+    FSReturnCode_t ret = FileSystem_LoadSearchPaths( initInfo );
+    if ( ret != FS_OK )
     {
-        char szPlatformDir[512];
-        V_snprintf( szPlatformDir, sizeof( szPlatformDir ), "%s/platform", szGameDir );
-
-        if ( pFS->IsDirectory( szPlatformDir ) )
-        {
-            pFS->AddSearchPath( szPlatformDir, "GAME", PATH_ADD_TO_TAIL );
-            Msg( "HL2U: platform search path -> %s\n", szPlatformDir );
-
-            char szPlatformVPK[512];
-            V_snprintf( szPlatformVPK, sizeof( szPlatformVPK ),
-                        "%s/platform_misc_dir.vpk", szPlatformDir );
-            if ( pFS->FileExists( szPlatformVPK ) )
-            {
-                pFS->AddSearchPath( szPlatformVPK, "GAME", PATH_ADD_TO_TAIL );
-                Msg( "HL2U: mounted platform_misc_dir.vpk\n" );
-            }
-        }
-        else
-        {
-            Warning( "HL2U: no platform/ directory at %s - the UI scheme will "
-                     "load empty (see the #base note above)\n", szPlatformDir );
-        }
+        Warning( "HL2U: FileSystem_LoadSearchPaths(%s) failed: %s\n", szGameDir,
+                 FileSystem_GetLastErrorString() );
+        return false;
     }
+    Msg( "HL2U: FileSystem_LoadSearchPaths ok, modpath='%s'\n", initInfo.m_ModPath );
 
-
-    // The set as built, in search order. This is the "before" that a switch to
-    // FileSystem_LoadSearchPaths has to reproduce (section 9.4 task 5).
+    // The set as built, in search order.
     pFS->PrintSearchPaths();
     return true;
 }

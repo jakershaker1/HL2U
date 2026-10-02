@@ -95,8 +95,11 @@ sd:/wiiu/hl2u/            <- must exist and be writable
 sd:/wiiu/apps/hl2u/hl2u.rpx   (only for the .rpx deployment route)
 ```
 
-The directory can be empty. The port writes `hl2u_fs_probe.txt` into it and
-reads it back.
+With HL2 content on the card the directory also needs the port's
+`gameinfo.txt` (`assets/gameinfo/gameinfo.txt`; README, "Assets are expected at
+..."). `PreInit` builds every search path from it, so a card without one stops
+at the filesystem group with "gameinfo.txt is missing". The port writes
+`hl2u_fs_probe.txt` into the directory and reads it back.
 
 > No HL2 content is needed yet, and mounting it would not help — the renderer
 > cannot draw geometry. See [section 5](#5-what-success-looks-like).
