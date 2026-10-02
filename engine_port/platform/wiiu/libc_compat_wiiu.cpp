@@ -106,4 +106,41 @@ int futimes(int /*fd*/, const struct timeval /*tv*/[2])
 	return 0;
 }
 
+// getcwd, without the devoptab prefix. Linked with -Wl,--wrap=getcwd (the one
+// hl2u link flag this file needs), so every call in the image lands here.
+//
+// libsysbase answers with the device name attached: after
+// chdir("/vol/external01/wiiu/hl2u") the string is
+// "fs:/vol/external01/wiiu/hl2u". Source's POSIX path code (V_IsAbsolutePath,
+// V_MakeAbsolutePath, CBaseFileSystem's own absolutisation) only treats a
+// leading '/' as absolute, so it takes the whole string for a relative path
+// and prepends the cwd again: "fs:/vol/external01/fs:/vol/external01/...".
+// That is the whole of the gameui CONFIG-path bug (CGameUI::Start builds
+// "<getcwd>/platform/config") and the first reason FileSystem_LoadSearchPaths
+// mounted nothing (docs/ENGINE_BRINGUP.md section 9.10).
+//
+// Measured under Cemu: open()/fopen() take "/vol/external01/..." and the
+// "fs:/vol/external01/..." spelling alike, and chdir() takes either, so the
+// prefix carries no information the filesystem needs; the unprefixed form is
+// valid wherever the prefixed one was. Nothing else about getcwd changes,
+// including a null buffer (malloc'd by the real one) and the error returns.
+extern "C" char *__real_getcwd(char *buf, size_t size);
+
+extern "C" char *__wrap_getcwd(char *buf, size_t size)
+{
+	char *pszCwd = __real_getcwd(buf, size);
+	if (!pszCwd)
+		return pszCwd;
+
+	// "<device>:/path" - the device name is everything before the first ':',
+	// and it must come before any '/' or this is a path that merely has a
+	// colon in a directory name.
+	const char *pszColon = strchr(pszCwd, ':');
+	const char *pszSlash = strchr(pszCwd, '/');
+	if (pszColon && pszSlash && pszColon < pszSlash)
+		memmove(pszCwd, pszColon + 1, strlen(pszColon + 1) + 1);
+
+	return pszCwd;
+}
+
 } // extern "C"

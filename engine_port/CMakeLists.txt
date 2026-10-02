@@ -1459,6 +1459,12 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_mathlib
             nilusr_tier1 nilusr_tier0)
 
+        # __wrap_getcwd (platform/wiiu/libc_compat_wiiu.cpp) strips the
+        # devoptab prefix libsysbase puts on getcwd's answer, "fs:/vol/...",
+        # which Source's path code does not read as absolute.
+        # docs/ENGINE_BRINGUP.md section 9.12.
+        target_link_options(hl2u PRIVATE -Wl,--wrap=getcwd)
+
         # ==================================================================
         # The engine systems hl2u links in every configuration: datacache,
         # studiorender and vphysics (+ IVP and polyhedron), as localised
