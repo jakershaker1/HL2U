@@ -1838,6 +1838,7 @@ bool LoadStaticProps( CLumpReader &lump )
             out.m_nFlags = in->m_Flags;
             out.m_flFadeMinDist = in->m_FadeMinDist;
             out.m_flFadeMaxDist = in->m_FadeMaxDist;
+            out.m_vLightingOrigin = in->m_LightingOrigin;
         }
 
         Msg( "HL2U: world: static props v%d - %d model(s), %d instance(s)\n",
@@ -1872,6 +1873,58 @@ bool LoadEntities( CLumpReader &lump )
     memcpy( g_pEntityText, buf.Base(), nBytes );
     g_pEntityText[nBytes] = '\0';
     return true;
+}
+
+//-----------------------------------------------------------------------------
+// ComputeLightRadius, transcribed from engine/gl_drawlights.cpp:43 (LDR: the
+// port has no HDR, so minLightValue is LIGHT_MIN_LIGHT_VALUE unhalved).
+// Used by the Mod_LoadWorldlights fixup below.
+//-----------------------------------------------------------------------------
+#define LIGHT_MIN_LIGHT_VALUE 0.03f
+
+float ComputeLightRadius( const dworldlight_t &light )
+{
+    float flLightRadius = light.radius;
+    if ( flLightRadius == 0.0f )
+    {
+        const float minLightValue = LIGHT_MIN_LIGHT_VALUE;
+
+        // Compute the light range based on attenuation factors
+        const float flIntensity = sqrtf( DotProduct( light.intensity, light.intensity ) );
+        if ( light.quadratic_attn == 0.0f )
+        {
+            if ( light.linear_attn == 0.0f )
+            {
+                // Infinite, but we're not going to draw it as such
+                flLightRadius = 2000;
+            }
+            else
+            {
+                flLightRadius = ( flIntensity / minLightValue - light.constant_attn ) /
+                                light.linear_attn;
+            }
+        }
+        else
+        {
+            const float a = light.quadratic_attn;
+            const float b = light.linear_attn;
+            const float c = light.constant_attn - flIntensity / minLightValue;
+            const float discrim = b * b - 4 * a * c;
+            if ( discrim < 0.0f )
+            {
+                // Infinite, but we're not going to draw it as such
+                flLightRadius = 2000;
+            }
+            else
+            {
+                flLightRadius = ( -b + sqrtf( discrim ) ) / ( 2.0f * a );
+                if ( flLightRadius < 0 )
+                    flLightRadius = 0;
+            }
+        }
+    }
+
+    return flLightRadius;
 }
 
 //-----------------------------------------------------------------------------
@@ -1941,6 +1994,51 @@ bool LoadWorldLights( CLumpReader &lump )
         }
 
         g_WorldLights.AddToTail( out );
+    }
+
+    //-------------------------------------------------------------------------
+    // Transcribed from the end of Mod_LoadWorldlights (engine/modelloader.cpp
+    // :1209, "Fixup for backward compatability"), which the port's loader had
+    // skipped. It is not cosmetic. Every light on d1_trainstation_01 is stored
+    // with radius 0, and Valve's model-light selection
+    // (LightIntensityAndDirectionInBox, engine/lightcache.cpp:1076) rejects a
+    // point light whose radius does not reach the model, a spot or surface
+    // light by a sphere test against the same radius - so with radius 0 almost
+    // nothing would reach anything. The engine never sees a 0: this replaces
+    // it at load with ComputeLightRadius.
+    //-------------------------------------------------------------------------
+    for ( int i = 0; i < g_WorldLights.Count(); ++i )
+    {
+        dworldlight_t &wl = g_WorldLights[i];
+        if ( wl.type == emit_spotlight )
+        {
+            if ( ( wl.constant_attn == 0.0 ) &&
+                 ( wl.linear_attn == 0.0 ) &&
+                 ( wl.quadratic_attn == 0.0 ) )
+            {
+                wl.quadratic_attn = 1.0;
+            }
+
+            if ( wl.exponent == 0.0 )
+                wl.exponent = 1.0;
+        }
+        else if ( wl.type == emit_point )
+        {
+            // To match earlier lighting, use quadratic...
+            if ( ( wl.constant_attn == 0.0 ) &&
+                 ( wl.linear_attn == 0.0 ) &&
+                 ( wl.quadratic_attn == 0.0 ) )
+            {
+                wl.quadratic_attn = 1.0;
+            }
+        }
+
+        // "I replaced the cuttoff_dot field (which took a value from 0 to 1)
+        // with a max light radius. Radius of less than 1 will never happen,
+        // so I can get away with this. When I set radius to 0, it'll run the
+        // old code which computed a radius"
+        if ( wl.radius < 1 )
+            wl.radius = ComputeLightRadius( wl );
     }
 
     int nByType[8] = { 0 };
@@ -2393,10 +2491,13 @@ bool UploadLightmaps( bool bFullbright )
     }
 
     // One surface's worth of linear RGBA. Brush surfaces cap at
-    // MAX_BRUSH_LIGHTMAP_DIM_INCLUDING_BORDER (35) per side; displacements go
-    // to 128 but are Phase 7, and the guard below catches one arriving early
-    // rather than letting it run off the end.
-    static const int kMaxDim = MAX_BRUSH_LIGHTMAP_DIM_INCLUDING_BORDER;
+    // MAX_BRUSH_LIGHTMAP_DIM_INCLUDING_BORDER (35) per side, displacements at
+    // MAX_DISP_LIGHTMAP_DIM_INCLUDING_BORDER (128) - MAX_LIGHTMAP_DIM_INCLUDING_
+    // BORDER is the larger. This was the brush cap while displacements were
+    // still Phase 7, and it outlived them: every displacement with a lightmap
+    // wider than 35 luxels was skipped here and drew black (d1_trainstation_01's
+    // ground between the tracks - "2 surface(s) skipped", docs/WORLD.md 9.14.7).
+    static const int kMaxDim = MAX_LIGHTMAP_DIM_INCLUDING_BORDER;
     CUtlVector< float > image;
     image.SetCount( kMaxDim * kMaxDim * 4 );
 

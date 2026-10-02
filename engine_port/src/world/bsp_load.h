@@ -62,6 +62,12 @@ struct StaticProp_t
     unsigned short  m_nLeafCount;
     int             m_nSkin;
     unsigned char   m_nFlags;
+
+    // StaticPropLumpV4/V5_t::m_LightingOrigin, meaningful only when m_nFlags
+    // has STATIC_PROP_USE_LIGHTING_ORIGIN. Where Valve lights the prop from
+    // instead of the model's $illumposition (CStaticProp::Init,
+    // engine/staticpropmgr.cpp:558).
+    Vector          m_vLightingOrigin;
     float           m_flFadeMinDist;
     float           m_flFadeMaxDist;
 };

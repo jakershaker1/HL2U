@@ -24,6 +24,12 @@
 #include "r_local.h"
 #include "debugoverlay.h"
 #include "worldsize.h"
+#include "istudiorender.h"
+#include "collisionutils.h"
+#include "gamebspfile.h"
+#include "datacache/imdlcache.h"
+#include "tier3/tier3.h"
+#include "mathlib/anorms.h"
 
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialsystem.h"
@@ -214,7 +220,7 @@ int   g_nAmbientNeighborFallback = 0;
 int   g_nAmbientGreyFallback = 0;
 int   g_nModelLightsSet = 0;
 
-// Why world lights did NOT reach this frame's models (SelectModelLights), and
+// Why world lights did NOT reach this frame's models (ComputeModelLighting), and
 // what the per-instance cache did. Summed over the instances gathered, like
 // the ambient counters above; the traces and resolves are non-zero only on
 // frames that meet an instance for the first time.
@@ -222,13 +228,18 @@ int   g_nModelLightsPvsCulled = 0;   // light's cluster not in the model's PVS,
                                      // or (sun) the model's leaf sees no sky
 int   g_nModelLightsOccluded = 0;    // R_LightVec trace blocked
 int   g_nModelLightsInCube = 0;      // DWL_FLAGS_INAMBIENTCUBE, already baked
+int   g_nModelLightsFolded = 0;      // into the ambient cube, not a slot
+int   g_nModelsSpherical = 0;        // ambient from 162 world samples
 int   g_nModelsSunlit = 0;
 int   g_nModelsSunNoSkyLeaf = 0;
 int   g_nModelsSunOccluded = 0;
 int   g_nModelLightTraces = 0;
 int   g_nModelLightsResolved = 0;
+int   g_nStaticPropResolves = 0;     // full static-prop resolves this frame
+int   g_nModelLightsDeferred = 0;    // static props drawn on provisional lighting
 double g_flModelLightResolveMs = 0.0;       // this frame
 double g_flModelLightResolveWorstMs = 0.0;  // worst frame since the map loaded
+double g_flModelLightResolveTotalMs = 0.0;  // all frames since the map loaded
 int g_nDispDrawn = 0;
 int g_nDispSkippedPvs = 0;
 int g_nPropTriangles = 0;
@@ -1009,11 +1020,15 @@ void BeginWorldFrame()
     g_nModelLightsPvsCulled = 0;
     g_nModelLightsOccluded = 0;
     g_nModelLightsInCube = 0;
+    g_nModelLightsFolded = 0;
+    g_nModelsSpherical = 0;
     g_nModelsSunlit = 0;
     g_nModelsSunNoSkyLeaf = 0;
     g_nModelsSunOccluded = 0;
     g_nModelLightTraces = 0;
     g_nModelLightsResolved = 0;
+    g_nStaticPropResolves = 0;
+    g_nModelLightsDeferred = 0;
     g_flModelLightResolveMs = 0.0;
 
     g_flWorldDrawMs = 0.0;
@@ -1973,238 +1988,293 @@ int VisibleModelCompare( const void *a, const void *b )
     return 0;
 }
 //-----------------------------------------------------------------------------
-// The strongest world lights reaching a point, as LightDesc_t.
+// A model's lighting: an ambient cube plus up to four local lights.
 //
-// A model has no lightmap. Source shades it from the ambient cube plus up to
-// four local lights, and the port has been passing MATERIAL_LIGHT_DISABLE for
-// all four since the model path was written - so until now the ambient cube
-// was the entire lighting model. That is the difference between a crate in
-// sunlight and the same crate in shade: the sun on an outdoor map is a single
-// emit_skylight, and nothing was reading it.
-//
-// Selection is by contribution at the point rather than by distance, so a
-// bright lamp across a room beats a dim one beside it, which is what actually
-// decides how a prop looks.
+// A model has no lightmap. Source shades it from a six-sided ambient cube and
+// up to four LightDesc_t, and everything from here to ResolveModelLighting is
+// how the engine arrives at those for one model - transcribed from
+// engine/lightcache.cpp and engine/l_studio.cpp rather than approximated,
+// because every approximation this section has had was wrong in a way that
+// only showed on screen (docs/WORLD.md 9.14). This whole block goes when the
+// engine's own lightcache.cpp runs (ENGINE_BRINGUP 9.4 tasks 9-10).
 //-----------------------------------------------------------------------------
-const int kMaxModelLights = 4;
+const int kMaxModelLights = 4;      // r_worldlights default (lightcache.cpp:259)
 
-//-----------------------------------------------------------------------------
-// A reject test for each world light, built once per map.
-//
-// d1_trainstation_01 has 1273 of them, 1208 of which are emit_surface - the
-// small patches vrad makes out of every glowing texture in the level. Scoring
-// all of them against every model costs 11 ms a frame, and almost all of that
-// work is spent proving that a light two hundred metres away contributes
-// nothing.
-//
-// So each light gets a radius beyond which it cannot matter, computed once.
-// The inner loop is then a squared-distance compare, and only the handful that
-// survive it pay for a square root and a normalise.
-//-----------------------------------------------------------------------------
-// A reject test for each world light, built once per map.
-//
-// d1_trainstation_01 has 1273 of them, 1208 of which are emit_surface - the
-// small patches vrad makes out of every glowing texture in the level. Scoring
-// all of them against every model cost 11 ms a frame, and almost all of that
-// was spent proving that a light on the far side of the station contributes
-// nothing.
-//
-// So each light gets a distance beyond which it cannot matter, computed once
-// from the same falloff the scoring uses. The inner loop is then a squared
-// distance compare, and only the few that survive pay for a square root.
-//-----------------------------------------------------------------------------
-struct LightCull_t
+// r_worldlightmin's default (lightcache.cpp:261): "about 1/256".
+const float kWorldLightMin = 0.0002f;
+
+// lightcache.cpp:288 - "Use standard RGB to gray conversion".
+const Vector s_Grayscale( 0.299f, 0.587f, 0.114f );
+
+// LightIntensityFlags_t (lightcache.cpp:114).
+enum
 {
-    Vector m_vOrigin;
-    float  m_flMaxDistSq;
-    bool   m_bInfinite;     // reaches everywhere: a skylight
+    LIGHT_NO_OCCLUSION_CHECK = 0x1,
+    LIGHT_NO_RADIUS_CHECK = 0x2,
 };
 
-CUtlVector< LightCull_t > g_LightCull;
-int g_nLightCullFor = -1;
-
-// Below this a light cannot change a pixel: an ambient cube here is of order
-// 0.1 and colours quantise to 1/255.
-const float kNegligibleLight = 0.002f;
-
-void BuildLightCull()
-{
-    const int nCount = WorldLightCount();
-    if ( g_nLightCullFor == nCount && g_LightCull.Count() == nCount )
-        return;
-
-    g_LightCull.RemoveAll();
-    g_LightCull.EnsureCapacity( nCount );
-
-    int nInfinite = 0;
-
-    for ( int i = 0; i < nCount; ++i )
-    {
-        const dworldlight_t *pLight = WorldLight( i );
-
-        LightCull_t cull;
-        cull.m_vOrigin.Init( 0.0f, 0.0f, 0.0f );
-        cull.m_flMaxDistSq = 0.0f;
-        cull.m_bInfinite = false;
-
-        if ( pLight )
-        {
-            cull.m_vOrigin = pLight->origin;
-
-            const float flIntensity = pLight->intensity.Length();
-            float flMax = 0.0f;
-
-            switch ( pLight->type )
-            {
-            case emit_skylight:
-                // No falloff at all.
-                cull.m_bInfinite = true;
-                break;
-
-            case emit_skyambient:
-                // Contributes nothing here - see LightDistanceFalloff.
-                break;
-
-            case emit_surface:
-                // Inverse square: I / d^2 < e  ->  d > sqrt( I / e ).
-                flMax = FastSqrt( flIntensity / kNegligibleLight );
-                break;
-
-            case emit_quakelight:
-                flMax = pLight->linear_attn;
-                break;
-
-            default:
-            {
-                // I / (c + l*d + q*d^2) < e. Take whichever term the light
-                // actually uses; a light stating none of them has no falloff.
-                if ( pLight->quadratic_attn > 0.0f )
-                    flMax = FastSqrt( flIntensity /
-                                      ( kNegligibleLight * pLight->quadratic_attn ) );
-                else if ( pLight->linear_attn > 0.0f )
-                    flMax = flIntensity / ( kNegligibleLight * pLight->linear_attn );
-                else
-                    cull.m_bInfinite = true;
-                break;
-            }
-            }
-
-            // The map's own cutoff wins when it is tighter.
-            if ( pLight->radius > 0.0f && pLight->radius < flMax )
-                flMax = pLight->radius;
-
-            cull.m_flMaxDistSq = flMax * flMax;
-        }
-
-        if ( cull.m_bInfinite )
-            ++nInfinite;
-
-        g_LightCull.AddToTail( cull );
-    }
-
-    g_nLightCullFor = nCount;
-
-    Msg( "HL2U: world: light cull built - %d light(s), %d with no cutoff\n",
-         nCount, nInfinite );
-}
-
 //-----------------------------------------------------------------------------
-// Distance falloff, transcribed from Engine_WorldLightDistanceFalloff
-// (engine/l_studio.cpp:447).
+// Engine_WorldLightDistanceFalloff, transcribed (engine/l_studio.cpp:447).
 //
-// Transcribed rather than guessed at, and the guess was wrong in the way that
-// matters. emit_surface lights - 1208 of d1_trainstation_01's 1273 - store
-// constant/linear/quadratic attenuation of ZERO, because vrad does not give
-// them a runtime falloff curve: the engine uses plain inverse-square for them
-// and reads the coefficients only for point and spot lights. Feeding zeros to
-// the c/l/q formula divides by zero, and clamping that made every surface
-// light in the level look infinitely bright, so "the four brightest lights"
-// came out as "the first four in the lump".
+// One formula per type, which is the thing the first version here got wrong:
+// emit_surface is plain inverse square and ignores the stored coefficients,
+// emit_skylight does not fall off, and only point and spot use c/l/q (WORLD.md
+// 9.14.3). The coefficients are the ones bsp_load.cpp's Mod_LoadWorldlights
+// fixup leaves - a point or spot that stated none gets quadratic 1.
 //-----------------------------------------------------------------------------
-float LightDistanceFalloff( const dworldlight_t &light, const Vector &vDelta )
+float Engine_WorldLightDistanceFalloff( const dworldlight_t *wl, const Vector &delta,
+                                        bool bNoRadiusCheck )
 {
-    switch ( light.type )
+    float falloff;
+
+    switch ( wl->type )
     {
     case emit_surface:
-        if ( light.radius != 0.0f )
+        // Cull out stuff that's too far
+        if ( wl->radius != 0 )
         {
-            if ( DotProduct( vDelta, vDelta ) > light.radius * light.radius )
+            if ( DotProduct( delta, delta ) > ( wl->radius * wl->radius ) )
                 return 0.0f;
         }
-        return InvRSquared( vDelta );
+        return InvRSquared( delta );
 
     case emit_skylight:
-        return 1.0f;
+        return 1.f;
 
     case emit_quakelight:
-    {
-        const float flFalloff =
-            light.linear_attn - FastSqrt( DotProduct( vDelta, vDelta ) );
-        return ( flFalloff < 0.0f ) ? 0.0f : flFalloff;
-    }
+        // X - r;
+        falloff = wl->linear_attn - FastSqrt( DotProduct( delta, delta ) );
+        if ( falloff < 0 )
+            return 0.f;
+        return falloff;
 
     case emit_skyambient:
-        // Valve returns 1 here. This port returns 0 deliberately: the sky's
-        // diffuse term is already in the lightmaps and in the leaf ambient
-        // cubes that light these models, and adding it again as a light would
-        // count it twice. The engine can afford to include it because its
-        // ambient cube comes from a different path.
-        return 0.0f;
+        return 1.f;
 
     case emit_point:
-    case emit_spotlight:
+    case emit_spotlight:    // directional & positional
     {
-        const float flDistSq = DotProduct( vDelta, vDelta );
-        const float flDist = FastSqrt( flDistSq );
+        float dist2, dist;
 
-        if ( light.radius != 0.0f && flDist > light.radius )
-            return 0.0f;
+        dist2 = DotProduct( delta, delta );
+        dist = FastSqrt( dist2 );
 
-        const float flDenom = light.constant_attn +
-                              light.linear_attn * flDist +
-                              light.quadratic_attn * flDistSq;
-        if ( flDenom <= 0.0f )
-            return 0.0f;
+        // Cull out stuff that's too far
+        if ( !bNoRadiusCheck && ( wl->radius != 0 ) && ( dist > wl->radius ) )
+            return 0.f;
 
-        return 1.0f / flDenom;
+        return 1.f / ( wl->constant_attn + wl->linear_attn * dist +
+                       wl->quadratic_attn * dist2 );
     }
 
     default:
+        // Bug: need to return an error
         break;
     }
-
-    return 0.0f;
+    return 1.f;
 }
 
 //-----------------------------------------------------------------------------
-// How much of a light reaches a point, as a single number to rank by.
+// Engine_WorldLightAngle, transcribed (engine/l_studio.cpp:519). ON_EPSILON is
+// bspfile.h's 0.1.
 //-----------------------------------------------------------------------------
-float LightContributionAt( const dworldlight_t &light, const Vector &vPos )
+float Engine_WorldLightAngle( const dworldlight_t *wl, const Vector &lnormal,
+                              const Vector &snormal, const Vector &delta )
 {
-    const Vector vDelta = light.origin - vPos;
+    float dot, dot2, ratio = 0;
 
-    const float flFalloff = LightDistanceFalloff( light, vDelta );
-    if ( flFalloff <= 0.0f )
-        return 0.0f;
-
-    float flAmount = light.intensity.Length() * flFalloff;
-
-    // A surface light and a spotlight both point somewhere; a point behind one
-    // gets nothing from it.
-    if ( light.type == emit_surface || light.type == emit_spotlight )
+    switch ( wl->type )
     {
-        const float flDist = vDelta.Length();
-        if ( flDist > 0.001f )
+    case emit_surface:
+        dot = DotProduct( snormal, delta );
+        if ( dot < 0 )
+            return 0;
+
+        dot2 = -DotProduct( delta, lnormal );
+        if ( dot2 <= ON_EPSILON / 10 )
+            return 0; // behind light surface
+
+        return dot * dot2;
+
+    case emit_point:
+        dot = DotProduct( snormal, delta );
+        if ( dot < 0 )
+            return 0;
+        return dot;
+
+    case emit_spotlight:
+        dot = DotProduct( snormal, delta );
+        if ( dot < 0 )
+            return 0;
+
+        dot2 = -DotProduct( delta, lnormal );
+        if ( dot2 <= wl->stopdot2 )
+            return 0; // outside light cone
+
+        ratio = dot;
+        if ( dot2 >= wl->stopdot )
+            return ratio;   // inside inner cone
+
+        if ( ( wl->exponent == 1 ) || ( wl->exponent == 0 ) )
         {
-            const float flDot = -DotProduct( vDelta * ( 1.0f / flDist ),
-                                             light.normal );
-            if ( flDot <= 0.0f )
-                return 0.0f;
-            flAmount *= flDot;
+            ratio *= ( dot2 - wl->stopdot2 ) / ( wl->stopdot - wl->stopdot2 );
+        }
+        else
+        {
+            ratio *= pow( ( dot2 - wl->stopdot2 ) / ( wl->stopdot - wl->stopdot2 ),
+                          wl->exponent );
+        }
+        return ratio;
+
+    case emit_skylight:
+        dot2 = -DotProduct( snormal, lnormal );
+        if ( dot2 < 0 )
+            return 0;
+        return dot2;
+
+    case emit_quakelight:
+        // linear falloff
+        dot = DotProduct( snormal, delta );
+        if ( dot < 0 )
+            return 0;
+        return dot;
+
+    case emit_skyambient:
+        // not supported
+        return 1;
+
+    default:
+        // Bug: need to return an error
+        break;
+    }
+    return 0;
+}
+
+//-----------------------------------------------------------------------------
+// WorldLightToMaterialLight, transcribed (engine/l_studio.cpp:176): what the
+// engine hands the material system for each chosen world light.
+//
+// The earlier port uploaded everything that was not the sun as a point light
+// with the light's raw coefficients - which for an emit_surface light are all
+// zero. Valve makes a surface light a 180-degree spot with quadratic 1, and
+// a light stating no attenuation at all constant 1.
+//-----------------------------------------------------------------------------
+#define MIN_LIGHT_VALUE 0.03f
+
+bool WorldLightToMaterialLight( const dworldlight_t *pWorldLight, LightDesc_t &light )
+{
+    // BAD
+    light.m_Attenuation0 = 0.0f;
+    light.m_Attenuation1 = 0.0f;
+    light.m_Attenuation2 = 0.0f;
+
+    switch ( pWorldLight->type )
+    {
+    case emit_spotlight:
+        light.m_Type = MATERIAL_LIGHT_SPOT;
+        light.m_Attenuation0 = pWorldLight->constant_attn;
+        light.m_Attenuation1 = pWorldLight->linear_attn;
+        light.m_Attenuation2 = pWorldLight->quadratic_attn;
+        light.m_Theta = 2.0 * acos( pWorldLight->stopdot );
+        light.m_Phi = 2.0 * acos( pWorldLight->stopdot2 );
+        light.m_ThetaDot = pWorldLight->stopdot;
+        light.m_PhiDot = pWorldLight->stopdot2;
+        light.m_Falloff = pWorldLight->exponent ? pWorldLight->exponent : 1.0f;
+        break;
+
+    case emit_surface:
+        // A 180 degree spotlight
+        light.m_Type = MATERIAL_LIGHT_SPOT;
+        light.m_Attenuation2 = 1.0;
+        light.m_Theta = M_PI;
+        light.m_Phi = M_PI;
+        light.m_ThetaDot = 0.0f;
+        light.m_PhiDot = 0.0f;
+        light.m_Falloff = 1.0f;
+        break;
+
+    case emit_point:
+        light.m_Type = MATERIAL_LIGHT_POINT;
+        light.m_Attenuation0 = pWorldLight->constant_attn;
+        light.m_Attenuation1 = pWorldLight->linear_attn;
+        light.m_Attenuation2 = pWorldLight->quadratic_attn;
+        break;
+
+    case emit_skylight:
+        light.m_Type = MATERIAL_LIGHT_DIRECTIONAL;
+        break;
+
+    // NOTE: Can't do quake lights in hardware (x-r factor)
+    case emit_quakelight:   // not supported
+    case emit_skyambient:   // doesn't factor into local lighting
+        // skip these
+        return false;
+    }
+
+    // No attenuation case..
+    if ( ( light.m_Attenuation0 == 0.0f ) && ( light.m_Attenuation1 == 0.0f ) &&
+         ( light.m_Attenuation2 == 0.0f ) )
+    {
+        light.m_Attenuation0 = 1.0f;
+    }
+
+    // renormalize light intensity...
+    light.m_Position = pWorldLight->origin;
+    light.m_Direction = pWorldLight->normal;
+    light.m_Color[0] = pWorldLight->intensity[0];
+    light.m_Color[1] = pWorldLight->intensity[1];
+    light.m_Color[2] = pWorldLight->intensity[2];
+
+    // Make it stop when the lighting gets to min%...
+    float intensity = sqrtf( DotProduct( light.m_Color, light.m_Color ) );
+
+    // Compute the light range based on attenuation factors
+    if ( pWorldLight->radius != 0 )
+    {
+        light.m_Range = pWorldLight->radius;
+    }
+    else
+    {
+        // FALLBACK: older lights use this
+        if ( light.m_Attenuation2 == 0.0f )
+        {
+            if ( light.m_Attenuation1 == 0.0f )
+            {
+                light.m_Range = sqrtf( FLT_MAX );
+            }
+            else
+            {
+                light.m_Range = ( intensity / MIN_LIGHT_VALUE - light.m_Attenuation0 ) /
+                                light.m_Attenuation1;
+            }
+        }
+        else
+        {
+            float a = light.m_Attenuation2;
+            float b = light.m_Attenuation1;
+            float c = light.m_Attenuation0 - intensity / MIN_LIGHT_VALUE;
+            float discrim = b * b - 4 * a * c;
+            if ( discrim < 0.0f )
+            {
+                light.m_Range = sqrtf( FLT_MAX );
+            }
+            else
+            {
+                light.m_Range = ( -b + sqrtf( discrim ) ) / ( 2.0f * a );
+                if ( light.m_Range < 0 )
+                    light.m_Range = 0;
+            }
         }
     }
 
-    return flAmount;
+    light.m_Flags = LIGHTTYPE_OPTIMIZATIONFLAGS_DERIVED_VALUES_CALCED;
+    if ( light.m_Attenuation0 != 0.0f )
+        light.m_Flags |= LIGHTTYPE_OPTIMIZATIONFLAGS_HAS_ATTENUATION0;
+    if ( light.m_Attenuation1 != 0.0f )
+        light.m_Flags |= LIGHTTYPE_OPTIMIZATIONFLAGS_HAS_ATTENUATION1;
+    if ( light.m_Attenuation2 != 0.0f )
+        light.m_Flags |= LIGHTTYPE_OPTIMIZATIONFLAGS_HAS_ATTENUATION2;
+    return true;
 }
 
 //-----------------------------------------------------------------------------
@@ -2252,17 +2322,21 @@ float LightContributionAt( const dworldlight_t &light, const Vector &vPos )
 // LightVecTrace ever sees it set, so it cannot dangle across a map unload.
 model_t g_LightVecWorld;
 
-SurfaceHandle_t LightVecTrace( const Vector &vStart, const Vector &vEnd )
+SurfaceHandle_t LightVecTraceColour( const Vector &vStart, const Vector &vEnd,
+                                     Vector &vColour )
 {
     worldbrushdata_t *pWorld = WorldBrush();
     if ( !pWorld || !pWorld->nodes || pWorld != host_state.worldbrush )
+    {
+        vColour.Init( 0.0f, 0.0f, 0.0f );
         return SURFACE_HANDLE_INVALID;
+    }
 
     g_LightVecWorld.brush.pShared = pWorld;
     g_LightVecWorld.brush.firstnode = 0;
     R_LightVecUseModel( &g_LightVecWorld );
 
-    Vector vColour;
+    vColour.Init( 0.0f, 0.0f, 0.0f );
     const SurfaceHandle_t surfID = R_LightVec( vStart, vEnd, false, vColour );
 
     R_LightVecUseModel( NULL );
@@ -2270,6 +2344,12 @@ SurfaceHandle_t LightVecTrace( const Vector &vStart, const Vector &vEnd )
 
     ++g_nModelLightTraces;
     return surfID;
+}
+
+SurfaceHandle_t LightVecTrace( const Vector &vStart, const Vector &vEnd )
+{
+    Vector vColour;
+    return LightVecTraceColour( vStart, vEnd, vColour );
 }
 
 // Where a segment first enters a solid leaf of the render tree, as a fraction
@@ -2420,196 +2500,557 @@ const unsigned char *ModelLightPvs( int nCluster )
     return g_ModelLightPvs.Base();
 }
 
-// Why lights did not make it, per instance. Summed into the frame census.
+// Why lights did not make it, and what happened to the ones that did, per
+// instance. Summed into the frame census.
 struct ModelLightCensus_t
 {
     short m_nPvsCulled;     // FastRejectLightSource: not in the point's PVS
                             // (for the sun: the point's leaf sees no sky)
     short m_nOccluded;      // failed the R_LightVec trace
-    short m_nInAmbientCube; // DWL_FLAGS_INAMBIENTCUBE, already in the cube
-    bool  m_bSunlit;        // the skylight was kept
+    short m_nInAmbientCube; // DWL_FLAGS_INAMBIENTCUBE, already in the leaf cube
+    short m_nFolded;        // went into the ambient cube instead of a slot
+    short m_nTraces;        // R_LightVec calls, ambient sampling included
+    bool  m_bSunlit;        // a skylight passed (it is a slot or in the cube)
     bool  m_bSunNoSkyLeaf;  // the skylight fell to the leaf-flag test
     bool  m_bSunOccluded;   // the skylight fell to the trace
+    bool  m_bSpherical;     // ambient from 162 world samples (static prop)
 };
 
 //-----------------------------------------------------------------------------
-// Choose the four lights that matter for a model standing at vPos.
-//
-// Called once per instance per MAP, not per frame: ResolveModelLighting
-// caches the answer, because the traces are not free and a model that has not
-// moved cannot get a different one. bLeafAmbientCube says the ambient cube
-// came from vrad's leaf data (as opposed to the grey fallback), which is
-// Valve's condition for skipping lights already baked into it.
-//
-// Traces are made only for lights that would enter the current top four -
-// the list only ever gets brighter, so a light that does not qualify when it
-// is reached never would, and tracing it could not change the answer. That
-// keeps the census's "occluded" count to lights that would otherwise have
-// been used.
+// The lighting state lightcache.cpp builds for one cache entry
+// (LightingState_t + the m_pIllum / m_LightingStateHasSkylight it keeps in
+// LightingStateInfo_t).
 //-----------------------------------------------------------------------------
-int SelectModelLights( const Vector &vPos, bool bLeafAmbientCube,
-                       LightDesc_t *pOut, ModelLightCensus_t &census )
+struct ModelLightingState_t
 {
-    BuildLightCull();
+    Vector               r_boxcolor[6];
+    int                  numlights;
+    const dworldlight_t *locallight[kMaxModelLights];
+    float                illum[kMaxModelLights];
+    bool                 bHasSkylight;
+};
 
-    memset( &census, 0, sizeof( census ) );
-
-    const int nWorldLights = WorldLightCount();
-
-    worldbrushdata_t *pWorld = WorldBrush();
-    const mleaf_t *pLeaf = ( pWorld && pWorld->nodes ) ? PointInLeaf( pWorld, vPos ) : NULL;
-    const int nCluster = pLeaf ? pLeaf->cluster : -1;
-    const unsigned char *pVis = ModelLightPvs( nCluster );
-    const int nClusters = NumClusters();
-    const bool bSkyLeaf =
-        pLeaf && ( pLeaf->flags & ( LEAF_FLAGS_SKY | LEAF_FLAGS_SKY2D ) ) != 0;
-    bool bHasSkylight = false;
-
-    int   nBest[kMaxModelLights];
-    float flBest[kMaxModelLights];
-    int   nFound = 0;
-
-    for ( int i = 0; i < nWorldLights; ++i )
+// The six directions an ambient cube is sampled along, in the cube's order.
+// What g_pStudioRender->GetAmbientLightDirections() returns
+// (studiorender/studiorendercontext.cpp:1576); used directly when the
+// interface is up, this copy otherwise.
+const Vector &AmbientLightDirection( int j )
+{
+    static const Vector s_Dir[6] =
     {
-        // The cheap reject first, before anything takes a square root.
-        if ( i < g_LightCull.Count() )
+        Vector(  1,  0,  0 ), Vector( -1,  0,  0 ),
+        Vector(  0,  1,  0 ), Vector(  0, -1,  0 ),
+        Vector(  0,  0,  1 ), Vector(  0,  0, -1 ),
+    };
+    if ( g_pStudioRender )
+        return g_pStudioRender->GetAmbientLightDirections()[j];
+    return s_Dir[j];
+}
+
+//-----------------------------------------------------------------------------
+// ComputeLightcacheBounds, transcribed (lightcache.cpp:543): the light-cache
+// bucket a point falls in, which is the box LightIntensityAndDirectionInBox
+// tests a light's reach against.
+//-----------------------------------------------------------------------------
+#define HASH_GRID_SIZEX 5
+#define HASH_GRID_SIZEY 5
+#define HASH_GRID_SIZEZ 7
+
+void ComputeLightcacheBounds( const Vector &vecOrigin, Vector *pMins, Vector *pMaxs )
+{
+    bool bXPos = ( vecOrigin[0] >= 0 );
+    bool bYPos = ( vecOrigin[1] >= 0 );
+    bool bZPos = ( vecOrigin[2] >= 0 );
+
+    // can't snap and shift negative values
+    // truncate positive number and shift
+    int ix = ( (int)( fabs( vecOrigin[0] ) ) ) >> HASH_GRID_SIZEX;
+    int iy = ( (int)( fabs( vecOrigin[1] ) ) ) >> HASH_GRID_SIZEY;
+    int iz = ( (int)( fabs( vecOrigin[2] ) ) ) >> HASH_GRID_SIZEZ;
+
+    // mins is floored as fixup depending on <0 or >0
+    pMins->x = ( bXPos ? ix : -( ix + 1 ) ) << HASH_GRID_SIZEX;
+    pMins->y = ( bYPos ? iy : -( iy + 1 ) ) << HASH_GRID_SIZEY;
+    pMins->z = ( bZPos ? iz : -( iz + 1 ) ) << HASH_GRID_SIZEZ;
+
+    // maxs is exactly one grid increasing from mins
+    pMaxs->x = pMins->x + ( 1 << HASH_GRID_SIZEX );
+    pMaxs->y = pMins->y + ( 1 << HASH_GRID_SIZEY );
+    pMaxs->z = pMins->z + ( 1 << HASH_GRID_SIZEZ );
+}
+
+//-----------------------------------------------------------------------------
+// LightIntensityAndDirectionAtPointOld, transcribed (lightcache.cpp:809) -
+// the path Valve takes with r_lightcache_zbuffercache at its default of 0.
+// The two traces are SkyVisibleFrom and LightOccluded above (R_LightVec, not
+// CM_BoxTrace; see there). World only, as CTraceFilterWorldOnly is when
+// LIGHT_OCCLUDE_VS_PROPS is not passed, which no static-lighting call does.
+//-----------------------------------------------------------------------------
+float LightIntensityAndDirectionAtPoint( const dworldlight_t *pLight, const Vector &mid,
+                                         int fFlags, Vector *pDirection,
+                                         ModelLightCensus_t &census )
+{
+    // Special case lights
+    switch ( pLight->type )
+    {
+    case emit_skylight:
+    {
+        // There can be more than one skylight, but we should only
+        // ever be affected by one of them (multiple ones are created from
+        // a single light in vrad)
+        VectorFill( *pDirection, 0 );
+
+        // check to see if you can hit the sky texture
+        ++census.m_nTraces;
+        if ( !SkyVisibleFrom( mid, pLight->normal ) )
         {
-            const LightCull_t &cull = g_LightCull[i];
-            if ( !cull.m_bInfinite &&
-                 ( cull.m_vOrigin - vPos ).LengthSqr() > cull.m_flMaxDistSq )
-                continue;
+            // Here, we didn't hit the sky, so we must be in shadow
+            ++census.m_nOccluded;
+            census.m_bSunOccluded = true;
+            return 0.0f;
         }
 
-        const dworldlight_t *pLight = WorldLight( i );
-        if ( !pLight )
+        // fudge delta and dist for skylights
+        *pDirection = -pLight->normal;
+        return 1.0f;
+    }
+
+    case emit_skyambient:
+        // always ignore these
+        return 0.0f;
+    }
+
+    // all other lights
+
+    // check distance
+    VectorSubtract( pLight->origin, mid, *pDirection );
+    float ratio = Engine_WorldLightDistanceFalloff( pLight, *pDirection,
+                                                    ( fFlags & LIGHT_NO_RADIUS_CHECK ) != 0 );
+
+    // Add in light style component
+    ratio *= LightStyleValue( pLight->style );
+
+    // Early out for really low-intensity lights
+    // That way we don't need to ray-cast or normalize
+    float intensity = fpmax( pLight->intensity[0], pLight->intensity[1] );
+    intensity = fpmax( intensity, pLight->intensity[2] );
+
+    // This is about 1/256
+    // See the comment titled "EMIT_SURFACE LIGHTS" at the top for info about why we don't
+    // test emit_surface lights here.
+    if ( pLight->type != emit_surface )
+    {
+        if ( intensity * ratio < kWorldLightMin )
+            return 0.0f;
+    }
+
+    VectorNormalize( *pDirection );
+
+    if ( fFlags & LIGHT_NO_OCCLUSION_CHECK )
+        return ratio;
+
+    ++census.m_nTraces;
+    if ( LightOccluded( mid, pLight->origin ) )
+    {
+        ++census.m_nOccluded;
+        return 0.f;
+    }
+
+    return ratio;
+}
+
+//-----------------------------------------------------------------------------
+// LightIntensityAndDirectionInBox, transcribed (lightcache.cpp:1076), with
+// r_oldlightselection at its default of 0: the light's reach is tested
+// against the whole cache box, and the point test then skips its own radius
+// check. Radii are the ones bsp_load.cpp's Mod_LoadWorldlights fixup computes
+// - every light on d1_trainstation_01 is stored with 0, which here would
+// reject almost everything.
+//-----------------------------------------------------------------------------
+float LightIntensityAndDirectionInBox( const dworldlight_t *pLight, const Vector &mid,
+                                       const Vector &mins, const Vector &maxs, int fFlags,
+                                       Vector *pDirection, ModelLightCensus_t &census )
+{
+    // Choose the point closest on the box to the light to get max intensity
+    // within the box....
+    switch ( pLight->type )
+    {
+    case emit_spotlight:    // directional & positional
+    {
+        float sphereRadius = ( maxs - mid ).Length();
+        // first do a sphere/sphere check
+        float dist = ( pLight->origin - mid ).Length();
+        if ( dist > ( sphereRadius + pLight->radius ) )
+            return 0;
+        // PERFORMANCE: precalc this and store in the light?
+        float angle = acos( pLight->stopdot2 );
+        float sinAngle = sin( angle );
+        if ( !IsSphereIntersectingCone( mid, sphereRadius, pLight->origin, pLight->normal,
+                                        sinAngle, pLight->stopdot2 ) )
+            return 0;
+    }
+    // NOTE: fall through to radius check in point case
+    case emit_point:
+    {
+        float distSqr = CalcSqrDistanceToAABB( mins, maxs, pLight->origin );
+        if ( distSqr > pLight->radius * pLight->radius )
+            return 0;
+    }
+    break;
+
+    case emit_surface:  // directional & positional, fixed cone size
+    {
+        float sphereRadius = ( maxs - mid ).Length();
+        // first do a sphere/sphere check
+        float dist = ( pLight->origin - mid ).Length();
+        if ( dist > ( sphereRadius + pLight->radius ) )
+            return 0;
+        // PERFORMANCE: precalc this and store in the light?
+        if ( !IsSphereIntersectingCone( mid, sphereRadius, pLight->origin, pLight->normal,
+                                        1.0f, 0.0f ) )
+            return 0;
+    }
+    break;
+    }
+
+    return LightIntensityAndDirectionAtPoint( pLight, mid, fFlags | LIGHT_NO_RADIUS_CHECK,
+                                              pDirection, census );
+}
+
+//-----------------------------------------------------------------------------
+// AddWorldLightToLightCube, transcribed (lightcache.cpp:1275): a light that
+// does not get one of the four slots is not dropped, it goes into the cube.
+//-----------------------------------------------------------------------------
+void AddWorldLightToLightCube( const dworldlight_t *pWorldLight, Vector *pBoxColor,
+                               const Vector &direction, float ratio )
+{
+    if ( ratio == 0.0f )
+        return;
+
+    // add whatever didn't stay in the list to lightBoxColor
+    // FIXME: This method is a guess, I don't know how it should be done
+    for ( int j = 6; --j >= 0; )
+    {
+        float t = DotProduct( AmbientLightDirection( j ), direction );
+        if ( t > 0 )
+        {
+            VectorMA( pBoxColor[j], ratio * t, pWorldLight->intensity, pBoxColor[j] );
+        }
+    }
+}
+
+//-----------------------------------------------------------------------------
+// FindDarkestWorldLight, transcribed (lightcache.cpp:1253).
+//-----------------------------------------------------------------------------
+int FindDarkestWorldLight( int numLights, const float *pLightIllum, float newIllum )
+{
+    // FIXME: make the list sorted?
+    int minLightIndex = -1;
+    float minillum = newIllum;
+    for ( int j = 0; j < numLights; ++j )
+    {
+        // only check ones dimmer than have already been checked
+        if ( pLightIllum[j] < minillum )
+        {
+            minillum = pLightIllum[j];
+            minLightIndex = j;
+        }
+    }
+
+    return minLightIndex;
+}
+
+//-----------------------------------------------------------------------------
+// AddWorldLightToLightingState, transcribed (lightcache.cpp:1350) for the
+// static-lighting call (dynamic false, vis not ignored), FastRejectLightSource
+// (lightcache.cpp:1310) folded in with the point's leaf and PVS computed once
+// by the caller.
+//-----------------------------------------------------------------------------
+void AddWorldLightToLightingState( const dworldlight_t *pWorldLight,
+                                   ModelLightingState_t &state,
+                                   const Vector &bucketOrigin,
+                                   const mleaf_t *pBucketLeaf,
+                                   const unsigned char *pVis,
+                                   ModelLightCensus_t &census )
+{
+    // FIXME: This is sort of a hack; only one skylight is allowed in the
+    // lighting...
+    if ( ( pWorldLight->type == emit_skylight ) && state.bHasSkylight )
+        return;
+
+    // only do it if the entity can see into the lights leaf
+    // (FastRejectLightSource)
+    if ( pWorldLight->type == emit_skylight )
+    {
+        if ( !pBucketLeaf || !( pBucketLeaf->flags & ( LEAF_FLAGS_SKY | LEAF_FLAGS_SKY2D ) ) )
+        {
+            ++census.m_nPvsCulled;
+            census.m_bSunNoSkyLeaf = true;
+            return;
+        }
+    }
+    else if ( pVis )    // NULL: the map has no vis, every cluster is visible
+    {
+        const int c = pWorldLight->cluster;
+        if ( ( c < 0 ) || c >= NumClusters() || !( pVis[c >> 3] & ( 1 << ( c & 7 ) ) ) )
+        {
+            ++census.m_nPvsCulled;
+            return;
+        }
+    }
+
+    // Get the lighting ratio
+    Vector direction;
+    Vector mins, maxs;
+    ComputeLightcacheBounds( bucketOrigin, &mins, &maxs );
+    float ratio = LightIntensityAndDirectionInBox( pWorldLight, bucketOrigin, mins, maxs, 0,
+                                                   &direction, census );
+
+    // No light contribution? Get outta here!
+    if ( ratio <= 0.0f )
+        return;
+
+    // Check if we've got a skylight
+    if ( pWorldLight->type == emit_skylight )
+    {
+        state.bHasSkylight = true;
+        census.m_bSunlit = true;
+    }
+
+    // Figure out spotlight attenuation
+    float angularRatio = Engine_WorldLightAngle( pWorldLight, pWorldLight->normal,
+                                                 direction, direction );
+
+    // Use standard RGB to gray conversion
+    float illum = ratio * DotProduct( pWorldLight->intensity, s_Grayscale );   // Don't multiply by cone angle?
+
+    // It can't be a local light if it's too dark
+    // See the comment titled "EMIT_SURFACE LIGHTS" at the top for info.
+    if ( pWorldLight->type == emit_surface || illum >= kWorldLightMin )    // FIXME: tune this value
+    {
+        // if remaining slots, add to list
+        if ( state.numlights < kMaxModelLights )
+        {
+            // save pointer to world light
+            state.locallight[state.numlights] = pWorldLight;
+            state.illum[state.numlights] = illum;
+            ++state.numlights;
+            return;
+        }
+
+        // no remaining slots
+        // find the dimmest existing light and replace
+        int minLightIndex = FindDarkestWorldLight( state.numlights, state.illum, illum );
+        if ( minLightIndex != -1 )
+        {
+            // found a light was was dimmer, swap it with the current light
+            V_swap( pWorldLight, state.locallight[minLightIndex] );
+            V_swap( illum, state.illum[minLightIndex] );
+
+            // NOTE: We know the dot product can't be zero or illum would have been 0 to start with!
+            ratio = illum / DotProduct( pWorldLight->intensity, s_Grayscale );
+
+            if ( pWorldLight->type == emit_skylight )
+            {
+                VectorFill( direction, 0 );
+                angularRatio = 1.0f;
+            }
+            else
+            {
+                VectorSubtract( pWorldLight->origin, bucketOrigin, direction );
+                VectorNormalize( direction );
+
+                // Recompute the ratios
+                angularRatio = Engine_WorldLightAngle( pWorldLight, pWorldLight->normal,
+                                                       direction, direction );
+            }
+        }
+    }
+
+    // Add the low light to the ambient box color
+    ++census.m_nFolded;
+    AddWorldLightToLightCube( pWorldLight, state.r_boxcolor, direction, ratio * angularRatio );
+}
+
+//-----------------------------------------------------------------------------
+// FindAmbientLight and ComputeAmbientFromSurface, transcribed
+// (lightcache.cpp:583, :601).
+//-----------------------------------------------------------------------------
+const dworldlight_t *FindAmbientLight()
+{
+    // find any ambient lights
+    for ( int i = 0; i < WorldLightCount(); i++ )
+    {
+        if ( WorldLight( i )->type == emit_skyambient )
+            return WorldLight( i );
+    }
+    return NULL;
+}
+
+void ComputeAmbientFromSurface( SurfaceHandle_t surfID, const dworldlight_t *pSkylight,
+                                Vector &radcolor )
+{
+    if ( IS_SURF_VALID( surfID ) )
+    {
+        // If we hit the sky, use the sky ambient
+        if ( MSurf_Flags( surfID ) & SURFDRAW_SKY )
+        {
+            if ( pSkylight )
+            {
+                // add in sky ambient
+                VectorCopy( pSkylight->intensity, radcolor );
+            }
+        }
+        else
+        {
+            Vector reflectivity;
+            IMaterial *pMaterial = MSurf_TexInfo( surfID )->material;
+            if ( pMaterial )
+                pMaterial->GetReflectivity( reflectivity );
+            else
+                reflectivity.Init( 0.0f, 0.0f, 0.0f );
+            VectorMultiply( radcolor, reflectivity, radcolor );
+        }
+    }
+}
+
+//-----------------------------------------------------------------------------
+// ComputeAmbientFromSphericalSamples, transcribed (lightcache.cpp:628).
+//
+// How Valve lights a STATIC PROP's ambient term (r_radiosity 4, its default):
+// not from the leaf's ambient cube but from 162 rays into the world, each
+// taking the average lightmap colour of the surface it hits times that
+// surface's reflectivity - or the sky's ambient light where it reaches sky.
+// That is why a rail sitting on lit ground looks like the ground: its lower
+// half sees the ground's own lightmap. d1_trainstation_01 ships no baked
+// static-prop lighting (it is BSP version 19; the pak lump has no .vhv and
+// there are no prop-lighting lumps), so this is what Valve draws there.
+//-----------------------------------------------------------------------------
+void ComputeAmbientFromSphericalSamples( const Vector &start, Vector *lightBoxColor,
+                                         ModelLightCensus_t &census )
+{
+    // find any ambient lights
+    const dworldlight_t *pSkylight = FindAmbientLight();
+
+    Vector radcolor[NUMVERTEXNORMALS];
+
+    // sample world by casting N rays distributed across a sphere
+    Vector upend;
+    int i;
+    for ( i = 0; i < NUMVERTEXNORMALS; i++ )
+    {
+        // FIXME: a good optimization would be to scale this per leaf
+        VectorMA( start, COORD_EXTENT * 1.74, g_anorms[i], upend );
+
+        // Now that we've got a ray, see what surface we've hit
+        ++census.m_nTraces;
+        SurfaceHandle_t surfID = LightVecTraceColour( start, upend, radcolor[i] );
+        if ( !IS_SURF_VALID( surfID ) )
             continue;
 
-        // Style 0 only, for the same reason the lightmaps take style 0 only:
-        // the others are animated and need a lightstyle table ticking every
-        // frame, which a static map does not have.
-        if ( pLight->style != 0 )
+        ComputeAmbientFromSurface( surfID, pSkylight, radcolor[i] );
+    }
+
+    // accumulate samples into radiant box
+    for ( int j = 6; --j >= 0; )
+    {
+        float c, t;
+        t = 0;
+
+        lightBoxColor[j][0] = 0;
+        lightBoxColor[j][1] = 0;
+        lightBoxColor[j][2] = 0;
+
+        for ( i = 0; i < NUMVERTEXNORMALS; i++ )
+        {
+            c = DotProduct( g_anorms[i], AmbientLightDirection( j ) );
+            if ( c > 0 )
+            {
+                t += c;
+                VectorMA( lightBoxColor[j], c, radcolor[i], lightBoxColor[j] );
+            }
+        }
+        VectorMultiply( lightBoxColor[j], 1 / t, lightBoxColor[j] );
+    }
+}
+
+//-----------------------------------------------------------------------------
+// One model's lighting, the way ComputeStaticLightingForCacheEntry +
+// AddStaticLighting build it (lightcache.cpp:2070, :1822).
+//
+// bStaticProp chooses the ambient term the way R_StudioGetAmbientLightForPoint
+// does at r_radiosity 4: a static prop takes the 162 world samples above, an
+// entity takes the leaf's ambient cube (SampleAmbientCube). Only the leaf cube
+// already contains vrad's emit_surface lights (DWL_FLAGS_INAMBIENTCUBE), so
+// only then are those skipped as local lights.
+//
+// pCubeInOut carries the leaf cube in for an entity (already sampled by the
+// caller, with bLeafCube saying it was real vrad data rather than the grey
+// fallback) and the finished cube out for both.
+//-----------------------------------------------------------------------------
+int ComputeModelLighting( const Vector &origin, bool bStaticProp, bool bLeafCube,
+                          Vector4D pCubeInOut[6], LightDesc_t *pOut,
+                          ModelLightCensus_t &census )
+{
+    memset( &census, 0, sizeof( census ) );
+
+    ModelLightingState_t state;
+    state.numlights = 0;
+    state.bHasSkylight = false;
+
+    bool bAddedLeafAmbientCube = false;
+    if ( bStaticProp )
+    {
+        census.m_bSpherical = true;
+        ComputeAmbientFromSphericalSamples( origin, state.r_boxcolor, census );
+    }
+    else
+    {
+        for ( int j = 0; j < 6; ++j )
+            state.r_boxcolor[j].Init( pCubeInOut[j].x, pCubeInOut[j].y, pCubeInOut[j].z );
+        bAddedLeafAmbientCube = bLeafCube;
+    }
+
+    worldbrushdata_t *pWorld = WorldBrush();
+    const mleaf_t *pLeaf = ( pWorld && pWorld->nodes ) ? PointInLeaf( pWorld, origin ) : NULL;
+    const unsigned char *pVis = ModelLightPvs( pLeaf ? pLeaf->cluster : -1 );
+
+    // AddStaticLighting's loop.
+    const int nWorldLights = WorldLightCount();
+    for ( int i = 0; i < nWorldLights; ++i )
+    {
+        const dworldlight_t *wl = WorldLight( i );
+        if ( !wl )
             continue;
 
-        // lightcache.cpp:1855 - already in the leaf cube this model uses.
-        if ( bLeafAmbientCube && ( pLight->flags & DWL_FLAGS_INAMBIENTCUBE ) )
+        // See the comment titled "EMIT_SURFACE LIGHTS" at the top for info.
+        if ( bAddedLeafAmbientCube && ( wl->flags & DWL_FLAGS_INAMBIENTCUBE ) )
         {
             ++census.m_nInAmbientCube;
             continue;
         }
 
-        const bool bSky = ( pLight->type == emit_skylight );
-
-        // Only one skylight (vrad can make several out of one light_environment).
-        if ( bSky && bHasSkylight )
-            continue;
-
-        // FastRejectLightSource.
-        if ( bSky )
-        {
-            if ( !bSkyLeaf )
-            {
-                ++census.m_nPvsCulled;
-                census.m_bSunNoSkyLeaf = true;
-                continue;
-            }
-        }
-        else if ( pVis )
-        {
-            const int c = pLight->cluster;
-            if ( c < 0 || c >= nClusters || !( pVis[c >> 3] & ( 1 << ( c & 7 ) ) ) )
-            {
-                ++census.m_nPvsCulled;
-                continue;
-            }
-        }
-
-        const float flAmount = LightContributionAt( *pLight, vPos );
-        if ( flAmount <= 0.0f )
-            continue;
-
-        // Would it make the top four? If not, it never will; see above.
-        int nAt = ( nFound < kMaxModelLights ) ? nFound : kMaxModelLights - 1;
-        if ( nFound == kMaxModelLights && flAmount <= flBest[nAt] )
-            continue;
-
-        // LightIntensityAndDirectionAtPoint's occlusion test.
-        if ( bSky )
-        {
-            if ( !SkyVisibleFrom( vPos, pLight->normal ) )
-            {
-                ++census.m_nOccluded;
-                census.m_bSunOccluded = true;
-                continue;
-            }
-            bHasSkylight = true;
-            census.m_bSunlit = true;
-        }
-        else if ( LightOccluded( vPos, pLight->origin ) )
-        {
-            ++census.m_nOccluded;
-            continue;
-        }
-
-        // Insertion sort into the top four.
-        while ( nAt > 0 && flBest[nAt - 1] < flAmount )
-        {
-            flBest[nAt] = flBest[nAt - 1];
-            nBest[nAt] = nBest[nAt - 1];
-            --nAt;
-        }
-        flBest[nAt] = flAmount;
-        nBest[nAt] = i;
-        if ( nFound < kMaxModelLights )
-            ++nFound;
+        // Don't add lights without lightstyles... we cache static lighting +
+        // lightstyles separately from static lighting. (Lightstyle lights
+        // need the per-frame lightstyle table the port does not tick.)
+        if ( wl->style == 0 )
+            AddWorldLightToLightingState( wl, state, origin, pLeaf, pVis, census );
     }
 
-    // A kept skylight that was then pushed out of the four is not lighting
-    // the model.
-    if ( census.m_bSunlit )
+    for ( int j = 0; j < 6; ++j )
+        pCubeInOut[j].Init( state.r_boxcolor[j].x, state.r_boxcolor[j].y,
+                            state.r_boxcolor[j].z, 1.0f );
+
+    // R_SetNonAmbientLightingState (l_studio.cpp:296): each kept world light
+    // becomes a LightDesc_t.
+    int nOut = 0;
+    for ( int i = 0; i < state.numlights; ++i )
     {
-        bool bKept = false;
-        for ( int i = 0; i < nFound; ++i )
-            bKept = bKept || ( WorldLight( nBest[i] )->type == emit_skylight );
-        census.m_bSunlit = bKept;
+        if ( WorldLightToMaterialLight( state.locallight[i], pOut[nOut] ) )
+            ++nOut;
     }
 
-    for ( int i = 0; i < nFound; ++i )
-    {
-        LightDesc_t &desc = pOut[i];
-        memset( &desc, 0, sizeof( desc ) );
-
-        const dworldlight_t &light = *WorldLight( nBest[i] );
-
-        desc.m_Color = light.intensity;
-        desc.m_Position = light.origin;
-
-        if ( light.type == emit_skylight )
-        {
-            // Directional. Source stores the direction the light TRAVELS,
-            // which is what LightDesc_t wants too - the backend negates it for
-            // the shader (see the test scene's light in main.cpp).
-            desc.m_Type = MATERIAL_LIGHT_DIRECTIONAL;
-            desc.m_Direction = light.normal;
-            VectorNormalize( desc.m_Direction );
-        }
-        else
-        {
-            // Everything else is a point light with vrad's own falloff
-            // coefficients. A surface light really is a 90-degree spot and a
-            // spotlight has a penumbra, but LightDesc_t's spot needs
-            // stopdot/exponent handling in the shader that this backend does
-            // not have; treating them as points puts the light in the right
-            // place with the right colour and slightly too much spill, which
-            // is a better failure than leaving the prop unlit.
-            desc.m_Type = MATERIAL_LIGHT_POINT;
-            desc.m_Attenuation0 = light.constant_attn;
-            desc.m_Attenuation1 = light.linear_attn;
-            desc.m_Attenuation2 = light.quadratic_attn;
-            desc.m_Range = light.radius;
-        }
-    }
-
-    return nFound;
+    return nOut;
 }
 
 
@@ -3220,6 +3661,7 @@ float HashInstancePhase( const CStudioModel *pModel, const Vector &vOrigin,
 struct ModelLighting_t
 {
     Vector              m_vPos;
+    bool                m_bStaticProp;
     Vector4D            m_AmbientCube[6];
     LightDesc_t         m_Lights[kMaxModelLights];
     int                 m_nLights;
@@ -3234,10 +3676,13 @@ struct ModelLighting_t
 
 const int kMaxModelLightCache = 4096;
 
+// Frame time the full static-prop resolves may take before the rest wait.
+const double kStaticPropResolveBudgetMs = 6.0;
+
 CUtlVector< ModelLighting_t > g_ModelLightCache;
 CUtlMap< unsigned int, int > g_ModelLightIndex( DefLessFunc( unsigned int ) );
 
-// Which map the cache (and BuildLightCull's table) belongs to.
+// Which map the cache belongs to.
 const worldbrushdata_t *g_pModelLightWorld = NULL;
 int  g_nModelLightWorldLights = -1;
 char g_szModelLightMap[128] = "";
@@ -3251,10 +3696,9 @@ void ResetModelLightCache()
     g_ModelLightIndex.Purge();
     g_ModelLightPvs.Purge();
     g_nModelLightPvsCluster = -2;
-    g_LightCull.Purge();
-    g_nLightCullFor = -1;
     g_nModelLightLogged = 0;
     g_flModelLightResolveWorstMs = 0.0;
+    g_flModelLightResolveTotalMs = 0.0;
 
     // R_ResetLightStyles (engine/gl_rmisc.cpp:131), which the engine runs at
     // level load. See d_lightstylevalue at the top of this file.
@@ -3281,24 +3725,53 @@ void CheckModelLightCache()
 }
 
 void ResolveModelLightingUncached( const CStudioModel *pModel, const Vector &vPos,
-                                   ModelLighting_t &out )
+                                   bool bStaticProp, ModelLighting_t &out,
+                                   bool bProvisional = false )
 {
     const double flStart = Plat_FloatTime();
 
     out.m_vPos = vPos;
+    out.m_bStaticProp = bStaticProp;
 
-    const int nNeighborBefore = g_nAmbientNeighborFallback;
-    const int nGreyBefore = g_nAmbientGreyFallback;
-    SampleAmbientCube( vPos, out.m_AmbientCube );
-    out.m_nAmbientNeighbor = g_nAmbientNeighborFallback - nNeighborBefore;
-    out.m_nAmbientGrey = g_nAmbientGreyFallback - nGreyBefore;
+    // An entity's ambient term is the leaf cube; a static prop's is computed
+    // from the world in ComputeModelLighting instead, so it does not sample
+    // the leaf at all (and so does not count in the leaf-cube fallbacks).
+    out.m_nAmbientNeighbor = 0;
+    out.m_nAmbientGrey = 0;
+    bool bLeafCube = false;
+    if ( !bStaticProp )
+    {
+        const int nNeighborBefore = g_nAmbientNeighborFallback;
+        const int nGreyBefore = g_nAmbientGreyFallback;
+        SampleAmbientCube( vPos, out.m_AmbientCube );
+        out.m_nAmbientNeighbor = g_nAmbientNeighborFallback - nNeighborBefore;
+        out.m_nAmbientGrey = g_nAmbientGreyFallback - nGreyBefore;
 
-    // Valve's bAddedLeafAmbientCube: the cube is vrad's, not the grey stand-in.
-    const bool bLeafCube = ( out.m_nAmbientGrey == 0 );
-    out.m_nLights = SelectModelLights( vPos, bLeafCube, out.m_Lights, out.m_Census );
+        // Valve's bAddedLeafAmbientCube: the cube is vrad's, not the grey stand-in.
+        bLeafCube = ( out.m_nAmbientGrey == 0 );
+    }
+
+    out.m_nLights = ComputeModelLighting( vPos, bStaticProp, bLeafCube, out.m_AmbientCube,
+                                          out.m_Lights, out.m_Census );
+
+    if ( bProvisional )
+    {
+        // Not counted as a resolve and not logged: it is redone every frame
+        // until the real one has run (see ResolveModelLighting).
+        const double flMs = ( Plat_FloatTime() - flStart ) * 1000.0;
+        g_flModelLightResolveMs += flMs;
+        g_flModelLightResolveTotalMs += flMs;
+        return;
+    }
 
     ++g_nModelLightsResolved;
-    g_flModelLightResolveMs += ( Plat_FloatTime() - flStart ) * 1000.0;
+    if ( bStaticProp )
+        ++g_nStaticPropResolves;
+    {
+        const double flMs = ( Plat_FloatTime() - flStart ) * 1000.0;
+        g_flModelLightResolveMs += flMs;
+        g_flModelLightResolveTotalMs += flMs;
+    }
     if ( g_flModelLightResolveMs > g_flModelLightResolveWorstMs )
         g_flModelLightResolveWorstMs = g_flModelLightResolveMs;
 
@@ -3315,27 +3788,36 @@ void ResolveModelLightingUncached( const CStudioModel *pModel, const Vector &vPo
         {
             const LightDesc_t &d = out.m_Lights[i];
             V_strncat( szKept,
-                       d.m_Type == MATERIAL_LIGHT_DIRECTIONAL ? " sun" : " pt",
+                       d.m_Type == MATERIAL_LIGHT_DIRECTIONAL ? " sun"
+                       : ( d.m_Type == MATERIAL_LIGHT_SPOT ? " spot" : " pt" ),
                        sizeof( szKept ) );
         }
 
+        float flCubeLum = 0.0f;
+        for ( int j = 0; j < 6; ++j )
+            flCubeLum += DotProduct( out.m_AmbientCube[j].AsVector3D(), s_Grayscale );
+        flCubeLum *= ( 1.0f / 6.0f );
+
         const ModelLightCensus_t &c = out.m_Census;
-        Msg( "HL2U: world: modellight %s at (%.1f %.1f %.1f) - sun %s, "
-             "%d PVS-culled, %d occluded, %d in cube%s; kept %d:%s\n",
+        Msg( "HL2U: world: modellight %s at (%.1f %.1f %.1f) %s - sun %s, "
+             "%d PVS-culled, %d occluded, %d in leaf cube, %d folded, %d trace(s); "
+             "cube lum %.3f; kept %d:%s\n",
              pModel ? V_UnqualifiedFileName( pModel->m_Name.Get() ) : "?",
              vPos.x, vPos.y, vPos.z,
+             bStaticProp ? "static, 162 samples"
+                         : ( bLeafCube ? "entity, leaf cube" : "entity, GREY cube" ),
              c.m_bSunlit ? "LIT" : ( c.m_bSunOccluded ? "occluded"
                                    : ( c.m_bSunNoSkyLeaf ? "no-sky-leaf" : "-" ) ),
-             c.m_nPvsCulled, c.m_nOccluded, c.m_nInAmbientCube,
-             bLeafCube ? "" : " (grey cube)",
-             out.m_nLights, szKept[0] ? szKept : " none" );
+             c.m_nPvsCulled, c.m_nOccluded, c.m_nInAmbientCube, c.m_nFolded,
+             c.m_nTraces, flCubeLum, out.m_nLights, szKept[0] ? szKept : " none" );
     }
 }
 
 void ResolveModelLighting( const CStudioModel *pModel, const Vector &vPos,
-                           VisibleModel_t &inst )
+                           bool bStaticProp, VisibleModel_t &inst )
 {
     unsigned int nKey = HashBytes( 2166136261u, &vPos, sizeof( vPos ) );
+    nKey = HashBytes( nKey, &bStaticProp, sizeof( bStaticProp ) );
 
     const ModelLighting_t *pLit = NULL;
     static ModelLighting_t s_Uncached;     // the rare uncacheable case
@@ -3344,13 +3826,30 @@ void ResolveModelLighting( const CStudioModel *pModel, const Vector &vPos,
     if ( g_ModelLightIndex.IsValidIndex( nIndex ) )
     {
         const ModelLighting_t &cached = g_ModelLightCache[ g_ModelLightIndex[nIndex] ];
-        if ( cached.m_vPos == vPos )
+        if ( cached.m_vPos == vPos && cached.m_bStaticProp == bStaticProp )
         {
             // Replay what this sample added to the per-frame counters.
             g_nAmbientNeighborFallback += cached.m_nAmbientNeighbor;
             g_nAmbientGreyFallback += cached.m_nAmbientGrey;
             pLit = &cached;
         }
+    }
+
+    // A static prop's full resolve is about 460 R_LightVec traces (162 for the
+    // ambient samples plus every visible light), ~20 ms on Espresso, and a
+    // first frame can meet thirty of them. Valve pays this at level load; the
+    // port pays it when a prop is first gathered, so it is rationed: past
+    // kStaticPropResolveBudgetMs in one frame (always allowing one), a new
+    // static prop is drawn this frame on provisional lighting - the entity
+    // path, leaf cube and local lights, a few traces - and resolved for real
+    // on a later frame. The lighting settles over a few frames instead of the
+    // game stopping for most of a second.
+    if ( !pLit && bStaticProp && g_nStaticPropResolves > 0 &&
+         g_flModelLightResolveMs >= kStaticPropResolveBudgetMs )
+    {
+        ResolveModelLightingUncached( pModel, vPos, false, s_Uncached, true );
+        ++g_nModelLightsDeferred;
+        pLit = &s_Uncached;
     }
 
     if ( !pLit )
@@ -3361,13 +3860,14 @@ void ResolveModelLighting( const CStudioModel *pModel, const Vector &vPos,
              g_ModelLightCache.Count() < kMaxModelLightCache )
         {
             const int nNew = g_ModelLightCache.AddToTail();
-            ResolveModelLightingUncached( pModel, vPos, g_ModelLightCache[nNew] );
+            ResolveModelLightingUncached( pModel, vPos, bStaticProp,
+                                          g_ModelLightCache[nNew] );
             g_ModelLightIndex.Insert( nKey, nNew );
             pLit = &g_ModelLightCache[nNew];
         }
         else
         {
-            ResolveModelLightingUncached( pModel, vPos, s_Uncached );
+            ResolveModelLightingUncached( pModel, vPos, bStaticProp, s_Uncached );
             pLit = &s_Uncached;
         }
     }
@@ -3383,6 +3883,9 @@ void ResolveModelLighting( const CStudioModel *pModel, const Vector &vPos,
     g_nModelLightsPvsCulled += c.m_nPvsCulled;
     g_nModelLightsOccluded += c.m_nOccluded;
     g_nModelLightsInCube += c.m_nInAmbientCube;
+    g_nModelLightsFolded += c.m_nFolded;
+    if ( c.m_bSpherical )
+        ++g_nModelsSpherical;
     if ( c.m_bSunlit )
         ++g_nModelsSunlit;
     if ( c.m_bSunNoSkyLeaf )
@@ -3392,10 +3895,45 @@ void ResolveModelLighting( const CStudioModel *pModel, const Vector &vPos,
 }
 
 //-----------------------------------------------------------------------------
+// Where a model is lit from.
+//
+// Valve does not light a model at its bounds centre, which is what the port
+// did: a static prop is lit from its lump's lighting origin when the mapper set
+// one (STATIC_PROP_USE_LIGHTING_ORIGIN, CStaticProp::Init, engine/
+// staticpropmgr.cpp:558) and otherwise, like every studio model, from the
+// model's own $illumposition moved into place (R_ComputeLightingOrigin,
+// engine/l_studio.cpp:336). An illumposition attachment needs a posed
+// skeleton the lighting does not have here; such a model falls back to the
+// unattached transform. The bounds centre remains only for a model whose
+// header is not loaded.
+//-----------------------------------------------------------------------------
+Vector ModelLightingOrigin( const CStudioModel *pModel, const Vector &vOrigin,
+                            const QAngle &angAngles, const StaticProp_t *pStaticProp )
+{
+    if ( pStaticProp && ( pStaticProp->m_nFlags & STATIC_PROP_USE_LIGHTING_ORIGIN ) )
+        return pStaticProp->m_vLightingOrigin;
+
+    studiohdr_t *pStudioHdr = ( g_pMDLCache && pModel->m_hMDL != MDLHANDLE_INVALID )
+                                  ? g_pMDLCache->GetStudioHdr( pModel->m_hMDL )
+                                  : NULL;
+    if ( pStudioHdr )
+    {
+        matrix3x4_t matrix;
+        AngleMatrix( angAngles, vOrigin, matrix );
+        Vector vCenter;
+        VectorTransform( pStudioHdr->illumposition, matrix, vCenter );
+        return vCenter;
+    }
+
+    return vOrigin + ( pModel->m_vMins + pModel->m_vMaxs ) * 0.5f;
+}
+
+//-----------------------------------------------------------------------------
 // Add one instance to this frame's list if it survives culling.
 //-----------------------------------------------------------------------------
 void GatherModel( const CStudioModel *pModel, const Vector &vOrigin,
-                  const QAngle &angAngles, const Frustum_t &frustum )
+                  const QAngle &angAngles, const Frustum_t &frustum,
+                  const StaticProp_t *pStaticProp )
 {
     if ( !pModel || !pModel->m_bValid )
         return;
@@ -3428,12 +3966,9 @@ void GatherModel( const CStudioModel *pModel, const Vector &vOrigin,
     inst.m_flDistSq = ( vOrigin - g_vecCameraOrigin ).LengthSqr();
     inst.m_flPosePhase = HashInstancePhase( pModel, vOrigin, angAngles );
 
-    // Sampled at the model's CENTRE, not its origin. A prop's origin is at its
-    // base, which is on the floor, and PointInLeaf at floor level lands in the
-    // solid leaf below about as often as in the room above it - which returns
-    // no cube at all. The centre is also what the engine samples.
-    const Vector vCentre = vOrigin + ( pModel->m_vMins + pModel->m_vMaxs ) * 0.5f;
-    ResolveModelLighting( pModel, vCentre, inst );
+    ResolveModelLighting( pModel, ModelLightingOrigin( pModel, vOrigin, angAngles,
+                                                       pStaticProp ),
+                          pStaticProp != NULL, inst );
 
     {
         // Mean luminance over the six faces, tracked so the log can say
@@ -3520,7 +4055,7 @@ void DrawStaticProps( IMatRenderContext *pRenderContext )
             continue;
 
         GatherModel( g_PropModelCache[ pProp->m_nModelIndex ],
-                     pProp->m_vOrigin, pProp->m_angAngles, frustum );
+                     pProp->m_vOrigin, pProp->m_angAngles, frustum, pProp );
     }
 
     const int nPropsThisPass = g_VisibleModels.Count();
@@ -3540,7 +4075,7 @@ void DrawStaticProps( IMatRenderContext *pRenderContext )
             continue;
 
         GatherModel( g_EntityModelCache[e], pEnt->m_vOrigin,
-                     pEnt->m_angAngles, frustum );
+                     pEnt->m_angAngles, frustum, NULL );
     }
 
     g_nPropsDrawn += nPropsThisPass;
@@ -3841,13 +4376,19 @@ void ReportLastFrame()
          g_nAmbientSampled, g_flAmbientMin, g_flAmbientMax,
          WorldLightCount(), g_nModelLightsSet,
          g_nAmbientNeighborFallback, g_nAmbientGreyFallback );
-    Msg( "HL2U: world: model lights - %d PVS-culled, %d occluded, %d in leaf cube; "
-         "sun on %d, sun cut by leaf %d / by trace %d; %d trace(s), %d resolved, "
-         "%d cached; resolve %.2f ms this frame, %.2f ms worst\n",
+    // Two lines: OSReport truncates one this long.
+    Msg( "HL2U: world: model lights - %d PVS-culled, %d occluded, %d in leaf cube, "
+         "%d folded into cube; %d static prop(s) on 162 samples; "
+         "sun on %d, sun cut by leaf %d / by trace %d\n",
          g_nModelLightsPvsCulled, g_nModelLightsOccluded, g_nModelLightsInCube,
-         g_nModelsSunlit, g_nModelsSunNoSkyLeaf, g_nModelsSunOccluded,
+         g_nModelLightsFolded, g_nModelsSpherical,
+         g_nModelsSunlit, g_nModelsSunNoSkyLeaf, g_nModelsSunOccluded );
+    Msg( "HL2U: world: model light cache - %d trace(s), %d resolved, %d cached, "
+         "%d deferred; resolve %.2f ms this frame, %.2f ms worst, %.0f ms total\n",
          g_nModelLightTraces, g_nModelLightsResolved, g_ModelLightCache.Count(),
-         g_flModelLightResolveMs, g_flModelLightResolveWorstMs );
+         g_nModelLightsDeferred,
+         g_flModelLightResolveMs, g_flModelLightResolveWorstMs,
+         g_flModelLightResolveTotalMs );
     Msg( "HL2U: world: prop draw calls %d (%d material bind(s))\n",
          g_nPropDrawCalls, g_nPropMaterialBinds );
     Msg( "HL2U: world: prop meshes %d opaque, %d translucent across %d prop(s), "

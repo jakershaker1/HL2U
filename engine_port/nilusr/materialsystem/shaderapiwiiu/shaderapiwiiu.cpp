@@ -1708,18 +1708,17 @@ public:
     // Dynamic lights.
     //
     // The ambient cube gives a model its base shading; these are what put a
-    // highlight on the side facing the sun, or a lamp. Only directional lights
-    // are honoured so far - that is light_environment, which is the dominant
-    // light on anything outdoors. Point and spot lights need an attenuation
-    // term and a per-vertex position difference, and adding them half-done
-    // would light props from the wrong place rather than not at all.
+    // highlight on the side facing the sun, or a lamp. Four of them, as on
+    // Valve's DX9 path (r_worldlights 4), and all three kinds - directional,
+    // point and spot. Until docs/WORLD.md 9.14.7 only directional lights were
+    // honoured and two slots existed, so every correctly chosen indoor light
+    // was uploaded as black.
     //
-    // Registers follow Source's spacing: light i starts at
-    // VERTEX_SHADER_LIGHTS + 5*i, because that is the stride cLightInfo uses.
-    // Only the first two slots of each are filled here (colour, then direction);
-    // the other three are position, spot parameters and attenuation. Keeping
-    // the stride costs nothing and means real Source microcode would find its
-    // constants where it expects them.
+    // Registers and their contents are Valve's: light i occupies
+    // VERTEX_SHADER_LIGHTS + 5*i .. +4, packed exactly as
+    // CShaderAPIDx8::CommitVertexShaderLighting does (see CommitLights), so the
+    // Latte vertexlit shaders evaluate the same cLightInfo layout
+    // common_vs_fxc.h's VertexAttenInternal / CosineTermInternal read.
     //--------------------------------------------------------------------------
     virtual int GetMaxLights() const override { return MAX_DYNAMIC_LIGHTS; }
 
@@ -1754,44 +1753,95 @@ private:
     //--------------------------------------------------------------------------
     // Uploads the light state the shaders read.
     //
-    // A disabled light is written as a black colour rather than skipped. The
-    // shader then evaluates it and adds nothing, which is cheaper than the
-    // branch it would otherwise need and - more importantly - means a stale
-    // light from a previous draw cannot survive into this one.
+    // Transcribed from CShaderAPIDx8::CommitVertexShaderLighting
+    // (shaderapidx9/shaderapidx8.cpp:11035) with the LightDesc_t -> D3DLIGHT
+    // step of CShaderAPIDx8::SetLight (:8670) folded in. Per light, five
+    // registers:
+    //
+    //   +0  colour.rgb, w = 1 for directional          (cLightInfo.color)
+    //   +1  direction,  w = 1 for spot                 (cLightInfo.dir)
+    //   +2  position, 1                                (cLightInfo.pos)
+    //   +3  exponent, stopdot, stopdot2, 1/(stopdot-stopdot2)  (spotParams)
+    //   +4  attenuation 0, 1, 2, 0                     (atten)
+    //
+    // The two w codes are what VertexAttenInternal lerps on, so one branchless
+    // evaluation in the shader serves all three types. Valve's SortLights only
+    // orders lights by type for its static-flow-control combos; the Latte
+    // shaders evaluate all four unconditionally, so order does not matter.
+    //
+    // A disabled light is written as a black DIRECTIONAL light rather than
+    // skipped - Valve skips it with a loop count, this shader cannot. Black
+    // alone is not enough: the shader still evaluates the light, and a
+    // position on top of the vertex or a zero attenuation would make the
+    // product black * NaN = NaN. So a disabled slot also gets a far position,
+    // constant attenuation 1 and Valve's own non-spot spot parameters, and
+    // the directional code makes the attenuation exactly 1. A stale light
+    // from a previous draw still cannot survive into this one.
     //--------------------------------------------------------------------------
     void CommitLights()
     {
         for (int i = 0; i < MAX_DYNAMIC_LIGHTS; ++i)
         {
-            const LightDesc_t& light = m_Lights[i];
-            const bool bOn = (light.m_Type == MATERIAL_LIGHT_DIRECTIONAL);
+            const LightDesc_t& desc = m_Lights[i];
 
-            const float colour[4] =
+            Vector4D lightState[5];
+            const bool bOn = (desc.m_Type == MATERIAL_LIGHT_POINT ||
+                              desc.m_Type == MATERIAL_LIGHT_SPOT ||
+                              desc.m_Type == MATERIAL_LIGHT_DIRECTIONAL);
+            if (!bOn)
             {
-                bOn ? light.m_Color.x : 0.0f,
-                bOn ? light.m_Color.y : 0.0f,
-                bOn ? light.m_Color.z : 0.0f,
-                0.0f,
-            };
-
-            // Source stores the direction the light travels. The shader wants
-            // the direction *to* the light, which is what N dotted against it
-            // has to be, so it is negated here rather than in microcode.
-            //
-            // w is zero so the shader's DOT4 behaves as a three-component dot:
-            // the normal's w is zeroed by its attribute mask for the same
-            // reason. That saves needing a separate DOT3 form.
-            const float dir[4] =
+                lightState[0].Init(0.0f, 0.0f, 0.0f, 1.0f);
+                lightState[1].Init(0.0f, 0.0f, -1.0f, 0.0f);
+                lightState[2].Init(0.0f, 0.0f, 1.0e6f, 1.0f);
+                lightState[3].Init(0.0f, 1.0f, 1.0f, 1.0f);
+                lightState[4].Init(1.0f, 0.0f, 0.0f, 0.0f);
+            }
+            else
             {
-                bOn ? -light.m_Direction.x : 0.0f,
-                bOn ? -light.m_Direction.y : 0.0f,
-                bOn ? -light.m_Direction.z : 0.0f,
-                0.0f,
-            };
+                // The first one is the light color (and light type code on DX9)
+                float w = (desc.m_Type == MATERIAL_LIGHT_DIRECTIONAL) ? 1.0f : 0.0f;
+                lightState[0].Init(desc.m_Color.x, desc.m_Color.y, desc.m_Color.z, w);
 
-            const int nBase = VERTEX_SHADER_LIGHTS + i * LIGHT_REGISTER_STRIDE;
-            SetVertexShaderConstant(nBase + 0, colour, 1, false);
-            SetVertexShaderConstant(nBase + 1, dir, 1, false);
+                // The next constant holds the light direction (and light type code on DX9)
+                w = (desc.m_Type == MATERIAL_LIGHT_SPOT) ? 1.0f : 0.0f;
+                lightState[1].Init(desc.m_Direction.x, desc.m_Direction.y,
+                                   desc.m_Direction.z, w);
+
+                // The next constant holds the light position
+                lightState[2].Init(desc.m_Position.x, desc.m_Position.y,
+                                   desc.m_Position.z, 1.0f);
+
+                // The next constant holds exponent, stopdot, stopdot2, 1 / (stopdot - stopdot2)
+                if (desc.m_Type == MATERIAL_LIGHT_SPOT)
+                {
+                    // SetLight's D3DLIGHT clamps first.
+                    float flTheta = desc.m_Theta;
+                    float flPhi = desc.m_Phi;
+                    if (flPhi > M_PI)
+                        flPhi = M_PI;
+
+                    // "This piece of crap line of code is because if theta gets
+                    // too close to phi, we get no light at all."
+                    if (flTheta - flPhi > -1e-3)
+                        flTheta = flPhi - 1e-3;
+
+                    const float stopdot = cosf(flTheta * 0.5f);
+                    const float stopdot2 = cosf(flPhi * 0.5f);
+                    const float oodot = (stopdot > stopdot2) ? 1.0f / (stopdot - stopdot2) : 0.0f;
+                    lightState[3].Init(desc.m_Falloff, stopdot, stopdot2, oodot);
+                }
+                else
+                {
+                    lightState[3].Init(0, 1, 1, 1);
+                }
+
+                // The last constant holds attenuation0, attenuation1, attenuation2
+                lightState[4].Init(desc.m_Attenuation0, desc.m_Attenuation1,
+                                   desc.m_Attenuation2, 0.0f);
+            }
+
+            SetVertexShaderConstant(VERTEX_SHADER_LIGHTS + i * LIGHT_REGISTER_STRIDE,
+                                    lightState[0].Base(), 5, false);
         }
     }
 
@@ -2338,7 +2388,7 @@ private:
     // Two directional lights. Source allows four; the limit here is what
     // the vertex shader evaluates, and raising it is a shader change plus
     // this constant rather than a design change.
-    static const int MAX_DYNAMIC_LIGHTS = 2;
+    static const int MAX_DYNAMIC_LIGHTS = 4;   // r_worldlights; cLightInfo[4]
 
     // Registers per light, matching Source's cLightInfo stride.
     static const int LIGHT_REGISTER_STRIDE = 5;

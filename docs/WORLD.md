@@ -3829,18 +3829,160 @@ there while the floor luxel below, through `TexLightToLinear`, is 0.230, and the
 two pass through different shaders and different overbright conventions. The
 citizen reads darker than the floor beside her.
 
-**Still open from this:**
+**Still open from this** (the first three are settled in §9.14.7):
 
-- **Point and spot lights do not render** (`CommitLights`, directional only),
-  so the lights this now selects correctly indoors have no visible effect yet.
-  That is the backend's job (RENDERER.md), not selection's.
-- **Sample points under terrain**: track props whose bounds centre is below the
-  displacement lose the sun and read nearly black (their cube is sampled there
-  too). Valve uses the same centre, so this may be faithful; it needs a PC
-  comparison before it is "fixed".
+- ~~**Point and spot lights do not render**~~ - they do now (§9.14.7 A).
+- ~~**Sample points under terrain**~~ - models are lit from Valve's lighting
+  origin, and static props take Valve's 162-sample ambient (§9.14.7 C); the
+  black ground under the tracks was a displacement-lightmap bug.
+- ~~Valve folds the lights that do not make the four into the ambient cube;
+  the port drops them~~ - folded now (§9.14.7 B).
 - **Grates and windows** block the sun here and not in Valve (above).
-- Valve folds the lights that do not make the four into the ambient cube
-  (`AddWorldLightToLightCube`); the port drops them.
+
+### 9.14.7 The rest of the lighting model: what Valve actually draws
+
+§9.14.6 was right about *which* lights may reach a model and wrong about the
+result: indoors the citizen and the cage fences went from sunlit to nearly
+black, and outdoors the track props went black while standing in sun. Four
+separate things, each settled against Valve's source rather than by eye.
+
+**A. Point and spot lights never rendered.** `CommitLights` (shaderapiwiiu.cpp)
+honoured only directional lights, in two slots, so every light §9.14.6 chose
+correctly indoors was uploaded as black. It is now a transcription of
+`CShaderAPIDx8::CommitVertexShaderLighting` with `SetLight`'s
+`LightDesc_t` -> `D3DLIGHT` step folded in: four lights, five registers each at
+C27..C46 (colour + directional code, direction + spot code, position, spot
+parameters, attenuation) - including Valve's "if theta gets too close to phi we
+get no light at all" clamp, without which a 180-degree surface light comes out
+dark. The four vertexlit Latte shaders evaluate Valve's own HLSL
+(`common_vs_fxc.h` `VertexAttenInternal` * `CosineTermInternal` * colour) for
+each slot. That HLSL is already branchless - it lerps on the two w codes - so
+it transcribes into straight-line ALU groups, one ALU clause per light to stay
+under the clause limit, with `pow` as `EXP_IEEE(LOG_CLAMPED(x) * e)`. A disabled
+slot is a black *directional* light with a far position and constant
+attenuation 1: Valve skips disabled lights with a loop count, this shader
+evaluates all four, and black times NaN is NaN.
+
+The lights themselves now come out of `WorldLightToMaterialLight`
+(l_studio.cpp:176), transcribed: a surface light is a 180-degree spot with
+quadratic 1, a light with no attenuation gets constant 1. The port had been
+uploading surface lights as points with three zero coefficients.
+
+And the light data had a loader gap under it. Valve's `Mod_LoadWorldlights`
+ends with a fixup (modelloader.cpp:1209) the port never had: a point or spot
+stating no attenuation gets quadratic 1, a spot exponent of 0 becomes 1, and
+**every radius below 1 is replaced by `ComputeLightRadius`**. Every one of
+d1_trainstation_01's 1273 lights is stored with radius 0, and Valve's selection
+tests a light's reach against that radius - so without the fixup almost nothing
+reaches anything. It is now in `LoadWorldLights` (bsp_load.cpp), verbatim.
+
+**B. Lights that do not make the four go into the cube.** The selection is now
+a transcription of `AddWorldLightToLightingState` (lightcache.cpp:1350) with
+`LightIntensityAndDirectionInBox` (r_oldlightselection 0), the slot
+replacement by `FindDarkestWorldLight`, the `illum` grey-scale ranking and
+`AddWorldLightToLightCube` for whatever is ejected or too dim. The female_07
+view folds 4605 lights into cubes that §9.14.6 simply dropped.
+
+**C. Static props are lit the way Valve lights static props.** Two differences,
+both Valve's and both measured before building:
+
+- *Where from.* Not the bounds centre: the lump's lighting origin when
+  `STATIC_PROP_USE_LIGHTING_ORIGIN` is set (7 props on this map), otherwise the
+  model's `$illumposition` moved into place (`R_ComputeLightingOrigin`,
+  l_studio.cpp:336) - entities too.
+- *The ambient term.* At `r_radiosity` 4 (Valve's default) a static prop does
+  not use the leaf ambient cube at all: `ComputeAmbientFromSphericalSamples`
+  (lightcache.cpp:628) casts 162 `R_LightVec` rays (`g_anorms`) and takes each
+  hit surface's average lightmap colour times its reflectivity, or the sky
+  ambient light where it reaches sky. That is what makes a prop look like the
+  surfaces around it. Transcribed, through the same vendored `R_LightVec`.
+  Since this cube does not contain vrad's surface lights, a static prop does not
+  skip `DWL_FLAGS_INAMBIENTCUBE` lights; an entity, on the leaf cube, still does.
+- Baked prop lighting was checked first and does not exist here:
+  d1_trainstation_01 is BSP version 19, its pak lump holds 384 .vmt and 77 .vtf
+  and no `.vhv`, and there are no prop-lighting lumps. Runtime lighting is what
+  Valve draws on this map.
+
+The black ground under the tracks was not lighting at all: the two terrain
+displacements were drawn with no lightmap, because the upload's size guard
+(`UploadLightmaps`) was still the brush cap of 35 luxels from before
+displacements existed ("2 surface(s) skipped, lightmap larger than 35x35").
+It is now `MAX_LIGHTMAP_DIM_INCLUDING_BORDER` (128).
+
+**D. Ambient vs lightmap brightness, settled from the shaders.** Neither half
+was Valve's. In Valve's LDR path everything is linear in the shader and
+encoded once by the sRGB framebuffer write:
+
+- World: the lightmap page holds `0.5 * L^(1/2.2)` (`LinearToLightmap`,
+  overbright 2); LightmappedGeneric reads it **through sRGB** (dx9 helper:
+  `EnableSRGBRead( SHADER_SAMPLER1, true )` when HDR is off) and multiplies by
+  `LIGHT_MAP_SCALE = GammaToLinearFullRange(2.0)`, which gives back exactly `L`.
+  Displayed: `albedo_gamma * L^(1/2.2)`.
+- Models: `albedo_linear * (cube + lights)`, encoded:
+  `albedo_gamma * (cube + lights)^(1/2.2)`.
+
+This port has no sRGB anywhere (`SupportsSRGB()` is false; textures and
+framebuffer are plain RGBA8), so it was computing `albedo_gamma * texel` for the
+world - **half** of Valve's brightness - and `albedo_gamma * L` for models,
+linear light applied to gamma albedo, which crushes everything below 1. Now
+`lightmapped.psh`, `lightmapped_detail.psh` and `worldvertextransition.psh`
+double the lightmap term (exactly Valve's result in gamma space), and the
+vertexlit shaders raise the summed lighting to `1/2.2` per vertex. Check: the
+female_07 floor luxel is `TexLightToLinear` 0.230 (§9.14.6); `0.230^(1/2.2)` =
+0.513, and the floor went from a mean of 33 to 65 - the doubling, as computed.
+
+**Cost.** A static prop's full resolve is ~460 `R_LightVec` traces (162 ambient
+samples plus every visible light), about 20 ms on Espresso; the first frame of
+the female_07 view met 31 of them and took 664 ms. So full static resolves are
+rationed to 6 ms of each frame (always allowing one); a prop not yet resolved
+draws that frame on provisional lighting (the entity path) and settles a few
+frames later. Cemu C, same three views:
+
+```
+                        before (b4ed825)   9c5ae0e (9.14.6)   this
+props, frame 120         6.59 ms            1.34 ms            1.75-2.10 ms
+worst frame resolving       -                 16.9 ms          27.6 ms (664 ms unrationed)
+resolve total, 120 frames   -                    -             678 ms (female_07)
+frame TOTAL, frames 1-120  17.69 ms           17.56 ms          21.93 ms
+```
+
+The higher TOTAL is the resolve time spread over the first 120 frames
+(678 / 119 = 5.7 ms); the port only reports twice, at frame 1 and frame 120, so
+there is no later steady-state number. `props` rose ~0.7 ms: 20 light
+constants per draw instead of 4.
+
+**What it looks like** (`compare3_*.png`: before | 9.14.6 | this, Cemu C).
+Region means, before / 9.14.6 / this:
+
+```
+female_07  floor           33 / 33 / 65        citizen face   158 / 18 / 54
+           fence post     156 / 11 / 42
+lockers    locker side      3 /  3 / 96-171    cart top        75 /  8 / 49-61
+train002   ground between tracks   0 / 0 / 96 (drawn at last)
+           tie row         55 /  5 / 58        tank car        71 / 71 / 62 (sunlit)
+```
+
+Census: the `model lights` line gains `folded into cube` and `static prop(s) on
+162 samples`; a second line, `model light cache`, carries traces, resolves,
+deferred and resolve time (one line was long enough for OSReport to cut it
+off). The per-instance `modellight` line says which ambient path a model took
+and its cube luminance.
+
+**Not verified / still open:**
+
+- **Read-port constraints.** The new ALU groups keep to the patterns the
+  existing shaders use (per source position, one register or distinct
+  channels), but Cemu recompiles Latte and would not show a violation. Real
+  hardware has not run these shaders.
+- **$halflambert** (HL2's characters set it) is not applied: Valve's vertex
+  shader takes it per material, the Wii U combos do not have it.
+- **Lightstyle (switchable) lights** are still skipped (style != 0).
+- **Grates and windows** still block the sun's trace here (§9.14.6).
+- No PC reference images; the comparison is against Valve's code, not its
+  pixels.
+- The world doubling changes every lit surface in the game. It is Valve's
+  arithmetic, but nothing else has been re-checked against it yet (decals,
+  overlays, water use other shaders).
 
 ---
 
@@ -4631,7 +4773,7 @@ Independent of the BSP work, and mostly small. These are the changes that stop
 | ~~**`ComputeVertexFormat`**~~ | ~~Returns `VERTEX_POSITION` regardless of snapshot~~ — done: aggregates the formats the passes' shaders declare, with the DX9 backend's logic (RENDERER.md §10) | `shaderapiwiiu.cpp` |
 | **`GetDynamicMesh` override args** | Ignores `pVertexOverride`/`pIndexOverride`, which is how the engine batches static props | `shaderapiwiiu.cpp` |
 | **`BeginCastBuffer` 32-bit indices** | Silently ignored. A large static world mesh is where 16 bits stops being enough | `gx2_mesh.cpp` |
-| **`ModInit()` / `UpdateConfig()`** | Deliberately skipped because they funnel into a full material reload that was unsafe with nothing mounted. Content is mounted now; revisit | `main.cpp` |
+| ~~**`ModInit()` / `UpdateConfig()`**~~ | ~~Deliberately skipped~~ — done: `main.cpp` now runs them on Valve's route and in Valve's order (ENGINE_BRINGUP §9.9, task 7) | `main.cpp` |
 | **Render targets** | Blocks water reflection, refraction and monitors. `SetRenderTarget` only ever binds the back buffer. Also blocks `CopyRenderTargetToTexture` and `SetHeightClipMode` from RENDERER.md §10.1 | M6 |
 
 The last row is the only genuinely large one, and no world phase above depends on

@@ -26,6 +26,13 @@
 ; moving it into the distance must not change how opaque it is. That is why
 ; groups 2, 4 and 5 write only xyz.
 
+; x2 on the lightmap term: Valve's LDR LightmappedGeneric reads the lightmap
+; through sRGB and multiplies by LIGHT_MAP_SCALE = GammaToLinearFullRange(2)
+; (shaderapidx8.cpp GetLightMapScaleFactor). With the page holding
+; 0.5 * L^(1/2.2) (LinearToLightmap, overbright 2), that is exactly
+; albedo_gamma * 2 * texel in this port's gamma-space pipeline. Without it the
+; whole world drew at half Valve's brightness (docs/WORLD.md 9.14.7).
+
 ; $MODE = "UniformRegister"
 
 ; $NUM_SPI_PS_INPUT_CNTL = 3
@@ -50,14 +57,17 @@
     2  x: MUL R3.x, R3.x, R4.x
        y: MUL R3.y, R3.y, R4.y
        z: MUL R3.z, R3.z, R4.z
-    3  x: MUL R3.x, R3.x, R2.x
+    3  x: ADD R3.x, R3.x, R3.x
+       y: ADD R3.y, R3.y, R3.y
+       z: ADD R3.z, R3.z, R3.z
+    4  x: MUL R3.x, R3.x, R2.x
        y: MUL R3.y, R3.y, R2.y
        z: MUL R3.z, R3.z, R2.z
        w: MUL R3.w, R3.w, R2.w
-    4  x: ADD R7.x, R3.x, -C0.x
+    5  x: ADD R7.x, R3.x, -C0.x
        y: ADD R7.y, R3.y, -C0.y
        z: ADD R7.z, R3.z, -C0.z
-    5  x: MULADD R3.x, R7.x, R1.z, C0.x
+    6  x: MULADD R3.x, R7.x, R1.z, C0.x
        y: MULADD R3.y, R7.y, R1.z, C0.y
        z: MULADD R3.z, R7.z, R1.z, C0.z
 02 EXP_DONE: PIX0, R3.xyzw
