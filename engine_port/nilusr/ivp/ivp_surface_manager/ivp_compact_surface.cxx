@@ -46,7 +46,14 @@ void IVP_Compact_Surface::byte_swap()
 
 void IVP_Compact_Surface::byte_swap_all(IVP_BOOL swap_points, int point_estimate)
 {
-#if defined (__POWERPC__)
+// HL2U: "swap first, then walk" is the order for a big-endian host reading
+// little-endian data - the 360's case, where the compiler predefined
+// __POWERPC__. devkitPPC's GCC predefines __PPC__ instead, so on Espresso
+// neither this nor the WIN32 branch was compiled and byte_swap_all swapped
+// nothing but points: the first offset_ledgetree_root it followed was still
+// in disk order and it faulted (docs/PHYSICS.md, run 1). VALVE_BIG_ENDIAN is
+// this tree's own big-endian define.
+#if defined (__POWERPC__) || defined( VALVE_BIG_ENDIAN )
 	byte_swap();
 #endif
 
@@ -59,15 +66,12 @@ void IVP_Compact_Surface::byte_swap_all(IVP_BOOL swap_points, int point_estimate
 			// IVP_U_BigVector is a pointer array
 			IVP_U_BigVector<IVP_Compact_Poly_Point> swapped_points(point_estimate);
 
-			const IVP_Compact_Ledge* ledge = ltn->get_compact_hull(); //returns const only?!
-
-			if(ledge != NULL)
-			{
-				//
-				// just swap the convex hull ledge, no recursion
-				//
-				const_cast<IVP_Compact_Ledge*>(ledge)->byte_swap_all(&swapped_points);
-			}
+			// HL2U: the root's hull is no longer swapped here. On the swap-first
+			// path this read the root node's offset_compact_ledge before the node
+			// itself was swapped (wood_crate001a.phy: 0xb0feffff, the disk-order -336),
+			// and faulted (docs/PHYSICS.md, run 2). The node walk below now swaps
+			// every node's ledge, this one included - see
+			// IVP_Compact_Ledgetree_Node::byte_swap_all.
 
 			//
 			// recursively swap the ledgetree

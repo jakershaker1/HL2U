@@ -19,7 +19,13 @@
     #define IVP_EXP_FOR_ONE 0x7f
     inline int PFM_LD(float a){ return ((p_float_ieee *)&(a))->ln.exp - IVP_EXP_FOR_ONE; };
 #else
-#	if defined(POSIX) || defined(WIN32)
+// HL2U: these two unions overlay bitfields and two ints on an IEEE double,
+// so which one applies is a question of byte order, not of OS. POSIX selected
+// the little-endian one on big-endian Espresso, where it read the exponent
+// out of the low mantissa word: p_double_ieee(1.0).ln.exp came back 0, not
+// 0x3ff, PFM_LD(8.0) was -1023 and IVP_Fast_Math::isqrt(100) was -3.2e204
+// (docs/PHYSICS.md, run 1). VALVE_BIG_ENDIAN hands it to the big-endian one.
+#	if ( defined(POSIX) || defined(WIN32) ) && !defined( VALVE_BIG_ENDIAN )
 
 union p_double_ieee {
 	IVP_DOUBLE val;
@@ -38,7 +44,7 @@ union p_double_ieee {
 inline int PFM_LD(double a){ return ((p_double_ieee *)&(a))->ln.exp - IVP_EXP_FOR_ONE; };
 #	endif
 
-#	if defined(SUN) || defined(SUN4) || defined(__POWERPC__) || defined(GEKKO) 
+#	if defined(SUN) || defined(SUN4) || defined(__POWERPC__) || defined(GEKKO) || defined( VALVE_BIG_ENDIAN ) // HL2U: see above
 union p_double_ieee {
 	double val;
 	struct {

@@ -211,7 +211,7 @@ static void ProcessPoint( IVP_Compact_Poly_Point& point, IVP_U_BigVector<IVP_Com
 
 void IVP_Compact_Ledge::byte_swap_all(IVP_U_BigVector<IVP_Compact_Poly_Point>* pre_swapped_points)
 {
-#if defined (__POWERPC__)
+#if defined (__POWERPC__) || defined( VALVE_BIG_ENDIAN ) // HL2U: see IVP_Compact_Surface::byte_swap_all
 	byte_swap();
 #endif
 
@@ -222,7 +222,7 @@ void IVP_Compact_Ledge::byte_swap_all(IVP_U_BigVector<IVP_Compact_Poly_Point>* p
 
 	for ( int j = 0; j < n_triangles; ++j)
 	{
-#if defined (__POWERPC__)
+#if defined (__POWERPC__) || defined( VALVE_BIG_ENDIAN ) // HL2U: see IVP_Compact_Surface::byte_swap_all
 		triangles[j].byte_swap();
 #endif
 
@@ -266,12 +266,24 @@ void IVP_Compact_Ledgetree_Node::byte_swap()
 
 void IVP_Compact_Ledgetree_Node::byte_swap_all(IVP_U_BigVector<IVP_Compact_Poly_Point>* pre_swapped_points)
 {
-#if defined (__POWERPC__)
+#if defined (__POWERPC__) || defined( VALVE_BIG_ENDIAN ) // HL2U: see IVP_Compact_Surface::byte_swap_all
 	//
 	// swaps offsets and data, so we can recurse and not crash!!
 	//
 	byte_swap();
 #endif
+
+	// HL2U: swap the ledge this node points at - its terminal ledge, or the
+	// hull of its subtree. Upstream swapped only the root's hull (from
+	// IVP_Compact_Surface::byte_swap_all), so a surface with more than one
+	// convex piece kept every other ledge, triangle and point in disk order:
+	// all 2033 ledges of d1_trainstation_01's world collide (docs/PHYSICS.md).
+	// Here the offset is native on both paths: after byte_swap() above on the
+	// swap-first path, before the one below on the WIN32 path.
+	if (offset_compact_ledge)
+	{
+		const_cast<IVP_Compact_Ledge*>(get_compact_hull())->byte_swap_all(pre_swapped_points);
+	}
 
 	// recurse
 	if (!is_terminal())
