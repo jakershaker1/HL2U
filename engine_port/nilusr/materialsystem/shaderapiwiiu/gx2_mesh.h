@@ -50,9 +50,19 @@ namespace gx2
         // discard scratch and says so once, rather than letting a future
         // writer run off the end of a texcoord and into TANGENT_S. Raise this
         // number when something needs the slot; the log will say when.
-        VTX_SUPPORTED_TEXCOORDS     = 2,
+        //
+        // HL2U (R15-S): three slots now, for EyeGlint. studiorender's glint
+        // build (r_studioflex.cpp RenderGlintTexture) writes TexCoord2f(0),
+        // TexCoord2fv(1) and TexCoord3fv(2) - the third is the glint colour, a
+        // float3 - and EyeGlint's vertex shader reads all three. Slot 2 is
+        // therefore 12 bytes wide, which an 8-byte slot cannot hold, so the
+        // block is padded by one more slot's worth (8 bytes) before TANGENT_S.
+        // That keeps every later field exactly as 8- and 16-byte aligned as it
+        // was (BONE_WEIGHT at 96, USER_DATA at 112) and the stride at 128: the
+        // pad takes up what the stride rounding was already wasting.
+        VTX_SUPPORTED_TEXCOORDS     = 3,
 
-        VTX_OFFSET_TANGENT_S        = VTX_OFFSET_TEXCOORD + (VTX_SUPPORTED_TEXCOORDS * 8), // float4
+        VTX_OFFSET_TANGENT_S        = VTX_OFFSET_TEXCOORD + (VTX_SUPPORTED_TEXCOORDS * 8) + 8, // float4
         VTX_OFFSET_TANGENT_T        = VTX_OFFSET_TANGENT_S + 16,          // float4
         VTX_OFFSET_BONE_WEIGHT      = VTX_OFFSET_TANGENT_T + 16,          // float2
         VTX_OFFSET_BONE_INDEX       = VTX_OFFSET_BONE_WEIGHT + 8,         // ubyte4

@@ -462,6 +462,62 @@ references by symbol — the same trap as `EXPOSE_SINGLE_INTERFACE_GLOBALVAR`. A
 object file containing shaders must be in `HL2U_WHOLE_ARCHIVE_LIBS` or the linker
 drops it and the shader dictionary comes up empty.
 
+### 5.7 The engine's own materials' shaders (R15-S, 2026-10-03)
+
+When Valve's engine starts (`engine` in `hl2u_map.txt`, ENGINE_BRINGUP Â§9.14) its
+`InitDebugMaterials`, `CStudioRender::InitDebugMaterials` and `CMaterialSystem`
+create materials on eleven shaders the backend did not have, and each degraded
+to the wireframe fallback. All eleven are now registered, as bespoke port shaders
+in `shaderwiiu/` over programs in `shaders/latte/`, transcribed from Valve's
+`stdshaders/*.cpp` and `.fxc` with the render state unchanged:
+
+| Shader | File | Programs | State of the port's half |
+|---|---|---|---|
+| `WriteZ` | `wiiu_writez.cpp` | the vertex-colour program, colour writes off | complete |
+| `DepthWrite` | `wiiu_depthwrite.cpp` | `depthuv*.vsh` + `depthwrite.psh` / `depthwrite_color.psh` | complete: plain, `$alphatest`, `$color_depth`, rigid and weighted skinning |
+| `Shadow` | `wiiu_shadow.cpp` | `shadow.vsh/psh` | complete (no sRGB, no pixel fog) |
+| `ShadowBuild` | `wiiu_shadowbuild.cpp` | `depthuv*.vsh` + `shadowbuild.psh` | complete, **needs render targets** |
+| `EyeGlint` | `wiiu_eyeglint.cpp` | `eyeglint.vsh/psh` | complete, **needs render targets** |
+| `BufferClearObeyStencil` | `wiiu_bufferclear.cpp` | the clip-space position+colour program | shader complete, **needs stencil state and `ClearBuffersObeyStencil`** |
+| `DebugLuxels`, `Fillrate`, `DebugDepth`, `DebugNormalMap`, `DebugDrawEnvmapMask` | `wiiu_debugshaders.cpp` | `debugluxel`, `fillrate`, `debugdepth`; the textured program | the `mat_*` overlays; unskinned, see the file header |
+
+What the backend still lacks, and what each of those needs from it:
+
+- **Render targets.** `SetRenderTarget` is a stub that leaves the framebuffer
+  bound (`gx2_framebuffer.cpp`), `CopyRenderTargetToTexture[Ex]` are no-op stubs, and
+  nothing can sample a target as a texture. ShadowBuild and EyeGlint draw *into
+  a render target by design*; until one exists they land in the scene (ShadowBuild
+  as additive white, EyeGlint as additive light). Keep
+  `r_shadowrendertotexture` and any eye material that reaches
+  `R_StudioEyeballGlint` (the `Eyes` shader's `$glint`) off until it does.
+- **Stencil.** `gx2_shadowstate.cpp` builds the depth-stencil register with the
+  stencil test off and the `IShaderAPI` stencil setters are no-ops;
+  `ClearBuffersObeyStencil[Ex]` is a no-op, so BufferClearObeyStencil's material
+  resolves but is never drawn. The hook-up is `ShaderUtil()->DrawClearBufferQuad`
+  as `CShaderAPIDx8::ClearBuffersObeyStencilEx` does it, plus the register.
+
+Backend changes this needed, all small: `VTX_SUPPORTED_TEXCOORDS` 2 -> 3 with the
+texcoord block padded so the stride stays 128 and every later field keeps its
+alignment (`gx2_mesh.h`; EyeGlint's third texcoord is the glint colour, a
+float3); `CGX2ProgramCache::MAX_PROGRAMS` 32 -> 64; and the colour-control
+register's colour-write bit now means "colour *or* alpha is written" instead of
+"colour is written" (`gx2_shadowstate.cpp`), so an alpha-only pass writes
+alpha. Constants these shaders set: vertex C47 `cModulationColor` and C48/C49
+the base texcoord transform rows, as in Valve; pixel constants start at C1,
+because the backend rewrites pixel C0 with the fog colour every draw.
+
+Tested under Cemu with a scratch harness (not committed) that drew each shader
+on the d1_trainstation_01 frame: the three occluders (WriteZ, DepthWrite plain
+and alpha-clipped, the clipped one punching a disc-shaped hole in what is drawn
+behind it), rigid and weighted skinned DepthWrite occluders (bent shapes), the
+colour-depth gradient, the blob shadow over a white patch, the glint spot,
+ShadowBuild's white quad (rigid and unskinned), the clear quad and the overlays.
+Not verified: ShadowBuild's alpha channel (invisible without a render target),
+the weighted ShadowBuild combo (its vertex half is the one DepthWrite's weighted
+combo exercises), Shadow's fade by vertex alpha, DebugLuxels with real lightmap
+coordinates, and anything about the skinning combos driven by real StudioRender
+meshes.
+
 ---
 
 ## 6. Vertex data

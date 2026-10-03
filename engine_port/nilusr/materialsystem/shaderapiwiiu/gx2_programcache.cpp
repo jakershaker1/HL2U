@@ -262,6 +262,37 @@ namespace gx2
             },
         };
 
+        // EyeGlint: clip-space position and three texture coordinate sets,
+        // the last a float3 (the glint colour). Slot 2 is 12 bytes wide, which
+        // is why the superset vertex pads its texcoord block (gx2_mesh.h).
+        const ProgramAttrib_t kAttribsEyeGlint[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord0", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord1", 0, VTX_OFFSET_TEXCOORD + 8,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord2", 0, VTX_OFFSET_TEXCOORD + 16,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
         //--------------------------------------------------------------------
         // The registry.
         //
@@ -325,6 +356,59 @@ namespace gx2
               BUILTIN_SHADER_VERTEXLIT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
             { "wiiu_vertexlit_vs", kAnyStaticIndex, 3,
               BUILTIN_SHADER_VERTEXLIT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+
+            // ---- HL2U (R15-S): the engine's own materials' shaders ----------
+
+            // Clip-space position + colour, no transform: what
+            // BufferClearObeyStencil's full-screen quad is drawn with.
+            { "wiiu_clipspace_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_POS_COL, kAttribsPosCol, 2 },
+
+            // The blob shadow, and the procedural eye glint.
+            { "wiiu_shadow_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_SHADOW, kAttribsPosUvCol, 3 },
+            { "wiiu_eyeglint_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_EYEGLINT, kAttribsEyeGlint, 4 },
+
+            // ShadowBuild, by skinning combo like the model shader: dynamic 0
+            // unskinned, 1 rigid, 2 and 3 weighted (three bones is the
+            // two-bone case with a derived third weight of zero).
+            { "wiiu_shadowbuild_vs", kAnyStaticIndex, 0,
+              BUILTIN_SHADER_SHADOWBUILD, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_shadowbuild_vs", kAnyStaticIndex, 1,
+              BUILTIN_SHADER_SHADOWBUILD_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_shadowbuild_vs", kAnyStaticIndex, 2,
+              BUILTIN_SHADER_SHADOWBUILD_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_shadowbuild_vs", kAnyStaticIndex, 3,
+              BUILTIN_SHADER_SHADOWBUILD_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+
+            // DepthWrite. Static 0 is the plain depth pass, static 1 is
+            // $color_depth (depth written as colour); each in the same four
+            // skinning combos.
+            { "wiiu_depthwrite_vs", 0, 0,
+              BUILTIN_SHADER_DEPTHWRITE, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_depthwrite_vs", 0, 1,
+              BUILTIN_SHADER_DEPTHWRITE_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_depthwrite_vs", 0, 2,
+              BUILTIN_SHADER_DEPTHWRITE_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_depthwrite_vs", 0, 3,
+              BUILTIN_SHADER_DEPTHWRITE_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_depthwrite_vs", 1, 0,
+              BUILTIN_SHADER_DEPTHWRITE_COLOR, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_depthwrite_vs", 1, 1,
+              BUILTIN_SHADER_DEPTHWRITE_COLOR_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_depthwrite_vs", 1, 2,
+              BUILTIN_SHADER_DEPTHWRITE_COLOR_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_depthwrite_vs", 1, 3,
+              BUILTIN_SHADER_DEPTHWRITE_COLOR_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+
+            // The diagnostic overlays (DebugLuxels, Fillrate, DebugDepth).
+            { "wiiu_debugluxel_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_DEBUGLUXEL, kAttribsPosUv2Col, 4 },
+            { "wiiu_fillrate_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_FILLRATE, kAttribsPosCol, 2 },
+            { "wiiu_debugdepth_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_DEBUGDEPTH, kAttribsPosCol, 2 },
         };
 
         const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));

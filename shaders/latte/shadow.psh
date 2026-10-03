@@ -1,0 +1,85 @@
+; shadow.psh - the blob shadow's pixel half.
+;
+; Valve's shadow_ps2x.fxc:
+;
+;   samples[0..4]  = tex2D( ShadowSampler, uv, uv+j0, uv-j0, uv+j1, uv-j1 )
+;   coverage       = (samples[0].a + ... + samples[4].a) * 0.2
+;   coverage       = saturate( coverage - vertexColor.a )     // fade-out
+;   result         = 1 + coverage * g_ShadowColor - coverage  // lerp white->colour
+;   return float4( result.rgb, 1 )
+;
+; The five-tap average softens the shadow's edge; j0 and j1 are one texel in x
+; and y (j1 mirrored in y), computed here from the constants rather than
+; interpolated - see shadow.vsh.
+;
+; The blend that consumes this is ZERO, SRC_COLOR: dst * result. White leaves
+; the surface alone, the shadow colour darkens it by coverage.
+;
+; Not done, and why:
+;   - sRGB. Valve reads the texture and writes the framebuffer as sRGB with a
+;     gamma-to-linear'd $color, so the lerp happens in linear light. This
+;     port's textures and framebuffer are not sRGB (SupportsSRGB() is false),
+;     so the lerp is done on the raw values. Coverage 0 and 1 are identical;
+;     the soft edge between them differs slightly in lightness.
+;   - Pixel fog. Valve pulls the result towards white by (1 - fog)^4 so a
+;     distant shadow does not darken fogged pixels. The port's world shaders
+;     fog in the vertex shader and this one has no fog interpolant. Shadows in
+;     fog are a little darker than on PC.
+;
+;   semantic 0  texcoord      -> R0
+;   semantic 1  vertex colour -> R1   (.w fades the shadow)
+;   C1  shadow colour, rgb
+;   C2  (1/width,  1/height, 0, 0)    j0
+;   C3  (1/width, -1/height, 0, 0)    j1
+;
+; Coordinates are built in the first ALU clause and sampled in the TEX clause,
+; since a TEX instruction cannot read a register written in its own clause.
+; Every ALU group does one dependent thing; the tap sum is a chain.
+;
+;   R2..R5   the four offset coordinates     R6..R10  the five samples
+;   R11.x    coverage                        R12      result
+;   R13.x    1 - coverage
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 2
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[1].SEMANTIC = 1
+; $SPI_PS_INPUT_CNTL[1].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "sShadow"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+
+00 ALU:
+    0  x: ADD R2.x, R0.x, C2.x
+       y: ADD R2.y, R0.y, C2.y
+    1  x: ADD R3.x, R0.x, -C2.x
+       y: ADD R3.y, R0.y, -C2.y
+    2  x: ADD R4.x, R0.x, C3.x
+       y: ADD R4.y, R0.y, C3.y
+    3  x: ADD R5.x, R0.x, -C3.x
+       y: ADD R5.y, R0.y, -C3.y
+01 TEX:
+    4  SAMPLE R6.xyzw, R0.xy0x, t0, s0
+    5  SAMPLE R7.xyzw, R2.xy0x, t0, s0
+    6  SAMPLE R8.xyzw, R3.xy0x, t0, s0
+    7  SAMPLE R9.xyzw, R4.xy0x, t0, s0
+    8  SAMPLE R10.xyzw, R5.xy0x, t0, s0
+02 ALU:
+    9  x: ADD R11.x, R6.w, R7.w
+    10 x: ADD R11.x, R11.x, R8.w
+    11 x: ADD R11.x, R11.x, R9.w
+    12 x: ADD R11.x, R11.x, R10.w
+    13 x: MUL R11.x, R11.x, (0x3E4CCCCD, 0.2f)
+    14 x: ADD R11.x, R11.x, -R1.w
+    15 x: MAX R11.x, R11.x, 0.0f
+    16 x: MIN R11.x, R11.x, 1.0f
+    17 x: ADD R13.x, 1.0f, -R11.x
+    18 x: MULADD R12.x, R11.x, C1.x, R13.x
+       y: MULADD R12.y, R11.x, C1.y, R13.x
+       z: MULADD R12.z, R11.x, C1.z, R13.x
+       w: MOV R12.w, 1.0f
+03 EXP_DONE: PIX0, R12.xyzw
+END_OF_PROGRAM

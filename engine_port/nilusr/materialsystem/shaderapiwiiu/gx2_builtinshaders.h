@@ -79,6 +79,37 @@ namespace gx2
         // gx2_programcache.h for why nothing is the worse answer.
         BUILTIN_SHADER_MISSING,
 
+        // HL2U (R15-S): the programs behind the shaders the engine's own
+        // materials need (shaderwiiu/wiiu_shadow.cpp and friends).
+
+        // The blob shadow: five-tap soft edge on the texture's alpha.
+        BUILTIN_SHADER_SHADOW,
+
+        // The procedural eye glint: five gaussian spots, clip-space quads.
+        BUILTIN_SHADER_EYEGLINT,
+
+        // Render-to-texture shadow build: white, alpha from the texture. One
+        // per skinning combo - none, rigid one-bone, up to three bones.
+        BUILTIN_SHADER_SHADOWBUILD,
+        BUILTIN_SHADER_SHADOWBUILD_SKINNED,
+        BUILTIN_SHADER_SHADOWBUILD_WEIGHTED,
+
+        // DepthWrite's texel (for the alpha test), and with $color_depth the
+        // distance over the far plane in red. Same three skinning combos.
+        BUILTIN_SHADER_DEPTHWRITE,
+        BUILTIN_SHADER_DEPTHWRITE_SKINNED,
+        BUILTIN_SHADER_DEPTHWRITE_WEIGHTED,
+        BUILTIN_SHADER_DEPTHWRITE_COLOR,
+        BUILTIN_SHADER_DEPTHWRITE_COLOR_SKINNED,
+        BUILTIN_SHADER_DEPTHWRITE_COLOR_WEIGHTED,
+
+        // The mat_* diagnostic overlays: DebugLuxels (a texture addressed by
+        // the lightmap coordinate), Fillrate (a constant additive colour) and
+        // DebugDepth (clip z or w as a grey).
+        BUILTIN_SHADER_DEBUGLUXEL,
+        BUILTIN_SHADER_FILLRATE,
+        BUILTIN_SHADER_DEBUGDEPTH,
+
         BUILTIN_SHADER_COUNT
     };
 

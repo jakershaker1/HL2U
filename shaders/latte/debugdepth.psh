@@ -1,0 +1,35 @@
+; debugdepth.psh - DebugDepth's pixel half: a grey from the chosen depth.
+;
+; Valve's debugdrawdepth_ps2x.fxc:
+;
+;   z     = saturate( dot( i.zValue, g_ZFilter ) )
+;   color = float4( z, z, z, 1 ) * g_ModulationColor
+;
+; g_ZFilter selects the projected z or the distance (a unit vector in x or y);
+; the modulation colour is white, or cyan for decals.
+;
+;   semantic 0  zValue -> R0
+;   C1  z filter       C2  modulation colour
+;
+; The dot is four wide so its fourth term is zeroed with literal operands
+; rather than left to whatever R0.w holds.
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+00 ALU:
+    0  x: DOT4 R1.x, R0.x, C1.x
+       y: DOT4 ____, R0.y, C1.y
+       z: DOT4 ____, R0.z, C1.z
+       w: DOT4 ____, 0.0f, 0.0f
+    1  x: MAX R1.x, R1.x, 0.0f
+    2  x: MIN R1.x, R1.x, 1.0f
+    3  x: MUL R2.x, R1.x, C2.x
+       y: MUL R2.y, R1.x, C2.y
+       z: MUL R2.z, R1.x, C2.z
+       w: MOV R2.w, 1.0f
+01 EXP_DONE: PIX0, R2.xyzw
+END_OF_PROGRAM

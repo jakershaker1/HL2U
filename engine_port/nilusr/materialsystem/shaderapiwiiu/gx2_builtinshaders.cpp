@@ -20,6 +20,20 @@
 #include "shaders/lightmapped_detail_gsh.h"
 #include "shaders/vertexlitenvmap_gsh.h"
 #include "shaders/debug_magenta_gsh.h"
+#include "shaders/shadow_gsh.h"
+#include "shaders/eyeglint_gsh.h"
+#include "shaders/shadowbuild_gsh.h"
+#include "shaders/shadowbuildskinned_gsh.h"
+#include "shaders/shadowbuildweighted_gsh.h"
+#include "shaders/depthwrite_gsh.h"
+#include "shaders/depthwriteskinned_gsh.h"
+#include "shaders/depthwriteweighted_gsh.h"
+#include "shaders/depthwritecolor_gsh.h"
+#include "shaders/depthwritecolorskinned_gsh.h"
+#include "shaders/depthwritecolorweighted_gsh.h"
+#include "shaders/debugluxel_gsh.h"
+#include "shaders/fillrate_gsh.h"
+#include "shaders/debugdepth_gsh.h"
 
 #include <whb/log.h>
 
@@ -53,6 +67,26 @@ namespace gx2
             { "vertexlitenvmap", g_VertexLitEnvMapShader,
               g_VertexLitEnvMapShaderSize },
             { "debug_magenta",   g_DebugMagentaShader,   g_DebugMagentaShaderSize   },
+            { "shadow",          g_ShadowShader,         g_ShadowShaderSize         },
+            { "eyeglint",        g_EyeGlintShader,       g_EyeGlintShaderSize       },
+            { "shadowbuild",     g_ShadowBuildShader,    g_ShadowBuildShaderSize    },
+            { "shadowbuildskinned", g_ShadowBuildSkinnedShader,
+              g_ShadowBuildSkinnedShaderSize },
+            { "shadowbuildweighted", g_ShadowBuildWeightedShader,
+              g_ShadowBuildWeightedShaderSize },
+            { "depthwrite",      g_DepthWriteShader,     g_DepthWriteShaderSize     },
+            { "depthwriteskinned", g_DepthWriteSkinnedShader,
+              g_DepthWriteSkinnedShaderSize },
+            { "depthwriteweighted", g_DepthWriteWeightedShader,
+              g_DepthWriteWeightedShaderSize },
+            { "depthwritecolor", g_DepthWriteColorShader, g_DepthWriteColorShaderSize },
+            { "depthwritecolorskinned", g_DepthWriteColorSkinnedShader,
+              g_DepthWriteColorSkinnedShaderSize },
+            { "depthwritecolorweighted", g_DepthWriteColorWeightedShader,
+              g_DepthWriteColorWeightedShaderSize },
+            { "debugluxel",      g_DebugLuxelShader,     g_DebugLuxelShaderSize     },
+            { "fillrate",        g_FillrateShader,       g_FillrateShaderSize       },
+            { "debugdepth",      g_DebugDepthShader,     g_DebugDepthShaderSize     },
         };
     }
 

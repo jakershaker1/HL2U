@@ -1,0 +1,91 @@
+; eyeglint.psh - EyeGlint's pixel half: five gaussian spots, summed.
+;
+; Valve's eyeglint_ps2x.fxc, term for term:
+;
+;   uv        = i.tc - i.glintCenter
+;   spot( d ) = saturate( exp( -25 * dot( d, d ) ) )
+;   intensity = spot( uv + (-.25,-.25) ) + spot( uv + (.25,-.25) )
+;             + 5 * spot( uv )
+;             + spot( uv + (-.25, .25) ) + spot( uv + (.25, .25) )
+;   intensity *= 4/9
+;   return float4( intensity * i.glintColor, 1 )
+;
+; The four corner spots and the weighted centre one are a cheap 2x2 supersample
+; of a gaussian: StudioRender draws one small quad per glint and this shades
+; each texel of it.
+;
+; exp is 2^( x * log2(e) ) through the transcendental slot, as the model
+; shader's pow is; the multiplier -25 * log2(e) is folded into one literal.
+; The saturate is dropped: exp of a non-positive number is already in (0, 1].
+;
+; Interpolants, packed by eyeglint.vsh to fit two registers:
+;   semantic 0  (tc.x, tc.y, glintCenter.x, glintCenter.y) -> R0
+;   semantic 1  (glintColor.xyz, 1)                         -> R1
+;
+; One ALU group does one dependent step, so the whole program is a chain; at
+; five taps that is under a hundred slots. No texture is sampled.
+;
+;   R2 uv, R3 offset coordinate, R4 distance term, R5 spot, R6 intensity sum
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 2
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[1].SEMANTIC = 1
+; $SPI_PS_INPUT_CNTL[1].DEFAULT_VAL = 1
+
+00 ALU:
+    0  x: ADD R2.x, R0.x, -R0.z
+       y: ADD R2.y, R0.y, -R0.w
+    1  x: MOV R6.x, 0.0f
+    2  x: ADD R3.x, R2.x, (0xBE800000, -0.25f)
+       y: ADD R3.y, R2.y, (0xBE800000, -0.25f)
+    3  x: DOT4 R4.x, R3.x, R3.x
+       y: DOT4 ____, R3.y, R3.y
+       z: DOT4 ____, 0.0f, 0.0f
+       w: DOT4 ____, 0.0f, 0.0f
+    4  x: MUL R4.x, R4.x, (0xC21044FE, -36.067376f)
+    5  t: EXP_IEEE R5.x, R4.x
+    6  x: ADD R6.x, R6.x, R5.x
+    7  x: ADD R3.x, R2.x, (0x3E800000, 0.25f)
+       y: ADD R3.y, R2.y, (0xBE800000, -0.25f)
+    8  x: DOT4 R4.x, R3.x, R3.x
+       y: DOT4 ____, R3.y, R3.y
+       z: DOT4 ____, 0.0f, 0.0f
+       w: DOT4 ____, 0.0f, 0.0f
+    9  x: MUL R4.x, R4.x, (0xC21044FE, -36.067376f)
+    10 t: EXP_IEEE R5.x, R4.x
+    11 x: ADD R6.x, R6.x, R5.x
+    12 x: DOT4 R4.x, R2.x, R2.x
+       y: DOT4 ____, R2.y, R2.y
+       z: DOT4 ____, 0.0f, 0.0f
+       w: DOT4 ____, 0.0f, 0.0f
+    13 x: MUL R4.x, R4.x, (0xC21044FE, -36.067376f)
+    14 t: EXP_IEEE R5.x, R4.x
+    15 x: MULADD R6.x, R5.x, (0x40A00000, 5.0f), R6.x
+    16 x: ADD R3.x, R2.x, (0xBE800000, -0.25f)
+       y: ADD R3.y, R2.y, (0x3E800000, 0.25f)
+    17 x: DOT4 R4.x, R3.x, R3.x
+       y: DOT4 ____, R3.y, R3.y
+       z: DOT4 ____, 0.0f, 0.0f
+       w: DOT4 ____, 0.0f, 0.0f
+    18 x: MUL R4.x, R4.x, (0xC21044FE, -36.067376f)
+    19 t: EXP_IEEE R5.x, R4.x
+    20 x: ADD R6.x, R6.x, R5.x
+    21 x: ADD R3.x, R2.x, (0x3E800000, 0.25f)
+       y: ADD R3.y, R2.y, (0x3E800000, 0.25f)
+    22 x: DOT4 R4.x, R3.x, R3.x
+       y: DOT4 ____, R3.y, R3.y
+       z: DOT4 ____, 0.0f, 0.0f
+       w: DOT4 ____, 0.0f, 0.0f
+    23 x: MUL R4.x, R4.x, (0xC21044FE, -36.067376f)
+    24 t: EXP_IEEE R5.x, R4.x
+    25 x: ADD R6.x, R6.x, R5.x
+    26 x: MUL R6.x, R6.x, (0x3EE38E39, 0.44444445f)
+    27 x: MUL R7.x, R6.x, R1.x
+       y: MUL R7.y, R6.x, R1.y
+       z: MUL R7.z, R6.x, R1.z
+       w: MOV R7.w, 1.0f
+01 EXP_DONE: PIX0, R7.xyzw
+END_OF_PROGRAM

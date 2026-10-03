@@ -1,0 +1,28 @@
+; fillrate.psh - Fillrate's pixel half: a constant colour, halved.
+;
+; Valve's fillrate_ps2x.fxc: return g_ColorConstant * (1.0 / 2.0). The shader
+; draws everything in additive blend with a tiny red per draw, so the more
+; times a pixel is drawn the brighter red it is; the halving undoes the 2/255
+; scaling Fillrate.cpp bakes in for 1.7-format pixel shader constants.
+;
+; The constant is C1 here, not Valve's c0: the backend rewrites pixel shader
+; C0 with the fog colour on every draw (CommitFog), after the shader's own
+; dynamic state has run, so a shader constant there would be overwritten.
+;
+; Pairs with debug_transform.vsh, which exports a colour on PARAM0; it is not
+; read, but the pixel shader's input map has to describe what the vertex
+; shader exports.
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+00 ALU:
+    0  x: MUL R0.x, C1.x, (0x3F000000, 0.5f)
+       y: MUL R0.y, C1.y, (0x3F000000, 0.5f)
+       z: MUL R0.z, C1.z, (0x3F000000, 0.5f)
+       w: MUL R0.w, C1.w, (0x3F000000, 0.5f)
+01 EXP_DONE: PIX0, R0.xyzw
+END_OF_PROGRAM

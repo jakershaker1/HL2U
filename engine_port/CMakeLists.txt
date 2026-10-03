@@ -793,7 +793,17 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_character.cpp
             # Wireframe_DX9: the material system's missing-shader fallback,
             # which the engine's debug materials need (section 9.14).
-            nilusr/materialsystem/shaderwiiu/wiiu_wireframe.cpp)
+            nilusr/materialsystem/shaderwiiu/wiiu_wireframe.cpp
+            # The shaders the engine's own materials name (ENGINE_BRINGUP 9.14:
+            # DepthWrite, WriteZ, ShadowBuild, Shadow, EyeGlint,
+            # BufferClearObeyStencil and the mat_* diagnostic overlays).
+            nilusr/materialsystem/shaderwiiu/wiiu_writez.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_depthwrite.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_shadow.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_shadowbuild.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_eyeglint.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_bufferclear.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_debugshaders.cpp)
         target_include_directories(nilusr_shaderwiiu PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
         )
@@ -861,6 +871,37 @@ if(HL2U_USE_VENDORED_NILUSR)
         # missing program still draws in the right place.
         hl2u_add_latte_shader(debug_magenta g_DebugMagentaShader
                               debug_magenta debug_transform)
+        # The engine's own materials' shaders (shaderwiiu/wiiu_shadow.cpp and
+        # friends). depthuv*.vsh are the shared vertex halves - position,
+        # texcoord transform, modulation colour - in unskinned, rigid and
+        # weighted forms; three pixel halves pair with each.
+        hl2u_add_latte_shader(shadow g_ShadowShader)
+        hl2u_add_latte_shader(eyeglint g_EyeGlintShader)
+        hl2u_add_latte_shader(shadowbuild g_ShadowBuildShader
+                              shadowbuild depthuv)
+        hl2u_add_latte_shader(shadowbuildskinned g_ShadowBuildSkinnedShader
+                              shadowbuild depthuvskinned)
+        hl2u_add_latte_shader(shadowbuildweighted g_ShadowBuildWeightedShader
+                              shadowbuild depthuvweighted)
+        hl2u_add_latte_shader(depthwrite g_DepthWriteShader
+                              depthwrite depthuv)
+        hl2u_add_latte_shader(depthwriteskinned g_DepthWriteSkinnedShader
+                              depthwrite depthuvskinned)
+        hl2u_add_latte_shader(depthwriteweighted g_DepthWriteWeightedShader
+                              depthwrite depthuvweighted)
+        hl2u_add_latte_shader(depthwritecolor g_DepthWriteColorShader
+                              depthwrite_color depthuv)
+        hl2u_add_latte_shader(depthwritecolorskinned g_DepthWriteColorSkinnedShader
+                              depthwrite_color depthuvskinned)
+        hl2u_add_latte_shader(depthwritecolorweighted g_DepthWriteColorWeightedShader
+                              depthwrite_color depthuvweighted)
+        # The mat_* diagnostic overlays. DebugLuxels reuses the textured pixel
+        # half; Fillrate the transform vertex half.
+        hl2u_add_latte_shader(debugluxel g_DebugLuxelShader
+                              tex_vertexcolor debugluxel)
+        hl2u_add_latte_shader(fillrate g_FillrateShader
+                              fillrate debug_transform)
+        hl2u_add_latte_shader(debugdepth g_DebugDepthShader)
         # nilusr_bitmap for ImageLoader::GetMemRequired/ImageFormatInfo, which
         # gx2_format.cpp uses to size uploads from the source format rather
         # than assuming 4 bytes per texel.

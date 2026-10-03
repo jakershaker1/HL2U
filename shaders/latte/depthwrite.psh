@@ -1,0 +1,39 @@
+; depthwrite.psh - DepthWrite's pixel half: the texel, for the alpha test.
+;
+; Valve's depthwrite_ps2x.fxc with COLOR_DEPTH 0:
+;
+;   color = float4( 1, 0, 0, 1 );
+;   #if ALPHACLIP
+;       color = tex2D( BaseTextureSampler, i.texCoord0 );
+;       clip( color.a - g_AlphaThreshold );
+;   #endif
+;   return color;
+;
+; With colour writes off - which is how DepthWrite always runs in this mode -
+; the returned colour is never stored; the only thing this program can change
+; is which pixels survive to write depth. That is the clip(), and it is done
+; here the way the model shader does it: the texel's alpha is the program's
+; output alpha, and the pass's hardware alpha test (GX2SetAlphaTest, GEQUAL
+; against the threshold, set from the snapshot) discards the pixel. Same
+; condition as clip( a - threshold ): pass when a >= threshold.
+;
+; A pass without ALPHACLIP does not turn the alpha test on, so the sample is
+; wasted but harmless; DepthWrite binds the standard white texture to keep the
+; sampler defined.
+;
+;   semantic 0  texcoord -> R0
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "sBase"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+
+00 TEX:
+    0  SAMPLE R2.xyzw, R0.xy0x, t0, s0
+01 EXP_DONE: PIX0, R2.xyzw
+END_OF_PROGRAM
