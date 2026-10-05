@@ -76,7 +76,7 @@ API earns its keep — see §4.
 | The port's own `IShader`s | `materialsystem/shaderwiiu/` | `LightmappedGeneric` (+`$detail`), `WorldVertexTransition`, `VertexLitGeneric` (+`$envmap`, +skinning), `UnlitGeneric`, `Modulate`/`DecalModulate`, `Water` (stand-in), `Sky` and `UnlitTwoTexture` by fallback |
 | Shader coverage | — | **87.6%** of the game's 5,205 materials resolve to a real shader (`tools/vmt_shader_census.py`). The rest are sprites, eyes, teeth, cable and refract |
 | Batch limits | `shaderapiwiiu.cpp` | 8192 vertices / 32768 indices, reported through `GetMaxVerticesToRender` / `GetMaxIndicesToRender` |
-| Render targets | `shaderapiwiiu.cpp` | **No** — `SetRenderTarget` only ever binds the back buffer. Blocks water, refraction and monitors |
+| Render targets, viewports, stencil | `gx2_framebuffer.cpp`, `gx2_texture.cpp`, `shaderapiwiiu.cpp` | Yes (§8) — colour targets, D24S8 depth-stencil surfaces, `SetRenderTarget[Ex]`, real viewports and scissor, `CopyRenderTargetToTexture[Ex]`, rectangle clears, dynamic stencil and `ClearBuffersObeyStencil[Ex]`. One colour target at a time; no MSAA, no sampleable depth |
 | ~280 other `IShaderAPI` methods | `shaderapiwiiu_stubs.h` | Inert defaults. Roughly half are capability queries or fixed-function paths where a stub *is* the right answer (§2.1) |
 | Offline assembler | `tools/latte-assembler` | Built, verified byte-identical against wut's reference `.gsh`. Wired into CMake |
 | Shader disassembler | `tools/gsh_dump.py` | Yes — the only check available without a device. Walks the CF program rather than scanning for it |
@@ -114,10 +114,11 @@ both work.
 > uses vertex colour, and select a combo whose attribute table substitutes a
 > constant (`GX2_SEL_MASK(SEL_1, ...)`) when it does not.
 
-What is genuinely missing, by feature: render targets and readback (13),
-HDR/sRGB/tonemapping (11), flashlight/shadows/morph/flex (10), clip planes (9),
-stencil (8), occlusion queries (5), plus pixel-shader combos, scissor and
-separate-alpha blending.
+What is genuinely missing, by feature: readback (`ReadPixels`, and nothing can
+test it under Cemu), HDR/sRGB/tonemapping (11), flashlight/shadows/morph/flex
+(10), clip planes (9), occlusion queries (5), plus pixel-shader combos and
+separate-alpha blending. Render targets, stencil and scissor exist since R16-R
+(§8).
 
 ---
 
@@ -166,8 +167,10 @@ There are therefore two clear paths, and the backend needs both:
   depth/stencil/colour-mask state. The DX9 backend does the same thing;
   `BufferClearObeyStencil` is a real shader in `stdshaders`.
 
-The quad path depends on §5 and §6, so full-surface clear stays the only path
-until M2.
+Both exist (§8.4). A clear whose viewport covers the surface uses the GX2
+clear; anything smaller, and `ClearStencilBufferRectangle`, draws a quad with
+the backend's own clip-space program; `ClearBuffersObeyStencil[Ex]` draws
+Valve's `BufferClearObeyStencil` material through the material system.
 
 ### 3.4 The DRC (gamepad screen)
 
@@ -481,20 +484,18 @@ in `shaderwiiu/` over programs in `shaders/latte/`, transcribed from Valve's
 | `BufferClearObeyStencil` | `wiiu_bufferclear.cpp` | the clip-space position+colour program | shader complete, **needs stencil state and `ClearBuffersObeyStencil`** |
 | `DebugLuxels`, `Fillrate`, `DebugDepth`, `DebugNormalMap`, `DebugDrawEnvmapMask` | `wiiu_debugshaders.cpp` | `debugluxel`, `fillrate`, `debugdepth`; the textured program | the `mat_*` overlays; unskinned, see the file header |
 
-What the backend still lacks, and what each of those needs from it:
+What these were waiting on, and got in R16-R (§8):
 
-- **Render targets.** `SetRenderTarget` is a stub that leaves the framebuffer
-  bound (`gx2_framebuffer.cpp`), `CopyRenderTargetToTexture[Ex]` are no-op stubs, and
-  nothing can sample a target as a texture. ShadowBuild and EyeGlint draw *into
-  a render target by design*; until one exists they land in the scene (ShadowBuild
-  as additive white, EyeGlint as additive light). Keep
-  `r_shadowrendertotexture` and any eye material that reaches
-  `R_StudioEyeballGlint` (the `Eyes` shader's `$glint`) off until it does.
-- **Stencil.** `gx2_shadowstate.cpp` builds the depth-stencil register with the
-  stencil test off and the `IShaderAPI` stencil setters are no-ops;
-  `ClearBuffersObeyStencil[Ex]` is a no-op, so BufferClearObeyStencil's material
-  resolves but is never drawn. The hook-up is `ShaderUtil()->DrawClearBufferQuad`
-  as `CShaderAPIDx8::ClearBuffersObeyStencilEx` does it, plus the register.
+- **Render targets.** ShadowBuild and EyeGlint draw *into a render target by
+  design*. With `SetRenderTargetEx` real they do: a harness pushed an
+  `_rt_Shadows`-like page (ARGB8888, no depth) and an `_rt_eyeglint`-like 32x32
+  (BGRA8888, no depth), drew each shader into it and sampled the result back -
+  the scene is untouched. The engine's studiorender creates `_rt_eyeglint`
+  itself on the engine path.
+- **Stencil.** Dynamic state in the shader API, as in shaderapidx9; and
+  `ClearBuffersObeyStencil[Ex]` draws BufferClearObeyStencil's material through
+  `ShaderUtil()->DrawClearBufferQuad`, verified painting only where the stencil
+  test passes.
 
 Backend changes this needed, all small: `VTX_SUPPORTED_TEXCOORDS` 2 -> 3 with the
 texcoord block padded so the stride stays 128 and every later field keeps its
@@ -708,26 +709,190 @@ happened there and `main.cpp` forced it through `EndLightmapAllocation()`.
 `IsUsingGraphics()` now means "SetMode has built the framebuffer", as in
 `shaderapidx9`, and the standard textures come from `SetMode`; the backend logs
 each one as `standard texture [NAME] -> handle N`. ENGINE_BRINGUP.md §9.9 has
-the whole story. `fullscreen` (`_rt_FullScreen`) still does not exist: it is
-allocated only with `MATERIAL_INIT_ALLOCATE_FULLSCREEN_TEXTURE`, which the
-engine's videomode passes and the port does not yet (§8).
+the whole story. `fullscreen` (`_rt_FullScreen`) is allocated only with
+`MATERIAL_INIT_ALLOCATE_FULLSCREEN_TEXTURE`, which the engine's videomode
+passes and the port's own start-up does not; on the engine path it is a real
+render target (§8.6).
 
 ---
 
-## 8. Render targets
+## 8. Render targets, viewports and stencil (R16-R, 2026-10-03)
 
 HL2 needs more than the backbuffer: `_rt_FullFrameFB` (refract), water
-reflection/refraction, shadow depth, and the power-of-two frame copies.
+reflection/refraction, shadow pages, monitors and the power-of-two frame
+copies. The backend provides them the way `shaderapidx9` does; the method names
+below are `IShaderAPI`'s and each was transcribed from `CShaderAPIDx8`'s.
 
-Design: a `CGX2RenderTarget` wrapping a `GX2ColorBuffer` (plus optional
-`GX2DepthBuffer`), allocated *through* the texture manager so an `ITexture` can
-point at the same surface. `SetRenderTarget` → `GX2SetColorBuffer` /
-`GX2SetDepthBuffer` / `GX2SetViewport` / `GX2SetScissor`.
-`CopyRenderTargetToTexture` → `GX2CopySurface`.
+### 8.1 What a render target is here
 
-Budget: at 720p a full-frame RGBA8 target is 3.5 MB and HL2 wants several. Start
-with HDR off (`mat_hdr_level 0`) and water reflections off; both are config
-levers, not code.
+`CreateTexture[s]` with `TEXTURE_CREATE_RENDERTARGET` goes to
+`CGX2TextureManager::AllocateRenderTarget`: **one tiled surface, two views of
+it.** The surface is built `GX2_TILE_MODE_DEFAULT` with `USE_TEXTURE |
+USE_COLOR_BUFFER`, which `GX2CalcSurfaceSizeAndAlignment` resolves to the tiled
+mode the GPU renders to (`TILED_2D_THIN1`, as WHBGfx's own TV buffers are). A
+`GX2ColorBuffer` and a `GX2Texture` each hold a copy of that same `GX2Surface`
+- same image pointer, format, tile mode, swizzle and pitch - so what is drawn
+through one is what the texture unit samples through the other. Nothing
+converts or copies between "target" and "texture".
+
+Consequences:
+
+- The texture handle is an ordinary one; `CTexture` binds it like any other.
+- Tiled means the CPU upload paths (`TexImageFromVTF`, `TexSubImage2D`,
+  `TexLock`) refuse it rather than scramble it. Nothing uploads into a target.
+- **Format.** `gx2::MapRenderTargetFormat`, not `MapImageFormat`. For uploaded
+  textures the `compMap` undoes the byte order of the CPU's data; a target's
+  bytes come from the pixel shader, which writes logical RGBA whatever Source
+  calls the format. So every 8888 variant (`_rt_Shadows` is ARGB8888,
+  `_rt_eyeglint` BGRA8888) is `R8_G8_B8_A8` sampled with the identity map, and
+  an X channel samples as 1.
+- Leaving a target (`SetTargets` to something else) issues
+  `GX2Invalidate(COLOR_BUFFER | TEXTURE)` over it, so real hardware writes the
+  colour-buffer cache back before the surface is sampled. Cemu does not need
+  it, which is exactly why it must not be left out.
+
+`CreateDepthTexture` (what `MATERIAL_RT_DEPTH_SEPARATE` becomes) gives a
+D24S8 depth-stencil surface in a `GX2DepthBuffer`. It is never sampled: a
+sampleable depth texture needs `GX2ConvertDepthBufferToTextureSurface` into a
+second surface, and `SupportsShadowDepthTextures()` is false, so nothing asks.
+
+### 8.2 The back buffer's depth-stencil
+
+WHBGfx builds its TV depth buffer `FLOAT_R32`: no stencil bits. Source expects
+`D3DFMT_D24S8` on the back buffer. A D24S8 surface of the same size is the
+same 32 bits per pixel in the same tiled layout, so `CGX2Framebuffer::Initialize`
+lays one **over the TV depth buffer's memory** (8,355,840 bytes at 1920x1080,
+identical size and tile mode for both, logged at start-up) and binds that
+instead. No extra allocation. If GX2 ever computed a different layout the
+surface would get its own memory and say so in the log.
+
+The depth format therefore changed for every path, from 32-bit float to
+24-bit unorm. Measured on `d1_trainstation_01 freeze`: the frame is
+pixel-identical to the float one apart from the animated citizens.
+
+### 8.3 Binding, viewport, scissor
+
+`SetRenderTargetEx( 0, colour, depth )`: colour is the back buffer or a target;
+depth is the back buffer's (`SHADER_RENDERTARGET_DEPTHBUFFER`), a
+`CreateDepthTexture` surface, or none (`SHADER_RENDERTARGET_NONE`). Slots 1..3
+are ignored - `CMatRenderContext` sets them to "back buffer" (meaning *off*) on
+every commit and HL2 never binds a real second target.
+
+- **No depth buffer** cannot be expressed to GX2 (there is no unbind). The back
+  buffer's stays physically bound and `RenderPass` rebuilds the pass's
+  depth-stencil register with test, write and stencil all off - D3D's
+  behaviour with a NULL depth surface.
+- **Shared depth with a smaller target** (`MATERIAL_RT_DEPTH_SHARED`, e.g. a
+  256x128 target under the 1920x1080 depth-stencil) is legal on Latte and
+  works under Cemu. `SupportsGLMixedSizeTargets()` answers true so the
+  material system allows it; answering false - which it treats every POSIX
+  build as - gives each such target its own depth surface, 13.9 MB more for the
+  well-known set.
+- **The viewport is real GX2 state now** (`SetViewports` used to be recorded
+  and dropped). `GX2SetViewport` programs a guard band, so unlike D3D9 it does
+  not clip to the viewport by itself: the scissor is always the viewport,
+  intersected with the colour target, the depth surface when one is in use
+  (drawing past a smaller depth surface would write past its allocation), and
+  `SetScissorRect`'s rectangle when enabled.
+- The bound target, viewport and scissor are re-applied after
+  `WHBGfxBeginRenderTV` and after every GX2 clear or `GX2CopySurface`, all of
+  which reset or replace the context state.
+
+### 8.4 Clears
+
+| Call | Does |
+|---|---|
+| `ClearBuffers`, viewport covers the surface | `GX2ClearColor` / `GX2ClearDepthStencilEx` on the bound target, as before |
+| `ClearBuffers`, viewport smaller (or scissor on) | a quad over the rectangle (`CGX2Framebuffer::ClearRect`), not stencil-tested - a D3D9 `Clear` covers the viewport, not the surface |
+| `ClearStencilBufferRectangle` | the same quad, writing stencil only |
+| `ClearBuffersObeyStencil[Ex]` | `ShaderUtil()->DrawClearBufferQuad` - Valve's `BufferClearObeyStencil` material, under the caller's stencil state |
+| `PerformFullScreenStencilOperation` | the same with nothing but stencil written |
+
+Colour and depth are judged separately: a 256x128 target drawn with the shared
+1920x1080 depth-stencil clears all of its colour with the GX2 clear and only
+its corner of the depth with the quad - not the depth of the scene.
+
+The rectangle quad and the stretch copy below are the backend's own draws
+(`debug_pos_col` and `debug_textured`, a 1024-slot vertex ring), outside the
+material system, so they cannot disturb the render context's bound material.
+They leave the blend/depth/channel registers changed; every `RenderPass`
+replays its whole snapshot, so nothing needs restoring.
+
+### 8.5 Copies and stencil
+
+`CopyRenderTargetToTexture[Ex]` is D3D's `StretchRect` from the bound target:
+NULL rectangles mean whole surfaces. Whole-to-whole at equal size and format is
+`GX2CopySurface`; anything else is a textured quad into the destination's
+colour buffer - point-sampled at 1:1, bilinear when stretching - sampling a
+`GX2Texture` view built from the source's own `GX2Surface` (the TV colour
+buffer carries `USE_TEXTURE`, so the back buffer is a legal source).
+`CopyTextureToRenderTargetEx` is the same quad the other way.
+
+Stencil is **dynamic state**, as in shaderapidx9 (`SetStencilEnable`, `Func`,
+`Pass/Fail/ZFailOperation`, `ReferenceValue`, `TestMask`, `WriteMask`; the
+`IShaderShadow` stencil methods are no-ops there too). The snapshot keeps its
+depth state in logical form next to the built register, and when stencil is on
+`RenderPass` rebuilds the register from both and sets the mask register. With
+stencil off and a depth buffer bound the snapshot's register is used untouched,
+which is every draw on the port's own path. Front and back faces get the same
+operations, stated explicitly.
+
+### 8.6 What it costs
+
+Render targets are image memory in MEM2, logged as they are allocated (`[rt]
+colour` / `[rt] depth`, with a running total). The well-known set
+`InitWellKnownRenderTargets` and the material system create on the engine path
+(`d1_trainstation_01 engine`), with the TV surface at 1920x1080:
+
+| Target | Size | Bytes |
+|---|---|---|
+| `_rt_FullScreen` | 1920x1080 | 8,355,840 |
+| `_rt_FullFrameFB`, `_rt_FullFrameFB1` | 1920x1080 | 2 x 8,355,840 |
+| `_rt_ResolvedFullFrameDepth` + its depth-stencil | 1920x1080 | 2 x 8,355,840 |
+| `_rt_PowerOfTwoFB` | 1024x1024 | 4,194,304 |
+| `_rt_WaterReflection`, `_rt_WaterRefraction` | 1024x1024 | 2 x 4,194,304 |
+| `_rt_SmallFB0`, `_rt_SmallFB1` | 480x270 | 2 x 522,240 |
+| `_rt_Camera` | 256x256 | 262,144 |
+| `_rt_TeenyFB0..2`, `_rt_eyeglint` | 32x32 | 4 x 4,096 |
+| **Total** | | **55,685,120** (53.1 MiB) |
+
+Five full-frame surfaces are 41.8 MB of that, so §3.5's 720p lock would bring
+the set to roughly 30 MB (estimated, not measured). Against the previous build the `after Host_Init`
+checkpoint moved from 688 MiB to 672 MiB largest block: the same textures
+existed before as linear surfaces, and what is new is the one depth-stencil
+and tiling padding. The port's own path (`d1_trainstation_01 freeze`) creates
+no targets and its checkpoints are unchanged (877 MiB after the material
+system, 702-703 MiB after map load, both builds).
+
+### 8.7 Tested, and not
+
+Under Cemu, with a scratch harness (not committed) drawing panels over the
+`d1_trainstation_01` frame:
+
+- a scene (a brick texture, a corner marker, two coloured quads) drawn into a
+  256x128 target and sampled back, next to the same scene drawn straight into a
+  back-buffer viewport: same picture, upright, no tiling garbage;
+- the back buffer copied whole (`GX2CopySurface`) and stretched into 512x256
+  (the quad), both shown as picture-in-picture;
+- a target with its own depth-stencil (a near quad survives a later far one)
+  beside one with none (the later quad wins);
+- stencil: a triangle writes 1, `ClearStencilBufferRectangle` writes 2 into a
+  corner, a textured quad tested `EQUAL 1` appears only in the triangle and
+  `ClearBuffersObeyStencil` tested `EQUAL 2` paints only the corner;
+- a rectangle clear through a small viewport;
+- ShadowBuild and EyeGlint into their targets (§5.7).
+
+Not verified: anything on real hardware - in particular the `GX2Invalidate`
+flushes and the depth memory overlay, neither of which Cemu can get wrong;
+MSAA targets; float and 16-bit formats (`RGBA16161616F`, `R32F`, 565 - mapped,
+never created); sRGB targets; multiple render targets; cube-map targets (a
+`TEXTURE_CREATE_RENDERTARGET` cubemap is allocated as a plain texture);
+`ReadPixels`; `CopyTextureToRenderTargetEx`, `PerformFullScreenStencilOperation`
+and `SetScissorRect` (implemented, not driven by the harness); stencil
+operations other than `REPLACE`/`KEEP` and functions other than
+`ALWAYS`/`EQUAL`; the shared-depth rectangle clear's effect on the scene's
+depth; ShadowBuild's alpha channel; and anything driven by Valve's renderer
+rather than the harness.
 
 ---
 
@@ -952,8 +1117,8 @@ stencil, clip planes, packed vertex formats, tiled texture upload, display
 lists, snapshot diffing.
 
 *Started:* water renders as a stand-in rather than the error material (§10),
-and all six cubemap faces upload. The reflective half of water is still
-unreachable without render targets.
+and all six cubemap faces upload. Render targets and stencil exist (§8); the
+reflective half of water now needs clip planes and the real `Water` shader.
 
 ---
 
@@ -979,7 +1144,9 @@ and verified on device; they are kept because the reasoning is the useful part.
 | `GetDynamicMesh` | Ignores `pVertexOverride` / `pIndexOverride`, which the engine uses for static prop batching |
 | `CGX2Mesh::BeginCastBuffer` | Silently ignores 32-bit index requests |
 | Program cache combo space | `(static 1, dynamic ≥1)` has no program: a material that is both reflective and skinned draws the magenta marker |
-| `WaterWiiU` | A stand-in that looks plausible, which is the dangerous kind. Replace once render targets exist |
+| `WaterWiiU` | A stand-in that looks plausible, which is the dangerous kind. Render targets exist now (§8); replacing it still needs clip planes |
+| Render-target memory | The well-known targets cost 55.7 MB at the 1920x1080 the TV surface has under Cemu (§8.6). §3.5's 720p lock is the lever |
+| `clearScreens()` in `platform_wiiu.cpp` | `WHBGfxClearColor` clears WHBGfx's FLOAT_R32 view of the TV depth memory, which the backend now uses as D24S8 (§8.2). Harmless while it only runs outside material-system frames; do not call it mid-frame |
 | Cemu readback | The emulator never writes render targets back to emulated RAM, so no GPU readback path can be tested on it — not this one, and not a future `ReadPixels` |
 
 ---
@@ -994,7 +1161,6 @@ ones still missing:
 | Method | Consequence |
 |---|---|
 | `SetHeightClipMode` | Water clipping. No clip planes yet |
-| `CopyRenderTargetToTexture` | Water and refraction. Needs render targets |
 | `Translate` | Untraced — may be handled by `CMatRenderContext`'s matrix stack |
 
 Two notes that cost time to establish, so they are written down:
