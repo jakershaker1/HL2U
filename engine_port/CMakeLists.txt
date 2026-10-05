@@ -1581,6 +1581,11 @@ if(HL2U_USE_VENDORED_NILUSR)
         # docs/ENGINE_BRINGUP.md section 9.12.
         target_link_options(hl2u PRIVATE -Wl,--wrap=getcwd)
 
+        # __wrap_realloc (same file) moves growing blocks with memcpy: Cemu's
+        # recompiler mis-runs newlib's inline copy for a 40-byte chunk and
+        # drops its 8th word. docs/ENGINE_BRINGUP.md section 9.12.
+        target_link_options(hl2u PRIVATE -Wl,--wrap=realloc)
+
         # ==================================================================
         # The engine systems hl2u links in every configuration: datacache,
         # studiorender and vphysics (+ IVP and polyhedron), as localised

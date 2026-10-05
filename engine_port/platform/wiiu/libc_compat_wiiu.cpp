@@ -14,6 +14,7 @@
 // console build takes upstream.
 
 #include <cerrno>
+#include <malloc.h>
 #include <pwd.h>
 #include <string.h>
 #include <sys/resource.h>
@@ -141,6 +142,59 @@ extern "C" char *__wrap_getcwd(char *buf, size_t size)
 		memmove(pszCwd, pszColon + 1, strlen(pszColon + 1) + 1);
 
 	return pszCwd;
+}
+
+// realloc, without newlib's inline small-block copy. Linked with
+// -Wl,--wrap=realloc, so every realloc() call in the image lands here: the
+// engine's (CStdMemAlloc::Realloc, which CUtlMemory::Grow uses), freetype's,
+// libpng's. newlib's own internal growth calls go to _realloc_r directly and
+// are not covered.
+//
+// This works around a Cemu bug, not a bug in newlib or in the guest code.
+// When newlib's _realloc_r has to move a block it copies the old contents
+// with an unrolled word loop (MALLOC_COPY). For an old chunk of 40 bytes (a
+// 29..36-byte request; a CUtlVector of pointers at 8 elements is exactly
+// this) the copy is 36 bytes, and the code picks the 9-word arm with a
+// `beq cr0` whose cr0 was set by `cmplwi r5,36` two cr7 branches earlier.
+// Under Cemu 2.6's PPC recompiler that branch is not taken, so only 7 words
+// (28 bytes) arrive and the 8th pointer is whatever the new chunk held
+// before. The same image under --force-interpreter copies all 9 words. A
+// probe of 3,000 moving reallocs each of 32- and 36-byte blocks lost word 7
+// of every moved block once the code was recompiled (6 of 6 runs), and none
+// in 6 runs under the interpreter. It is what crashed
+// CBaseFileSystem::FindOrAddPathIDInfo: m_PathIDInfos grew from 8 to 16 and
+// its 8th CPathIDInfo* came back as stale bytes of
+// hl2_sound_vo_english_dir.vpk (0xff62725f is the bytes ff "br_").
+// docs/ENGINE_BRINGUP.md section 9.12 has the measurements.
+//
+// So a block that grows is moved here, with memcpy, and newlib's copy is
+// never reached. Everything else goes to the real realloc unchanged: a null
+// pointer (malloc), a zero size, and a block whose usable size already covers
+// the request (newlib shrinks by splitting the chunk in place, no copy). The
+// cost is that growth never extends a block in place.
+//
+// Only the public names (malloc, free, malloc_usable_size, realloc) are used.
+// Referencing newlib's _r entry points from here would make the linker take
+// them from libwut's wut_malloc.o, a different allocator over the default
+// heap, which is never initialised in this image; it hangs at startup.
+void *__real_realloc(void *pOld, size_t nBytes);
+
+void *__wrap_realloc(void *pOld, size_t nBytes)
+{
+	if (!pOld || nBytes == 0)
+		return __real_realloc(pOld, nBytes);
+
+	const size_t nOldUsable = malloc_usable_size(pOld);
+	if (nBytes <= nOldUsable)
+		return __real_realloc(pOld, nBytes);
+
+	void *pNew = malloc(nBytes);
+	if (!pNew)
+		return nullptr;   // errno set by malloc; pOld untouched, as realloc
+
+	memcpy(pNew, pOld, nOldUsable);
+	free(pOld);
+	return pNew;
 }
 
 } // extern "C"

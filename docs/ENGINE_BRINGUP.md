@@ -3828,22 +3828,100 @@ chunks unchanged); the final set does not. And two intermediate variants (the
 loose root first, and `mod` IDs on the VPKs) matched the old set, so neither
 the VPK `MOD` IDs nor request-only `MOD` matter.
 
-#### Not resolved: an intermittent Cemu crash at the 41712a8 image
+#### The intermittent crash at the 41712a8 image: Cemu's recompiler drops a word in `realloc` (resolved 2026-10-05)
 
-On the 41712a8 image, with Valve's loader in place, about three runs in four
-ended with Cemu itself dying (exception 0xc0000409 or 0xc0000005 in
-`Cemu.exe`) a moment after `Steam config directory:`. Cemu's crash log pins it
-to the guest: `CBaseFileSystem::FindOrAddPathIDInfo`, called from
-`AddSearchPathInternal`, reading an element of `m_PathIDInfos` whose pointer
-is `0xff62725f`. That is gameui's first `AddSearchPath(..., "CONFIG")` (a new
-path ID; the vector held nine entries). It reproduced from the same call made
-at the end of `PreInit`, and not at all with the old `PreInit` plus the
-`chdir`. It stopped on any code-layout change (extra `Msg` calls inside the
-filesystem, or the 7aca320 image): no crash in the last 30-odd runs of this
-task, on several gameinfo variants. A heap overwrite of the pointer array is the
-likely shape, and nothing found says where; it is a latent bug that this change
-makes reachable, not one it fixes. If `FindOrAddPathIDInfo` crashes again, the
-crash log's `PPC stack trace` section is the place to start.
+On the 41712a8 image, with Valve's loader in place and the `platform+game`
+gameinfo variant on the card, about three runs in four died a moment after
+`Steam config directory:`. Cemu either exited (0xc0000005 or 0xc0000409 in
+`Cemu.exe`) or hung. Its crash log pins the guest to
+`CBaseFileSystem::FindOrAddPathIDInfo`, reading an element of `m_PathIDInfos`
+whose value is `0xff62725f`.
+
+**It is not a guest bug.** The guest code is newlib's `_realloc_r`, it is
+correct, and Cemu 2.6's PPC recompiler runs it wrongly. The same image under
+`--force-interpreter` runs it correctly.
+
+**What happens.** `m_PathIDInfos` is a `CUtlVector<CPathIDInfo*>`. It starts
+at 8 elements (32 bytes, a 40-byte chunk) and grows to 16 on the ninth path
+ID. With that gameinfo the ninth is `download`, from
+`MarkPathIDByRequestOnly` at the end of `FileSystem_LoadSearchPaths`. The old
+block cannot grow in place, so `_realloc_r` allocates a new one and copies the
+old contents with newlib's unrolled word copy (`MALLOC_COPY`). The copy is
+36 bytes, nine words. The nine-word arm is chosen by a `beq cr0` at
+`_realloc_r+0x490`; `cr0` was set by `cmplwi r5,36` at `+0x114`, two `cr7`
+compare-and-branch pairs earlier, and nothing between them writes `cr0`. Under
+the recompiler that `beq` is not taken. Seven words arrive, not nine.
+
+Element 7 of the new buffer (`gamebin`) is therefore whatever the chunk held
+before. Here that was a freed buffer still holding raw bytes of
+`hl2_sound_vo_english_dir.vpk`: `ff 62 72 5f` is the end of a `0xffff`
+terminator followed by `br_`, from the entry `br_overwatch03` at file offset
+0x134ee. Elements 0 to 6 are copied and element 8 is stored afterwards, so
+both are valid. Nothing reads element 7 until a scan runs past it, and the
+first one that does is the next new path ID: gameui's
+`AddSearchPath(..., "CONFIG")`.
+
+**Why it came and went.** The copy is only wrong once Cemu has recompiled
+`_realloc_r`, and Cemu compiles in the background, so whether a given early
+`realloc` runs interpreted or compiled varies between runs. It also needs a
+block that moves rather than grows in place, and a stale word that is not a
+readable address. A layout change alters all three. The final gameinfo has
+eight path IDs after the loader, not nine, so by count the growth moves to gameui's
+`CONFIG` add (not measured).
+
+**Measurements** (Cemu A, `background01 freeze`, image rebuilt from 41712a8
+plus the task's `appsystem_group.cpp` and `gameui_host.cpp` of that moment):
+
+| what | result |
+|---|---|
+| the image as it was | 9 of 12 runs die or hang after `Steam config directory:` |
+| a dump added to `FindOrAddPathIDInfo` | before the growth: 8 valid pointers, usable size 36. After: elements 0 to 6 and 8 valid, element 7 stale file bytes |
+| probe in `PreInit`: 3,000 moving `realloc`s each of 32- and 36-byte blocks, recompiler, 6 runs | word 7 lost in every moved block once the code is compiled: 1,500 of 1,500 for 36 bytes in all 6 runs; for 32 bytes, from the iteration the compile lands (0 to 1,538) |
+| the same probe, `--force-interpreter`, 6 runs | 0 bad of 36,000 |
+| the same probe, 28- and 40-byte blocks | 0 bad in both modes |
+| the same image with the workaround | 20 of 20 runs reach the menu; probe 0 bad of 18,000 in 3 runs |
+
+A stand-alone assembly copy of the branch pattern (the three compares and
+branches, with and without the loads and stores between them) returned the
+right answer 20,000 times out of 20,000 under the recompiler. So the fault
+needs more of `_realloc_r`'s shape than that, and this is not yet a minimal
+reproducer for a Cemu report.
+
+**The workaround.** `__wrap_realloc` in `platform/wiiu/libc_compat_wiiu.cpp`,
+linked with `-Wl,--wrap=realloc`. A block that has to grow is moved with
+`malloc`, `memcpy` and `free`, so newlib's copy is never reached. A null
+pointer, a zero size and a request the block already covers go to the real
+`realloc` unchanged (newlib shrinks by splitting the chunk, with no copy).
+The cost is that growth never extends in place. It is harmless on hardware.
+
+Two limits:
+
+- It covers `realloc()` callers: the engine (`CStdMemAlloc::Realloc`, which
+  `CUtlMemory::Grow` uses), freetype and libpng. newlib's own
+  internal calls to `_realloc_r` are not covered.
+- `_realloc_r` itself must not be wrapped or referenced from port code. Doing
+  so makes the linker take `_malloc_r`, `_free_r` and `_realloc_r` from
+  libwut's `wut_malloc.o`, a different allocator over the default heap that
+  this image never initialises. That image hung before its first log line,
+  20 runs of 20.
+
+**What it means for earlier results.** Every image before this one had the
+same fault. Any vector of 4-byte elements that grew past 8, or of 8-byte
+elements past 4, by moving, after `_realloc_r` was compiled, lost its last
+element. Most of the time the stale word was harmless or the block grew in
+place. Unexplained run-to-run differences measured before this change should
+be re-measured before they are investigated.
+
+**HEAD with and without the workaround** (d83a708, `d1_trainstation_01
+freeze`, two runs each): the census lines are identical, 97 of 97, but for one
+memory checkpoint (`after material system`, largest block 877 MiB without,
+876 with; total unchanged). Screenshots differ by 1,945 to 5,097 pixels
+between the two images, against 3,160 between the two runs without it and
+4,955 between the two with it, all in the citizens' box and the FPS overlay.
+
+Not verified: real hardware (the wrapper is plain C and the fault is the
+emulator's, but nothing here ran on a console), and whether other
+compiler-generated code with the same branch shape is mis-run elsewhere.
 
 ### 9.13 Task 9, the link half (2026-10-02): the engine in `hl2u`'s image
 
