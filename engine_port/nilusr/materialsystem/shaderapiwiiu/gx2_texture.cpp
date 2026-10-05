@@ -35,9 +35,40 @@ namespace gx2
             }
             free(pTexture);
         }
+
+        // HL2U (R16-R): the render-target structs share pTexture's image, so
+        // only the structs themselves are freed here.
+        void DestroyTargets(TextureHandle& handle)
+        {
+            if (handle.m_pColorBuffer)
+            {
+                free(handle.m_pColorBuffer);
+                handle.m_pColorBuffer = NULL;
+            }
+            if (handle.m_pDepthBuffer)
+            {
+                free(handle.m_pDepthBuffer);
+                handle.m_pDepthBuffer = NULL;
+            }
+        }
+
+        // A tiled surface (a render target) has no row layout a CPU copy can
+        // write into; the upload paths refuse one rather than scramble it.
+        bool IsLinear(const GX2Texture* pTexture)
+        {
+            return pTexture->surface.tileMode == GX2_TILE_MODE_LINEAR_ALIGNED ||
+                   pTexture->surface.tileMode == GX2_TILE_MODE_LINEAR_SPECIAL;
+        }
+    }
+
+    bool DepthFormatHasStencil(uint32_t nFormat)
+    {
+        // UNORM_D24_S8, FLOAT_D24_S8, FLOAT_D32_S8X24.
+        return nFormat == 0x011u || nFormat == 0x811u || nFormat == 0x81cu;
     }
 
     CGX2TextureManager::CGX2TextureManager()
+        : m_nRenderTargetBytes(0)
     {
         // TextureHandle's default ctor zeroes each slot.
         memset(m_bHasSamplerState, 0, sizeof(m_bHasSamplerState));
@@ -70,10 +101,12 @@ namespace gx2
         {
             if (m_Textures[i].IsValid())
             {
+                DestroyTargets(m_Textures[i]);
                 DestroyTexture(m_Textures[i].m_pTexture);
                 m_Textures[i] = TextureHandle();
             }
         }
+        m_nRenderTargetBytes = 0;
     }
 
     int CGX2TextureManager::TextureCount() const
@@ -406,6 +439,13 @@ namespace gx2
             return false;
         }
 
+        if (m_Textures[nSlot].IsRenderTarget())
+        {
+            const uint32_t nBytes = m_Textures[nSlot].m_pTexture->surface.imageSize;
+            m_nRenderTargetBytes = (m_nRenderTargetBytes > nBytes)
+                                       ? m_nRenderTargetBytes - nBytes : 0;
+        }
+        DestroyTargets(m_Textures[nSlot]);
         DestroyTexture(m_Textures[nSlot].m_pTexture);
         m_Textures[nSlot] = TextureHandle();
 
@@ -444,6 +484,11 @@ namespace gx2
         GX2Texture* pTexture = pHandle->m_pTexture;
         if (nLevel >= pTexture->surface.mipLevels)
         {
+            return;
+        }
+        if (!IsLinear(pTexture))
+        {
+            WHBLogPrintf("HL2U: upload into tiled texture %u (a render target) refused", nID);
             return;
         }
 
@@ -566,6 +611,11 @@ namespace gx2
         {
             return;
         }
+        if (!IsLinear(pTexture))
+        {
+            WHBLogPrintf("HL2U: sub-rect upload into tiled texture %u (a render target) refused", nID);
+            return;
+        }
 
         // Clip rather than trust the caller. A glyph landing past the edge of
         // the page would otherwise write over whatever allocation follows it,
@@ -630,6 +680,188 @@ namespace gx2
         }
 
         GX2SetPixelTexture(pHandle->m_pTexture, nSamplerUnit);
+    }
+
+    //------------------------------------------------------------------------
+    // Render targets (HL2U R16-R; docs/RENDERER.md section 8).
+    //------------------------------------------------------------------------
+    int CGX2TextureManager::FindFreeSlot() const
+    {
+        for (int i = 0; i < MAX_TEXTURES; ++i)
+        {
+            if (!m_Textures[i].IsValid())
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    TextureHandle CGX2TextureManager::Register(int nSlot, GX2Texture* pTexture,
+                                               GX2ColorBuffer* pColorBuffer,
+                                               GX2DepthBuffer* pDepthBuffer)
+    {
+        TextureHandle result;
+        result.m_nID = (m_SlotGeneration[nSlot] << SLOT_BITS) | (uint32_t)nSlot;
+        result.m_pTexture = pTexture;
+        result.m_pColorBuffer = pColorBuffer;
+        result.m_pDepthBuffer = pDepthBuffer;
+        m_Textures[nSlot] = result;
+        if (result.IsRenderTarget())
+        {
+            m_nRenderTargetBytes += pTexture->surface.imageSize;
+        }
+        return result;
+    }
+
+    namespace
+    {
+        // Builds and allocates one tiled 2D surface. GX2_TILE_MODE_DEFAULT
+        // lets GX2CalcSurfaceSizeAndAlignment pick the tiled mode the GPU
+        // renders to (and write it back into tileMode), exactly as WHBGfx
+        // builds the TV colour and depth buffers.
+        //
+        // The image is zeroed and the zeroes flushed out of the CPU cache
+        // before the GPU touches it. Without the flush a dirty line written
+        // back later - after the GPU has rendered into the surface - would
+        // punch a hole of zeroes into the picture.
+        GX2Texture* NewTargetSurface(uint32_t width, uint32_t height, uint32_t format,
+                                     GX2SurfaceUse use)
+        {
+            GX2Texture* pTexture = (GX2Texture*)memalign(64, sizeof(GX2Texture));
+            if (!pTexture)
+            {
+                return NULL;
+            }
+            memset(pTexture, 0, sizeof(GX2Texture));
+
+            GX2Surface& surf = pTexture->surface;
+            surf.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+            surf.width = width;
+            surf.height = height;
+            surf.depth = 1;
+            surf.mipLevels = 1;
+            surf.format = (GX2SurfaceFormat)format;
+            surf.aa = GX2_AA_MODE1X;
+            surf.use = use;
+            surf.tileMode = GX2_TILE_MODE_DEFAULT;
+            surf.swizzle = 0;
+            GX2CalcSurfaceSizeAndAlignment(&surf);
+
+            if (surf.imageSize == 0)
+            {
+                free(pTexture);
+                return NULL;
+            }
+            surf.image = memalign(surf.alignment, surf.imageSize);
+            if (!surf.image)
+            {
+                WHBLogPrintf("HL2U: [rt] out of memory for %ux%u target (%u bytes)",
+                             width, height, surf.imageSize);
+                free(pTexture);
+                return NULL;
+            }
+            memset(surf.image, 0, surf.imageSize);
+            GX2Invalidate(GX2_INVALIDATE_MODE_CPU, surf.image, surf.imageSize);
+
+            pTexture->viewFirstMip = 0;
+            pTexture->viewNumMips = 1;
+            pTexture->viewFirstSlice = 0;
+            pTexture->viewNumSlices = 1;
+            return pTexture;
+        }
+    }
+
+    TextureHandle CGX2TextureManager::AllocateRenderTarget(uint32_t width, uint32_t height,
+                                                           uint32_t format, uint32_t nCompMap,
+                                                           const char* pszName)
+    {
+        TextureHandle result;
+        const int nSlot = FindFreeSlot();
+        if (width == 0 || height == 0 || nSlot < 0)
+        {
+            WHBLogPrintf("HL2U: [rt] cannot allocate %ux%u target '%s' (slot %d)",
+                         width, height, pszName ? pszName : "?", nSlot);
+            return result;
+        }
+
+        GX2Texture* pTexture = NewTargetSurface(
+            width, height, format,
+            (GX2SurfaceUse)(GX2_SURFACE_USE_TEXTURE | GX2_SURFACE_USE_COLOR_BUFFER));
+        if (!pTexture)
+        {
+            return result;
+        }
+        pTexture->compMap = nCompMap;
+        GX2InitTextureRegs(pTexture);
+
+        GX2ColorBuffer* pColorBuffer = (GX2ColorBuffer*)memalign(64, sizeof(GX2ColorBuffer));
+        if (!pColorBuffer)
+        {
+            DestroyTexture(pTexture);
+            return result;
+        }
+        memset(pColorBuffer, 0, sizeof(GX2ColorBuffer));
+        pColorBuffer->surface = pTexture->surface;   // same image, same layout
+        pColorBuffer->viewMip = 0;
+        pColorBuffer->viewFirstSlice = 0;
+        pColorBuffer->viewNumSlices = 1;
+        GX2InitColorBufferRegs(pColorBuffer);
+
+        result = Register(nSlot, pTexture, pColorBuffer, NULL);
+        WHBLogPrintf("HL2U: [rt] colour '%s' %ux%u fmt=0x%x tile=%u pitch=%u swizzle=0x%x "
+                     "%u bytes (render targets now %u bytes) -> handle %u",
+                     pszName ? pszName : "?", width, height, format,
+                     (uint32_t)pTexture->surface.tileMode, pTexture->surface.pitch,
+                     pTexture->surface.swizzle, pTexture->surface.imageSize,
+                     m_nRenderTargetBytes, result.m_nID);
+        return result;
+    }
+
+    TextureHandle CGX2TextureManager::AllocateDepthTarget(uint32_t width, uint32_t height,
+                                                          const char* pszName)
+    {
+        TextureHandle result;
+        const int nSlot = FindFreeSlot();
+        if (width == 0 || height == 0 || nSlot < 0)
+        {
+            WHBLogPrintf("HL2U: [rt] cannot allocate %ux%u depth '%s' (slot %d)",
+                         width, height, pszName ? pszName : "?", nSlot);
+            return result;
+        }
+
+        // USE_TEXTURE as well, as WHBGfx does for its TV depth buffer, so the
+        // surface stays legal for GX2ConvertDepthBufferToTextureSurface.
+        GX2Texture* pTexture = NewTargetSurface(
+            width, height, GX2_DEPTH_FORMAT_UNORM_D24_S8,
+            (GX2SurfaceUse)(GX2_SURFACE_USE_DEPTH_BUFFER | GX2_SURFACE_USE_TEXTURE));
+        if (!pTexture)
+        {
+            return result;
+        }
+
+        GX2DepthBuffer* pDepthBuffer = (GX2DepthBuffer*)memalign(64, sizeof(GX2DepthBuffer));
+        if (!pDepthBuffer)
+        {
+            DestroyTexture(pTexture);
+            return result;
+        }
+        memset(pDepthBuffer, 0, sizeof(GX2DepthBuffer));
+        pDepthBuffer->surface = pTexture->surface;
+        pDepthBuffer->viewMip = 0;
+        pDepthBuffer->viewFirstSlice = 0;
+        pDepthBuffer->viewNumSlices = 1;
+        pDepthBuffer->depthClear = 1.0f;
+        pDepthBuffer->stencilClear = 0;
+        GX2InitDepthBufferRegs(pDepthBuffer);
+
+        result = Register(nSlot, pTexture, NULL, pDepthBuffer);
+        WHBLogPrintf("HL2U: [rt] depth '%s' %ux%u D24S8 tile=%u %u bytes "
+                     "(render targets now %u bytes) -> handle %u",
+                     pszName ? pszName : "?", width, height,
+                     (uint32_t)pTexture->surface.tileMode, pTexture->surface.imageSize,
+                     m_nRenderTargetBytes, result.m_nID);
+        return result;
     }
 
     TextureHandle CGX2TextureManager::CreatePlaceholderWhiteTexture()

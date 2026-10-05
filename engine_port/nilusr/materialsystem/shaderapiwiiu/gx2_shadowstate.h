@@ -91,6 +91,14 @@ namespace gx2
         // Queried through IShaderAPI::IsDepthWriteEnabled( snapshot ).
         uint32_t m_bDepthWrite;
 
+        // HL2U (R16-R): the depth half of m_DepthStencil in logical form.
+        // Stencil is dynamic state in Source (IShaderAPI::SetStencil*; the
+        // IShaderShadow stencil methods are no-ops in shaderapidx9 too), so
+        // when it is on the shader API rebuilds the register from these plus
+        // its own stencil state.
+        uint32_t m_bDepthTest;
+        uint32_t m_nDepthFunc;          // GX2CompareFunction
+
         // Applies every register in this snapshot to the current context.
         void Apply() const;
     };

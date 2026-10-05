@@ -346,20 +346,71 @@ public:
     //--------------------------------------------------------------------------
     // Viewports
     //--------------------------------------------------------------------------
+    //--------------------------------------------------------------------------
+    // HL2U (R16-R): the viewport is real GX2 state now, as
+    // CShaderAPIDx8::SetViewports makes it D3D state: one viewport, clamped to
+    // the bound target, re-applied whenever the target changes. It used to be
+    // recorded and dropped, so every draw covered the whole TV surface - the
+    // same picture while nothing set anything else, and wrong for every
+    // render target smaller than the screen.
+    //--------------------------------------------------------------------------
     virtual void SetViewports(int nCount, const ShaderViewport_t* pViewports) override
     {
         m_State.SetViewportCount(nCount);
+        if (nCount != 1 || !pViewports || !m_pFramebuffer)
+        {
+            return;
+        }
+
+        const ShaderViewport_t& vp = pViewports[0];
+        m_pFramebuffer->SetViewport(vp.m_nTopLeftX, vp.m_nTopLeftY, vp.m_nWidth, vp.m_nHeight,
+                                    vp.m_flMinZ, vp.m_flMaxZ);
+
+        // The first few distinct viewports, so a run shows what was asked for.
+        static int s_nLogged = 0;
+        static int s_Last[4] = { -1, -1, -1, -1 };
+        if (s_nLogged < 24 &&
+            (s_Last[0] != vp.m_nTopLeftX || s_Last[1] != vp.m_nTopLeftY ||
+             s_Last[2] != vp.m_nWidth || s_Last[3] != vp.m_nHeight))
+        {
+            ++s_nLogged;
+            s_Last[0] = vp.m_nTopLeftX; s_Last[1] = vp.m_nTopLeftY;
+            s_Last[2] = vp.m_nWidth;    s_Last[3] = vp.m_nHeight;
+            int tw = 0, th = 0;
+            m_pFramebuffer->GetTargetDimensions(tw, th);
+            WHBLogPrintf("HL2U: [rt] viewport %d,%d %dx%d z %.2f..%.2f on a %dx%d target",
+                         vp.m_nTopLeftX, vp.m_nTopLeftY, vp.m_nWidth, vp.m_nHeight,
+                         vp.m_flMinZ, vp.m_flMaxZ, tw, th);
+        }
     }
 
     virtual int GetViewports(ShaderViewport_t* pViewports, int nMax) const override
     {
-        if (pViewports && nMax > 0 && m_pFramebuffer)
+        if (!pViewports || nMax <= 0)
         {
-            int width = 0, height = 0;
-            m_pFramebuffer->GetDimensions(width, height);
-            pViewports[0].Init(0, 0, width, height);
+            return 1;
         }
-        return m_State.State().m_nViewportCount;
+        if (m_pFramebuffer)
+        {
+            int x, y, w, h;
+            float flMinZ, flMaxZ;
+            m_pFramebuffer->GetViewport(x, y, w, h, flMinZ, flMaxZ);
+            pViewports[0].Init(x, y, w, h, flMinZ, flMaxZ);
+        }
+        else
+        {
+            pViewports[0].Init(0, 0, 1280, 720);
+        }
+        return 1;
+    }
+
+    virtual void SetScissorRect(const int nLeft, const int nTop, const int nRight,
+                                const int nBottom, const bool bEnableScissor) override
+    {
+        if (m_pFramebuffer)
+        {
+            m_pFramebuffer->SetScissorRect(nLeft, nTop, nRight, nBottom, bEnableScissor);
+        }
     }
 
     //--------------------------------------------------------------------------
@@ -380,12 +431,114 @@ public:
         m_pFramebuffer->SetClearColor(pColor[0] / 255.0f, pColor[1] / 255.0f,
                                       pColor[2] / 255.0f, pColor[3] / 255.0f);
 
-        // NOTE: this clears the whole render target. GX2's clear API has no
-        // rect form, so honouring the viewport/scissor here needs a
-        // full-screen quad pass instead - required before render-target and
-        // water passes will look right.
-        m_pFramebuffer->Clear(bClearColor, bClearDepth, bClearStencil);
+        // HL2U (R16-R): a D3D9 Clear covers the viewport (and honours the
+        // scissor), not the surface. GX2's clears only do whole surfaces, so a
+        // buffer the viewport covers entirely is cleared with them, as before,
+        // and anything smaller with a quad (CGX2Framebuffer::ClearRect). The
+        // colour and depth surfaces are judged separately: a 256x256 target
+        // drawn with the back buffer's 1920x1080 depth-stencil
+        // (MATERIAL_RT_DEPTH_SHARED) clears all of its colour but only its
+        // corner of the depth, as on DX9 - not the depth of the scene.
+        int vx, vy, vw, vh;
+        float flMinZ, flMaxZ;
+        m_pFramebuffer->GetViewport(vx, vy, vw, vh, flMinZ, flMaxZ);
+        int tw = 0, th = 0, dw = 0, dh = 0;
+        m_pFramebuffer->GetTargetDimensions(tw, th);
+        m_pFramebuffer->GetDepthDimensions(dw, dh);
+        if (vw < 0 || vw > tw) vw = tw;
+        if (vh < 0 || vh > th) vh = th;
+
+        const bool bScissor = m_pFramebuffer->IsScissorEnabled();
+        const bool bColorWhole = !bScissor && vx <= 0 && vy <= 0 && vx + vw >= tw && vy + vh >= th;
+        const bool bDepthWhole = !bScissor && vx <= 0 && vy <= 0 && vx + vw >= dw && vy + vh >= dh;
+
+        const bool bWholeColor = bClearColor && bColorWhole;
+        const bool bWholeDepth = (bClearDepth || bClearStencil) && bDepthWhole;
+        const bool bRectColor = bClearColor && !bColorWhole;
+        const bool bRectDepth = (bClearDepth || bClearStencil) && !bDepthWhole;
+
+        if (bWholeColor || bWholeDepth)
+        {
+            m_pFramebuffer->Clear(bWholeColor, bWholeDepth && bClearDepth,
+                                  bWholeDepth && bClearStencil);
+        }
+        if (bRectColor || bRectDepth)
+        {
+            const float color[4] = { pColor[0] / 255.0f, pColor[1] / 255.0f,
+                                     pColor[2] / 255.0f, pColor[3] / 255.0f };
+            m_pFramebuffer->ClearRect(vx, vy, vw, vh, bRectColor, bRectColor,
+                                      bRectDepth && bClearDepth, bRectDepth && bClearStencil,
+                                      color, 1.0f, 0);
+        }
     }
+
+    //--------------------------------------------------------------------------
+    // Clears that obey the stencil test: CShaderAPIDx8::ClearBuffersObeyStencilEx,
+    // which draws a quad with the BufferClearObeyStencil material through the
+    // material system (ShaderUtil()->DrawClearBufferQuad) while the caller's
+    // dynamic stencil state is in force.
+    //--------------------------------------------------------------------------
+    virtual void ClearBuffersObeyStencil(bool bClearColor, bool bClearDepth) override
+    {
+        // copy the clear color bool into the clear alpha bool
+        ClearBuffersObeyStencilEx(bClearColor, bClearColor, bClearDepth);
+    }
+
+    virtual void ClearBuffersObeyStencilEx(bool bClearColor, bool bClearAlpha,
+                                           bool bClearDepth) override
+    {
+        if (!bClearColor && !bClearAlpha && !bClearDepth)
+        {
+            return;
+        }
+        if (!ShaderUtil())
+        {
+            return;
+        }
+        const unsigned char* c = m_State.State().m_ClearColor;
+        ShaderUtil()->DrawClearBufferQuad(c[0], c[1], c[2], c[3],
+                                          bClearColor, bClearAlpha, bClearDepth);
+    }
+
+    // Perform stencil operations to every pixel on the screen.
+    virtual void PerformFullScreenStencilOperation(void) override
+    {
+        if (ShaderUtil())
+        {
+            ShaderUtil()->DrawClearBufferQuad(0, 0, 0, 0, false, false, false);
+        }
+    }
+
+    // D3D: Clear( 1, &rect, D3DCLEAR_STENCIL, 0, 0, value ).
+    virtual void ClearStencilBufferRectangle(int xmin, int ymin, int xmax, int ymax,
+                                             int value) override
+    {
+        if (!m_pFramebuffer)
+        {
+            return;
+        }
+        const float kNoColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        m_pFramebuffer->ClearRect(xmin, ymin, xmax - xmin, ymax - ymin,
+                                  false, false, false, true, kNoColor, 1.0f,
+                                  (uint8_t)(value & 0xFF));
+    }
+
+    //--------------------------------------------------------------------------
+    // Stencil: dynamic state, exactly as CShaderAPIDx8 has it (SetRenderState
+    // D3DRS_STENCIL*). Applied by RenderPass on top of the snapshot's depth
+    // state - see ApplyDynamicDepthStencil.
+    //--------------------------------------------------------------------------
+    virtual void SetStencilEnable(bool onoff) override { m_Stencil.m_bEnable = onoff; }
+    virtual void SetStencilFailOperation(StencilOperation_t op) override { m_Stencil.m_Fail = op; }
+    virtual void SetStencilZFailOperation(StencilOperation_t op) override { m_Stencil.m_ZFail = op; }
+    virtual void SetStencilPassOperation(StencilOperation_t op) override { m_Stencil.m_Pass = op; }
+    virtual void SetStencilCompareFunction(StencilComparisonFunction_t cmpfn) override
+    {
+        m_Stencil.m_Func = cmpfn;
+    }
+    virtual void SetStencilReferenceValue(int ref) override { m_Stencil.m_nRef = ref; }
+    virtual void SetStencilTestMask(uint32 msk) override { m_Stencil.m_nTestMask = msk; }
+    virtual void SetStencilWriteMask(uint32 msk) override { m_Stencil.m_nWriteMask = msk; }
 
     virtual void ClearColor3ub(unsigned char r, unsigned char g, unsigned char b) override
     {
@@ -710,6 +863,7 @@ public:
         if (pState)
         {
             pState->Apply();
+            ApplyDynamicDepthStencil(*pState);
         }
 
         // The program comes from the name and static index the pass declared,
@@ -1052,6 +1206,32 @@ public:
 
         const bool bCubemap = (flags & TEXTURE_CREATE_CUBEMAP) != 0;
 
+        // HL2U (R16-R): render targets and depth buffers are their own kind of
+        // surface - tiled, and bound through a GX2ColorBuffer/GX2DepthBuffer.
+        if (flags & TEXTURE_CREATE_DEPTHBUFFER)
+        {
+            return CreateDepthTexture(dstImageFormat, width, height, pDebugName, false);
+        }
+        if ((flags & TEXTURE_CREATE_RENDERTARGET) && !bCubemap)
+        {
+            const gx2::FormatMapping rt = gx2::MapRenderTargetFormat(dstImageFormat);
+            if (!rt.m_bSupported)
+            {
+                WHBLogPrintf("HL2U: [rt] '%s': no render-target format for '%s' - "
+                             "using R8_G8_B8_A8", pDebugName ? pDebugName : "?",
+                             gx2::FormatName(dstImageFormat));
+            }
+            gx2::TextureHandle rtHandle = m_pTextureManager->AllocateRenderTarget(
+                (uint32_t)width, (uint32_t)height, (uint32_t)rt.m_Format, rt.m_nCompMap,
+                pDebugName);
+            if (!rtHandle.IsValid())
+            {
+                return INVALID_SHADERAPI_TEXTURE_HANDLE;
+            }
+            m_pTextureManager->SetSourceFormat(rtHandle.m_nID, (int)dstImageFormat);
+            return (ShaderAPITextureHandle_t)rtHandle.m_nID;
+        }
+
         const gx2::FormatMapping mapping = gx2::MapImageFormat(dstImageFormat);
         if (!mapping.m_bSupported)
         {
@@ -1129,6 +1309,17 @@ public:
     {
         if (m_pTextureManager && textureHandle != INVALID_SHADERAPI_TEXTURE_HANDLE)
         {
+            // A render target still bound would leave GX2 drawing into freed
+            // memory; fall back to the back buffer first.
+            const gx2::TextureHandle* p =
+                m_pTextureManager->FindTexture((uint32_t)textureHandle);
+            if (p && p->IsRenderTarget() && m_pFramebuffer &&
+                ((p->m_pColorBuffer && m_pFramebuffer->CurrentColor() == p->m_pColorBuffer) ||
+                 p->m_pDepthBuffer))
+            {
+                m_pFramebuffer->SetTargets(NULL, m_pFramebuffer->BackBufferDepth());
+                m_hColorTarget = (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_BACKBUFFER;
+            }
             m_pTextureManager->FreeTextureByID((uint32_t)textureHandle);
         }
     }
@@ -1361,6 +1552,13 @@ public:
         }
 
         const GX2Surface& surf = pHandle->m_pTexture->surface;
+        if (pHandle->IsRenderTarget())
+        {
+            // Tiled: there is no row stride to hand a pixel writer.
+            WHBLogPrintf("HL2U: TexLock refused on render target %d",
+                         (int)m_hModifyTexture);
+            return false;
+        }
 
         const int nSourceFormat =
             m_pTextureManager->GetSourceFormat((uint32_t)m_hModifyTexture);
@@ -2047,6 +2245,13 @@ private:
                     ? m_pTextureManager->FindTexture((uint32_t)hTexture)
                     : NULL;
 
+            if (pHandle && pHandle->m_pDepthBuffer)
+            {
+                // A depth-stencil surface is not a texture here (see
+                // CreateDepthTexture). Treated as unbound.
+                pHandle = NULL;
+            }
+
             if (!pHandle || !pHandle->IsValid())
             {
                 // A pass that enabled a sampler but bound nothing to it is a
@@ -2101,15 +2306,225 @@ private:
 
 public:
 
+    //--------------------------------------------------------------------------
+    // Render targets (HL2U R16-R). CShaderAPIDx8::SetRenderTargetEx: the
+    // colour handle is the back buffer or a texture created with
+    // TEXTURE_CREATE_RENDERTARGET; the depth handle is the back buffer's
+    // depth-stencil, a CreateDepthTexture surface, or none.
+    //--------------------------------------------------------------------------
     virtual void SetRenderTarget(ShaderAPITextureHandle_t colorTextureHandle,
                                  ShaderAPITextureHandle_t depthTextureHandle) override
     {
-        (void)colorTextureHandle;
-        (void)depthTextureHandle;
-        if (m_pFramebuffer)
+        SetRenderTargetEx(0, colorTextureHandle, depthTextureHandle);
+    }
+
+    virtual void SetRenderTargetEx(int nRenderTargetID,
+                                   ShaderAPITextureHandle_t colorTextureHandle,
+                                   ShaderAPITextureHandle_t depthTextureHandle) override
+    {
+        if (!m_pFramebuffer || !m_pTextureManager)
         {
-            m_pFramebuffer->SetRenderTarget(0);
+            return;
         }
+
+        // Render targets 1..3. CMatRenderContext::CommitRenderTargetAndViewport
+        // sets every MRT slot each time, the unused ones to the back buffer -
+        // which on DX9 means "disable this slot". Nothing in HL2 binds a real
+        // second target, so the GX2 side is single-target.
+        if (nRenderTargetID != 0)
+        {
+            if (colorTextureHandle != (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_BACKBUFFER)
+            {
+                static bool s_bWarned = false;
+                if (!s_bWarned)
+                {
+                    s_bWarned = true;
+                    WHBLogPrintf("HL2U: [rt] multiple render targets (slot %d) are not "
+                                 "supported - ignored", nRenderTargetID);
+                }
+            }
+            return;
+        }
+
+        GX2ColorBuffer* pColor = NULL;
+        if (colorTextureHandle != (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_BACKBUFFER)
+        {
+            const gx2::TextureHandle* pHandle =
+                m_pTextureManager->FindTexture((uint32_t)colorTextureHandle);
+            if (!pHandle || !pHandle->IsValid() || !pHandle->m_pColorBuffer)
+            {
+                WHBLogPrintf("HL2U: [rt] SetRenderTarget: handle %d is not a colour "
+                             "render target - ignored", (int)colorTextureHandle);
+                return;
+            }
+            pColor = pHandle->m_pColorBuffer;
+        }
+
+        GX2DepthBuffer* pDepth = NULL;
+        if (depthTextureHandle == (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_DEPTHBUFFER)
+        {
+            pDepth = m_pFramebuffer->BackBufferDepth();
+        }
+        else if (depthTextureHandle != (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_NONE)
+        {
+            const gx2::TextureHandle* pHandle =
+                m_pTextureManager->FindTexture((uint32_t)depthTextureHandle);
+            if (!pHandle || !pHandle->IsValid() || !pHandle->m_pDepthBuffer)
+            {
+                WHBLogPrintf("HL2U: [rt] SetRenderTarget: handle %d is not a depth "
+                             "target - ignored", (int)depthTextureHandle);
+                return;
+            }
+            pDepth = pHandle->m_pDepthBuffer;
+        }
+
+        m_hColorTarget = colorTextureHandle;
+        m_pFramebuffer->SetTargets(pColor, pDepth);
+
+        static int s_nLogged = 0;
+        if (s_nLogged < 16 && colorTextureHandle !=
+                                  (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_BACKBUFFER)
+        {
+            ++s_nLogged;
+            WHBLogPrintf("HL2U: [rt] SetRenderTarget colour %d depth %d", (int)colorTextureHandle,
+                         (int)depthTextureHandle);
+        }
+    }
+
+    virtual ShaderAPITextureHandle_t CreateDepthTexture(ImageFormat renderTargetFormat,
+                                                        int width, int height,
+                                                        const char* pDebugName,
+                                                        bool bTexture) override
+    {
+        (void)renderTargetFormat;
+        EnsureManagers();
+        if (!m_pTextureManager)
+        {
+            return INVALID_SHADERAPI_TEXTURE_HANDLE;
+        }
+        if (bTexture)
+        {
+            // A depth texture to be sampled (shadow mapping) needs
+            // GX2ConvertDepthBufferToTextureSurface into a separate texture;
+            // SupportsShadowDepthTextures() is false, so nothing asks.
+            WHBLogPrintf("HL2U: [rt] '%s' asked for a sampleable depth texture - "
+                         "created as a plain depth-stencil surface",
+                         pDebugName ? pDebugName : "?");
+        }
+        gx2::TextureHandle handle = m_pTextureManager->AllocateDepthTarget(
+            (uint32_t)width, (uint32_t)height, pDebugName);
+        return handle.IsValid() ? (ShaderAPITextureHandle_t)handle.m_nID
+                                : INVALID_SHADERAPI_TEXTURE_HANDLE;
+    }
+
+    //--------------------------------------------------------------------------
+    // CShaderAPIDx8::CopyRenderTargetToTextureEx: StretchRect from the bound
+    // render target into the texture, NULL rectangles meaning whole surfaces,
+    // linear filtering. Equal sizes and formats over whole surfaces copy with
+    // GX2CopySurface; everything else draws a textured quad.
+    //--------------------------------------------------------------------------
+    virtual void CopyRenderTargetToTexture(ShaderAPITextureHandle_t textureHandle) override
+    {
+        CopyRenderTargetToTextureEx(textureHandle, 0, NULL, NULL);
+    }
+
+    virtual void CopyRenderTargetToTextureEx(ShaderAPITextureHandle_t textureHandle,
+                                             int nRenderTargetID, Rect_t* pSrcRect,
+                                             Rect_t* pDstRect) override
+    {
+        if (!m_pFramebuffer || !m_pTextureManager || !m_pFramebuffer->CurrentColor())
+        {
+            return;
+        }
+        const gx2::TextureHandle* pDst = m_pTextureManager->FindTexture((uint32_t)textureHandle);
+        if (!pDst || !pDst->IsValid() || pDst->m_pDepthBuffer)
+        {
+            return;
+        }
+        if (nRenderTargetID != 0)
+        {
+            static bool s_bWarned = false;
+            if (!s_bWarned)
+            {
+                s_bWarned = true;
+                WHBLogPrintf("HL2U: [rt] CopyRenderTargetToTexture from target %d is not "
+                             "supported", nRenderTargetID);
+            }
+            return;
+        }
+
+        const GX2Surface& src = m_pFramebuffer->CurrentColor()->surface;
+        GX2Surface& dst = pDst->m_pTexture->surface;
+
+        const int sx = pSrcRect ? pSrcRect->x : 0;
+        const int sy = pSrcRect ? pSrcRect->y : 0;
+        const int sw = pSrcRect ? pSrcRect->width : (int)src.width;
+        const int sh = pSrcRect ? pSrcRect->height : (int)src.height;
+        const int dx = pDstRect ? pDstRect->x : 0;
+        const int dy = pDstRect ? pDstRect->y : 0;
+        const int dw = pDstRect ? pDstRect->width : (int)dst.width;
+        const int dh = pDstRect ? pDstRect->height : (int)dst.height;
+
+        const bool bWholeToWhole =
+            sx == 0 && sy == 0 && sw == (int)src.width && sh == (int)src.height &&
+            dx == 0 && dy == 0 && dw == (int)dst.width && dh == (int)dst.height;
+
+        bool bDone = false;
+        const char* pszHow = "GX2CopySurface";
+        if (bWholeToWhole && src.width == dst.width && src.height == dst.height &&
+            src.format == dst.format)
+        {
+            bDone = m_pFramebuffer->CopySurface(src, dst);
+        }
+        if (!bDone && pDst->m_pColorBuffer)
+        {
+            pszHow = "blit";
+            bDone = m_pFramebuffer->Blit(src, sx, sy, sw, sh, pDst->m_pColorBuffer,
+                                         dx, dy, dw, dh);
+        }
+
+        static int s_nLogged = 0;
+        if (s_nLogged < 8)
+        {
+            ++s_nLogged;
+            WHBLogPrintf("HL2U: [rt] CopyRenderTargetToTexture %d,%d %dx%d of %ux%u -> "
+                         "handle %d %d,%d %dx%d: %s", sx, sy, sw, sh, src.width, src.height,
+                         (int)textureHandle, dx, dy, dw, dh,
+                         bDone ? pszHow : "FAILED");
+        }
+    }
+
+    // The reverse: draw a texture into the bound target.
+    virtual void CopyTextureToRenderTargetEx(int nRenderTargetID,
+                                             ShaderAPITextureHandle_t textureHandle,
+                                             Rect_t* pSrcRect, Rect_t* pDstRect) override
+    {
+        if (!m_pFramebuffer || !m_pTextureManager || nRenderTargetID != 0 ||
+            !m_pFramebuffer->CurrentColor())
+        {
+            return;
+        }
+        const gx2::TextureHandle* pSrc = m_pTextureManager->FindTexture((uint32_t)textureHandle);
+        if (!pSrc || !pSrc->IsValid() || pSrc->m_pDepthBuffer)
+        {
+            return;
+        }
+        GX2ColorBuffer* pDst = m_pFramebuffer->CurrentColor();
+        const GX2Surface& src = pSrc->m_pTexture->surface;
+        m_pFramebuffer->Blit(src,
+                             pSrcRect ? pSrcRect->x : 0, pSrcRect ? pSrcRect->y : 0,
+                             pSrcRect ? pSrcRect->width : (int)src.width,
+                             pSrcRect ? pSrcRect->height : (int)src.height,
+                             pDst,
+                             pDstRect ? pDstRect->x : 0, pDstRect ? pDstRect->y : 0,
+                             pDstRect ? pDstRect->width : (int)pDst->surface.width,
+                             pDstRect ? pDstRect->height : (int)pDst->surface.height,
+                             pSrc->m_pTexture->compMap);
+    }
+
+    virtual void SetFullScreenTextureHandle(ShaderAPITextureHandle_t h) override
+    {
+        m_hFullScreenTexture = h;
     }
 
     // Gates real texture uploads: ctexture.cpp skips the download entirely
@@ -2185,6 +2600,13 @@ public:
     virtual int MaxTextureAspectRatio() const override { return 8192; }
     virtual int TextureMemorySize() const override { return 512 * 1024 * 1024; }
     virtual int MaxViewports() const override { return 1; }
+    // HL2U (R16-R): a render target may use the back buffer's larger
+    // depth-stencil (MATERIAL_RT_DEPTH_SHARED), as on DX9. Answering false -
+    // the old GL restriction, which CMaterialSystem applies to every POSIX
+    // build - gives each differently-sized shared target a depth surface of
+    // its own: 4 MB for each 1024x1024 target. The scissor and the rectangle
+    // clears keep drawing inside both surfaces (gx2_framebuffer.cpp).
+    virtual bool SupportsGLMixedSizeTargets() const override { return true; }
     virtual bool HasStencilBuffer() const override { return StencilBufferBits() > 0; }
     virtual bool HasDestAlphaBuffer() const override { return true; }
     virtual bool HasSetDeviceGammaRamp() const override { return false; }
@@ -2288,6 +2710,86 @@ private:
         VMatrix transposed;
         MatrixTranspose(m_Matrices[MATERIAL_MODEL], transposed);
         SetVertexShaderConstant(VERTEX_SHADER_MODEL, transposed.Base(), 3, false);
+    }
+
+    //--------------------------------------------------------------------------
+    // Stencil, and the "no depth buffer" target, on top of a snapshot.
+    //
+    // The snapshot's depth-stencil register has the stencil test off - the
+    // IShaderShadow stencil methods are no-ops, as in shaderapidx9. When the
+    // dynamic stencil is on, or the target has no depth buffer
+    // (SHADER_RENDERTARGET_NONE: D3D then neither tests nor writes depth),
+    // the register is rebuilt from the snapshot's depth fields. Otherwise
+    // the snapshot's register stands untouched.
+    //
+    // D3D9 without two-sided stencil applies one set of operations to both
+    // faces; GX2 is told the same explicitly (back face enabled, identical).
+    //--------------------------------------------------------------------------
+    static GX2CompareFunction ToGX2StencilFunc(StencilComparisonFunction_t f)
+    {
+        switch (f)
+        {
+        case STENCILCOMPARISONFUNCTION_NEVER:        return GX2_COMPARE_FUNC_NEVER;
+        case STENCILCOMPARISONFUNCTION_LESS:         return GX2_COMPARE_FUNC_LESS;
+        case STENCILCOMPARISONFUNCTION_EQUAL:        return GX2_COMPARE_FUNC_EQUAL;
+        case STENCILCOMPARISONFUNCTION_LESSEQUAL:    return GX2_COMPARE_FUNC_LEQUAL;
+        case STENCILCOMPARISONFUNCTION_GREATER:      return GX2_COMPARE_FUNC_GREATER;
+        case STENCILCOMPARISONFUNCTION_NOTEQUAL:     return GX2_COMPARE_FUNC_NOT_EQUAL;
+        case STENCILCOMPARISONFUNCTION_GREATEREQUAL: return GX2_COMPARE_FUNC_GEQUAL;
+        default:                                     return GX2_COMPARE_FUNC_ALWAYS;
+        }
+    }
+
+    static GX2StencilFunction ToGX2StencilOp(StencilOperation_t op)
+    {
+        switch (op)
+        {
+        case STENCILOPERATION_ZERO:    return GX2_STENCIL_FUNCTION_ZERO;
+        case STENCILOPERATION_REPLACE: return GX2_STENCIL_FUNCTION_REPLACE;
+        case STENCILOPERATION_INCRSAT: return GX2_STENCIL_FUNCTION_INCR_CLAMP;
+        case STENCILOPERATION_DECRSAT: return GX2_STENCIL_FUNCTION_DECR_CLAMP;
+        case STENCILOPERATION_INVERT:  return GX2_STENCIL_FUNCTION_INV;
+        case STENCILOPERATION_INCR:    return GX2_STENCIL_FUNCTION_INCR_WRAP;
+        case STENCILOPERATION_DECR:    return GX2_STENCIL_FUNCTION_DECR_WRAP;
+        default:                       return GX2_STENCIL_FUNCTION_KEEP;
+        }
+    }
+
+    void ApplyDynamicDepthStencil(const gx2::ShadowState_t& state)
+    {
+        const bool bNoDepth = m_pFramebuffer && !m_pFramebuffer->HasDepth();
+        if (!m_Stencil.m_bEnable && !bNoDepth)
+        {
+            return;
+        }
+
+        const bool bStencil = m_Stencil.m_bEnable && !bNoDepth &&
+                              m_pFramebuffer && m_pFramebuffer->DepthHasStencil();
+        const GX2CompareFunction func = ToGX2StencilFunc(m_Stencil.m_Func);
+        const GX2StencilFunction pass = ToGX2StencilOp(m_Stencil.m_Pass);
+        const GX2StencilFunction zfail = ToGX2StencilOp(m_Stencil.m_ZFail);
+        const GX2StencilFunction fail = ToGX2StencilOp(m_Stencil.m_Fail);
+
+        GX2DepthStencilControlReg reg;
+        GX2InitDepthStencilControlReg(
+            &reg,
+            (state.m_bDepthTest && !bNoDepth) ? TRUE : FALSE,
+            (state.m_bDepthWrite && !bNoDepth) ? TRUE : FALSE,
+            (GX2CompareFunction)state.m_nDepthFunc,
+            bStencil ? TRUE : FALSE, bStencil ? TRUE : FALSE,
+            func, pass, zfail, fail,
+            func, pass, zfail, fail);
+        GX2SetDepthStencilControlReg(&reg);
+
+        if (bStencil)
+        {
+            const uint8_t nMask = (uint8_t)(m_Stencil.m_nTestMask & 0xFF);
+            const uint8_t nWrite = (uint8_t)(m_Stencil.m_nWriteMask & 0xFF);
+            const uint8_t nRef = (uint8_t)(m_Stencil.m_nRef & 0xFF);
+            GX2StencilMaskReg mask;
+            GX2InitStencilMaskReg(&mask, nMask, nWrite, nRef, nMask, nWrite, nRef);
+            GX2SetStencilMaskReg(&mask);
+        }
     }
 
     void FlushConstants()
@@ -2403,6 +2905,25 @@ private:
     float m_flFogColor[3] = { 0.0f, 0.0f, 0.0f };
     // Target of the current ModifyTexture()/TexImage2D() pair.
     ShaderAPITextureHandle_t m_hModifyTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
+
+    // HL2U (R16-R): dynamic stencil state, with D3D9's defaults.
+    struct StencilState_t
+    {
+        bool m_bEnable = false;
+        StencilComparisonFunction_t m_Func = STENCILCOMPARISONFUNCTION_ALWAYS;
+        StencilOperation_t m_Pass = STENCILOPERATION_KEEP;
+        StencilOperation_t m_ZFail = STENCILOPERATION_KEEP;
+        StencilOperation_t m_Fail = STENCILOPERATION_KEEP;
+        int m_nRef = 0;
+        uint32 m_nTestMask = 0xFFFFFFFFu;
+        uint32 m_nWriteMask = 0xFFFFFFFFu;
+    };
+    StencilState_t m_Stencil;
+
+    // The bound colour target, and the texture SetFullScreenTextureHandle named.
+    ShaderAPITextureHandle_t m_hColorTarget =
+        (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_BACKBUFFER;
+    ShaderAPITextureHandle_t m_hFullScreenTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
 
     // Filter/wrap state accumulated for that texture. Source sets the
     // components one call at a time, so this is built up and written through

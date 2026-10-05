@@ -139,6 +139,50 @@ namespace gx2
         }
     }
 
+    FormatMapping MapRenderTargetFormat(ImageFormat fmt)
+    {
+        const uint32_t kOpaque = MakeCompMap(COMP_SEL_R, COMP_SEL_G, COMP_SEL_B, COMP_SEL_ONE);
+        switch (fmt)
+        {
+        case IMAGE_FORMAT_RGBA8888:
+        case IMAGE_FORMAT_BGRA8888:
+        case IMAGE_FORMAT_ARGB8888:
+        case IMAGE_FORMAT_ABGR8888:
+        case IMAGE_FORMAT_UVWQ8888:
+            return Supported(GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8);
+
+        case IMAGE_FORMAT_BGRX8888:
+        case IMAGE_FORMAT_UVLX8888:
+        case IMAGE_FORMAT_RGB888:
+        case IMAGE_FORMAT_BGR888:
+            return Supported(GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8, kOpaque);
+
+        case IMAGE_FORMAT_RGB565:
+        case IMAGE_FORMAT_BGR565:
+            return Supported(GX2_SURFACE_FORMAT_UNORM_R5_G6_B5, kOpaque);
+        case IMAGE_FORMAT_BGRA5551:
+            return Supported(GX2_SURFACE_FORMAT_UNORM_R5_G5_B5_A1);
+        case IMAGE_FORMAT_BGRX5551:
+            return Supported(GX2_SURFACE_FORMAT_UNORM_R5_G5_B5_A1, kOpaque);
+        case IMAGE_FORMAT_BGRA4444:
+            return Supported(GX2_SURFACE_FORMAT_UNORM_R4_G4_B4_A4);
+
+        case IMAGE_FORMAT_RGBA16161616:
+            return Supported(GX2_SURFACE_FORMAT_UNORM_R16_G16_B16_A16);
+        case IMAGE_FORMAT_RGBA16161616F:
+            return Supported(GX2_SURFACE_FORMAT_FLOAT_R16_G16_B16_A16);
+        case IMAGE_FORMAT_RGBA32323232F:
+            return Supported(GX2_SURFACE_FORMAT_FLOAT_R32_G32_B32_A32);
+        case IMAGE_FORMAT_R32F:
+            // D3DFMT_R32F samples as (r, 1, 1, 1).
+            return Supported(GX2_SURFACE_FORMAT_FLOAT_R32,
+                             MakeCompMap(COMP_SEL_R, COMP_SEL_ONE, COMP_SEL_ONE, COMP_SEL_ONE));
+
+        default:
+            return Unsupported();
+        }
+    }
+
     ImageFormat NearestSupportedFormat(ImageFormat fmt)
     {
         return MapImageFormat(fmt).m_bSupported ? fmt : IMAGE_FORMAT_RGBA8888;

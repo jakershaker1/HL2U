@@ -469,6 +469,8 @@ namespace gx2
         out.m_VertexUsage = m_VertexUsage;
         out.m_nSamplerEnableMask = m_nSamplerEnableMask;
         out.m_bDepthWrite = m_bDepthWrite ? 1u : 0u;
+        out.m_bDepthTest = m_bDepthTest ? 1u : 0u;
+        out.m_nDepthFunc = (uint32_t)ToGX2DepthFunc(m_DepthFunc);
     }
 
     //------------------------------------------------------------------------
