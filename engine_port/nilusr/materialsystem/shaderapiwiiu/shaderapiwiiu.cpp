@@ -53,6 +53,7 @@
 #include <gx2/utils.h>
 #include <stddef.h>
 
+#include <whb/gfx.h>
 #include <whb/log.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3055,8 +3056,12 @@ public:
         // Assign a fresh instance rather than memset: ShaderDisplayMode_t has
         // a constructor that stamps m_nVersion.
         *pInfo = ShaderDisplayMode_t();
-        pInfo->m_nWidth = 1280;
-        pInfo->m_nHeight = 720;
+        // HL2U: the one mode is the back buffer WHBGfx built (1280x720 unless
+        // HL2U_RENDER_HEIGHT says otherwise - include/platform_wiiu.h), so
+        // this agrees with wiiu::getTVSize() and GetBackBufferDimensions().
+        const GX2ColorBuffer* pTV = WHBGfxGetTVColourBuffer();
+        pInfo->m_nWidth = (pTV && pTV->surface.width) ? (int)pTV->surface.width : 1280;
+        pInfo->m_nHeight = (pTV && pTV->surface.height) ? (int)pTV->surface.height : 720;
         pInfo->m_Format = IMAGE_FORMAT_RGBA8888;
         pInfo->m_nRefreshRateNumerator = 60;
         pInfo->m_nRefreshRateDenominator = 1;

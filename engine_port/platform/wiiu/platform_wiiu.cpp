@@ -6,6 +6,8 @@
 #include <whb/log_udp.h>
 #include <whb/proc.h>
 
+#include <gx2/display.h>
+#include <gx2/enum.h>
 #include <gx2/event.h>
 #include <gx2/mem.h>
 #include <gx2/state.h>
@@ -26,6 +28,30 @@
 // interfaces are wide (IShaderAPI alone is ~260 methods) and the backend fills
 // most of them from generated stub bases, so a missed override is a realistic
 // failure. Log before dying so the crash names itself.
+//------------------------------------------------------------------------------
+// The render-resolution switch (HL2U_RENDER_HEIGHT, platform_wiiu.h).
+//
+// The image is linked with -Wl,--wrap=GX2GetSystemTVScanMode
+// (engine_port/CMakeLists.txt), so every call to it - WHBGfxInit()'s is the
+// one that matters - lands here. WHBGfx turns the answer into a TV render
+// mode: 1080i/1080p -> 1920x1080, 480i/480p -> 854x480, anything else ->
+// 1280x720. Capping a 1080 answer at 720p therefore makes it build the whole
+// TV chain (scan buffer, colour buffer, depth buffer, GX2SetTVBuffer's render
+// mode, GX2SetTVScale) at 1280x720, and the console scales that to the real
+// output. The real mode is never changed; only what WHBGfx is told.
+//------------------------------------------------------------------------------
+extern "C" GX2TVScanMode __real_GX2GetSystemTVScanMode(void);
+
+extern "C" GX2TVScanMode __wrap_GX2GetSystemTVScanMode(void) {
+    const GX2TVScanMode real = __real_GX2GetSystemTVScanMode();
+#if HL2U_RENDER_HEIGHT < 1080
+    if (real == GX2_TV_SCAN_MODE_1080I || real == GX2_TV_SCAN_MODE_1080P) {
+        return GX2_TV_SCAN_MODE_720P;
+    }
+#endif
+    return real;
+}
+
 extern "C" void __cxa_pure_virtual() {
     WHBLogPrintf("HL2U: FATAL - pure virtual function called. A class was "
                  "instantiated with an unimplemented interface method.");
@@ -49,6 +75,14 @@ bool init() {
     if (!WHBGfxInit()) {
         WHBLogPrintf("HL2U: WHBGfxInit failed.");
         return false;
+    }
+
+    {
+        int nWidth = 0, nHeight = 0;
+        getTVSize(nWidth, nHeight);
+        WHBLogPrintf("HL2U: back buffer %dx%d (HL2U_RENDER_HEIGHT %d; console TV scan mode %d)",
+                     nWidth, nHeight, (int)HL2U_RENDER_HEIGHT,
+                     (int)__real_GX2GetSystemTVScanMode());
     }
 
     WHBLogPrintf("HL2U: WiiU platform layer initialized (ProcUI + GX2 via WHBGfx).");

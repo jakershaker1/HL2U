@@ -1,5 +1,28 @@
 #pragma once
 
+//------------------------------------------------------------------------------
+// The tallest back buffer the port renders into: 720 or 1080. THE switch for
+// render resolution - nothing else hardcodes one.
+//
+// GX2's TV *render* mode is independent of the TV's *scan* mode: a 1280x720
+// buffer set with GX2_TV_RENDER_MODE_WIDE_720P is scaled to a 1080 output by
+// the console. WHBGfxInit() picks its render mode from
+// GX2GetSystemTVScanMode() and cannot be told otherwise, so the port answers
+// that one call for it (__wrap_GX2GetSystemTVScanMode, platform_wiiu.cpp):
+// with 720 here a 1080i/1080p console reports 720p, and WHBGfx builds its scan
+// buffer, colour buffer and depth buffer at 1280x720. With 1080 the call
+// passes through and the back buffer follows the console (1920x1080 on a 1080
+// output). A 480 console renders 854x480 either way.
+//
+// 720 is the default because it is what the hardware realistically sustains
+// for HL2 and it nearly halves the full-frame render targets
+// (docs/RENDERER.md sections 3.5 and 8.6). Override with
+// -DHL2U_RENDER_HEIGHT=1080 on the compiler command line.
+//------------------------------------------------------------------------------
+#ifndef HL2U_RENDER_HEIGHT
+#define HL2U_RENDER_HEIGHT 720
+#endif
+
 namespace wiiu {
 
 // ProcUI + GX2 (via WHBGfx) lifecycle.
@@ -20,11 +43,13 @@ void requestExit();
 // two of these, not one on its own.
 void reportMemory(const char* pszWhen);
 
-// Dimensions of the TV colour buffer WHBGfx created, which is whatever scan
-// mode the console is in - 1080p under Cemu's default. The material system
-// has to be configured with these: it borrows this surface rather than
-// allocating its own, and vgui lays out against whatever the surface reports.
-// Returns false before init().
+// Dimensions of the TV colour buffer WHBGfx created - the back buffer. The
+// one answer to "how big is the screen": the material system's mode, the
+// engine's videomode, the viewport, vgui's layout and every full-frame render
+// target are all sized from it. Returns false before init().
+//
+// Its height is at most HL2U_RENDER_HEIGHT (below): 1280x720 by default,
+// whatever the console's TV output is.
 bool getTVSize(int& width, int& height);
 
 // Ask for the next completed TV frame to be written to pszPath as a raw dump.

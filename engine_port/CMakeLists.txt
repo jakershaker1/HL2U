@@ -1590,6 +1590,12 @@ if(HL2U_USE_VENDORED_NILUSR)
         # drops its 8th word. docs/ENGINE_BRINGUP.md section 9.12.
         target_link_options(hl2u PRIVATE -Wl,--wrap=realloc)
 
+        # __wrap_GX2GetSystemTVScanMode (platform/wiiu/platform_wiiu.cpp) is
+        # how the render resolution is chosen: WHBGfxInit sizes the TV buffers
+        # from that call and takes no parameters. HL2U_RENDER_HEIGHT
+        # (include/platform_wiiu.h), 720 by default. docs/RENDERER.md 3.5.
+        target_link_options(hl2u PRIVATE -Wl,--wrap=GX2GetSystemTVScanMode)
+
         # ==================================================================
         # The engine systems hl2u links in every configuration: datacache,
         # studiorender and vphysics (+ IVP and polyhedron), as localised
