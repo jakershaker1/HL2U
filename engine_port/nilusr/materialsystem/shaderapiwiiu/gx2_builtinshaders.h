@@ -116,6 +116,33 @@ namespace gx2
         // Cable: half-lambert from a normal map, tinted by the rope's light.
         BUILTIN_SHADER_CABLE,
 
+        // ParticleSphere: env_smokestack's lit sphere-map billboards.
+        BUILTIN_SHADER_PARTICLESPHERE,
+
+        // The screen-space effects (wiiu_screenspace.cpp): ssfx.vsh with each of
+        // these pixel programs.
+        BUILTIN_SHADER_SS_BLOOMADD,
+        BUILTIN_SHADER_SS_COPY,
+        BUILTIN_SHADER_SS_CONSTANT,
+        BUILTIN_SHADER_SS_LUMCOMPARE,
+        BUILTIN_SHADER_SS_DOWNSAMPLE_NOHDR,
+        BUILTIN_SHADER_SS_DOWNSAMPLE_AVG,
+        BUILTIN_SHADER_SS_BLUR,
+        BUILTIN_SHADER_SS_ENGINE_POST,
+        BUILTIN_SHADER_SS_FLOATCOMBINE,
+        BUILTIN_SHADER_SS_MOTION1,
+        BUILTIN_SHADER_SS_MOTION2,
+        BUILTIN_SHADER_SS_MOTION3,
+        BUILTIN_SHADER_SS_INTRO0,
+        BUILTIN_SHADER_SS_INTRO1,
+        BUILTIN_SHADER_SS_INTRO2,
+        BUILTIN_SHADER_SS_INTRO3,
+        BUILTIN_SHADER_SS_INTRO4,
+        BUILTIN_SHADER_SS_INTRO5,
+        BUILTIN_SHADER_SS_INTRO6,
+        BUILTIN_SHADER_SS_INTRO7,
+        BUILTIN_SHADER_SS_INTRO8,
+
         // SpriteCard: vertex half (three orientations, plus a dual-sequence
         // one) times pixel half (seven variants) - see wiiu_spritecard.cpp.
         BUILTIN_SHADER_SC_ANIM_0,

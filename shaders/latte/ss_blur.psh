@@ -1,0 +1,117 @@
+; ss_blur.psh - BlurFilterX / BlurFilterY: a 13-tap separable gaussian.
+;
+; Valve's BlurFilter_ps2x.fxc: the centre tap at weight .2013 and six pairs of
+; taps either side at weights .2185 .0821 .0461 .0262 .0162 .0102, offsets
+; 1.3366 3.4295 5.4264 7.4359 9.4436 11.4401 texels (BlurFilterX along u,
+; BlurFilterY along v - the direction is in the constants), then rgb times a scale.
+; Valve's vertex shader adds the first three offsets and the pixel shader the
+; other three; all six are added here, which is the same coordinates.
+;   C1..C6 offsets (xy)   C7 scale (rgb) - 1 for X, $bloomamount for Y
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "s0"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+
+00 ALU:
+    0  x: ADD R2.x, R0.x, C1.x
+       y: ADD R2.y, R0.y, C1.y
+       z: ADD R2.z, R0.x, -C1.x
+       w: ADD R2.w, R0.y, -C1.y
+    1  x: ADD R3.x, R0.x, C2.x
+       y: ADD R3.y, R0.y, C2.y
+       z: ADD R3.z, R0.x, -C2.x
+       w: ADD R3.w, R0.y, -C2.y
+    2  x: ADD R4.x, R0.x, C3.x
+       y: ADD R4.y, R0.y, C3.y
+       z: ADD R4.z, R0.x, -C3.x
+       w: ADD R4.w, R0.y, -C3.y
+    3  x: ADD R5.x, R0.x, C4.x
+       y: ADD R5.y, R0.y, C4.y
+       z: ADD R5.z, R0.x, -C4.x
+       w: ADD R5.w, R0.y, -C4.y
+    4  x: ADD R6.x, R0.x, C5.x
+       y: ADD R6.y, R0.y, C5.y
+       z: ADD R6.z, R0.x, -C5.x
+       w: ADD R6.w, R0.y, -C5.y
+    5  x: ADD R7.x, R0.x, C6.x
+       y: ADD R7.y, R0.y, C6.y
+       z: ADD R7.z, R0.x, -C6.x
+       w: ADD R7.w, R0.y, -C6.y
+01 TEX:
+    6  SAMPLE R8.xyzw, R0.xy0x, t0, s0
+    7  SAMPLE R9.xyzw, R2.xy0x, t0, s0
+    8  SAMPLE R10.xyzw, R2.zw0x, t0, s0
+    9  SAMPLE R11.xyzw, R3.xy0x, t0, s0
+    10 SAMPLE R12.xyzw, R3.zw0x, t0, s0
+    11 SAMPLE R13.xyzw, R4.xy0x, t0, s0
+    12 SAMPLE R14.xyzw, R4.zw0x, t0, s0
+    13 SAMPLE R15.xyzw, R5.xy0x, t0, s0
+    14 SAMPLE R16.xyzw, R5.zw0x, t0, s0
+    15 SAMPLE R17.xyzw, R6.xy0x, t0, s0
+    16 SAMPLE R18.xyzw, R6.zw0x, t0, s0
+    17 SAMPLE R19.xyzw, R7.xy0x, t0, s0
+    18 SAMPLE R20.xyzw, R7.zw0x, t0, s0
+02 ALU:
+    19 x: MUL R30.x, R8.x, (0x3E4E2196, 0.2013f)
+       y: MUL R30.y, R8.y, (0x3E4E2196, 0.2013f)
+       z: MUL R30.z, R8.z, (0x3E4E2196, 0.2013f)
+       w: MUL R30.w, R8.w, (0x3E4E2196, 0.2013f)
+    20 x: ADD R31.x, R9.x, R10.x
+       y: ADD R31.y, R9.y, R10.y
+       z: ADD R31.z, R9.z, R10.z
+       w: ADD R31.w, R9.w, R10.w
+    21 x: MULADD R30.x, R31.x, (0x3E5FBE77, 0.2185f), R30.x
+       y: MULADD R30.y, R31.y, (0x3E5FBE77, 0.2185f), R30.y
+       z: MULADD R30.z, R31.z, (0x3E5FBE77, 0.2185f), R30.z
+       w: MULADD R30.w, R31.w, (0x3E5FBE77, 0.2185f), R30.w
+    22 x: ADD R31.x, R11.x, R12.x
+       y: ADD R31.y, R11.y, R12.y
+       z: ADD R31.z, R11.z, R12.z
+       w: ADD R31.w, R11.w, R12.w
+    23 x: MULADD R30.x, R31.x, (0x3DA8240B, 0.0821f), R30.x
+       y: MULADD R30.y, R31.y, (0x3DA8240B, 0.0821f), R30.y
+       z: MULADD R30.z, R31.z, (0x3DA8240B, 0.0821f), R30.z
+       w: MULADD R30.w, R31.w, (0x3DA8240B, 0.0821f), R30.w
+    24 x: ADD R31.x, R13.x, R14.x
+       y: ADD R31.y, R13.y, R14.y
+       z: ADD R31.z, R13.z, R14.z
+       w: ADD R31.w, R13.w, R14.w
+    25 x: MULADD R30.x, R31.x, (0x3D3CD35B, 0.0461f), R30.x
+       y: MULADD R30.y, R31.y, (0x3D3CD35B, 0.0461f), R30.y
+       z: MULADD R30.z, R31.z, (0x3D3CD35B, 0.0461f), R30.z
+       w: MULADD R30.w, R31.w, (0x3D3CD35B, 0.0461f), R30.w
+    26 x: ADD R31.x, R15.x, R16.x
+       y: ADD R31.y, R15.y, R16.y
+       z: ADD R31.z, R15.z, R16.z
+       w: ADD R31.w, R15.w, R16.w
+    27 x: MULADD R30.x, R31.x, (0x3CD6A162, 0.0262f), R30.x
+       y: MULADD R30.y, R31.y, (0x3CD6A162, 0.0262f), R30.y
+       z: MULADD R30.z, R31.z, (0x3CD6A162, 0.0262f), R30.z
+       w: MULADD R30.w, R31.w, (0x3CD6A162, 0.0262f), R30.w
+    28 x: ADD R31.x, R17.x, R18.x
+       y: ADD R31.y, R17.y, R18.y
+       z: ADD R31.z, R17.z, R18.z
+       w: ADD R31.w, R17.w, R18.w
+    29 x: MULADD R30.x, R31.x, (0x3C84B5DD, 0.0162f), R30.x
+       y: MULADD R30.y, R31.y, (0x3C84B5DD, 0.0162f), R30.y
+       z: MULADD R30.z, R31.z, (0x3C84B5DD, 0.0162f), R30.z
+       w: MULADD R30.w, R31.w, (0x3C84B5DD, 0.0162f), R30.w
+    30 x: ADD R31.x, R19.x, R20.x
+       y: ADD R31.y, R19.y, R20.y
+       z: ADD R31.z, R19.z, R20.z
+       w: ADD R31.w, R19.w, R20.w
+    31 x: MULADD R30.x, R31.x, (0x3C271DE7, 0.0102f), R30.x
+       y: MULADD R30.y, R31.y, (0x3C271DE7, 0.0102f), R30.y
+       z: MULADD R30.z, R31.z, (0x3C271DE7, 0.0102f), R30.z
+       w: MULADD R30.w, R31.w, (0x3C271DE7, 0.0102f), R30.w
+    32 x: MUL R30.x, R30.x, C7.x
+       y: MUL R30.y, R30.y, C7.y
+       z: MUL R30.z, R30.z, C7.z
+03 EXP_DONE: PIX0, R30.xyzw
+END_OF_PROGRAM

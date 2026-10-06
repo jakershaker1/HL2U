@@ -1,0 +1,51 @@
+; ss_downsample_avg.psh - the plain four-tap average, HDR Downsample's stand-in.
+;
+; The HDR Downsample shader feeds the tone-mapped HDR bloom, which only runs
+; with floating point or integer HDR on; this port runs with neither. So that
+; the material resolves, and does something sensible if it is ever drawn, it is
+; the four-tap average Downsample_nohdr is built from without the bloom shaping.
+;   C1..C4 tap offsets (xy)
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "s0"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+
+00 ALU:
+    0  x: ADD R2.x, R0.x, C1.x
+       y: ADD R2.y, R0.y, C1.y
+       z: ADD R2.z, R0.x, C2.x
+       w: ADD R2.w, R0.y, C2.y
+    1  x: ADD R3.x, R0.x, C3.x
+       y: ADD R3.y, R0.y, C3.y
+       z: ADD R3.z, R0.x, C4.x
+       w: ADD R3.w, R0.y, C4.y
+01 TEX:
+    2  SAMPLE R4.xyzw, R2.xy0x, t0, s0
+    3  SAMPLE R5.xyzw, R2.zw0x, t0, s0
+    4  SAMPLE R6.xyzw, R3.xy0x, t0, s0
+    5  SAMPLE R7.xyzw, R3.zw0x, t0, s0
+02 ALU:
+    6  x: ADD R8.x, R4.x, R5.x
+       y: ADD R8.y, R4.y, R5.y
+       z: ADD R8.z, R4.z, R5.z
+       w: ADD R8.w, R4.w, R5.w
+    7  x: ADD R9.x, R6.x, R7.x
+       y: ADD R9.y, R6.y, R7.y
+       z: ADD R9.z, R6.z, R7.z
+       w: ADD R9.w, R6.w, R7.w
+    8  x: ADD R8.x, R8.x, R9.x
+       y: ADD R8.y, R8.y, R9.y
+       z: ADD R8.z, R8.z, R9.z
+       w: ADD R8.w, R8.w, R9.w
+    9  x: MUL R8.x, R8.x, 0.25f
+       y: MUL R8.y, R8.y, 0.25f
+       z: MUL R8.z, R8.z, 0.25f
+       w: MUL R8.w, R8.w, 0.25f
+03 EXP_DONE: PIX0, R8.xyzw
+END_OF_PROGRAM

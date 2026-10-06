@@ -1,0 +1,42 @@
+; ss_engine_post.psh - engine_post: the frame plus the bloom texture.
+;
+; Valve's Engine_Post_ps2x.fxc is software anti-aliasing, bloom and colour
+; correction in one pass. This is its bloom term only:
+;
+;   fb      = tex2D( FBTexture, uv * uvTransform.wz + uvTransform.xy )
+;   result  = fb.rgb + BloomFactor * tex2D( BaseTexture, uv ).rgb, alpha 1
+;
+; Software AA (AA_ENABLE) is a 360 path: the client turns it on only for
+; IsX360(). Colour correction (COL_CORRECT_NUM_LOOKUPS) samples 3D lookup
+; volumes, which this backend has no 3D textures for, and the client enables it
+; only on maps with colour_correction entities; it is not done. HL2's non-HDR
+; bloom is drawn by dev/bloomadd (ss_bloomadd) when neither is on, which is the
+; common case.
+;   C3 uvTransform (xy offset, wz scale)   C6.x BloomFactor
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "s0"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+; $SAMPLER_VARS[1].name = "s1"
+; $SAMPLER_VARS[1].type = "Sampler2D"
+; $SAMPLER_VARS[1].location = 1
+
+00 ALU:
+    0  x: MULADD R1.x, R0.x, C3.w, C3.x
+       y: MULADD R1.y, R0.y, C3.z, C3.y
+01 TEX:
+    1  SAMPLE R2.xyzw, R1.xy0x, t1, s1
+    2  SAMPLE R3.xyzw, R0.xy0x, t0, s0
+02 ALU:
+    3  x: MULADD R4.x, R3.x, C6.x, R2.x
+       y: MULADD R4.y, R3.y, C6.x, R2.y
+       z: MULADD R4.z, R3.z, C6.x, R2.z
+       w: MOV R4.w, 1.0f
+03 EXP_DONE: PIX0, R4.xyzw
+END_OF_PROGRAM

@@ -1,0 +1,32 @@
+; ss_floatcombine.psh - floatcombine's stand-in: the frame plus bloom * amount.
+;
+; The real shader (floatcombine_ps2x.fxc) is the HDR float tone-mapping combine -
+; sharpening, vignette, woodcut, bloom exponent. It runs only in
+; HDR_TYPE_FLOAT, which this port never selects. So that dev/floattoscreen_combine
+; resolves, and does something sensible if it is ever drawn, it adds the bloom
+; texture to the frame by $bloomamount.
+;   C1.z = $bloomamount
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "s0"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+; $SAMPLER_VARS[1].name = "s1"
+; $SAMPLER_VARS[1].type = "Sampler2D"
+; $SAMPLER_VARS[1].location = 1
+
+00 TEX:
+    0  SAMPLE R1.xyzw, R0.xy0x, t0, s0
+    1  SAMPLE R2.xyzw, R0.xy0x, t1, s1
+01 ALU:
+    2  x: MULADD R3.x, R2.x, C1.z, R1.x
+       y: MULADD R3.y, R2.y, C1.z, R1.y
+       z: MULADD R3.z, R2.z, C1.z, R1.z
+       w: MOV R3.w, R1.w
+02 EXP_DONE: PIX0, R3.xyzw
+END_OF_PROGRAM

@@ -1,0 +1,43 @@
+; ss_intro5.psh - IntroScreenSpaceEffect, MODE 5: the scene where it is lit, otherwise the G-Man layer (HSV adjustment not done).
+;
+; Valve's IntroScreenSpaceEffect_ps2x.fxc. The opening sequence (script_intro,
+; viewrender.cpp) renders the world twice - the player's view into the first
+; full-frame texture, the G-Man / vortigaunt camera into the second - and blends
+; passes of them with these modes, each drawn with SRC_ALPHA, ONE at a script
+; alpha. s0 is the first texture, s1 the second; alpha is C1.x ($alpha).
+; ENABLESRGB is off for the intro material, so no conversion is applied, as in
+; Valve's. Mode 9 (a commented-out overlay in Valve's source) and any other
+; value fall to mode 6.
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "s0"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+; $SAMPLER_VARS[1].name = "s1"
+; $SAMPLER_VARS[1].type = "Sampler2D"
+; $SAMPLER_VARS[1].location = 1
+
+00 TEX:
+    0  SAMPLE R1.xyzw, R0.xy0x, t0, s0
+    1  SAMPLE R2.xyzw, R0.xy0x, t1, s1
+01 ALU:
+    2  x: ADD R3.x, 0.0f, -R1.x
+    3  x: CNDGT R4.x, R1.x, 1.0f, 0.0f
+    4  x: ADD R5.x, 1.0f, -R4.x
+    5  x: MUL R6.x, R1.x, R4.x
+       y: MUL R6.y, R1.y, R4.x
+       z: MUL R6.z, R1.z, R4.x
+    6  x: MULADD R7.x, R2.x, R5.x, R6.x
+       y: MULADD R7.y, R2.y, R5.x, R6.y
+       z: MULADD R7.z, R2.z, R5.x, R6.z
+    7  x: MOV R20.x, R7.x
+       y: MOV R20.y, R7.y
+       z: MOV R20.z, R7.z
+       w: MOV R20.w, C1.x
+02 EXP_DONE: PIX0, R20.xyzw
+END_OF_PROGRAM

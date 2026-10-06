@@ -36,6 +36,28 @@
 #include "shaders/debugdepth_gsh.h"
 #include "shaders/sprite_gsh.h"
 #include "shaders/cable_gsh.h"
+#include "shaders/particlesphere_gsh.h"
+#include "shaders/ss_bloomadd_gsh.h"
+#include "shaders/ss_copy_gsh.h"
+#include "shaders/ss_constant_gsh.h"
+#include "shaders/ss_lumcompare_gsh.h"
+#include "shaders/ss_downsample_nohdr_gsh.h"
+#include "shaders/ss_downsample_avg_gsh.h"
+#include "shaders/ss_blur_gsh.h"
+#include "shaders/ss_engine_post_gsh.h"
+#include "shaders/ss_floatcombine_gsh.h"
+#include "shaders/ss_motion1_gsh.h"
+#include "shaders/ss_motion2_gsh.h"
+#include "shaders/ss_motion3_gsh.h"
+#include "shaders/ss_intro0_gsh.h"
+#include "shaders/ss_intro1_gsh.h"
+#include "shaders/ss_intro2_gsh.h"
+#include "shaders/ss_intro3_gsh.h"
+#include "shaders/ss_intro4_gsh.h"
+#include "shaders/ss_intro5_gsh.h"
+#include "shaders/ss_intro6_gsh.h"
+#include "shaders/ss_intro7_gsh.h"
+#include "shaders/ss_intro8_gsh.h"
 #include "shaders/sc_anim_0_gsh.h"
 #include "shaders/sc_anim_1_gsh.h"
 #include "shaders/sc_anim_2_gsh.h"
@@ -108,6 +130,28 @@ namespace gx2
             { "debugdepth",      g_DebugDepthShader,     g_DebugDepthShaderSize     },
             { "sprite",          g_SpriteShader,         g_SpriteShaderSize         },
             { "cable",           g_CableShader,          g_CableShaderSize          },
+            { "particlesphere",  g_ParticleSphereShader, g_ParticleSphereShaderSize },
+            { "ss_bloomadd", g_SsBloomaddShader, g_SsBloomaddShaderSize },
+            { "ss_copy", g_SsCopyShader, g_SsCopyShaderSize },
+            { "ss_constant", g_SsConstantShader, g_SsConstantShaderSize },
+            { "ss_lumcompare", g_SsLumcompareShader, g_SsLumcompareShaderSize },
+            { "ss_downsample_nohdr", g_SsDownsampleNohdrShader, g_SsDownsampleNohdrShaderSize },
+            { "ss_downsample_avg", g_SsDownsampleAvgShader, g_SsDownsampleAvgShaderSize },
+            { "ss_blur", g_SsBlurShader, g_SsBlurShaderSize },
+            { "ss_engine_post", g_SsEnginePostShader, g_SsEnginePostShaderSize },
+            { "ss_floatcombine", g_SsFloatcombineShader, g_SsFloatcombineShaderSize },
+            { "ss_motion1", g_SsMotion1Shader, g_SsMotion1ShaderSize },
+            { "ss_motion2", g_SsMotion2Shader, g_SsMotion2ShaderSize },
+            { "ss_motion3", g_SsMotion3Shader, g_SsMotion3ShaderSize },
+            { "ss_intro0", g_SsIntro0Shader, g_SsIntro0ShaderSize },
+            { "ss_intro1", g_SsIntro1Shader, g_SsIntro1ShaderSize },
+            { "ss_intro2", g_SsIntro2Shader, g_SsIntro2ShaderSize },
+            { "ss_intro3", g_SsIntro3Shader, g_SsIntro3ShaderSize },
+            { "ss_intro4", g_SsIntro4Shader, g_SsIntro4ShaderSize },
+            { "ss_intro5", g_SsIntro5Shader, g_SsIntro5ShaderSize },
+            { "ss_intro6", g_SsIntro6Shader, g_SsIntro6ShaderSize },
+            { "ss_intro7", g_SsIntro7Shader, g_SsIntro7ShaderSize },
+            { "ss_intro8", g_SsIntro8Shader, g_SsIntro8ShaderSize },
             { "sc_anim_0", g_SC_anim_0, g_SC_anim_0Size },
             { "sc_anim_1", g_SC_anim_1, g_SC_anim_1Size },
             { "sc_anim_2", g_SC_anim_2, g_SC_anim_2Size },

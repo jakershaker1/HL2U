@@ -806,7 +806,10 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_debugshaders.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_sprite.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_cable.cpp
-            nilusr/materialsystem/shaderwiiu/wiiu_spritecard.cpp)
+            nilusr/materialsystem/shaderwiiu/wiiu_spritecard.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_particlesphere.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_occlusion.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_screenspace.cpp)
         target_include_directories(nilusr_shaderwiiu PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
         )
@@ -910,6 +913,51 @@ if(HL2U_USE_VENDORED_NILUSR)
                               sprite tex_vertexcolor)
         # Cable: its own pair.
         hl2u_add_latte_shader(cable g_CableShader cable cable)
+        hl2u_add_latte_shader(particlesphere g_ParticleSphereShader
+                              particlesphere particlesphere)
+        # The screen-space effects: ssfx.vsh with each ss_*.psh.
+        hl2u_add_latte_shader(ss_bloomadd g_SsBloomaddShader
+                              ss_bloomadd ssfx)
+        hl2u_add_latte_shader(ss_copy g_SsCopyShader
+                              ss_copy ssfx)
+        hl2u_add_latte_shader(ss_constant g_SsConstantShader
+                              ss_constant ssfx)
+        hl2u_add_latte_shader(ss_lumcompare g_SsLumcompareShader
+                              ss_lumcompare ssfx)
+        hl2u_add_latte_shader(ss_downsample_nohdr g_SsDownsampleNohdrShader
+                              ss_downsample_nohdr ssfx)
+        hl2u_add_latte_shader(ss_downsample_avg g_SsDownsampleAvgShader
+                              ss_downsample_avg ssfx)
+        hl2u_add_latte_shader(ss_blur g_SsBlurShader
+                              ss_blur ssfx)
+        hl2u_add_latte_shader(ss_engine_post g_SsEnginePostShader
+                              ss_engine_post ssfx)
+        hl2u_add_latte_shader(ss_floatcombine g_SsFloatcombineShader
+                              ss_floatcombine ssfx)
+        hl2u_add_latte_shader(ss_motion1 g_SsMotion1Shader
+                              ss_motion1 ssfx)
+        hl2u_add_latte_shader(ss_motion2 g_SsMotion2Shader
+                              ss_motion2 ssfx)
+        hl2u_add_latte_shader(ss_motion3 g_SsMotion3Shader
+                              ss_motion3 ssfx)
+        hl2u_add_latte_shader(ss_intro0 g_SsIntro0Shader
+                              ss_intro0 ssfx)
+        hl2u_add_latte_shader(ss_intro1 g_SsIntro1Shader
+                              ss_intro1 ssfx)
+        hl2u_add_latte_shader(ss_intro2 g_SsIntro2Shader
+                              ss_intro2 ssfx)
+        hl2u_add_latte_shader(ss_intro3 g_SsIntro3Shader
+                              ss_intro3 ssfx)
+        hl2u_add_latte_shader(ss_intro4 g_SsIntro4Shader
+                              ss_intro4 ssfx)
+        hl2u_add_latte_shader(ss_intro5 g_SsIntro5Shader
+                              ss_intro5 ssfx)
+        hl2u_add_latte_shader(ss_intro6 g_SsIntro6Shader
+                              ss_intro6 ssfx)
+        hl2u_add_latte_shader(ss_intro7 g_SsIntro7Shader
+                              ss_intro7 ssfx)
+        hl2u_add_latte_shader(ss_intro8 g_SsIntro8Shader
+                              ss_intro8 ssfx)
         # SpriteCard: vertex halves spritecard{0,1,2,dual}.vsh by pixel halves
         # spritecard_*.psh (the pairs the HL2 content uses).
         hl2u_add_latte_shader(sc_anim_0 g_SC_anim_0
