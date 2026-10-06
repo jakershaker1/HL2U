@@ -183,11 +183,33 @@ question.
 
 ### 3.5 Resolution
 
-`GX2Framebuffer` reads the real TV surface (1080p under Cemu's default) while
-`main.cpp` hardcodes 720p into the material system config. **Lock the port to
-720p**: it is what the hardware realistically sustains for HL2, and it makes
-render-target budgeting predictable. Let the scan buffer scale on present rather
-than rendering at 1080p.
+**The port renders into a 1280x720 back buffer** (R16-R, 2026-10-06), whatever
+the console's TV output is. One switch: `HL2U_RENDER_HEIGHT` in
+`engine_port/include/platform_wiiu.h`, 720 by default, 1080 to follow a 1080
+console again.
+
+GX2's TV *render* mode is independent of the *scan* mode - a buffer set with
+`GX2_TV_RENDER_MODE_WIDE_720P` is scaled to the output by the console.
+`WHBGfxInit()` chooses the render mode from `GX2GetSystemTVScanMode()` and
+takes no parameters, so the image is linked with
+`-Wl,--wrap=GX2GetSystemTVScanMode` and `platform_wiiu.cpp` answers 720p where
+the console says 1080i/p. WHBGfx then builds its scan, colour and depth buffers
+at 1280x720 and keeps owning them (and their ProcUI foreground handling); the
+backend still borrows them, D24S8 overlay included (3,686,400 bytes).
+
+Everything else already asked one place - `wiiu::getTVSize()`, i.e. that
+colour buffer - so it all follows without further changes: `main.cpp`'s mode
+set, the engine's videomode (`sys_getmodes.cpp`), `GetBackBufferDimensions`,
+the viewport, vgui's layout and every full-frame render target.
+`IShaderDeviceMgr::GetModeInfo` was the one literal and now reports the buffer.
+
+Measured under Cemu (console scan mode 1080p, log line `HL2U: back buffer
+1280x720`): `d1_trainstation_01` and `background01` render and lay out
+correctly; the port's own path has the same memory checkpoints and the same
+frame time as at 1080p (18.9 vs 19.2 ms - those are CPU milliseconds, and an
+emulated GPU is not fill-bound, so this says nothing about hardware); on the
+engine path the well-known render targets drop from 55.7 MB to 25.5 MB (§8.6).
+Not verified: the console's scaling on real hardware, and a 480 console.
 
 ---
 
@@ -856,7 +878,14 @@ colour` / `[rt] depth`, with a running total). The well-known set
 | `_rt_TeenyFB0..2`, `_rt_eyeglint` | 32x32 | 4 x 4,096 |
 | **Total** | | **55,685,120** (53.1 MiB) |
 
-Five full-frame surfaces are 41.8 MB of that, so §3.5's 720p lock would bring
+**At the default 1280x720 back buffer (§3.5) the same set is 25,493,504 bytes
+(24.3 MiB)**: the five full-frame surfaces are 3,686,400 each, `_rt_PowerOfTwoFB`
+and the two water targets become 1024x512 (2,097,152 each), the small FBs
+320x180 (245,760 each), and `after Host_Init` reads 714 MiB largest block
+against 663 MiB for the same build at 1080p. The table above is the 1080p
+measurement.
+
+Five full-frame surfaces are 41.8 MB of the 1080p figure, so §3.5's 720p lock would bring
 the set to roughly 30 MB (estimated, not measured). Against the previous build the `after Host_Init`
 checkpoint moved from 688 MiB to 672 MiB largest block: the same textures
 existed before as linear surfaces, and what is new is the one depth-stencil

@@ -262,7 +262,7 @@ Open items, from [docs/WORLD.md](docs/WORLD.md):
 - Render targets (`_rt_fullscreen` / `_rt_camera`) for water reflection/refraction and UI composition.
 - ~~`ComputeVertexFormat`~~ — done: aggregates the formats each pass's shader declares, using the DX9 backend's logic.
 - Sub-rect clears and stencil-aware clears (engine clears viewports and 3D skybox regions).
-- Reconcile framebuffer resolution (reports 1080p, config hardcodes 720p).
+- ~~Reconcile framebuffer resolution (reports 1080p, config hardcodes 720p).~~ Done: the back buffer is 1280x720 on every console (`HL2U_RENDER_HEIGHT`, docs/RENDERER.md 3.5) and everything sizes itself from it.
 
 **Animation and skinning (§9.15.4, §9.12.2):**
 - Per-instance animation state — instances now play at a stable hashed phase offset (§9.15.2), but there is still one cycle per model; a real per-entity cycle needs a game DLL.
