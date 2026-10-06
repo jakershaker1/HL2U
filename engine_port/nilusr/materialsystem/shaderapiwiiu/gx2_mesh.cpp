@@ -257,10 +257,10 @@ namespace gx2
         static bool s_bLoggedLayout = false;
         if (!s_bLoggedLayout)
         {
-            WHBLogPrintf("HL2U: vertex layout: stride %d, %d texcoord slot(s); "
-                         "slots %d+ are discard-only (gx2_mesh.h)",
-                         (int)GX2_VERTEX_STRIDE, (int)VTX_SUPPORTED_TEXCOORDS,
-                         (int)VTX_SUPPORTED_TEXCOORDS);
+            WHBLogPrintf("HL2U: vertex layout: stride %d, %d texcoord slot(s), "
+                         "overlaid on fields the formats using them lack "
+                         "(gx2_mesh.h)",
+                         (int)GX2_VERTEX_STRIDE, (int)VTX_SUPPORTED_TEXCOORDS);
             s_bLoggedLayout = true;
         }
 
@@ -270,11 +270,18 @@ namespace gx2
         // the end of the texcoord block and into TANGENT_S. Same trick the
         // out-of-range locks use.
         static float s_TexCoordScratch[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+        static const int kTexCoordOffsets[VERTEX_MAX_TEXTURE_COORDINATES] =
+        {
+            VTX_OFFSET_TEXCOORD0, VTX_OFFSET_TEXCOORD1, VTX_OFFSET_TEXCOORD2,
+            VTX_OFFSET_TEXCOORD3, VTX_OFFSET_TEXCOORD4, VTX_OFFSET_TEXCOORD5,
+            VTX_OFFSET_TEXCOORD6, VTX_OFFSET_TEXCOORD7,
+        };
         for (int i = 0; i < VERTEX_MAX_TEXTURE_COORDINATES; ++i)
         {
             if (i < VTX_SUPPORTED_TEXCOORDS)
             {
-                desc.m_pTexCoord[i] = (float*)(pBase + VTX_OFFSET_TEXCOORD + (i * 8));
+                desc.m_pTexCoord[i] = (float*)(pBase + kTexCoordOffsets[i]);
             }
             else
             {

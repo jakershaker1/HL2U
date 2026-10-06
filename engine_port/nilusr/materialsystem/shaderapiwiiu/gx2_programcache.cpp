@@ -131,7 +131,7 @@ namespace gx2
                 GX2_ENDIAN_SWAP_8_IN_32,
             },
             {
-                "aLightmapCoord", 0, VTX_OFFSET_TEXCOORD + 8,
+                "aLightmapCoord", 0, VTX_OFFSET_TEXCOORD1,
                 GX2_ATTRIB_FORMAT_FLOAT_32_32,
                 GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
                 GX2_ENDIAN_SWAP_8_IN_32,
@@ -280,15 +280,124 @@ namespace gx2
                 GX2_ENDIAN_SWAP_8_IN_32,
             },
             {
-                "aTexCoord1", 0, VTX_OFFSET_TEXCOORD + 8,
+                "aTexCoord1", 0, VTX_OFFSET_TEXCOORD1,
                 GX2_ATTRIB_FORMAT_FLOAT_32_32,
                 GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
                 GX2_ENDIAN_SWAP_8_IN_32,
             },
             {
-                "aTexCoord2", 0, VTX_OFFSET_TEXCOORD + 16,
+                "aTexCoord2", 0, VTX_OFFSET_TEXCOORD2,
                 GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
                 GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
+        // SpriteCard's particle vertex: position, colour, and texcoord slots
+        // 0..3 (plus 4 for $addbasetexture2). Slot 3 is the corner id, two
+        // floats; the rest are four. The slots overlay other fields of the
+        // superset vertex (gx2_mesh.h).
+        const ProgramAttrib_t kAttribsSpriteCard[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                "aTC0", 0, VTX_OFFSET_TEXCOORD0,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC1", 0, VTX_OFFSET_TEXCOORD1,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC2", 0, VTX_OFFSET_TEXCOORD2,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC3", 0, VTX_OFFSET_TEXCOORD3,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC4", 0, VTX_OFFSET_TEXCOORD4,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
+        // The dual-sequence card: slots 5, 6 and 7 instead of 4.
+        const ProgramAttrib_t kAttribsSpriteCardDual[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                "aTC0", 0, VTX_OFFSET_TEXCOORD0,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC1", 0, VTX_OFFSET_TEXCOORD1,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC2", 0, VTX_OFFSET_TEXCOORD2,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC3", 0, VTX_OFFSET_TEXCOORD3,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC5", 0, VTX_OFFSET_TEXCOORD5,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC6", 0, VTX_OFFSET_TEXCOORD6,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC7", 0, VTX_OFFSET_TEXCOORD7,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
                 GX2_ENDIAN_SWAP_8_IN_32,
             },
         };
@@ -416,6 +525,50 @@ namespace gx2
               BUILTIN_SHADER_SPRITE, kAttribsPosUvCol, 3 },
             { "wiiu_sprite_vs", 1, kAnyDynamicIndex,
               BUILTIN_SHADER_SPRITE, kAttribsPosUvWhite, 3 },
+
+            // Cable: position, two texcoord sets, colour - the lightmapped
+            // surface's table.
+            { "wiiu_cable_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_CABLE, kAttribsPosUv2Col, 4 },
+
+            // SpriteCard. Static index = the pixel variant (0 anim, 1 plain,
+            // 2 anim+self, 3 self, 4 anim+add2, 5 dual+anim, 6 dual+anim+self),
+            // dynamic index = the orientation (0 camera-facing, 1 about z,
+            // 2 flat); the dual-sequence variants have the one orientation.
+            { "wiiu_spritecard_vs", 0, 0,
+              BUILTIN_SHADER_SC_ANIM_0, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 0, 1,
+              BUILTIN_SHADER_SC_ANIM_1, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 0, 2,
+              BUILTIN_SHADER_SC_ANIM_2, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 1, 0,
+              BUILTIN_SHADER_SC_PLAIN_0, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 1, 1,
+              BUILTIN_SHADER_SC_PLAIN_1, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 1, 2,
+              BUILTIN_SHADER_SC_PLAIN_2, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 2, 0,
+              BUILTIN_SHADER_SC_ANIMSELF_0, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 2, 1,
+              BUILTIN_SHADER_SC_ANIMSELF_1, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 2, 2,
+              BUILTIN_SHADER_SC_ANIMSELF_2, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 3, 0,
+              BUILTIN_SHADER_SC_SELF_0, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 3, 1,
+              BUILTIN_SHADER_SC_SELF_1, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 3, 2,
+              BUILTIN_SHADER_SC_SELF_2, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 4, 0,
+              BUILTIN_SHADER_SC_ANIMADD2_0, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 4, 1,
+              BUILTIN_SHADER_SC_ANIMADD2_1, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 4, 2,
+              BUILTIN_SHADER_SC_ANIMADD2_2, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 5, kAnyDynamicIndex,
+              BUILTIN_SHADER_SC_DUALANIM, kAttribsSpriteCardDual, 9 },
+            { "wiiu_spritecard_vs", 6, kAnyDynamicIndex,
+              BUILTIN_SHADER_SC_DUALANIMSELF, kAttribsSpriteCardDual, 9 },
         };
 
         const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));

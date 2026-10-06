@@ -35,6 +35,24 @@
 #include "shaders/fillrate_gsh.h"
 #include "shaders/debugdepth_gsh.h"
 #include "shaders/sprite_gsh.h"
+#include "shaders/cable_gsh.h"
+#include "shaders/sc_anim_0_gsh.h"
+#include "shaders/sc_anim_1_gsh.h"
+#include "shaders/sc_anim_2_gsh.h"
+#include "shaders/sc_plain_0_gsh.h"
+#include "shaders/sc_plain_1_gsh.h"
+#include "shaders/sc_plain_2_gsh.h"
+#include "shaders/sc_animself_0_gsh.h"
+#include "shaders/sc_animself_1_gsh.h"
+#include "shaders/sc_animself_2_gsh.h"
+#include "shaders/sc_self_0_gsh.h"
+#include "shaders/sc_self_1_gsh.h"
+#include "shaders/sc_self_2_gsh.h"
+#include "shaders/sc_animadd2_0_gsh.h"
+#include "shaders/sc_animadd2_1_gsh.h"
+#include "shaders/sc_animadd2_2_gsh.h"
+#include "shaders/sc_dualanim_gsh.h"
+#include "shaders/sc_dualanimself_gsh.h"
 
 #include <whb/log.h>
 
@@ -89,6 +107,24 @@ namespace gx2
             { "fillrate",        g_FillrateShader,       g_FillrateShaderSize       },
             { "debugdepth",      g_DebugDepthShader,     g_DebugDepthShaderSize     },
             { "sprite",          g_SpriteShader,         g_SpriteShaderSize         },
+            { "cable",           g_CableShader,          g_CableShaderSize          },
+            { "sc_anim_0", g_SC_anim_0, g_SC_anim_0Size },
+            { "sc_anim_1", g_SC_anim_1, g_SC_anim_1Size },
+            { "sc_anim_2", g_SC_anim_2, g_SC_anim_2Size },
+            { "sc_plain_0", g_SC_plain_0, g_SC_plain_0Size },
+            { "sc_plain_1", g_SC_plain_1, g_SC_plain_1Size },
+            { "sc_plain_2", g_SC_plain_2, g_SC_plain_2Size },
+            { "sc_animself_0", g_SC_animself_0, g_SC_animself_0Size },
+            { "sc_animself_1", g_SC_animself_1, g_SC_animself_1Size },
+            { "sc_animself_2", g_SC_animself_2, g_SC_animself_2Size },
+            { "sc_self_0", g_SC_self_0, g_SC_self_0Size },
+            { "sc_self_1", g_SC_self_1, g_SC_self_1Size },
+            { "sc_self_2", g_SC_self_2, g_SC_self_2Size },
+            { "sc_animadd2_0", g_SC_animadd2_0, g_SC_animadd2_0Size },
+            { "sc_animadd2_1", g_SC_animadd2_1, g_SC_animadd2_1Size },
+            { "sc_animadd2_2", g_SC_animadd2_2, g_SC_animadd2_2Size },
+            { "sc_dualanim", g_SC_dualanim, g_SC_dualanimSize },
+            { "sc_dualanimself", g_SC_dualanimself, g_SC_dualanimselfSize },
         };
     }
 

@@ -113,6 +113,29 @@ namespace gx2
         // Sprite: texel * vertex colour * constant colour.
         BUILTIN_SHADER_SPRITE,
 
+        // Cable: half-lambert from a normal map, tinted by the rope's light.
+        BUILTIN_SHADER_CABLE,
+
+        // SpriteCard: vertex half (three orientations, plus a dual-sequence
+        // one) times pixel half (seven variants) - see wiiu_spritecard.cpp.
+        BUILTIN_SHADER_SC_ANIM_0,
+        BUILTIN_SHADER_SC_ANIM_1,
+        BUILTIN_SHADER_SC_ANIM_2,
+        BUILTIN_SHADER_SC_PLAIN_0,
+        BUILTIN_SHADER_SC_PLAIN_1,
+        BUILTIN_SHADER_SC_PLAIN_2,
+        BUILTIN_SHADER_SC_ANIMSELF_0,
+        BUILTIN_SHADER_SC_ANIMSELF_1,
+        BUILTIN_SHADER_SC_ANIMSELF_2,
+        BUILTIN_SHADER_SC_SELF_0,
+        BUILTIN_SHADER_SC_SELF_1,
+        BUILTIN_SHADER_SC_SELF_2,
+        BUILTIN_SHADER_SC_ANIMADD2_0,
+        BUILTIN_SHADER_SC_ANIMADD2_1,
+        BUILTIN_SHADER_SC_ANIMADD2_2,
+        BUILTIN_SHADER_SC_DUALANIM,
+        BUILTIN_SHADER_SC_DUALANIMSELF,
+
         BUILTIN_SHADER_COUNT
     };
 

@@ -804,7 +804,9 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_eyeglint.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_bufferclear.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_debugshaders.cpp
-            nilusr/materialsystem/shaderwiiu/wiiu_sprite.cpp)
+            nilusr/materialsystem/shaderwiiu/wiiu_sprite.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_cable.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_spritecard.cpp)
         target_include_directories(nilusr_shaderwiiu PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
         )
@@ -906,6 +908,44 @@ if(HL2U_USE_VENDORED_NILUSR)
         # Sprite: the textured vertex half, its own pixel half.
         hl2u_add_latte_shader(sprite g_SpriteShader
                               sprite tex_vertexcolor)
+        # Cable: its own pair.
+        hl2u_add_latte_shader(cable g_CableShader cable cable)
+        # SpriteCard: vertex halves spritecard{0,1,2,dual}.vsh by pixel halves
+        # spritecard_*.psh (the pairs the HL2 content uses).
+        hl2u_add_latte_shader(sc_anim_0 g_SC_anim_0
+                              spritecard_anim spritecard0)
+        hl2u_add_latte_shader(sc_anim_1 g_SC_anim_1
+                              spritecard_anim spritecard1)
+        hl2u_add_latte_shader(sc_anim_2 g_SC_anim_2
+                              spritecard_anim spritecard2)
+        hl2u_add_latte_shader(sc_plain_0 g_SC_plain_0
+                              spritecard_plain spritecard0)
+        hl2u_add_latte_shader(sc_plain_1 g_SC_plain_1
+                              spritecard_plain spritecard1)
+        hl2u_add_latte_shader(sc_plain_2 g_SC_plain_2
+                              spritecard_plain spritecard2)
+        hl2u_add_latte_shader(sc_animself_0 g_SC_animself_0
+                              spritecard_animself spritecard0)
+        hl2u_add_latte_shader(sc_animself_1 g_SC_animself_1
+                              spritecard_animself spritecard1)
+        hl2u_add_latte_shader(sc_animself_2 g_SC_animself_2
+                              spritecard_animself spritecard2)
+        hl2u_add_latte_shader(sc_self_0 g_SC_self_0
+                              spritecard_self spritecard0)
+        hl2u_add_latte_shader(sc_self_1 g_SC_self_1
+                              spritecard_self spritecard1)
+        hl2u_add_latte_shader(sc_self_2 g_SC_self_2
+                              spritecard_self spritecard2)
+        hl2u_add_latte_shader(sc_animadd2_0 g_SC_animadd2_0
+                              spritecard_animadd2 spritecard0)
+        hl2u_add_latte_shader(sc_animadd2_1 g_SC_animadd2_1
+                              spritecard_animadd2 spritecard1)
+        hl2u_add_latte_shader(sc_animadd2_2 g_SC_animadd2_2
+                              spritecard_animadd2 spritecard2)
+        hl2u_add_latte_shader(sc_dualanim g_SC_dualanim
+                              spritecard_dualanim spritecarddual)
+        hl2u_add_latte_shader(sc_dualanimself g_SC_dualanimself
+                              spritecard_dualanimself spritecarddual)
         # nilusr_bitmap for ImageLoader::GetMemRequired/ImageFormatInfo, which
         # gx2_format.cpp uses to size uploads from the source format rather
         # than assuming 4 bytes per texel.

@@ -68,4 +68,30 @@ namespace wiiu_shader
         }
         return ( nBones > 3 ) ? 3 : nBones;
     }
+
+    //-------------------------------------------------------------------------
+    // CBaseVSShader::LoadModelViewMatrixIntoVertexShaderConstant and
+    // LoadProjectionMatrixIntoVertexShaderConstant, in this backend's
+    // convention: the constants hold the rows a vertex shader dots a position
+    // against, i.e. the transpose of Source's matrix product - exactly what
+    // CWiiUShaderAPI::CommitViewProjection uploads for cModelViewProj.
+    // The model-view is three rows (a 4x3), the projection four.
+    //-------------------------------------------------------------------------
+    inline void LoadModelViewIntoVertexShaderConstant( IShaderDynamicAPI *pShaderAPI, int nVertexReg )
+    {
+        VMatrix model, view, modelView, transposed;
+        pShaderAPI->GetMatrix( MATERIAL_MODEL, model.Base() );
+        pShaderAPI->GetMatrix( MATERIAL_VIEW, view.Base() );
+        MatrixMultiply( model, view, modelView );
+        MatrixTranspose( modelView, transposed );
+        pShaderAPI->SetVertexShaderConstant( nVertexReg, transposed.Base(), 3 );
+    }
+
+    inline void LoadProjectionIntoVertexShaderConstant( IShaderDynamicAPI *pShaderAPI, int nVertexReg )
+    {
+        VMatrix proj, transposed;
+        pShaderAPI->GetMatrix( MATERIAL_PROJECTION, proj.Base() );
+        MatrixTranspose( proj, transposed );
+        pShaderAPI->SetVertexShaderConstant( nVertexReg, transposed.Base(), 4 );
+    }
 }

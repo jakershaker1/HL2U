@@ -32,37 +32,48 @@ namespace gx2
         VTX_OFFSET_COLOR            = VTX_OFFSET_NORMAL + 12,             // ubyte4
         VTX_OFFSET_SPECULAR         = VTX_OFFSET_COLOR + 4,               // ubyte4
         VTX_OFFSET_TEXCOORD         = VTX_OFFSET_SPECULAR + 4,            // 8 x float2
-        // HL2U: 2 texcoord slots, not VERTEX_MAX_TEXTURE_COORDINATES (8).
+        // HL2U: the eight texcoord slots share the stride-128 vertex by
+        // aliasing fields that the formats using them never carry.
         //
-        // The superset used to carry all eight, which at 8 bytes each was 64
-        // bytes - 40% of a 160-byte vertex - to serve two that are ever
-        // written: 0 (base texture) and 1 (lightmap). Narrowing takes the
-        // stride to 128 and cuts every vertex buffer in the port by 20%, both
-        // the static model meshes and the per-frame dynamic pool, and cuts the
-        // upload bandwidth by the same fraction.
+        // The superset once held eight float2 slots (64 bytes of a 160-byte
+        // vertex) for two that were ever written; narrowing it to 128 bytes cut
+        // every vertex buffer by 20%. Then the engine's own draws needed more:
+        // StudioRender's glint writes a float3 in slot 2 (EyeGlint), and
+        // SpriteCard's particle format is five float4/float2 slots - or eight
+        // with $dualsequence - of which slot 0 alone is wider than the float2
+        // the world and model shaders put there. Growing the stride for them
+        // would tax every buffer in the game, so the slots are laid over what
+        // those formats do not use instead:
         //
-        // Nothing compiled here writes past slot 1. Things in the vendored
-        // tree DO - engine/disp.cpp, studiorender, the matsys asset browsers -
-        // and none of those are built. engine/disp.cpp is the one to watch:
-        // displacements are still to come, and they write texcoord 2.
+        //   slot 0   32  16 bytes   (the float2 world/model shaders read sits in the first 8)
+        //   slot 1   48  16
+        //   slot 2   64  16         overlays TANGENT_S
+        //   slot 3   12   8         overlays NORMAL
+        //   slot 4   80  16         overlays TANGENT_T
+        //   slot 5   80  16         the same bytes as slot 4: SpriteCard
+        //                           writes slot 4 only for $addbasetexture2 and
+        //                           slot 5 only for $dualsequence, never both
+        //   slot 6   96  16         overlays BONE_WEIGHT, BONE_INDEX
+        //   slot 7  112  16         overlays WRINKLE, USER_DATA
         //
-        // Which is why BuildVertexDesc points the unsupported slots at a
-        // discard scratch and says so once, rather than letting a future
-        // writer run off the end of a texcoord and into TANGENT_S. Raise this
-        // number when something needs the slot; the log will say when.
-        //
-        // HL2U (R15-S): three slots now, for EyeGlint. studiorender's glint
-        // build (r_studioflex.cpp RenderGlintTexture) writes TexCoord2f(0),
-        // TexCoord2fv(1) and TexCoord3fv(2) - the third is the glint colour, a
-        // float3 - and EyeGlint's vertex shader reads all three. Slot 2 is
-        // therefore 12 bytes wide, which an 8-byte slot cannot hold, so the
-        // block is padded by one more slot's worth (8 bytes) before TANGENT_S.
-        // That keeps every later field exactly as 8- and 16-byte aligned as it
-        // was (BONE_WEIGHT at 96, USER_DATA at 112) and the stride at 128: the
-        // pad takes up what the stride rounding was already wasting.
-        VTX_SUPPORTED_TEXCOORDS     = 3,
+        // The rule that makes it safe: no vertex format in the game has a
+        // texcoord above slot 1 AND the field it overlays. Models carry
+        // normal, bone data and one texcoord; the world carries two texcoords
+        // and a normal; particles carry a position, a colour and texcoords;
+        // EyeGlint a position and three texcoords. If a format ever breaks the
+        // rule the overlap is a silent corruption, so keep this table and the
+        // attribute tables in gx2_programcache.cpp in step.
+        VTX_OFFSET_TEXCOORD0        = VTX_OFFSET_TEXCOORD,
+        VTX_OFFSET_TEXCOORD1        = VTX_OFFSET_TEXCOORD + 16,
+        VTX_OFFSET_TEXCOORD2        = VTX_OFFSET_TEXCOORD + 32,
+        VTX_OFFSET_TEXCOORD3        = VTX_OFFSET_NORMAL,
+        VTX_OFFSET_TEXCOORD4        = VTX_OFFSET_TEXCOORD + 48,
+        VTX_OFFSET_TEXCOORD5        = VTX_OFFSET_TEXCOORD + 48,
+        VTX_OFFSET_TEXCOORD6        = VTX_OFFSET_TEXCOORD + 64,
+        VTX_OFFSET_TEXCOORD7        = VTX_OFFSET_TEXCOORD + 80,
+        VTX_SUPPORTED_TEXCOORDS     = 8,
 
-        VTX_OFFSET_TANGENT_S        = VTX_OFFSET_TEXCOORD + (VTX_SUPPORTED_TEXCOORDS * 8) + 8, // float4
+        VTX_OFFSET_TANGENT_S        = VTX_OFFSET_TEXCOORD + 32,           // float4
         VTX_OFFSET_TANGENT_T        = VTX_OFFSET_TANGENT_S + 16,          // float4
         VTX_OFFSET_BONE_WEIGHT      = VTX_OFFSET_TANGENT_T + 16,          // float2
         VTX_OFFSET_BONE_INDEX       = VTX_OFFSET_BONE_WEIGHT + 8,         // ubyte4
