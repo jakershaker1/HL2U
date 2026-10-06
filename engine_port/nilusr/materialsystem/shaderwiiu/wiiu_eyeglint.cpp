@@ -23,15 +23,12 @@
 // This is the first shader to read a third texture coordinate, which needed
 // the superset vertex to grow a slot (gx2_mesh.h).
 //
-// NEEDS RENDER-TARGET SUPPORT TO DO ANYTHING USEFUL. This backend's
-// SetRenderTarget is a stub that leaves the framebuffer bound
-// (gx2_framebuffer.cpp), so an EyeGlint draw today lands in the scene as
-// additive light, and nothing can sample the result as a texture. The state
-// and programs here are complete; the target is the missing half. Until it
-// exists, an eye material that reaches R_StudioEyeballGlint (it needs the
-// Eyes shader's $glint, which this port does not yet implement - Eyes falls
-// back to VertexLitGeneric, wiiu_character.cpp) is the thing to keep from
-// happening.
+// Draws into a render target, which the backend now provides (docs/RENDERER.md
+// section 8): verified drawing into an _rt_eyeglint-like 32x32 BGRA8888 target
+// and sampling it back, with the scene untouched. StudioRender creates
+// _rt_eyeglint itself. The glint only runs for a material that carries $glint,
+// which is the Eyes shader's; this port does not implement Eyes yet (it falls
+// back to VertexLitGeneric, wiiu_character.cpp), so nothing requests one.
 //=============================================================================
 
 #include "shaderlib/cshader.h"

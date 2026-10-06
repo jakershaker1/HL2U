@@ -479,9 +479,9 @@ in `shaderwiiu/` over programs in `shaders/latte/`, transcribed from Valve's
 | `WriteZ` | `wiiu_writez.cpp` | the vertex-colour program, colour writes off | complete |
 | `DepthWrite` | `wiiu_depthwrite.cpp` | `depthuv*.vsh` + `depthwrite.psh` / `depthwrite_color.psh` | complete: plain, `$alphatest`, `$color_depth`, rigid and weighted skinning |
 | `Shadow` | `wiiu_shadow.cpp` | `shadow.vsh/psh` | complete (no sRGB, no pixel fog) |
-| `ShadowBuild` | `wiiu_shadowbuild.cpp` | `depthuv*.vsh` + `shadowbuild.psh` | complete, **needs render targets** |
-| `EyeGlint` | `wiiu_eyeglint.cpp` | `eyeglint.vsh/psh` | complete, **needs render targets** |
-| `BufferClearObeyStencil` | `wiiu_bufferclear.cpp` | the clip-space position+colour program | shader complete, **needs stencil state and `ClearBuffersObeyStencil`** |
+| `ShadowBuild` | `wiiu_shadowbuild.cpp` | `depthuv*.vsh` + `shadowbuild.psh` | complete; draws into a render target (verified) |
+| `EyeGlint` | `wiiu_eyeglint.cpp` | `eyeglint.vsh/psh` | complete; draws into a render target (verified) |
+| `BufferClearObeyStencil` | `wiiu_bufferclear.cpp` | the clip-space position+colour program | complete; drawn by `ClearBuffersObeyStencil[Ex]` under the stencil state (verified) |
 | `DebugLuxels`, `Fillrate`, `DebugDepth`, `DebugNormalMap`, `DebugDrawEnvmapMask` | `wiiu_debugshaders.cpp` | `debugluxel`, `fillrate`, `debugdepth`; the textured program | the `mat_*` overlays; unskinned, see the file header |
 
 What these were waiting on, and got in R16-R (§8):
@@ -513,7 +513,7 @@ and alpha-clipped, the clipped one punching a disc-shaped hole in what is drawn
 behind it), rigid and weighted skinned DepthWrite occluders (bent shapes), the
 colour-depth gradient, the blob shadow over a white patch, the glint spot,
 ShadowBuild's white quad (rigid and unskinned), the clear quad and the overlays.
-Not verified: ShadowBuild's alpha channel (invisible without a render target),
+Not verified: ShadowBuild's alpha channel (not read back from its target),
 the weighted ShadowBuild combo (its vertex half is the one DepthWrite's weighted
 combo exercises), Shadow's fade by vertex alpha, DebugLuxels with real lightmap
 coordinates, and anything about the skinning combos driven by real StudioRender

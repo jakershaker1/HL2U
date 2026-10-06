@@ -27,11 +27,10 @@
 //     c47.w, as Valve's cModulationColor does; Valve's own FIXME ("What about
 //     alpha modulation?") applies equally.
 //
-// NEEDS RENDER-TARGET SUPPORT TO DO ANYTHING USEFUL. This backend's
-// SetRenderTarget is a stub that leaves the framebuffer bound
-// (gx2_framebuffer.cpp, "Offscreen render targets not yet supported"), so a
-// ShadowBuild draw today lands in the scene, as additive white. The shader
-// state here is complete; the target it draws into is the missing half.
+// Draws into a render target, which the backend now provides (docs/RENDERER.md
+// section 8): verified drawing into an _rt_Shadows-like ARGB8888 page and
+// sampling it back, with the scene untouched. The alpha channel of the result
+// was not read back.
 //=============================================================================
 
 #include "shaderlib/cshader.h"

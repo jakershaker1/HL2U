@@ -23,13 +23,11 @@
 // Valve's bufferclearobeystencil_vs20/ps20 exactly - position straight to
 // clip space with w = 1, vertex colour straight out.
 //
-// NOT REACHABLE YET, and not just for lack of this file: this backend
-// implements neither stencil state (gx2_shadowstate.cpp builds the depth-
-// stencil register with the stencil test off; the IShaderAPI stencil setters
-// are no-ops) nor ClearBuffersObeyStencil / ClearBuffersObeyStencilEx
-// (shaderapiwiiu_stubs.h: no-ops). The material resolves now, which is what
-// stops it falling back to a wireframe; wiring the quad draw and the stencil
-// register is the shader API's half of the job.
+// Reached through the shader API's ClearBuffersObeyStencil[Ex], which draws
+// this material's quad with ShaderUtil()->DrawClearBufferQuad as
+// CShaderAPIDx8 does, under the stencil state the caller set (dynamic state,
+// docs/RENDERER.md section 8.4/8.5). Verified painting only where the stencil
+// test passes. The stencil state is not part of this shader.
 //=============================================================================
 
 #include "shaderlib/cshader.h"
