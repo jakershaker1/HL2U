@@ -21,7 +21,20 @@
 //-----------------------------------------------------------------------------
 struct CPrecacheUserData
 {
+#if defined( VALVE_BIG_ENDIAN ) && defined( __GNUC__ )
+	// HL2U: the string table networks only the low PRECACHE_USER_DATA_NUMBITS
+	// bits of this byte (WriteBits/ReadBits over the userdata). MSVC packs
+	// bitfields from the least significant bit on every target, the 360
+	// included; GCC on a big-endian target packs from the most significant,
+	// which put `flags` in the two bits that are never sent - RES_PRELOAD was
+	// lost, the client never loaded the world model, and CL_RegisterResources
+	// Host_Error'd (docs/ENGINE_BRINGUP.md section 9.15). The unnamed padding
+	// first puts `flags` in the low bits, the same byte the other layout makes.
+	unsigned char : 8 - PRECACHE_USER_DATA_NUMBITS;
 	unsigned char flags : PRECACHE_USER_DATA_NUMBITS;
+#else
+	unsigned char flags : PRECACHE_USER_DATA_NUMBITS;
+#endif
 };
 
 #pragma pack()

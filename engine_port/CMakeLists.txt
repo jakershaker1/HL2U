@@ -2509,6 +2509,18 @@ if(HL2U_USE_VENDORED_NILUSR)
         )
         target_link_libraries(nilusr_public_disp PUBLIC
             nilusr_tier2 nilusr_mathlib nilusr_build_settings)
+        # Upstream these four files are engine sources (engine.vpc and
+        # engine/wscript list them), compiled with ENGINE_DLL - and
+        # dispcoll_common.h changes CDispCollTree's layout on it: its
+        # CDispVector members are CUtlVector<T, CHunkMemory<T>> in the engine
+        # and CUtlMemoryAligned<T,16> elsewhere. Built without it, this
+        # archive's CDispCollTree (DispCollTrees_Alloc's `new[]`,
+        # AABBTree_Create) was a different size from the one
+        # engine/cmodel_bsp.cpp indexes g_pDispCollTrees with: tree 0 built,
+        # tree 1 was a pointer into the middle of the array, and the first
+        # map load through the engine died there (docs/ENGINE_BRINGUP.md
+        # section 9.15). Only engine images link this archive.
+        target_compile_definitions(nilusr_public_disp PRIVATE ENGINE_DLL=1)
 
         # ---- nilusr_public_netutils ----------------------------------------------
         #

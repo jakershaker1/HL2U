@@ -35,7 +35,7 @@ extern void HL2U_ReportInputPolls();
 
 // From src/engine/engine_launcher.cpp: Valve's engine start-up, selected by the
 // word "engine" in hl2u_map.txt. One function; same reasoning as above.
-extern int HL2U_RunEngine(bool bParkAfterHostInit);
+extern int HL2U_RunEngine(bool bParkAfterHostInit, const char* pszMap);
 
 #include "audio/snd_wiiu.h"
 #include "audio/snd_wiiu.h"
@@ -1916,7 +1916,16 @@ int main(int argc, char** argv) {
             const char* pszFile = (const char*)buf.Base();
             if (Q_stristr(pszFile, "engine")) {
                 Msg("HL2U: engine: hl2u_map.txt = '%s'\n", pszFile);
-                const int nRet = HL2U_RunEngine(Q_stristr(pszFile, "enginepark") != NULL);
+                // The first word is the map, as on the port's path; the
+                // engine is handed it the way a PC launch line would,
+                // "+map <name>" (stuffcmds, run from valve.rc).
+                char szMap[64] = { 0 };
+                V_strncpy(szMap, pszFile + ((unsigned char)pszFile[0] == 0xEF ? 3 : 0), sizeof(szMap));
+                for (char* p = szMap; *p; ++p) {
+                    if ((unsigned char)*p <= ' ') { *p = 0; break; }
+                }
+                const int nRet = HL2U_RunEngine(Q_stristr(pszFile, "enginepark") != NULL,
+                                                Q_stristr(szMap, "engine") ? "" : szMap);
                 if (g_bBaseAppSystemsStarted) {
                     HL2U_BaseAppSystemGroup()->Shutdown();
                 }

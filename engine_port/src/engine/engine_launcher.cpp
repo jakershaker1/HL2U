@@ -52,12 +52,14 @@
 #include "tier3/tier3.h"
 
 #include <coreinit/debug.h>
+#include <coreinit/fiber.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
 #include <sys/iosupport.h>
 #include <whb/log.h>
 #include <whb/sdcard.h>
 
+#include <malloc.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -326,6 +328,33 @@ CHL2UEngineGroup *EngineGroup()
     return &s_Group;
 }
 
+//-----------------------------------------------------------------------------
+// The engine runs on its own stack.
+//
+// The RPX's main thread has 64 KiB (FileInfo stackSize 0x10000, elf2rpl's
+// default; read from hl2u.rpx's SHT_RPL_FILEINFO section). Source's engine
+// and game DLLs were written for Windows' 1 MiB and Linux's 8 MiB main
+// stacks, and nothing in them is sized for 64 KiB: Host_Init alone was
+// 17 KiB deep at InitMaterialSystem, and a map load goes far deeper (the
+// net channel, the game DLL's spawn code, vphysics' convex builders). No
+// overflow was caught in the act - this was added while chasing a fault that
+// turned out to be Cemu's (docs/ENGINE_BRINGUP.md section 9.15) - but there
+// is no guard page below a coreinit stack, so an overflow would be silent
+// corruption of whatever the heap put there.
+//
+// OSSwitchFiberEx runs a function on a caller-supplied stack on the SAME
+// thread and returns when it does. The same thread matters: GX2 was set up
+// on this one (WHBGfxInit, wiiu::init), and ProcUI, tier0's thread id and
+// the TLS slots all key on it. 8 MiB, Linux's default.
+//-----------------------------------------------------------------------------
+const size_t kEngineStackSize = 8u * 1024u * 1024u;
+int g_nEngineRunResult = 0;
+
+void EngineFiberEntry( uint32_t, uint32_t, uint32_t, uint32_t )
+{
+    g_nEngineRunResult = EngineGroup()->Run();
+}
+
 } // namespace
 
 //-----------------------------------------------------------------------------
@@ -358,9 +387,17 @@ extern "C" void HL2U_OnTraceInitReturn( const char *pszInit )
 // The engine path. Called by main() after the base group (cvar, filesystem)
 // is up, in place of everything the port's own path does after that.
 //-----------------------------------------------------------------------------
-int HL2U_RunEngine( bool bParkAfterHostInit )
+int HL2U_RunEngine( bool bParkAfterHostInit, const char *pszMap )
 {
     g_bParkAfterHostInit = bParkAfterHostInit;
+    // A map to start, the way a PC launch line names one: "+map <name>",
+    // which stuffcmds (run from valve.rc) turns into a console command after
+    // Host_Init.
+    if ( pszMap && pszMap[0] )
+    {
+        CommandLine()->AppendParm( "+map", pszMap );
+        Msg( "HL2U: engine: +map %s\n", pszMap );
+    }
     Msg( "HL2U: engine: Valve start-up path (hl2u_map.txt 'engine'%s)\n",
          bParkAfterHostInit ? ", park after Host_Init" : "" );
     RouteStdioToLog();
@@ -381,7 +418,20 @@ int HL2U_RunEngine( bool bParkAfterHostInit )
     g_pCVar->InstallConsoleDisplayFunc( &g_ConsoleDisplay );
 
     wiiu::reportMemory( "before material system" );
-    const int nRet = EngineGroup()->Run();
+    void *pEngineStack = memalign( 64, kEngineStackSize );
+    if ( !pEngineStack )
+    {
+        Warning( "HL2U: engine: could not allocate the engine's %u KiB stack\n",
+                 (unsigned)( kEngineStackSize / 1024 ) );
+        return 1;
+    }
+    Msg( "HL2U: engine: running on an %u KiB stack at %p\n",
+         (unsigned)( kEngineStackSize / 1024 ), pEngineStack );
+    // The top of the block, less a 64-byte back-chain frame.
+    OSSwitchFiberEx( 0, 0, 0, 0, EngineFiberEntry,
+                     (uint8_t *)pEngineStack + kEngineStackSize - 64 );
+    free( pEngineStack );
+    const int nRet = g_nEngineRunResult;
     const int nStage = EngineGroup()->GetErrorStage();
     Msg( "HL2U: engine: engine group Run() -> %d (error stage %d)\n", nRet, nStage );
 

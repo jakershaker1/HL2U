@@ -3220,6 +3220,33 @@ bool CMDLCache::ProcessDataIntoCache( MDLHandle_t handle, MDLCacheDataType_t typ
 					}
 				}
 
+#if defined( __WIIU__ )
+				// HL2U: the PC's little-endian .phy, read on a big-endian host.
+				// StudioByteSwap::ByteswapPHY in the foreign-to-native direction
+				// (CMDLCache::Init set SourceIsNative( false )): it swaps the
+				// file and collide headers, has vphysics swap the IVP data
+				// (VCollideLoad( ..., swap = true )) and writes a native .phy
+				// back out (CollideWrite) - which the ordinary load below then
+				// reads. The 360 converted these offline (.360.phy); src/physics'
+				// smoke test proved this call on d1's props (docs/PHYSICS.md).
+				// The output can be larger than the input: ByteswapPHY expands
+				// legacy-format headers.
+				CTempAllocHelper pSwappedData;
+				if ( IsByteswappedAssetPlatform() && nDataSize >= (int)sizeof( phyheader_t ) )
+				{
+					const int nOutSize = nDataSize * 2 + 256;
+					pSwappedData.Alloc( nOutSize );
+					StudioByteSwap::SetCollisionInterface( g_pPhysicsCollision );
+					const int nSwapped = StudioByteSwap::ByteswapPHY( pSwappedData.Get(), pData, nDataSize );
+					if ( nSwapped <= 0 || nSwapped > nOutSize )
+					{
+						MdlCacheWarning( "MDLCache: ByteswapPHY failed for %s (%d bytes)\n", pStudioHdrCurrent->pszName(), nSwapped );
+						return false;
+					}
+					pData = pSwappedData.Get();
+					nDataSize = nSwapped;
+				}
+#endif
 				CUtlBuffer buf( pData, nDataSize, CUtlBuffer::READ_ONLY );
 				buf.SeekPut( CUtlBuffer::SEEK_HEAD, nDataSize );
 

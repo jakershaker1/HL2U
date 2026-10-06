@@ -63,6 +63,11 @@ byte COM_BlockSequenceCRCByte( byte *base, int length, int sequence )
 	return (byte)(crc & 0xFF);
 }
 
+#if defined( __WIIU__ )
+// HL2U: engine/modelloader.cpp - swaps a PC (byte-reversed) BSP header.
+bool HL2U_SwapBspHeader( dheader_t *pHeader );
+#endif
+
 // YWB:  5/18
 /*
 ===================
@@ -161,6 +166,11 @@ bool CRC_MapFile(CRC32_t *crcvalue, const char *pszFileName)
 		g_pFileSystem->Close(fp);
 		return false;
 	}
+#if defined( __WIIU__ )
+	// HL2U: a PC map's header reads byte-reversed; the checksum itself is over
+	// the raw lump bytes, so it matches the PC's.
+	HL2U_SwapBspHeader( &header );
+#endif
 
 	i = header.version;
 	if ( i < MINBSPVERSION || i > BSPVERSION )
@@ -247,6 +257,11 @@ bool MD5_MapFile(MD5Value_t *md5value, const char *pszFileName)
 		g_pFileSystem->Close(fp);
 		return false;
 	}
+#if defined( __WIIU__ )
+	// HL2U: a PC map's header reads byte-reversed; the checksum itself is over
+	// the raw lump bytes, so it matches the PC's.
+	HL2U_SwapBspHeader( &header );
+#endif
 
 	i = header.version;
 	if ( i < MINBSPVERSION || i > BSPVERSION )

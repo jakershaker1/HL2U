@@ -66,7 +66,7 @@ namespace gx2
         {
             memset(m_pData, 0, nSize);
         }
-        else
+        else if (nSize != 0)    // an empty buffer is a static mesh before its first lock
         {
             WHBLogPrintf("HL2U: vertex buffer allocation FAILED (%u verts, %u bytes)",
                          nVertexCount, (uint32_t)nSize);
@@ -92,7 +92,7 @@ namespace gx2
         {
             memset(m_pData, 0, nSize);
         }
-        else
+        else if (nSize != 0)    // as above
         {
             WHBLogPrintf("HL2U: index buffer allocation FAILED (%u indices)", nIndexCount);
             m_nIndexCount = 0;
@@ -133,6 +133,22 @@ namespace gx2
         // A dynamic mesh owns several frames' worth so slices can rotate; a
         // static one is written once and read until it is destroyed.
         const uint32_t nSlices = bIsDynamic ? (uint32_t)DYNAMIC_FRAME_SLICES : 1u;
+
+        // A static mesh allocates nothing until its first lock, which grows it
+        // to exactly the size asked for (Lock, below). It used to take the
+        // default 4096 vertices x GX2_VERTEX_STRIDE plus 16384 indices - 544
+        // KiB - up front, whatever it would hold. The port's own loaders made
+        // tens of static meshes; the engine's studiorender makes one per strip
+        // group per LOD of every model, and d1_trainstation_01 through the
+        // engine ran out of memory (688 MiB to 0) loading the citizens
+        // (docs/ENGINE_BRINGUP.md section 9.15).
+        if (!bIsDynamic)
+        {
+            nVertexCount = 0;
+            nIndexCount = 0;
+            m_nFrameVertexCapacity = 0;
+            m_nFrameIndexCapacity = 0;
+        }
 
         m_pVertexBuffer = new CGX2VertexBuffer(nVertexCount * nSlices, VERTEX_POSITION);
         m_pIndexBuffer = new CGX2IndexBuffer(nIndexCount * nSlices);
@@ -332,6 +348,16 @@ namespace gx2
             m_nVertexBump = 0;
         }
 
+        // A lock of nothing - a static mesh asked for zero vertices, before
+        // or after it has any - succeeds and writes nowhere (the scratch
+        // target), rather than tripping the "rejected" path below.
+        if (nVertexCount == 0)
+        {
+            BuildVertexDesc(desc, false);
+            m_nLockedVertexCount = 0;
+            return true;
+        }
+
         const uint32_t nRemaining = m_nFrameVertexCapacity - m_nVertexBump;
         const bool bFits = (nVertexCount >= 0) &&
                            ((uint32_t)nVertexCount <= nRemaining) &&
@@ -418,6 +444,14 @@ namespace gx2
             m_pIndexBuffer = new CGX2IndexBuffer((uint32_t)nMaxIndexCount);
             m_nFrameIndexCapacity = (uint32_t)nMaxIndexCount;
             m_nIndexBump = 0;
+        }
+
+        // As on the vertex side: a lock of nothing succeeds and writes nowhere.
+        if (nMaxIndexCount == 0)
+        {
+            BuildIndexDesc(desc, false);
+            m_nLockedIndexCount = 0;
+            return true;
         }
 
         const uint32_t nRemaining = m_nFrameIndexCapacity - m_nIndexBump;

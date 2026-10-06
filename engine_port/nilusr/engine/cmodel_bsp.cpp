@@ -1014,6 +1014,10 @@ void CollisionBSPData_LoadEntityString( CCollisionBSPData *pBSPData )
 
 //-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
+#if defined( __WIIU__ )
+// HL2U: engine/modelloader.cpp - true while the map being loaded is a PC one.
+bool HL2U_MapIsByteSwapped();
+#endif
 void CollisionBSPData_LoadPhysics( CCollisionBSPData *pBSPData )
 {
 #ifdef _WIN32
@@ -1060,7 +1064,16 @@ void CollisionBSPData_LoadPhysics( CCollisionBSPData *pBSPData )
 		if ( physModel.dataSize > 0 )
 		{
 			cmodel_t *pModel = &pBSPData->map_cmodels[ physModel.modelIndex ];
+#if defined( __WIIU__ )
+			// HL2U: a PC map's IVP data is little-endian. The lump's
+			// dphysmodel_t and per-solid headers were swapped when it was read
+			// (modelloader.cpp, HL2U_SwapLump); VCollideLoad's swap flag is
+			// Valve's hook for the rest (bsplib loads a foreign lump this way,
+			// and src/physics' smoke test does the same - docs/PHYSICS.md).
+			physcollision->VCollideLoad( &pModel->vcollisionData, physModel.solidCount, (const char *)ptr, physModel.dataSize + physModel.keydataSize, HL2U_MapIsByteSwapped() );
+#else
 			physcollision->VCollideLoad( &pModel->vcollisionData, physModel.solidCount, (const char *)ptr, physModel.dataSize + physModel.keydataSize );
+#endif
 			ptr += physModel.dataSize;
 			ptr += physModel.keydataSize;
 		}

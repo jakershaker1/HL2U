@@ -47,6 +47,7 @@
 
 #include <gx2/draw.h>
 #include <gx2/mem.h>                                    // GX2Invalidate
+#include <whb/gfx.h>                                    // WHBGfxFinishRender, for Present
 #include <gx2/registers.h>
 #include <gx2/shaders.h>
 #include <gx2/utils.h>
@@ -611,7 +612,21 @@ public:
 
     virtual int StencilBufferBits() const override { return 8; }
     virtual bool IsAAEnabled() const override { return false; }
-    virtual void Present() override {}
+    // IMaterialSystem::SwapBuffers -> CMatRenderContext::SwapBuffers -> here,
+    // once per engine frame (Shader_SwapBuffers, engine/gl_shader.cpp) - the
+    // place shaderapidx9 calls IDirect3DDevice9::Present. WHBGfxFinishRender
+    // swaps the scan buffers and waits for the flip; WHBGfxBeginRender then
+    // opens the next frame (it is what main.cpp's wiiu::beginFrame/endFrame
+    // pair does around the port's own loop, gx2_framebuffer.cpp). Only the
+    // engine path calls SwapBuffers: main.cpp's loop never does, so the two
+    // never both present one frame. Before this, the engine's frames ran
+    // (300/s under Cemu) and none reached the screen
+    // (docs/ENGINE_BRINGUP.md section 9.15).
+    virtual void Present() override
+    {
+        WHBGfxFinishRender();
+        WHBGfxBeginRender();
+    }
     virtual void SetHardwareGammaRamp(float fGamma, float fGammaTVRangeMin,
                                       float fGammaTVRangeMax, float fGammaTVExponent,
                                       bool bTVEnabled) override {}

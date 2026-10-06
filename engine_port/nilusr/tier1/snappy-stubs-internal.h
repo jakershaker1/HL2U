@@ -37,6 +37,16 @@
 
 #include "tier0/platform.h"
 
+// HL2U: snappy keys its byte order on WORDS_BIGENDIAN, which autoconf's
+// config.h would define and nothing here does - so on a big-endian host
+// (VALVE_BIG_ENDIAN: Wii U) it read its little-endian copy offsets as native
+// words, and the engine's own snappy-compressed network data (the signon
+// string tables, NET_BufferToBufferCompress) failed to decompress on the
+// machine that compressed it (docs/ENGINE_BRINGUP.md section 9.15).
+#if defined( VALVE_BIG_ENDIAN ) && !defined( WORDS_BIGENDIAN )
+#define WORDS_BIGENDIAN 1
+#endif
+
 #include <string>
 
 #include <assert.h>

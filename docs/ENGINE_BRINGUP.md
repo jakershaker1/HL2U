@@ -4528,3 +4528,190 @@ frame report.
   port it bound was not logged.
 - **Whether the ~358 newly registered ConVars change any default-path
   behaviour** beyond the two log lines above.
+
+### 9.15 Task 10, first part (2026-10-05): the engine loads `d1_trainstation_01` and spawns the player
+
+With `d1_trainstation_01 engine` in `hl2u_map.txt`, Valve's engine now loads
+the map through its own loader, starts the listen server, connects the local
+client and reaches the player's spawn. No frame of the map has been drawn
+yet.
+
+**How far it gets.**
+
+- Under Cemu's recompiler it stops at the player's spawn with a NULL
+  dereference in `CBasePlayer::SetupVPhysicsShadow`.
+- Under `Cemu.exe --force-interpreter` the same image passes that point: the
+  player's standing and crouching physics shadows are both created. It was not
+  run further (the interpreter needs about 100 s to get there).
+- So the stop under the recompiler is an emulator fault, not located yet. See
+  "The open fault" below.
+
+The map is named the PC way: `main()` hands the first word of `hl2u_map.txt`
+to the launcher, which appends `+map <name>` to the command line.
+`stuffcmds` (run from `valve.rc`) turns it into a console command.
+
+#### What runs now, in order
+
+Each line was read from a run's log (Cemu C; temporary stage logging, since
+removed):
+
+1. `Host_Init` returns (§9.14). The first `Host_Frame`s run and present.
+2. `map d1_trainstation_01`:
+   - `CModelLoader::Map_IsValid`, `CRC_MapFile`;
+   - `CollisionBSPData_Load`: every lump, the vphysics world collide
+     (`VCollideLoad`, 165 solids) and three displacements;
+   - `Mod_LoadVertices` … `Mod_LoadSubmodels`;
+   - `SV_SpawnServer -- Finished`.
+3. `serverGameDLL->LevelInit`, `SV_ActivateServer`, `SV_CreateBaseline`.
+4. The local client connects over loopback: signon states 1 to 5.
+   - `svc_ServerInfo` and the 20 `svc_CreateStringTable` messages arrive
+     (modelprecache 420 entries, soundprecache 2535, Scenes 1160).
+   - The client loads the world model, then runs `LevelInitPreEntity` and
+     its precache.
+5. `CGameClient::ActivatePlayer` → `ClientActive` → `CHL2_Player::Spawn` →
+   `InitVCollision`.
+
+#### The faults, in the order they were met
+
+1. **Frames ran (300 a second) and none reached the screen.**
+   - `IShaderDevice::Present` in the GX2 backend was empty. The port's own
+     loop presents from `main()`; the engine presents through
+     `materials->SwapBuffers()`.
+   - `Present` now calls `WHBGfxFinishRender` then `WHBGfxBeginRender`.
+     Only the engine path calls it.
+2. **"map load failed: … not found or invalid".**
+   - The engine read the PC's little-endian BSP unswapped. Valve's
+     big-endian console loaded offline-converted `.360.bsp` files instead.
+   - The swap is now at the engine's own load points
+     (`engine/modelloader.cpp`, `// HL2U:`):
+     - the header in `CMapLoadHelper::Init`, `Map_IsValid`, the two map checksum
+       readers in `checksum_engine.cpp` and the map list;
+     - every lump at the end of the `CMapLoadHelper` constructor;
+     - every game lump in `Mod_LoadGameLump`.
+   - The lump datadescs are bsplib's. The image's only copy is
+     `src/world/bsp_swap.cpp`, applied through `world::SwapBspLump`, the way
+     datacache already calls `world::SwapAnimBlock`.
+   - Done in the engine from bsplib's own code: the occlusion lump,
+     `LUMP_PHYSDISP`, the game lump directory, and the detail prop game lumps
+     (their four datadescs are transcribed from bsplib.cpp:412-444).
+   - A map is swapped only when its header reads byte-reversed.
+   - `LUMP_PHYSCOLLIDE` gets its headers swapped. `cmodel_bsp.cpp` then
+     passes `swap = true` to `VCollideLoad` for the IVP data, as
+     docs/PHYSICS.md describes.
+3. **The model cache's `.phy`.** `datacache/mdlcache.cpp` now runs
+   `StudioByteSwap::ByteswapPHY` before `VCollideLoad`, as the physics smoke
+   test did by hand. It ran without a failure message. No prop's collision
+   was checked.
+4. **Cemu died in `CollisionBSPData_LoadDispInfo`, on the second
+   displacement.**
+   - `nilusr_public_disp` was built without `ENGINE_DLL`. Upstream those
+     four files are engine sources.
+   - `dispcoll_common.h` changes `CDispCollTree`'s layout on that define.
+     The archive's trees were therefore a different size from the ones
+     `cmodel_bsp.cpp` indexes: tree 0 built, tree 1 pointed into the middle
+     of the array.
+   - Fixed with the define in CMake.
+5. **Out of memory while the client loaded the citizens: 688 MiB free fell
+   to 0.**
+   - Every static mesh in the GX2 backend took 4096 vertices × 128 bytes
+     plus 16384 indices (544 KiB) up front. studiorender makes one static
+     mesh per strip group per LOD.
+   - A static mesh now allocates at its first lock, at exactly the size
+     asked for. A lock of zero succeeds.
+   - On the port's own path this frees 63 MiB after the map load: 702 →
+     765 MiB.
+6. **"Netchannel: unknown net message (25)".**
+   - `bf_write::WriteBits` and `bf_read::ReadBits` have native-dword fast
+     paths gated on `IsPC()`, with the comment "X360TBD: … they'll get
+     swapped". `IsPC()` is true here.
+   - The first large reliable block was the signon data, 423 bytes. Its
+     varint length was overwritten: the dump showed byte 16 as `0x61` where
+     the writer had put zeros.
+   - Both paths are now off under `VALVE_BIG_ENDIAN`.
+7. **"NET_BufferToBufferDecompress: Snappy decompression failed".**
+   - snappy keys its byte order on `WORDS_BIGENDIAN`, which nothing
+     defined.
+   - It is now defined under `VALVE_BIG_ENDIAN`.
+8. **`Host_Error: CL_RegisterResources: host_state.worldmodel … ==NULL`.**
+   - `CPrecacheUserData` is `unsigned char flags : 2`. Only the low two bits
+     of that byte are networked.
+   - GCC on a big-endian target packs bitfields from the top bit; MSVC, the
+     360's included, packs from the bottom. `RES_PRELOAD` was never sent, so
+     the client did not load the world model.
+   - Unnamed padding now puts `flags` in the low bits on big-endian GCC.
+   - Other networked bitfield structs were not audited.
+
+The engine also runs on its own 8 MiB stack now (`OSSwitchFiberEx`, same
+thread).
+
+- The RPX's main thread has 64 KiB: `stackSize 0x10000` in the RPX's
+  FileInfo section.
+- No overflow was caught. It was added while chasing the fault below and
+  kept because Source assumes 1 to 8 MiB.
+
+#### The open fault (next blocker)
+
+`CHL2_Player::InitVCollision` asks vphysics for two boxes. The second one
+(the crouch hull) comes back NULL, and `SetupVPhysicsShadow` dereferences
+the object made from it: `IP 0x027f7180`, `r3 = 0`, player.cpp:8039.
+
+Measured with temporary logging in
+`CPhysicsCollision::ConvertConvexToCollideParams`:
+
+- The function's `for ( i < convexCount )` loop is skipped although
+  `convexCount` is 1.
+- GCC keeps the `convexCount` comparison in `cr0`, saves it with
+  `mfcr r31` and restores it with `mtcrf 128,r31` after the builder's
+  constructor.
+- The saved value reads `0x4…` (GT) in the calls that work and `0x8…` (LT)
+  in the calls that fail, with `convexCount` = 1 in both.
+- It does not reproduce in isolation. Eight calls of `BBoxToCollide` right
+  after `Host_Init` all succeed, and hand-written copies of the
+  instruction sequence pass 200,000 times.
+- **Under `--force-interpreter` the same image returns a valid crouch
+  box.**
+
+So it is a recompiler fault, of the family of the `realloc` one in §9.12.
+The instruction sequence that triggers it has not been isolated.
+
+#### Memory on the engine path
+
+Largest free block (MiB), with temporary probes during the load. These
+runs predate the real render targets, which take another 16 MiB before
+`Host_Init` returns (688 → 672) and are 53 MiB at 1080p.
+
+| point | MiB free |
+|---|---:|
+| after `Host_Init` | 688 |
+| world model loaded (`GetModelForName(maps/d1_trainstation_01.bsp)`) | 687 |
+| `SV_SpawnServer -- Finished` (server precache: models, their meshes and textures) | 480 before fault 5's fix |
+| client precache, near the end of signon | about 500 with the fix |
+
+The hunk high-water mark, datacache use and texture totals with the map
+loaded have not been read yet.
+
+#### Default path A/B (no `engine` word)
+
+Base is 76c3b08; both images were built in the same scratch tree. The map
+line is `d1_trainstation_01 freeze`.
+
+- **Census:** 181 lines on each side, identical apart from the timing
+  counters.
+- **Screenshot:** 206 pixels differ, all in the FPS digits or on the
+  animated citizens.
+- **Memory:** `mem [after map load]` is 702 → 765 MiB (fault 5's fix). No
+  other line differs.
+- The two commits that landed after 76c3b08 (the Sprite shader) were not
+  part of the tested image.
+
+#### Not verified
+
+- Anything past the player's spawn: the client's first rendered frame of
+  the map, entity counts, `gl_rsurf` drawing.
+- Real hardware.
+- Displacement collision and prop `.phy` collision at run time: they load;
+  nothing has collided with them.
+- Scene (`.vcd`) playback and captions, as in §9.14.
+- What the engine's own `Present` does to frame pacing. `WHBGfxFinishRender`
+  waits for the flip; before the map loads the engine reported 300 frames a
+  second without it.
