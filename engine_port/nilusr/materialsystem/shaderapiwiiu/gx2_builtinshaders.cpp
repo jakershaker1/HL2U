@@ -34,6 +34,7 @@
 #include "shaders/debugluxel_gsh.h"
 #include "shaders/fillrate_gsh.h"
 #include "shaders/debugdepth_gsh.h"
+#include "shaders/sprite_gsh.h"
 
 #include <whb/log.h>
 
@@ -87,6 +88,7 @@ namespace gx2
             { "debugluxel",      g_DebugLuxelShader,     g_DebugLuxelShaderSize     },
             { "fillrate",        g_FillrateShader,       g_FillrateShaderSize       },
             { "debugdepth",      g_DebugDepthShader,     g_DebugDepthShaderSize     },
+            { "sprite",          g_SpriteShader,         g_SpriteShaderSize         },
         };
     }
 

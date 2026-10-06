@@ -803,7 +803,8 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_shadowbuild.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_eyeglint.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_bufferclear.cpp
-            nilusr/materialsystem/shaderwiiu/wiiu_debugshaders.cpp)
+            nilusr/materialsystem/shaderwiiu/wiiu_debugshaders.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_sprite.cpp)
         target_include_directories(nilusr_shaderwiiu PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
         )
@@ -902,6 +903,9 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_latte_shader(fillrate g_FillrateShader
                               fillrate debug_transform)
         hl2u_add_latte_shader(debugdepth g_DebugDepthShader)
+        # Sprite: the textured vertex half, its own pixel half.
+        hl2u_add_latte_shader(sprite g_SpriteShader
+                              sprite tex_vertexcolor)
         # nilusr_bitmap for ImageLoader::GetMemRequired/ImageFormatInfo, which
         # gx2_format.cpp uses to size uploads from the source format rather
         # than assuming 4 bytes per texel.

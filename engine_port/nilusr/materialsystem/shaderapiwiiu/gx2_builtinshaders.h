@@ -110,6 +110,9 @@ namespace gx2
         BUILTIN_SHADER_FILLRATE,
         BUILTIN_SHADER_DEBUGDEPTH,
 
+        // Sprite: texel * vertex colour * constant colour.
+        BUILTIN_SHADER_SPRITE,
+
         BUILTIN_SHADER_COUNT
     };
 

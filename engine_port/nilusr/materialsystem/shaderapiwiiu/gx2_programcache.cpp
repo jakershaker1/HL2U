@@ -409,6 +409,13 @@ namespace gx2
               BUILTIN_SHADER_FILLRATE, kAttribsPosCol, 2 },
             { "wiiu_debugdepth_vs", kAnyStaticIndex, kAnyDynamicIndex,
               BUILTIN_SHADER_DEBUGDEPTH, kAttribsPosCol, 2 },
+
+            // Sprite: static 0 reads the vertex colour, static 1 substitutes
+            // white (the same two attribute tables as wiiu_textured_vs).
+            { "wiiu_sprite_vs", 0, kAnyDynamicIndex,
+              BUILTIN_SHADER_SPRITE, kAttribsPosUvCol, 3 },
+            { "wiiu_sprite_vs", 1, kAnyDynamicIndex,
+              BUILTIN_SHADER_SPRITE, kAttribsPosUvWhite, 3 },
         };
 
         const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));
