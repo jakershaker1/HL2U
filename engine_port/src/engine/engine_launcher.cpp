@@ -390,6 +390,16 @@ extern "C" void HL2U_OnTraceInitReturn( const char *pszInit )
 int HL2U_RunEngine( bool bParkAfterHostInit, const char *pszMap )
 {
     g_bParkAfterHostInit = bParkAfterHostInit;
+    // The material system on one thread. With more than one core the engine
+    // asks for MATERIAL_QUEUED_THREADED once a map is active, and the GX2
+    // backend cannot serve that yet: a queued mesh builds its vertices in
+    // memory described by IShaderAPI::ComputeVertexDescription, which is an
+    // empty stub in shaderapiwiiu (a CMeshBuilder then writes through null
+    // pointers - the first particle batch did, seven frames into the map),
+    // and the queue is played back on a pool thread while the GX2 context
+    // belongs to this one. mat_queue_mode >= 0 overrides the engine's choice
+    // (CMaterialSystem::EndFrame). docs/ENGINE_BRINGUP.md section 9.16.
+    CommandLine()->AppendParm( "+mat_queue_mode", "0" );
     // A map to start, the way a PC launch line names one: "+map <name>",
     // which stuffcmds (run from valve.rc) turns into a console command after
     // Host_Init.

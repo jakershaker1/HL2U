@@ -4715,3 +4715,165 @@ line is `d1_trainstation_01 freeze`.
 - What the engine's own `Present` does to frame pacing. `WHBGfxFinishRender`
   waits for the flip; before the map loads the engine reported 300 frames a
   second without it.
+
+### 9.16 Task 10, second part (2026-10-06): the engine runs the map's frames; the world is not on screen yet
+
+With `d1_trainstation_01 engine` and Cemu's interpreter, the engine now goes
+past the player's spawn and keeps running `Host_Frame` with the client
+active. The map's intro plays: the black opening, the fades, the VALVE
+card and the scrolling credits are on screen. **World geometry is not.**
+The backend drops it, for two reasons that are both in `shaderapiwiiu` and
+neither fixed here (see "Why the world is not drawn").
+
+Under either recompiler mode the engine path still dies before the first
+map frame (§9.15's fault, and the two below). Everything in this section
+was run with `Cemu.exe --force-interpreter`.
+
+#### What was fixed
+
+1. **No frame for eight minutes after `ClientActive`.**
+   - A temporary watchdog thread sampled the engine thread's back chain. It
+     sat in `CVoxelHash::EnumerateElementsInBox`, called from
+     `SV_TriggerMoved` for the spawning player.
+   - `Voxel_t` is a union of a packed word and three bitfields, and the code
+     does arithmetic on the word: `( uiVoxel >> SPHASH_LEVEL_SKIP ) &
+     0xFFCFF9FF`, `vmax.uiVoxel - vmin.uiVoxel`. That needs `x` in the low
+     bits.
+   - Valve's two big-endian targets get that from pragmas
+     (`bitfield_order( push, lsb_to_msb )`, `reverse_bitfields on`). GCC for
+     PowerPC has neither and puts the first field in the high bits, so the
+     voxel range was garbage and the loop ran over it.
+   - `spatialpartition.cpp` declares the three fields in reverse on
+     `__WIIU__`.
+2. **Cemu crashed seven frames into the map.** `stfs f0,0(r5)` with `r5` = 0
+   in `RenderParticle_ColorSizeAngle` (`CMeshBuilder::Position3f`).
+   - With more than one core the engine switches the material system to
+     `MATERIAL_QUEUED_THREADED` once a map is active.
+   - A queued mesh takes its vertex layout from
+     `IShaderAPI::ComputeVertexDescription`, which is an empty stub in
+     `shaderapiwiiu_stubs.h`. The mesh builder's pointers stayed null.
+   - The queue would also be played back on a pool thread, and the GX2
+     context belongs to the main one.
+   - The launcher now appends `+mat_queue_mode 0`. This is a setting, not a
+     fix: queued rendering stays unavailable until the backend implements
+     it.
+
+#### What runs, as seen in one 330 s interpreter run
+
+Read from temporary per-frame logging (since removed) and nine screenshots:
+
+- First frame with the client active (signon state 6): 47 s after launch.
+- About 3000 frames in the next 283 s. Cemu's counter read 7 to 27 a
+  second.
+- One 37 s stall at the 20th frame: `CAI_NetworkManager::BuildNetworkGraph`.
+  The server rebuilds the AI node graph, so the map's `.ain` was not
+  accepted. Not investigated; a byte-order problem is the likely cause.
+- `sv.num_edicts` is 1001 from the first frame on.
+- The view origin is (-14576, -14208, -1234) and then (-14576, -13880,
+  -1212) for the first 140 s, which is the intro's camera, then
+  (-5519, -1857, 81) and constant. That last position was not checked
+  against the map's `info_player_start`.
+- On screen, in order: black; a pale yellow field with the VALVE card; a
+  dark blue-grey gradient with credit names scrolling and four crosshair
+  dots; white. It was still white when the run ended.
+
+#### Why the world is not drawn
+
+Two things in `shaderapiwiiu`, both measured in the log or read in the
+source. Neither is touched by this commit.
+
+1. **The dynamic index buffer cannot be locked at its full size twice in a
+   frame.**
+   - `gl_rsurf` asks `GetMaxIndicesToRender()`, locks that many indices and
+     unlocks with the count it wrote. The backend answers with the whole
+     per-frame capacity, 49152.
+   - The dynamic mesh is a bump allocator that refuses a lock which does
+     not fit what is left. So every such lock after the first is refused.
+   - A clean run logged `index lock of 49152 rejected ... geometry dropped`
+     1725 times in 235 s.
+   - Direct3D discards the buffer and hands out a new one in that case.
+     Here that means a second buffer, because the GPU reads the first one
+     later.
+2. **`GetDynamicMesh` ignores its vertex and index overrides.**
+   - `gl_rsurf` draws the world as
+     `GetDynamicMesh( false, g_WorldStaticMeshes[sortID] )`: the static
+     mesh's vertices with dynamic indices.
+   - `CShaderAPIWiiU::GetDynamicMesh` returns the one dynamic mesh whatever
+     it is passed, so those indices would address the dynamic vertices.
+
+Other things the log shows, not followed up:
+
+- Shaders the map asks for that had no port at the tested commit:
+  `introscreenspaceeffect`, `engine_post`, `screenspace_general`,
+  `MotionBlur`, `Downsample`, `BlurFilterX/Y`, `floattoscreen`,
+  `floatcombine`, `Occlusion`, `ParticleSphere`. 9aff927 landed after the
+  tested image and ports some of them.
+- `CSceneEntity::LoadScene: Unable to load binary scene` 3560 times in
+  235 s, nearly all for two citizen idle expressions.
+- The white screen at the end may be the intro's fade waiting on a scene
+  that never loads. Not checked.
+- `EmitSound: volume out of bounds` with values up to 65504.
+
+#### Cemu's CPU modes
+
+The hypothesis that the recompiler faults come from thread scheduling was
+tested and is wrong: the single-core recompiler fails too.
+
+| mode | runs | result |
+|---|---:|---|
+| interpreter | 7 | all pass the spawn. The 3 with this section's fixes reach the map and run until killed |
+| single-core recompiler (`cpuMode = 1`) | 3 | 1 crash at the spawn (§9.15), 2 hangs after the detail-sprite load in the client's `LevelInitPreEntity` |
+| multi-core recompiler (`cpuMode = 3`, the default) | 6 | 4 crashes at the spawn, 1 of the same hang, 1 silent exit of Cemu during the client's precache |
+
+- The `LevelInitPreEntity` hang has not occurred in any interpreter run.
+- The last multi-core run used this section's fixes, so they do not change
+  the recompiler result.
+- How to select a mode is in docs/TESTING.md §4, "Cemu's CPU modes". It
+  needs a title folder and a numeric `cpuMode`.
+
+#### Memory with the map loaded
+
+Largest free block in MiB, from temporary probes at 2f2e863 plus this
+section's fixes, 1280x720 back buffer. "Total" is what can be taken in
+8 MiB pieces.
+
+| point | largest | total |
+|---|---:|---:|
+| before the engine group (`before CEngineAPI::Run`) | 883 | 880 |
+| after `Host_Init` | 714 | 712 |
+| world model loaded | 700 | 696 |
+| `SV_SpawnServer -- Finished` | 620 | 616 |
+| client signon 1 | 514 | 512 |
+| client signon 4 | 484 | 480 |
+| client signon 5, `ActivatePlayer` | 480 | 480 |
+| 3rd frame with the map active | 479 | 472 |
+| 31st frame | 477 | 472 |
+
+- So the map costs about 237 MiB from `Host_Init` to the running game, and
+  472 MiB is free with it running.
+- Hunk: `Hunk_Size()` is 7849 KiB from the end of the load on.
+- Not read: datacache use against its limit, the material system's texture
+  total, per-render-target sizes. R16-R measured the well-known render
+  targets at 24.3 MiB.
+
+#### Default path A/B (no `engine` word)
+
+Base is 20cb176; both images were built in the same scratch tree. The map
+line is `d1_trainstation_01 freeze`.
+
+- **Log:** 1302 `OSConsole` lines on each side. 15 differ, all timing
+  counters, pointer values or the image's name.
+- **Screenshot:** 1417 pixels differ: 1251 in Cemu's title bar and FPS
+  box, 166 on the two animated citizens.
+- 9aff927 (more shaders) landed after the tested image and is not part of
+  it.
+
+#### Not verified
+
+- Any world, prop or model pixel drawn by the engine's own renderer.
+- Input, sound, saving.
+- Whether the intro finishes and hands control to the player.
+- Real hardware, and either recompiler mode.
+- Whether any other bitfield union in the engine relies on the reversed
+  layout. Only `Voxel_t` and `CPrecacheUserData` (§9.15) were found, both
+  by their symptoms.

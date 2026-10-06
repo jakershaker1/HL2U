@@ -1154,17 +1154,17 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
     // 2. The mode set. The TV surface is the single source of truth for size.
     //
     // CGX2Framebuffer does not allocate a backbuffer, it borrows WHBGfx's,
-    // whose size is whatever scan mode the console is in - 1080p under Cemu's
-    // default. Hardcoding 720p here did not make anything render at 720p; it
-    // just made the material system's idea of the screen disagree with the
-    // surface it was drawing into, while vgui laid out against the surface via
+    // whose size follows the scan mode WHBGfxInit() reads. Hardcoding 720p
+    // here once did not make anything render at 720p; it just made the
+    // material system's idea of the screen disagree with the surface it was
+    // drawing into, while vgui laid out against the surface via
     // GetScreenSize(). Two different answers to "how big is the screen" is a
     // bug waiting for the first piece of UI that has to be positioned.
     //
-    // Rendering at 720p for performance is a separate question and a real one
-    // (docs/RENDERER.md section 3.5), but it needs control over the TV scan
-    // mode - WHBGfxInit() takes no parameters and picks the system's. Until
-    // then, agreeing with the hardware beats disagreeing with it.
+    // The surface itself is 1280x720 now: the link wraps
+    // GX2GetSystemTVScanMode (HL2U_RENDER_HEIGHT, docs/RENDERER.md section
+    // 3.5), so WHBGfx allocates a 720p back buffer whatever mode the console
+    // is in. This code still asks rather than assumes.
     int nModeWidth = 1280, nModeHeight = 720;
     if (wiiu::getTVSize(nModeWidth, nModeHeight)) {
         Msg("HL2U: TV surface is %dx%d\n", nModeWidth, nModeHeight);

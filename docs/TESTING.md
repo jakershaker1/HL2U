@@ -130,6 +130,62 @@ at the filesystem group with "gameinfo.txt is missing". The port writes
 Cemu emulates GX2 well enough for this stage, but it is an emulator — a clean
 Cemu run is evidence, not proof.
 
+#### Cemu's CPU modes, and which one the engine path needs
+
+The `engine` path (§4.1) only runs to the map under Cemu's **interpreter**.
+Both recompiler modes fail before the first map frame, in emulator faults
+that the interpreter does not have (docs/ENGINE_BRINGUP.md §9.15, §9.16).
+The default path is not affected in any run so far.
+
+| mode | how to select it | `d1_trainstation_01 engine`, Cemu 2.6 |
+|---|---|---|
+| interpreter | `Cemu.exe --force-interpreter -g hl2u.rpx` | 7 runs, all past the player's spawn; the 3 with the §9.16 fixes reach the map and keep running |
+| single-core recompiler | game profile, `cpuMode = 1` | 3 runs: 1 crash at the spawn, 2 hangs in the client's level init |
+| multi-core recompiler (the default) | game profile, `cpuMode = 3`, or no profile | 6 runs: 4 crashes at the spawn, 1 hang, 1 silent exit of Cemu |
+
+The interpreter is slow but usable: about 50 s to the first map frame, then
+7 to 27 frames a second.
+
+`--force-interpreter` is a command-line switch and needs nothing else. The
+two recompiler modes can only be chosen per title, and a bare `.rpx` has no
+title. The recipe:
+
+1. Give the image a title folder. Any title id that Cemu does not know
+   works; this one was used:
+
+   ```
+   title/code/hl2u.rpx
+   title/code/app.xml     <title_id type="hexBinary" length="8">0005000010F1E2D3</title_id>
+   title/code/cos.xml
+   title/meta/meta.xml    <title_id ...>0005000010F1E2D3</title_id>
+   ```
+
+2. Write the profile next to Cemu's own, named after the title id in lower
+   case:
+
+   ```
+   <cemu>/portable/gameProfiles/0005000010f1e2d3.ini     (portable install)
+
+   [CPU]
+   cpuMode = 3
+   ```
+
+   The value must be the **number**: 0 interpreter, 1 single-core
+   recompiler, 3 multi-core recompiler. Cemu's own profiles write names
+   there; a name in a hand-written profile was not picked up.
+
+3. Launch the title's `.rpx` (`-g title/code/hl2u.rpx`). Check the log,
+   every run: `CPU-Mode: 1 (gameprofile)` means the profile was read. A
+   bare `CPU-Mode: 3` is the default, and with `--force-interpreter` that
+   line still says 3; the line to look for then is `Recompiler disabled.
+   Command line --force-interpreter was passed`.
+
+When a fault only happens under a recompiler mode, it is an emulator fault
+until shown otherwise: rerun the same image with `--force-interpreter`
+before reading any code. Two have been found this way, the `realloc` one
+(ENGINE_BRINGUP §9.12, worked around in the port) and the saved-`cr0` one at
+the player's spawn (§9.15, open).
+
 ### Option B — Real hardware (Aroma)
 
 1. Copy `hl2u.wuhb` to `sd:/wiiu/apps/`.
