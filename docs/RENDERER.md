@@ -541,6 +541,74 @@ combo exercises), Shadow's fade by vertex alpha, DebugLuxels with real lightmap
 coordinates, and anything about the skinning combos driven by real StudioRender
 meshes.
 
+### 5.8 Sprites, cables, particles and the screen-space effects (R15-S, 2026-10-06)
+
+A second batch of the shaders the engine's materials name, found the same way
+(the engine path's precache logged 417 "uses unknown shader" lines; it now logs
+none). Same method: Valve's `stdshaders` original transcribed into
+`shaderwiiu/`, programs in `shaders/latte/`, render state unchanged.
+
+| Shader (materials) | File | Programs | Status |
+|---|---|---|---|
+| `Sprite` (347, every `*_rendermode_N`) | `wiiu_sprite.cpp` | `sprite.psh` on `tex_vertexcolor.vsh` | all of kRenderNormal, TransColor, TransTexture, Glow, TransAlpha, TransAdd, TransAddFrameBlend, TransAlphaAdd, WorldGlow, per Valve's blend factors and depth state; no fog, no sRGB |
+| `Cable` (40) | `wiiu_cable.cpp` | `cable.vsh/psh` | complete; sRGB folded into one pow |
+| `SpriteCard` (12 precached, 81 in the game) | `wiiu_spritecard.cpp` | `spritecard{0,1,2,dual}.vsh` x `spritecard_*.psh` | the seven pixel variants HL2's 81 materials use, three orientations; see below |
+| `ParticleSphere` (1) | `wiiu_particlesphere.cpp` | `particlesphere.vsh/psh` | complete |
+| `Occlusion` (1) | `wiiu_occlusion.cpp` | the vertex-colour program | complete (every write off) |
+| non-HDR bloom: `Downsample_nohdr`, `BlurFilterX/Y`, `screenspace_general` (bloomadd) | `wiiu_screenspace.cpp` | `ssfx.vsh` + `ss_*.psh` | exact; this is what HL2 runs with HDR off |
+| `IntroScreenSpaceEffect` (1) | same | `ss_intro0..8.psh` | the G-Man opening; all nine modes, mode 5 without its HSV step |
+| `MotionBlur`, `Engine_Post` | same | `ss_motion1..3`, `ss_engine_post` | MotionBlur exact; Engine_Post is its bloom term (no 3D colour-correction lookups, no 360 software AA) |
+| `Downsample`, `floattoscreen`, `floatcombine`, `screenspace_general` luminance_compare / constant_color | same | `ss_downsample_avg`, `ss_copy`, `ss_floatcombine`, `ss_lumcompare`, `ss_constant` | HDR-only paths (below): stand-ins so the materials resolve |
+
+**Which screen-space shaders a non-HDR HL2 runs.** `DoEnginePostProcessing`'s
+`HDR_TYPE_NONE` branch draws bloom when the map has HDR lighting: the full frame
+is downsampled into `_rt_SmallFB0` (`dev/downsample_non_hdr`), blurred along x
+into `_rt_SmallFB1`, along y back into `_rt_SmallFB0`, and `dev/bloomadd` adds it
+to the frame - four shaders, all exact here. `engine_post` is used instead of
+`bloomadd` only when software AA (a 360-only setting) or colour correction is
+on. Everything else in the list (`Downsample`, `floatcombine`, `floattoscreen`,
+the histogram helpers) belongs to `HDR_TYPE_FLOAT`/`_INTEGER`, which this port
+never selects, and may stay stand-ins. The intro shader is reached by the opening
+sequence of `d1_trainstation_01` (`script_intro`).
+
+**SpriteCard.** A census of every VMT in the game's packs found 81 materials
+and, of the shader's many combinations, only these: frame blend on or off,
+`$addself`, `$addbasetexture2`, `$dualsequence` (blend mode 1). Those seven pixel
+variants are generated (`gen_spritecard`-style, the header of each file says
+which). Not ported: `$splinetype` (one material, `particle/bendibeam_cheap`; its
+vertex format is a different one, the material draws nothing), `$depthblend`
+(51 materials - Valve gates it on pixel shader 2b, which this backend does not
+report, so the original also draws without it here), and the ramp texture,
+green-alpha extraction and max-luminance frame blend, which no HL2 material sets.
+
+**The vertex.** The particle format has five to eight float4/float2 texcoords,
+which the stride-128 superset vertex could not hold. The eight texcoord slots
+now overlay fields the formats that use them never carry (`gx2_mesh.h` has the
+table and the rule): slot 3 on the normal, 2 and 4/5 on the tangents, 6 and 7 on
+the bone and user data. Nothing in the game has a texcoord above 1 and the field
+it overlays; the default path's frame is pixel-identical.
+
+**Colour.** None of these has Valve's sRGB write. Where Valve's pixel shader
+multiplies in linear light (SpriteCard's tint and overbright, Cable's lighting,
+ParticleSphere's output) the scale is applied to the gamma values as its 1/2.2
+power, which is exact for products; frame blends are lerps of gamma values rather
+than linear ones.
+
+**Tested** under Cemu with a scratch harness (not committed) on the
+`d1_trainstation_01` frame: every sprite render mode over a split light/dark
+backdrop; a cable quad; cards of each pixel variant (plain, additive, add-self,
+dual-sequence, add-texture-2) and orientations 0 and 2; the particle sphere; an
+Occlusion quad followed by a quad that must stay fully visible; and the whole
+bloom chain through real render targets (the bloom texture is the blurred,
+highlight-weighted scene, the additive overlay brightens it). **Not verified:**
+sprite fog behaviour (there is none), SpriteCard orientation 1 (it needs a
+camera-relative scene), card fade-out by size and distance, the dual sequence's
+zoom, the intro modes' arithmetic (the intro material binds standard textures the
+default path does not create), motion blur's vector terms, `Engine_Post`'s uv
+transform, and any of it driven by the particle system rather than the harness.
+Under Cemu's recompiler the engine path now reaches further and crashes inside
+`Cemu.exe` during texture uploads; with `--force-interpreter` it does not.
+
 ---
 
 ## 6. Vertex data
