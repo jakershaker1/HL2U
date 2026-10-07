@@ -702,17 +702,46 @@ Three details that are not obvious:
 - **The attribute buffer bound is the draw's own region**, so the indices
   `CMeshBuilder` wrote — which count from zero within its lock — address it
   directly, with no base-vertex arithmetic.
-- **A lock past the end of a slice is refused, not wrapped.** Wrapping would
-  hand out memory an already-submitted draw is still reading, which is the exact
-  aliasing this exists to prevent; the result would be intermittent corruption
-  instead of an obviously missing object plus a log line.
+- **A lock past the end of a page moves to another page; it is neither
+  wrapped nor refused** (R16-R, 2026-10-07). Wrapping would hand out memory an
+  already-submitted draw is still reading. Refusing - what this did until then
+  - dropped the geometry, and the engine's world path made that the normal
+  case: `gl_rsurf` locks `GetMaxIndicesToRender()` indices for *every* batch
+  and commits the few thousand it wrote, so every batch after the first was
+  refused. D3D answers a full dynamic buffer with a DISCARD lock; the GX2
+  equivalent is a **chain of pages per slice**: a full page is left for the GPU
+  and the lock takes the next one, allocated the first frame it is needed and
+  kept, so a steady state allocates nothing. A lock larger than a page gets a
+  page of its own size. Vertex pages are 16384 vertices (2 MB); index pages
+  hold four maximum-size locks (196608 indices, 384 KB) so a run of
+  lock-the-maximum batches shares a page. `GetMaxVerticesToRender` /
+  `GetMaxIndicesToRender` are still one page / one maximum lock, which can
+  always be given, and `GetMaxToRender(..., bMaxUntilFlush)` answers the full
+  amount when the page is exhausted, as `CMeshMgr` does. The only remaining
+  refusals are out of memory and 64 pages in one frame, both logged.
+
+  Measured: 40 batches in one frame each locking 49152 indices (1,966,080
+  locked, 120,000 written, 80,000 vertices) draw complete; the
+  `lookat female_06,4,0.5` view of `d1_trainstation_01`, which used to log
+  "vertex lock rejected" by the thousand, logs none and takes one overflow
+  vertex page per slice (6 MB in all, kept). Pages are never given back.
+
+### 6.5.1 Vertex and index overrides
+
+`GetDynamicMesh( ..., pVertexOverride, pIndexOverride )` hands back the dynamic
+mesh with a static mesh's vertices and/or indices standing in for its own
+(`CMeshMgr::GetDynamicMesh`, `CDynamicMeshDX8::OverrideVertexBuffer`). The
+engine draws the whole world this way - dynamic *indices* over each sort
+group's static vertex buffer. `CGX2Mesh::SetOverrides` records them on every
+`GetDynamicMesh` call (NULL clears): with a vertex override the vertex half of
+a lock hands out nothing, `GetVertexFormat`/`VertexCount` answer for the static
+mesh, and the draw binds the static mesh's buffer, which the caller's indices
+address from its first vertex. Latched at `Draw()`, like the lock regions.
+Verified with a harness: dynamic indices picking alternate cells of a static
+17x17 vertex grid, drawn after 40 unrelated dynamic batches.
 
 Static meshes are written once and always sit at offset 0.
 
-Needed before M2 is trustworthy: a ring of N buffers (3 is standard) rotated per
-frame, with a bump allocator inside each and `GX2DrawDone`/fence gating reuse.
-Cheapest correct version: one large per-frame arena, bump-allocated, rotated
-3-deep, never reused within a frame.
 
 ### 6.6 Primitives
 
@@ -1238,7 +1267,6 @@ and verified on device; they are kept because the reasoning is the useful part.
 | ~~`shaderapiwiiu.cpp` `ComputeVertexFormat`~~ | ~~Returns `VERTEX_POSITION` regardless of snapshots~~ — fixed, with the DX9 backend's own logic rather than new logic: each snapshot keeps the format its shader declared through `VertexShaderVertexFormat` (`CShaderShadowDX8::VertexShaderVertexFormat` + `CMeshMgr::ComputeVertexFormat`, transcribed into `gx2_shadowstate.cpp`), and `ComputeVertexUsage`/`ComputeVertexFormat` aggregate a material's passes the way `CShaderAPIDx8` does. `CGX2Mesh` still ignores the format - one fat vertex - so its consumers are the material system's and, later, the engine's (`gl_rsurf`, `matsys_interface`, `studiorender` read `IMaterial::GetVertexFormat`). Measured under Cemu only: world materials now report e.g. `0x240105` (position, colour, vertex shader, two 2D texcoords) where every material reported `0x1`, and `d1_trainstation_01`, `background01` and `d2_coast_01` render pixel-identically to before with identical `world:` census lines |
 | `gx2_framebuffer.cpp` | TV only; the DRC is never rendered |
 | `gx2_shader.cpp` | `FindShader` is a linear scan over 1024 slots, called per bind |
-| `GetDynamicMesh` | Ignores `pVertexOverride` / `pIndexOverride`, which the engine uses for static prop batching |
 | `CGX2Mesh::BeginCastBuffer` | Silently ignores 32-bit index requests |
 | Program cache combo space | `(static 1, dynamic ≥1)` has no program: a material that is both reflective and skinned draws the magenta marker |
 | `WaterWiiU` | A stand-in that looks plausible, which is the dangerous kind. Render targets exist now (§8); replacing it still needs clip planes |
