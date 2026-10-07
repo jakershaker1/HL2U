@@ -543,6 +543,26 @@ namespace gx2
 
         m_pLockVertices = pBase;
 
+        // Colour defaults to opaque white.
+        //
+        // Every program reads the colour attribute, whether or not the mesh's
+        // format carries one - there is one vertex layout and one attribute
+        // table per program (gx2_mesh.h) - and the shaders multiply by it.
+        // A caller whose format has no colour never writes it: the engine's
+        // world meshes (gl_rsurf) and studiorender's model meshes
+        // (MATERIAL_VERTEX_FORMAT_MODEL & ~VERTEX_COLOR) are both like that,
+        // and with the field left at the buffer's zeroes they drew black.
+        // On DX9 a shader whose format lacks colour simply does not read it;
+        // white is that, expressed in data. A caller that does write colour
+        // overwrites this.
+        {
+            unsigned char* p = pBase + VTX_OFFSET_COLOR;
+            for (int i = 0; i < nVertexCount; ++i, p += GX2_VERTEX_STRIDE)
+            {
+                memset(p, 0xFF, 4);
+            }
+        }
+
         BuildVertexDesc(desc, true);
         m_nLockedVertexCount = nVertexCount;
         return true;

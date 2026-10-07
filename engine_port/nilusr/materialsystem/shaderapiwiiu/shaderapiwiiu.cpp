@@ -2140,6 +2140,18 @@ public:
                                 pMatrix + 4, 1, false);
         SetVertexShaderConstant(VERTEX_SHADER_BONE_ROW2 + nBoneIndex,
                                 pMatrix + 8, 1, false);
+
+        // HL2U: bone 0 is also the model matrix, as in
+        // CShaderAPIDx8::LoadBoneMatrix. studiorender draws a strip with no
+        // bone weights (SetNumBoneWeights( 0 )) of a multi-bone model after
+        // loading only hardware bone 0, and expects the unskinned transform
+        // to be that bone.
+        if (nBoneIndex == 0)
+        {
+            VMatrix m;
+            m.Init(*(const matrix3x4_t*)pMatrix);
+            MatrixTranspose(m, m_Matrices[MATERIAL_MODEL]);
+        }
     }
 
     virtual void SetNumBoneWeights(int nBones) override
@@ -2652,6 +2664,12 @@ public:
     virtual bool SupportsVertexShaders_2_0() const override { return true; }
     virtual bool SupportsVertexAndPixelShaders() const override { return true; }
     virtual bool SupportsHardwareLighting() const override { return false; }
+    // HL2U: the vertexlit programs evaluate four lights (CommitLights). At
+    // the stub's 0 the engine's light cache clamps r_worldlights to 0 and
+    // folds every nearby light into the ambient cube instead
+    // (lightcache.cpp), which has no falloff with the normal: a prop next to
+    // a lamp came out several times overbright on all sides.
+    virtual int MaxNumLights() const override { return MAX_DYNAMIC_LIGHTS; }
     virtual bool SupportsSRGB() const override { return false; }
     virtual bool SupportsCubeMaps() const override { return true; }
     virtual bool SupportsNonPow2Textures() const override { return true; }
