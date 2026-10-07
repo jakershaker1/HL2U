@@ -39,6 +39,13 @@ BEGIN_SHADER( VertexLitGenericWiiU,
 
     SHADER_INIT_PARAMS()
     {
+        // HL2U: as Valve's VertexLitGeneric (InitParamsVertexLitGeneric_DX9).
+        // The engine only computes lighting for a model one of whose
+        // materials IsVertexLit() (modelloader.cpp sets MODELFLAG_VERTEXLIT
+        // from it); without the flag the ambient cube arrives black. And the
+        // shader does skin in the vertex program.
+        SET_FLAGS2( MATERIAL_VAR2_SUPPORTS_HW_SKINNING );
+        SET_FLAGS2( MATERIAL_VAR2_LIGHTING_VERTEX_LIT );
     }
 
     SHADER_INIT

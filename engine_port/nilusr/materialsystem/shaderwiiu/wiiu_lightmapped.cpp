@@ -42,6 +42,13 @@ BEGIN_SHADER( LightmappedGenericWiiU,
 
     SHADER_INIT_PARAMS()
     {
+        // HL2U: as Valve's LightmappedGeneric (InitParamsLightmappedGeneric_DX9).
+        // This is what makes a material "need a lightmap": the engine's
+        // R_BuildLightMap returns without building one for a surface whose
+        // material does not say so, and the page keeps the black it was
+        // initialised with. Not the BUMPED flag - this shader samples the
+        // plain lightmap, so the engine must build plain pages.
+        SET_FLAGS2( MATERIAL_VAR2_LIGHTING_LIGHTMAP );
     }
 
     SHADER_INIT

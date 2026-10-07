@@ -34,6 +34,8 @@ BEGIN_SHADER( WorldVertexTransitionWiiU,
 
     SHADER_INIT_PARAMS()
     {
+        // HL2U: as Valve's WorldVertexTransition - see wiiu_lightmapped.cpp.
+        SET_FLAGS2( MATERIAL_VAR2_LIGHTING_LIGHTMAP );
     }
 
     SHADER_INIT
