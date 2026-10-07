@@ -771,9 +771,24 @@ public:
         }
     }
 
+    //--------------------------------------------------------------------------
+    // HL2U: CMeshMgr::GetDynamicMesh's overrides. A caller may ask for the
+    // dynamic mesh with a static mesh's vertices and/or indices standing in
+    // for its own - gl_rsurf draws the world as dynamic indices over each
+    // sort group's static vertex buffer. Ignoring them (as this did) made
+    // those indices address whatever the dynamic buffer last held. Every
+    // static mesh this backend hands out is a CGX2Mesh (CreateStaticMesh), so
+    // the cast is the same one CMeshMgr makes to CBaseMeshDX8. Set on every
+    // call, so a request without overrides clears the previous one's.
+    //--------------------------------------------------------------------------
     virtual IMesh* GetDynamicMesh(IMaterial* pMaterial, int nHWSkinBoneCount, bool bBuffered,
                                   IMesh* pVertexOverride, IMesh* pIndexOverride) override
     {
+        if (m_pDynamicMesh)
+        {
+            m_pDynamicMesh->SetOverrides(static_cast<gx2::CGX2Mesh*>(pVertexOverride),
+                                         static_cast<gx2::CGX2Mesh*>(pIndexOverride));
+        }
         return m_pDynamicMesh;
     }
 
@@ -781,7 +796,34 @@ public:
                                     int nHWSkinBoneCount, bool bBuffered,
                                     IMesh* pVertexOverride, IMesh* pIndexOverride) override
     {
-        return m_pDynamicMesh;
+        return GetDynamicMesh(pMaterial, nHWSkinBoneCount, bBuffered,
+                              pVertexOverride, pIndexOverride);
+    }
+
+    // The layout a vertex buffer in this backend has, described at pBuffer:
+    // the one fat vertex (gx2_mesh.h), whatever the format - which is what
+    // CMeshBuilder writes into a real lock too. Format 0 is "no vertices".
+    // CMatQueuedMesh builds into its own memory through this and copies
+    // m_ActualVertexSize bytes per vertex into a real lock later.
+    virtual void ComputeVertexDescription(unsigned char* pBuffer, VertexFormat_t vertexFormat,
+                                          MeshDesc_t& desc) const override
+    {
+        if (vertexFormat == 0)
+        {
+            gx2::CGX2Mesh::DescribeVertices(NULL, desc);
+            return;
+        }
+        // DescribeVertices treats NULL as "discard". A caller that only wants
+        // the sizes passes 0: describe a dummy base, whose pointers it ignores.
+        static unsigned char s_Dummy[gx2::GX2_VERTEX_STRIDE];
+        gx2::CGX2Mesh::DescribeVertices(pBuffer ? pBuffer : s_Dummy, desc);
+    }
+
+    virtual int GetCurrentDynamicVBSize(void) override
+    {
+        return m_pDynamicMesh
+                   ? (int)(m_pDynamicMesh->FrameVertexCapacity() * gx2::GX2_VERTEX_STRIDE)
+                   : 0;
     }
 
     virtual bool IsDepthWriteEnabled(StateSnapshot_t id) const override
@@ -2177,16 +2219,24 @@ public:
 
         // bMaxUntilFlush asks what is left before the buffer has to wrap, which
         // is a smaller number than the capacity once a frame has drawn into it.
+        //
+        // HL2U: "nothing left" is answered with the full capacity, as
+        // CMeshMgr::GetMaxToRender does - the next lock starts a fresh page
+        // (D3D: a DISCARD lock), so that much really can be given.
         const bool bUseRemaining = bMaxUntilFlush && (pMesh == m_pDynamicMesh);
         if (pMaxVerts)
         {
-            *pMaxVerts = (int)(bUseRemaining ? pDynamic->RemainingVertices()
-                                             : pDynamic->FrameVertexCapacity());
+            uint32_t n = bUseRemaining ? pDynamic->RemainingVertices()
+                                       : pDynamic->FrameVertexCapacity();
+            if (n == 0) { n = pDynamic->FrameVertexCapacity(); }
+            *pMaxVerts = (int)n;
         }
         if (pMaxIndices)
         {
-            *pMaxIndices = (int)(bUseRemaining ? pDynamic->RemainingIndices()
-                                               : pDynamic->FrameIndexCapacity());
+            uint32_t n = bUseRemaining ? pDynamic->RemainingIndices()
+                                       : pDynamic->FrameIndexCapacity();
+            if (n == 0) { n = pDynamic->FrameIndexCapacity(); }
+            *pMaxIndices = (int)n;
         }
     }
 

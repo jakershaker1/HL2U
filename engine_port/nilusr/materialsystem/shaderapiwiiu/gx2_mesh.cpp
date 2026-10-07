@@ -122,13 +122,21 @@ namespace gx2
           m_nDrawIndexCount(0),
           m_nFrameVertexCapacity(nVertexCount),
           m_nFrameIndexCapacity(nIndexCount),
+          m_pVertexChains(NULL),
+          m_pIndexChains(NULL),
+          m_nVertexPage(0),
+          m_nIndexPage(0),
+          m_nOverflowPages(0),
+          m_pVertexOverride(NULL),
+          m_pIndexOverride(NULL),
           m_nFrameSlice(0),
           m_nVertexBump(0),
           m_nIndexBump(0),
-          m_nLockVertexBase(0),
-          m_nLockIndexBase(0),
-          m_nDrawVertexBase(0),
-          m_nDrawIndexBase(0)
+          m_pLockVertices(NULL),
+          m_pLockIndices(NULL),
+          m_pDrawVertices(NULL),
+          m_pDrawIndices(NULL),
+          m_nDrawVertexCount(0)
     {
         // A dynamic mesh owns several frames' worth so slices can rotate; a
         // static one is written once and read until it is destroyed.
@@ -150,8 +158,35 @@ namespace gx2
             m_nFrameIndexCapacity = 0;
         }
 
-        m_pVertexBuffer = new CGX2VertexBuffer(nVertexCount * nSlices, VERTEX_POSITION);
-        m_pIndexBuffer = new CGX2IndexBuffer(nIndexCount * nSlices);
+        (void)nSlices;
+        if (!bIsDynamic)
+        {
+            m_pVertexBuffer = new CGX2VertexBuffer(0, VERTEX_POSITION);
+            m_pIndexBuffer = new CGX2IndexBuffer(0);
+            return;
+        }
+
+        // A dynamic mesh: one page per slice up front (what the single
+        // buffer used to be), more on demand - see AcquireDynamic.
+        m_pVertexChains = new DynamicChain_t[DYNAMIC_FRAME_SLICES];
+        m_pIndexChains = new DynamicChain_t[DYNAMIC_FRAME_SLICES];
+        memset(m_pVertexChains, 0, sizeof(DynamicChain_t) * DYNAMIC_FRAME_SLICES);
+        memset(m_pIndexChains, 0, sizeof(DynamicChain_t) * DYNAMIC_FRAME_SLICES);
+        for (int i = 0; i < DYNAMIC_FRAME_SLICES; ++i)
+        {
+            int nPage = 0;
+            uint32_t nBump = 0;
+            m_nFrameSlice = i;
+            AcquireDynamic(m_pVertexChains[i], nPage, nBump, 1, m_nFrameVertexCapacity,
+                           GX2_VERTEX_STRIDE, GX2_VERTEX_BUFFER_ALIGNMENT, "vertex");
+            nPage = 0;
+            nBump = 0;
+            AcquireDynamic(m_pIndexChains[i], nPage, nBump, 1,
+                           m_nFrameIndexCapacity * INDEX_PAGE_LOCKS,
+                           sizeof(uint16_t), GX2_INDEX_BUFFER_ALIGNMENT, "index");
+        }
+        m_nFrameSlice = 0;
+        m_nOverflowPages = 0;
     }
 
     CGX2Mesh::~CGX2Mesh()
@@ -160,15 +195,109 @@ namespace gx2
         m_pVertexBuffer = NULL;
         delete m_pIndexBuffer;
         m_pIndexBuffer = NULL;
+
+        for (int i = 0; i < DYNAMIC_FRAME_SLICES; ++i)
+        {
+            for (int j = 0; m_pVertexChains && j < m_pVertexChains[i].m_nPages; ++j)
+            {
+                free(m_pVertexChains[i].m_Pages[j].m_pData);
+            }
+            for (int j = 0; m_pIndexChains && j < m_pIndexChains[i].m_nPages; ++j)
+            {
+                free(m_pIndexChains[i].m_Pages[j].m_pData);
+            }
+        }
+        delete[] m_pVertexChains;
+        m_pVertexChains = NULL;
+        delete[] m_pIndexChains;
+        m_pIndexChains = NULL;
+    }
+
+    //--------------------------------------------------------------------------
+    // Room for nCount elements in this slice: the current page if they fit,
+    // otherwise the next page of the chain, allocated if the chain ends here.
+    // Pages are kept for the life of the mesh, so only the first frame that
+    // needs a page pays for it. A page skipped because the request did not fit
+    // what was left of it is simply not filled further this frame.
+    //--------------------------------------------------------------------------
+    void* CGX2Mesh::AcquireDynamic(DynamicChain_t& chain, int& nPage, uint32_t& nBump,
+                                   uint32_t nCount, uint32_t nPageCapacity,
+                                   uint32_t nElementBytes, uint32_t nAlignment,
+                                   const char* pszWhat)
+    {
+        for (;;)
+        {
+            if (nPage < chain.m_nPages)
+            {
+                DynamicPage_t& page = chain.m_Pages[nPage];
+                if (nBump <= page.m_nCapacity && nCount <= page.m_nCapacity - nBump)
+                {
+                    return static_cast<unsigned char*>(page.m_pData) +
+                           (size_t)nBump * nElementBytes;
+                }
+                ++nPage;
+                nBump = 0;
+                continue;
+            }
+
+            if (chain.m_nPages >= MAX_DYNAMIC_PAGES)
+            {
+                WHBLogPrintf("HL2U: dynamic %s lock of %u: all %d pages of this frame "
+                             "are full - geometry dropped", pszWhat, nCount,
+                             (int)MAX_DYNAMIC_PAGES);
+                return NULL;
+            }
+
+            const uint32_t nCapacity = nCount > nPageCapacity ? nCount : nPageCapacity;
+            const size_t nBytes = (size_t)nCapacity * nElementBytes;
+            void* pData = AllocAligned(nBytes, nAlignment);
+            if (!pData)
+            {
+                WHBLogPrintf("HL2U: dynamic %s lock of %u: out of memory for a %u-byte "
+                             "page - geometry dropped", pszWhat, nCount, (uint32_t)nBytes);
+                return NULL;
+            }
+            memset(pData, 0, nBytes);
+
+            nPage = chain.m_nPages;
+            nBump = 0;
+            chain.m_Pages[nPage].m_pData = pData;
+            chain.m_Pages[nPage].m_nCapacity = nCapacity;
+            ++chain.m_nPages;
+            if (nPage > 0)
+            {
+                ++m_nOverflowPages;
+                WHBLogPrintf("HL2U: dynamic %s buffer: page %d of slice %d allocated "
+                             "(%u elements, %u bytes; %d overflow page(s) in all)",
+                             pszWhat, nPage, m_nFrameSlice, nCapacity, (uint32_t)nBytes,
+                             m_nOverflowPages);
+            }
+        }
     }
 
     int CGX2Mesh::VertexCount() const
     {
+        if (m_pVertexOverride)
+        {
+            return m_pVertexOverride->VertexCount();
+        }
+        if (m_bIsDynamic)
+        {
+            return (int)m_nFrameVertexCapacity;
+        }
         return m_pVertexBuffer ? (int)m_pVertexBuffer->VertexCount() : 0;
     }
 
     int CGX2Mesh::IndexCount() const
     {
+        if (m_pIndexOverride)
+        {
+            return m_pIndexOverride->IndexCount();
+        }
+        if (m_bIsDynamic)
+        {
+            return (int)m_nFrameIndexCapacity;
+        }
         return m_pIndexBuffer ? (int)m_pIndexBuffer->IndexCount() : 0;
     }
 
@@ -180,6 +309,17 @@ namespace gx2
     unsigned CGX2Mesh::ComputeMemoryUsed()
     {
         unsigned nBytes = 0;
+        for (int i = 0; m_bIsDynamic && i < DYNAMIC_FRAME_SLICES; ++i)
+        {
+            for (int j = 0; j < m_pVertexChains[i].m_nPages; ++j)
+            {
+                nBytes += m_pVertexChains[i].m_Pages[j].m_nCapacity * GX2_VERTEX_STRIDE;
+            }
+            for (int j = 0; j < m_pIndexChains[i].m_nPages; ++j)
+            {
+                nBytes += m_pIndexChains[i].m_Pages[j].m_nCapacity * (unsigned)sizeof(uint16_t);
+            }
+        }
         if (m_pVertexBuffer)
         {
             nBytes += m_pVertexBuffer->VertexCount() * GX2_VERTEX_STRIDE;
@@ -198,14 +338,14 @@ namespace gx2
     //--------------------------------------------------------------------------
     void CGX2Mesh::BuildVertexDesc(VertexDesc_t& desc, bool bValid)
     {
-        memset(&desc, 0, sizeof(desc));
-
         // The lock's region, not the start of the buffer: dynamic meshes hand
-        // out a fresh slice-relative range per lock.
-        unsigned char* pBase = bValid && m_pVertexBuffer
-                                   ? (unsigned char*)m_pVertexBuffer->GetBuffer() +
-                                         (size_t)m_nLockVertexBase * GX2_VERTEX_STRIDE
-                                   : NULL;
+        // out a fresh range per lock.
+        DescribeVertices(bValid ? m_pLockVertices : NULL, desc);
+    }
+
+    void CGX2Mesh::DescribeVertices(unsigned char* pBase, VertexDesc_t& desc)
+    {
+        memset(&desc, 0, sizeof(desc));
 
         if (!pBase)
         {
@@ -315,10 +455,9 @@ namespace gx2
     {
         memset(&desc, 0, sizeof(desc));
 
-        if (bValid && m_pIndexBuffer && m_pIndexBuffer->GetBuffer())
+        if (bValid && m_pLockIndices)
         {
-            desc.m_pIndices = (unsigned short*)m_pIndexBuffer->GetBuffer() +
-                              m_nLockIndexBase;
+            desc.m_pIndices = m_pLockIndices;
             desc.m_nIndexSize = 1;   // in units of unsigned short, per Source
         }
         else
@@ -337,6 +476,15 @@ namespace gx2
     bool CGX2Mesh::Lock(int nVertexCount, bool bAppend, VertexDesc_t& desc)
     {
         (void)bAppend;
+
+        // The vertices are a static mesh's (SetOverrides): nothing to lock,
+        // and nothing the caller writes through this half may land anywhere.
+        if (m_pVertexOverride)
+        {
+            BuildVertexDesc(desc, false);
+            m_nLockedVertexCount = 0;
+            return true;
+        }
 
         // A static mesh sizes itself to its contents.
         //
@@ -365,28 +513,35 @@ namespace gx2
             return true;
         }
 
-        const uint32_t nRemaining = m_nFrameVertexCapacity - m_nVertexBump;
-        const bool bFits = (nVertexCount >= 0) &&
-                           ((uint32_t)nVertexCount <= nRemaining) &&
-                           m_pVertexBuffer && m_pVertexBuffer->IsValid();
-
-        if (!bFits)
+        unsigned char* pBase = NULL;
+        if (nVertexCount > 0)
         {
-            // Refuse rather than wrap. Wrapping back to the start of the slice
-            // would hand out memory an already-submitted draw is still reading
-            // - the exact aliasing this allocator exists to prevent - and the
-            // result would be intermittent corruption rather than an obvious
-            // missing object.
-            WHBLogPrintf("HL2U: vertex lock of %d rejected (%u of %u left in "
-                         "this frame) - geometry dropped",
-                         nVertexCount, nRemaining, m_nFrameVertexCapacity);
+            if (m_bIsDynamic)
+            {
+                // Never wraps onto memory a submitted draw is still reading:
+                // a full page is left alone and the lock moves to the next.
+                pBase = static_cast<unsigned char*>(AcquireDynamic(
+                    m_pVertexChains[m_nFrameSlice], m_nVertexPage, m_nVertexBump,
+                    (uint32_t)nVertexCount, m_nFrameVertexCapacity,
+                    GX2_VERTEX_STRIDE, GX2_VERTEX_BUFFER_ALIGNMENT, "vertex"));
+            }
+            else if (m_pVertexBuffer && m_pVertexBuffer->IsValid() &&
+                     (uint32_t)nVertexCount <= m_nFrameVertexCapacity)
+            {
+                pBase = static_cast<unsigned char*>(m_pVertexBuffer->GetBuffer());
+            }
+        }
+
+        if (!pBase)
+        {
+            WHBLogPrintf("HL2U: vertex lock of %d rejected - geometry dropped",
+                         nVertexCount);
             BuildVertexDesc(desc, false);
             m_nLockedVertexCount = 0;
             return false;
         }
 
-        m_nLockVertexBase = (uint32_t)m_nFrameSlice * m_nFrameVertexCapacity +
-                            m_nVertexBump;
+        m_pLockVertices = pBase;
 
         BuildVertexDesc(desc, true);
         m_nLockedVertexCount = nVertexCount;
@@ -416,15 +571,14 @@ namespace gx2
             m_nWrittenVertexCount = nVertexCount;
         }
 
-        if (m_pVertexBuffer && m_pVertexBuffer->IsValid() && nVertexCount > 0)
+        if (m_pLockVertices && m_nLockedVertexCount > 0 && nVertexCount > 0)
         {
             const int nFlush = nVertexCount < m_nLockedVertexCount
                                    ? nVertexCount : m_nLockedVertexCount;
             if (nFlush > 0)
             {
                 GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
-                              (unsigned char*)m_pVertexBuffer->GetBuffer() +
-                                  (size_t)m_nLockVertexBase * GX2_VERTEX_STRIDE,
+                              m_pLockVertices,
                               (uint32_t)nFlush * GX2_VERTEX_STRIDE);
             }
 
@@ -440,6 +594,14 @@ namespace gx2
     bool CGX2Mesh::Lock(int nMaxIndexCount, bool bAppend, IndexDesc_t& desc)
     {
         (void)bAppend;
+
+        // The indices are a static mesh's (SetOverrides).
+        if (m_pIndexOverride)
+        {
+            BuildIndexDesc(desc, false);
+            m_nLockedIndexCount = 0;
+            return true;
+        }
 
         // Grow on demand for a static mesh, for the same reason as the vertex
         // side: the size only becomes known at the lock, and a static mesh has
@@ -461,23 +623,33 @@ namespace gx2
             return true;
         }
 
-        const uint32_t nRemaining = m_nFrameIndexCapacity - m_nIndexBump;
-        const bool bFits = (nMaxIndexCount >= 0) &&
-                           ((uint32_t)nMaxIndexCount <= nRemaining) &&
-                           m_pIndexBuffer && m_pIndexBuffer->IsValid();
-
-        if (!bFits)
+        uint16_t* pBase = NULL;
+        if (nMaxIndexCount > 0)
         {
-            WHBLogPrintf("HL2U: index lock of %d rejected (%u of %u left in "
-                         "this frame) - geometry dropped",
-                         nMaxIndexCount, nRemaining, m_nFrameIndexCapacity);
+            if (m_bIsDynamic)
+            {
+                pBase = static_cast<uint16_t*>(AcquireDynamic(
+                    m_pIndexChains[m_nFrameSlice], m_nIndexPage, m_nIndexBump,
+                    (uint32_t)nMaxIndexCount, m_nFrameIndexCapacity * INDEX_PAGE_LOCKS,
+                    sizeof(uint16_t), GX2_INDEX_BUFFER_ALIGNMENT, "index"));
+            }
+            else if (m_pIndexBuffer && m_pIndexBuffer->IsValid() &&
+                     (uint32_t)nMaxIndexCount <= m_nFrameIndexCapacity)
+            {
+                pBase = static_cast<uint16_t*>(m_pIndexBuffer->GetBuffer());
+            }
+        }
+
+        if (!pBase)
+        {
+            WHBLogPrintf("HL2U: index lock of %d rejected - geometry dropped",
+                         nMaxIndexCount);
             BuildIndexDesc(desc, false);
             m_nLockedIndexCount = 0;
             return false;
         }
 
-        m_nLockIndexBase = (uint32_t)m_nFrameSlice * m_nFrameIndexCapacity +
-                           m_nIndexBump;
+        m_pLockIndices = pBase;
 
         BuildIndexDesc(desc, true);
         m_nLockedIndexCount = nMaxIndexCount;
@@ -499,14 +671,14 @@ namespace gx2
             m_nWrittenIndexCount = nWrittenIndexCount;
         }
 
-        if (m_pIndexBuffer && m_pIndexBuffer->IsValid() && nWrittenIndexCount > 0)
+        if (m_pLockIndices && m_nLockedIndexCount > 0 && nWrittenIndexCount > 0)
         {
             const int nFlush = nWrittenIndexCount < m_nLockedIndexCount
                                    ? nWrittenIndexCount : m_nLockedIndexCount;
             if (nFlush > 0)
             {
                 GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
-                              (uint16_t*)m_pIndexBuffer->GetBuffer() + m_nLockIndexBase,
+                              m_pLockIndices,
                               (uint32_t)nFlush * sizeof(uint16_t));
             }
 
@@ -523,6 +695,10 @@ namespace gx2
     {
         (void)bReadOnly;
         (void)nFirstIndex;
+        if (!m_bIsDynamic)
+        {
+            m_pLockIndices = static_cast<uint16_t*>(IndexData());
+        }
         BuildIndexDesc(desc, nIndexCount >= 0 && nIndexCount <= IndexCount());
     }
 
@@ -558,6 +734,12 @@ namespace gx2
         (void)nFirstVertex;
         (void)nFirstIndex;
 
+        if (!m_bIsDynamic)
+        {
+            m_pLockVertices = static_cast<unsigned char*>(VertexData());
+            m_pLockIndices = static_cast<uint16_t*>(IndexData());
+        }
+
         BuildVertexDesc((VertexDesc_t&)desc,
                         nVertexCount >= 0 && nVertexCount <= VertexCount());
         BuildIndexDesc((IndexDesc_t&)desc,
@@ -585,14 +767,47 @@ namespace gx2
 
         // Latched now, not read at RenderPass time: the next lock moves the
         // bump allocator on, and a multipass material renders after that.
-        m_nDrawVertexBase = m_nLockVertexBase;
-        m_nDrawIndexBase = m_nLockIndexBase;
+        //
+        // An override's vertices or indices are the static mesh's whole
+        // buffer, from its first element; the dynamic half is the last lock.
+        if (m_pVertexOverride)
+        {
+            m_pDrawVertices = static_cast<unsigned char*>(m_pVertexOverride->VertexData());
+            m_nDrawVertexCount = (uint32_t)m_pVertexOverride->VertexCount();
+        }
+        else if (m_bIsDynamic)
+        {
+            m_pDrawVertices = m_pLockVertices;
+            m_nDrawVertexCount = m_nWrittenVertexCount > 0 ? (uint32_t)m_nWrittenVertexCount : 0u;
+        }
+        else
+        {
+            m_pDrawVertices = static_cast<unsigned char*>(VertexData());
+            m_nDrawVertexCount = m_nWrittenVertexCount > 0
+                                     ? (uint32_t)m_nWrittenVertexCount
+                                     : (uint32_t)VertexCount();
+        }
+
+        int nAllIndices = m_nWrittenIndexCount;
+        if (m_pIndexOverride)
+        {
+            m_pDrawIndices = static_cast<uint16_t*>(m_pIndexOverride->IndexData());
+            nAllIndices = m_pIndexOverride->m_nWrittenIndexCount;
+        }
+        else if (m_bIsDynamic)
+        {
+            m_pDrawIndices = m_pLockIndices;
+        }
+        else
+        {
+            m_pDrawIndices = static_cast<uint16_t*>(IndexData());
+        }
 
         if (nFirstIndex < 0 || nIndexCount <= 0)
         {
             // "All of it", which is what CMeshBuilder-driven callers pass.
             m_nDrawFirstIndex = 0;
-            m_nDrawIndexCount = m_nWrittenIndexCount;
+            m_nDrawIndexCount = nAllIndices;
         }
         else
         {
@@ -600,7 +815,8 @@ namespace gx2
             m_nDrawIndexCount = nIndexCount;
         }
 
-        if (m_nDrawIndexCount <= 0)
+        if (m_nDrawIndexCount <= 0 || !m_pDrawVertices || !m_pDrawIndices ||
+            m_nDrawVertexCount == 0)
         {
             return;
         }
@@ -649,38 +865,30 @@ namespace gx2
         }
 
         m_nFrameSlice = (m_nFrameSlice + 1) % DYNAMIC_FRAME_SLICES;
+        m_nVertexPage = 0;
+        m_nIndexPage = 0;
         m_nVertexBump = 0;
         m_nIndexBump = 0;
     }
 
     void CGX2Mesh::RenderPass()
     {
-        if (!m_pVertexBuffer || !m_pVertexBuffer->IsValid() ||
-            !m_pIndexBuffer || !m_pIndexBuffer->IsValid() ||
-            m_nDrawIndexCount <= 0)
+        if (!m_pDrawVertices || !m_pDrawIndices || m_nDrawIndexCount <= 0 ||
+            m_nDrawVertexCount == 0)
         {
             return;
         }
 
-        const uint32_t nVertexCount = m_nWrittenVertexCount > 0
-                                          ? (uint32_t)m_nWrittenVertexCount
-                                          : m_pVertexBuffer->VertexCount();
-
         // The attribute buffer is this draw's region, so the indices
-        // CMeshBuilder wrote - which count from zero within its own lock -
-        // address it directly.
-        unsigned char* pVertices =
-            static_cast<unsigned char*>(m_pVertexBuffer->GetBuffer()) +
-            (size_t)m_nDrawVertexBase * GX2_VERTEX_STRIDE;
-
+        // CMeshBuilder wrote - which count from zero within its own lock, or
+        // from the first vertex of an override's static mesh - address it
+        // directly.
         GX2SetAttribBuffer(0,
-                           nVertexCount * GX2_VERTEX_STRIDE,
+                           m_nDrawVertexCount * GX2_VERTEX_STRIDE,
                            GX2_VERTEX_STRIDE,
-                           pVertices);
+                           m_pDrawVertices);
 
-        const uint16_t* pIndices =
-            static_cast<const uint16_t*>(m_pIndexBuffer->GetBuffer()) +
-            m_nDrawIndexBase + m_nDrawFirstIndex;
+        const uint16_t* pIndices = m_pDrawIndices + m_nDrawFirstIndex;
 
         // GX2_INDEX_TYPE_U16, not U16_LE: these were written by a big-endian
         // CPU and are read back in native order.

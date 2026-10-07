@@ -133,7 +133,12 @@ namespace gx2
 
         // --- IVertexBuffer ---
         virtual int VertexCount() const override;
-        virtual VertexFormat_t GetVertexFormat() const override { return m_Format; }
+        virtual VertexFormat_t GetVertexFormat() const override
+        {
+            // With a vertex override the vertices ARE the static mesh's, so
+            // the format is too (CMeshMgr::GetDynamicMesh).
+            return m_pVertexOverride ? m_pVertexOverride->GetVertexFormat() : m_Format;
+        }
         virtual bool IsDynamic() const override { return m_bIsDynamic; }
         virtual void BeginCastBuffer(VertexFormat_t format) override { m_Format = format; }
         virtual void EndCastBuffer() override {}
@@ -188,6 +193,34 @@ namespace gx2
         void* VertexData() const;
         void* IndexData() const;
 
+        //--------------------------------------------------------------------
+        // CMeshMgr::GetDynamicMesh's overrides (shaderapidx9/meshdx8.cpp:
+        // CDynamicMeshDX8::OverrideVertexBuffer / OverrideIndexBuffer).
+        //
+        // A dynamic mesh may borrow a static mesh's vertices, its indices, or
+        // both, for the draws made until the next GetDynamicMesh. The world
+        // is drawn this way - gl_rsurf builds dynamic INDICES over the static
+        // vertex buffer of each sort group - so with a vertex override the
+        // vertex half of a lock hands out nothing, the indices the caller
+        // writes address the static mesh's vertices from 0, and the draw
+        // binds the static mesh's buffer. Set by IShaderAPI::GetDynamicMesh[Ex]
+        // on every call; NULL means "my own".
+        //--------------------------------------------------------------------
+        void SetOverrides(CGX2Mesh* pVertexOverride, CGX2Mesh* pIndexOverride)
+        {
+            m_pVertexOverride = (pVertexOverride != this) ? pVertexOverride : NULL;
+            m_pIndexOverride = (pIndexOverride != this) ? pIndexOverride : NULL;
+        }
+
+        // The superset vertex layout at pBase, or the zero-stride scratch
+        // layout when pBase is NULL. What a lock hands CMeshBuilder, and what
+        // IShaderAPI::ComputeVertexDescription describes.
+        static void DescribeVertices(unsigned char* pBase, VertexDesc_t& desc);
+
+        // Dynamic meshes: overflow pages allocated since start-up, across
+        // all slices, vertex and index. For the frame report.
+        int OverflowPageCount() const { return m_nOverflowPages; }
+
     private:
         // Fills every pointer and stride in desc. Points at real buffer memory
         // when the request fits, and at the shared scratch vertex when it does
@@ -228,10 +261,58 @@ namespace gx2
         // A region is therefore not reused until SLICES frames later, by which
         // time the GPU is long past it. Static meshes are written once and
         // always sit at offset 0.
+        //
+        // A slice is a CHAIN OF PAGES, not one buffer. D3D's dynamic buffers
+        // answer "the buffer is full" with a DISCARD lock: the driver hands
+        // out fresh memory and the old contents live on until the GPU is done
+        // with them. The GX2 equivalent is to move on to another page of the
+        // same slice - allocated the first time a frame needs it and kept, so
+        // a steady state allocates nothing - which is why a lock is never
+        // refused for lack of room any more: it used to be, and the geometry
+        // was dropped (the engine's world path locks a full page of indices
+        // per batch, so every batch after the first went missing). A lock
+        // larger than a page gets a page of its own size.
         //--------------------------------------------------------------------
         static const int DYNAMIC_FRAME_SLICES = 3;
+        static const int MAX_DYNAMIC_PAGES = 64;
 
-        // Per-slice capacity, which is what a caller may lock at once.
+        // An index page holds this many maximum-size locks. The engine's
+        // world path locks GetMaxIndicesToRender() indices for every batch
+        // and commits the few thousand it wrote; with a page no bigger than
+        // one such lock, every batch after the first would open a new page.
+        static const uint32_t INDEX_PAGE_LOCKS = 4;
+
+        struct DynamicPage_t
+        {
+            void* m_pData;
+            uint32_t m_nCapacity;      // vertices or indices
+        };
+
+        struct DynamicChain_t
+        {
+            DynamicPage_t m_Pages[MAX_DYNAMIC_PAGES];
+            int m_nPages;
+        };
+
+        // Finds room for nCount elements in the current slice's chain,
+        // moving to (or allocating) the next page when the current one cannot
+        // hold them. Returns NULL only when memory or the page table runs out.
+        void* AcquireDynamic(DynamicChain_t& chain, int& nPage, uint32_t& nBump,
+                             uint32_t nCount, uint32_t nPageCapacity,
+                             uint32_t nElementBytes, uint32_t nAlignment,
+                             const char* pszWhat);
+
+        DynamicChain_t* m_pVertexChains;     // [DYNAMIC_FRAME_SLICES], dynamic only
+        DynamicChain_t* m_pIndexChains;
+        int m_nVertexPage;                   // page of the current slice in use
+        int m_nIndexPage;
+        int m_nOverflowPages;
+
+        CGX2Mesh* m_pVertexOverride;
+        CGX2Mesh* m_pIndexOverride;
+
+        // Page capacity, which is what a caller may lock at once without
+        // getting a page of its own. (For a static mesh: its size.)
         uint32_t m_nFrameVertexCapacity;
         uint32_t m_nFrameIndexCapacity;
 
@@ -244,6 +325,8 @@ namespace gx2
         uint32_t FrameVertexCapacity() const { return m_nFrameVertexCapacity; }
         uint32_t FrameIndexCapacity() const { return m_nFrameIndexCapacity; }
 
+        // What is left in the page being filled - "until flush" in D3D's
+        // terms. Zero means the next lock starts a fresh page.
         uint32_t RemainingVertices() const
         {
             return (m_nVertexBump < m_nFrameVertexCapacity)
@@ -252,24 +335,27 @@ namespace gx2
 
         uint32_t RemainingIndices() const
         {
-            return (m_nIndexBump < m_nFrameIndexCapacity)
-                       ? (m_nFrameIndexCapacity - m_nIndexBump) : 0u;
+            const uint32_t nPage = m_nFrameIndexCapacity * INDEX_PAGE_LOCKS;
+            const uint32_t nLeft = (m_nIndexBump < nPage) ? (nPage - m_nIndexBump) : 0u;
+            return nLeft < m_nFrameIndexCapacity ? nLeft : m_nFrameIndexCapacity;
         }
 
     private:
 
         int m_nFrameSlice;
-        uint32_t m_nVertexBump;      // vertices consumed in the current slice
-        uint32_t m_nIndexBump;       // indices consumed in the current slice
+        uint32_t m_nVertexBump;      // vertices consumed in the current page
+        uint32_t m_nIndexBump;       // indices consumed in the current page
 
-        // Where the lock in progress starts, absolute within the whole buffer.
-        uint32_t m_nLockVertexBase;
-        uint32_t m_nLockIndexBase;
+        // Where the lock in progress (or the last one) starts.
+        unsigned char* m_pLockVertices;
+        uint16_t* m_pLockIndices;
 
-        // Where the geometry a pending Draw() refers to starts. Latched at
-        // Draw() time because the next lock moves the bump on.
-        uint32_t m_nDrawVertexBase;
-        uint32_t m_nDrawIndexBase;
+        // The geometry a pending Draw() refers to. Latched at Draw() time
+        // because the next lock moves the bump on, and because an override
+        // only lasts until the next GetDynamicMesh.
+        unsigned char* m_pDrawVertices;
+        uint16_t* m_pDrawIndices;
+        uint32_t m_nDrawVertexCount;
     };
 
 }  // namespace gx2
