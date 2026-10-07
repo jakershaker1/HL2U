@@ -4982,3 +4982,150 @@ line is `d1_trainstation_01 freeze`.
 - NPC navigation on the loaded graph.
 - IK itself: the rules now read sane values; nothing checked a foot
   against the ground.
+
+### 9.18 Task 10, fourth part (2026-10-07): leaf areas and flags, the mod's name, and a bitfield audit
+
+Two fixes, one non-fault, an audit and a plan. Runs are on the default
+multi-core recompiler now (8b2073b's build flags): the engine path reaches
+the train car at 60 frames a second, 3 runs of 3 at c31e116 and after.
+
+#### Leaf `area` and `flags` were read from the wrong bits (both paths)
+
+`dleaf_t` and `dleaf_version_0_t` pack `short area:9; short flags:7`.
+
+- In the file `area` is the low nine bits. The lump swap turns the word
+  into a native short; Valve's big-endian target then reads it under
+  `#pragma bitfield_order( lsb_to_msb )`.
+- GCC has no such pragma and gives the first field the high bits. So
+  `area` read the word's top nine bits and `flags` its low seven.
+- `bspfile.h` declares the two fields in reverse on `__WIIU__`.
+
+Measured offline on `d1_trainstation_01.bsp` (5353 version-0 leaves),
+decoding the lump both ways:
+
+| | correct | as read before |
+|---|---:|---:|
+| distinct areas | 11 (0 to 10) | 2 |
+| leaves whose area was right | 5353 | 2070 |
+| leaves with `LEAF_FLAGS_SKY` | 3145 | 660 |
+
+- Both paths read these fields: the port's `bsp_load.cpp` and the engine's
+  `Mod_LoadLeafs` and collision model.
+- On the engine path the world outside the train's windows is drawn after
+  the fix and was not before. One run each; nothing else changed between
+  the two images except the mod name below.
+- On the default path nothing measurable changed at the `freeze` camera:
+  see the A/B. The model-sun rule reads `LEAF_FLAGS_SKY`, so model lighting
+  can differ elsewhere in the map; the census at this camera did not.
+
+#### The mod is `hl2`, not `hl2u`
+
+The engine names things after the last directory of the game path, and the
+card keeps the game's files in `wiiu/hl2u`.
+
+- `EngineVGui` loads `resource/<mod>_<language>.txt`. With `hl2u` the file
+  was not found (`CLocalizedStringTable::AddFile() failed to load file
+  "resource/hl2u_english.txt"`) and the chapter title drew as
+  `#HL2_Chapter1_Title`. The file is UTF-16LE and loads correctly once it
+  is found; byte order was not the problem.
+- The same string names `<mod>_config.cfg` and the save path id.
+- `GetModDirFromPath` (`sys_dll2.cpp`) answers `hl2` for `hl2u` on
+  `__WIIU__`. The title now reads POINT INSERTION.
+- The default path is not affected: it adds `hl2_%language%.txt` itself
+  (`gameui_host.cpp`).
+
+#### "Can't use cheat cvar ... in multiplayer" is not a fault
+
+- The game is single player: `maxplayers set to 1` is in the log.
+- The refusals (22 in the last run) all come while the configs and the command line run,
+  before the map starts. `Host_IsSinglePlayerGame` then has no server to
+  ask and falls back to `cl.m_nMaxClients == 1`, which is 0 until the
+  client connects. The PC does the same.
+- So a cheat cvar on the command line needs to be set after the map has
+  started, as on the PC.
+
+#### Bitfield audit
+
+Shapes looked for: layout pragmas kept for Valve's consoles, unions of a
+word and bitfields, bitfields in file formats, and bitfields that are
+hashed or used in arithmetic. Found by grep over `public`, `engine`,
+`common`, `datacache` and the game's shared code.
+
+| type | where | verdict |
+|---|---|---|
+| `Voxel_t` | `engine/spatialpartition.cpp` | reversed, §9.16 |
+| `CPrecacheUserData` | `engine/precache.h` | padded, §9.15 |
+| `dleaf_t`, `dleaf_version_0_t` | `public/bspfile.h` | reversed, this section |
+| `Quaternion48/64`, `Vector48`, `Vector32`, `Normal32` | `public/mathlib/compressed_vector.h` | fine as loaded: `ani_swap.cpp` rewrites the two quaternion types by value into the native layout. The others are not converted and were not seen in use |
+| `BGR565_t` | `public/bitmap/imageformat.h` | needs reversal, **not fixed**: red and blue swap in the software DXT decode and the 565 conversions (`bitmap/colorconversion.cpp`). GX2 takes DXT natively, so it is off the first level's path |
+| `legacysurfaceheader_t` | `common/studiobyteswap.cpp` | old-format `.phy` only; `max_deviation:8 / byte_size:24` would need reversal. Not on the path, not fixed |
+| `CDispCollTri::index_t` | `public/dispcoll_common.h` | fine: built in memory, never read from a file |
+| `vcollide_t` | `public/vcollide.h` | fine: memory only |
+| `CUtlHandle` serial bits | `public/tier1/utlhandletable.h` | fine: memory only |
+| `PackedEntity` tick bits | `engine/packed_entity.h` | fine: memory only |
+| `CAudioSourceCachedInfo` | `public/engine/audio/snd_audio_source.h` | fine for a cache this machine writes; a PC-built `sound.cache` would not read back |
+| `CSteamID`, `CGameID` | `public/steam/steamclientpublic.h` | has its own `VALVE_BIG_ENDIAN` layout |
+| `msurface2_t`, `cleaf_t` | `engine/gl_model_private.h`, `engine/cmodel_private.h` | fine: memory only, filled field by field |
+
+Networked data goes through `bf_write`/`bf_read` bit by bit, not through
+struct bitfields; `CPrecacheUserData` was the one struct sent whole.
+
+#### The intro's cameras, checked against the map
+
+From the map's entity lump:
+
+- (-14576, -13880, -1212) is `point_viewcontrol` `viewcontrol_left_eye`,
+  and (-14576, -14208, -1300) is the `info_player_start` in the intro's
+  box, 66 units below the first view origin §9.16 logged.
+- (-5519, -1857, 81), where the view sits afterwards, is not an
+  `info_player_start`. It is where the train car is. Whether the train
+  ever leaves is not known: the view is unchanged from about 105 s to the
+  end of a 330 s run.
+
+#### Controller input on the engine path: state and plan
+
+State, from the code and the log (nothing was pressed):
+
+- The port's `CInputSystemWiiU` is the engine group's
+  `InputSystemVersion001`. It reads VPAD and KPAD, queues
+  `IE_ButtonPressed/Released` with Xbox-style `KEY_XBUTTON_*` codes and
+  reports the sticks as `JOYSTICK_AXIS( 0, ... )`.
+- The client's `CInput` initialises its joystick code (`Advanced Joystick
+  settings initialized`).
+- `ConVarRef joy_xcontroller_found doesn't point to an existing ConVar`:
+  Valve's input system defines that cvar and the port's does not. Without
+  it `in_joystick.cpp` never executes `360controller.cfg`, so no button is
+  bound to anything.
+- Whether `joystick` is on was not checked.
+
+Plan, in order:
+
+1. Define `joy_xcontroller_found` (value 1) in `inputsystem_wiiu.cpp` and
+   make sure `joystick` is 1.
+2. Check `cfg/360controller.cfg` is on the card and is executed; log the
+   bindings it makes.
+3. Press a button and follow it: `PollInputState` event, the engine's
+   `Key_Event`, the bound command, `CInput::CreateMove`.
+4. Sticks: `CInput::JoyStickMove` reads `GetAnalogValue`; check axis map,
+   range and dead zone against what the port reports.
+5. Then walk: needs the intro to release the player first.
+
+#### Default path A/B (no `engine` word)
+
+Base is c31e116, a full clean build with 8b2073b's flags; the new image is
+the same tree plus the two fixes. The map line is
+`d1_trainstation_01 freeze`.
+
+- **Log:** 1302 `OSConsole` lines on each side. The differences are timing
+  counters, pointer values and the image's name. The port's log has no
+  line that depends on a leaf's area or flags.
+- **Screenshot:** 1246 pixels differ: 1083 in Cemu's title bar and FPS box,
+  163 on the two animated citizens.
+
+#### Not verified
+
+- Area-portal visibility itself. The areas now read correctly; no door was
+  opened or closed.
+- Model lighting on the default path away from the `freeze` camera.
+- Saves and `hl2_config.cfg` under the corrected mod name.
+- Anything about input beyond what the log says at start-up.
