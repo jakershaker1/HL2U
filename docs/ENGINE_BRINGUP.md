@@ -4826,6 +4826,10 @@ tested and is wrong: the single-core recompiler fails too.
 | multi-core recompiler (`cpuMode = 3`, the default) | 6 | 4 crashes at the spawn, 1 of the same hang, 1 silent exit of Cemu during the client's precache |
 
 - The `LevelInitPreEntity` hang has not occurred in any interpreter run.
+- That "hang" is not a hang. It is an access violation in Cemu's JIT code
+  with no Cemu crash log: Windows records it (Application log, Event 1000,
+  c0000005, faulting module unknown) and the process then sits not
+  responding. Cemu 2.5 does the same, so it is not a 2.6 regression.
 - The last multi-core run used this section's fixes, so they do not change
   the recompiler result.
 - How to select a mode is in docs/TESTING.md §4, "Cemu's CPU modes". It
@@ -4877,3 +4881,104 @@ line is `d1_trainstation_01 freeze`.
 - Whether any other bitfield union in the engine relies on the reversed
   layout. Only `Voxel_t` and `CPrecacheUserData` (§9.15) were found, both
   by their symptoms.
+
+
+### 9.17 Task 10, third part (2026-10-07): scenes play, the node graph loads, the train car is on screen
+
+With `d1_trainstation_01 engine` under Cemu's interpreter the engine now runs
+the intro for 420 s without a fault. The G-Man's scene plays to its third
+line, the map's `.ain` is accepted, and the train car is drawn: models as
+flat single-colour silhouettes, brush geometry black, detail sprites
+textured. Nothing about the picture is fixed here; this section is the four
+byte-order faults behind scenes and the node graph.
+
+#### What was fixed
+
+1. **No LZMA block was recognised.** `LZMA_ID` is the bytes `L`,`Z`,`M`,`A`
+   compared as a native int, with the big-endian value under `_X360` only.
+   - `CSceneFileCache` handed every compiled scene to the loader still
+     compressed.
+   - `lzmaDecoder.h` now takes the big-endian value on `__WIIU__` too. This
+     also applies to the other callers of `CLZMA::IsCompressed` (model
+     data, game lumps, pack-file preload, wave data).
+2. **The compiled scene itself is little-endian.**
+   - `CChoreoScene::RestoreFromBinaryBuffer` turns on the buffer's byte
+     swapping on `__WIIU__`. Every read in it and in the event, actor,
+     channel and curve restores goes through `CUtlBuffer`'s typed getters.
+   - `IsBufferBinaryVCD` compares the tag through `LittleLong`. Without
+     that the client gave each compiled scene to the text parser:
+     `unexpected token bvcd`.
+3. **The `.ain` was rejected and the graph rebuilt** (the 37 s stall of
+   §9.16).
+   - Valve's big-endian console read a separate `<map>.360.ain`; the
+     loader never swaps. Unswapped, version 37 read as 0x25000000.
+   - `CAI_NetworkManager::LoadNetworkGraph` turns on byte swapping for the
+     buffer on `__WIIU__`, and reads `m_flVOffset` as `NUM_HULLS` typed
+     floats instead of one raw block.
+4. **Cemu crashed in `CIKContext::AddDependencies` when the G-Man's first
+   gesture started** (`HG_headback`, 8.2 s into `gman_intro.vcd`).
+   `ikrule.chain` was 0x4638.
+   - `world::SwapAnimBlock` swaps the bone animation in an anim block and
+     nothing else. Valve's `ByteswapANIFile` also swaps the IK rules an
+     animdesc keeps there (`animblockikruleindex`) and their error keys.
+   - `mdlcache.cpp` gains `HL2U_SwapAnimBlockIKRules`, called right after
+     `SwapAnimBlock`. It follows Valve's `ByteswapIKRules` field for field
+     and checks every offset against the block.
+   - It belongs in `src/world/ani_swap.cpp` next to the rest of the block
+     swap. It is in `mdlcache.cpp` because that file was not this task's to
+     edit.
+   - Local hierarchy data, which Valve's swapper handles in the same place,
+     is not swapped. A model that has any is reported with a `Warning`;
+     none appeared in this run.
+
+#### What the run shows
+
+One 420 s interpreter run at 43de7fd plus these fixes, temporary logging
+since removed, 16 screenshots:
+
+- `Unable to load binary scene`: 0 (3560 before). `unexpected token`: 0.
+- Nine different scenes loaded. `scenes/npc/Gman/gman_intro.vcd`: 15550
+  bytes, 39 events, one actor, 60.2 s.
+- Its events start on time: `lookat !player` at 0.45 s, `speak
+  Trainride.gman_riseshine` at 0.59 s, `firetrigger 1` at 4.7 s, `gesture
+  HG_headback` at 8.2 s, `speak Trainride.gman_02` at 8.4 s, `speak
+  Trainride.gman_03` at 35.3 s.
+- `scenes/Breencast/welcome.vcd` loads later (65 events, 42 s).
+- `.ain`: version 37, map version 5253 matching the map's, 152 nodes.
+  `BuildNetworkGraph` is not called.
+- No `dynamic ... buffer: page N of slice S allocated` line and no rejected
+  lock: the world's draws fit the first page of each slice.
+- On screen: the blurred intro composite with the chapter title
+  (`#HL2_Chapter1_Title`, so the title string is not localised), then the
+  train car from about 175 s to the end, with the credits over it. The view
+  does not change in those 245 s.
+
+#### What is wrong with the picture (not diagnosed)
+
+- Studio models (seats, rails, racks) are one flat colour, no texture and
+  no shading.
+- Brush geometry is black.
+- Detail sprites (grass) are textured and lit.
+- The G-Man and the citizens are not visible in any screenshot.
+
+#### Default path A/B (no `engine` word)
+
+Base is 43de7fd; both images were built in the same scratch tree. The map
+line is `d1_trainstation_01 freeze`.
+
+- **Log:** 1302 `OSConsole` lines on each side. The differences are timing
+  counters, pointer values and the image's name.
+- **Screenshot:** 1486 pixels differ: 1086 in Cemu's title bar and FPS box,
+  400 on the two animated citizens.
+- 8b2073b (the `-fno-gcse -fno-cse-follow-jumps` build flags) landed after
+  the tested images. This commit sits on it untested.
+
+#### Not verified
+
+- Either recompiler mode with these fixes.
+- That any sound is heard for the `speak` events, or that the G-Man's face
+  and gestures animate: he is not on screen.
+- Whether the train moves and the level goes on after the intro.
+- NPC navigation on the loaded graph.
+- IK itself: the rules now read sane values; nothing checked a foot
+  against the ground.

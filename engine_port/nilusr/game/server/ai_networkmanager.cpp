@@ -534,6 +534,17 @@ void CAI_NetworkManager::LoadNetworkGraph( void )
 		return;
 	}
 
+#if defined( __WIIU__ )
+	// HL2U: the PC's .ain is little-endian. Valve's big-endian console read
+	// a separate <map>.360.ain written in its own byte order (the IsX360()
+	// name above), so nothing here swaps. The typed getters below do when
+	// asked; the one raw read, m_flVOffset, is handled where it happens.
+	// Unswapped, the version read as 0x25000000, the graph was rejected and
+	// the server rebuilt it: 37 s in CAI_NetworkManager::BuildNetworkGraph
+	// under Cemu's interpreter (docs/ENGINE_BRINGUP.md section 9.17).
+	buf.ActivateByteSwapping( true );
+#endif
+
 	DevMsg( "Checking version\n" );
 
 	// ---------------------------
@@ -631,7 +642,16 @@ void CAI_NetworkManager::LoadNetworkGraph( void )
 
 		CAI_Node *new_node = m_pNetwork->AddNode( origin, yaw );
 
+#if defined( __WIIU__ )
+		// HL2U: NUM_HULLS floats read as raw bytes; one typed read each
+		// consumes the same bytes and swaps them.
+		for ( int iHull = 0; iHull < NUM_HULLS; ++iHull )
+		{
+			new_node->m_flVOffset[iHull] = buf.GetFloat();
+		}
+#else
 		buf.Get( new_node->m_flVOffset, sizeof(new_node->m_flVOffset) );
+#endif
 		new_node->m_eNodeType = (NodeType_e)buf.GetChar();
 		if ( IsX360() )
 		{

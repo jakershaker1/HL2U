@@ -149,6 +149,170 @@ DEFINE_FIXEDSIZE_ALLOCATOR_MT( studiodata_t, 128, CUtlMemoryPool::GROW_SLOW );
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
+//-----------------------------------------------------------------------------
+// HL2U: the IK rules an anim block carries, swapped to native in place.
+//
+// world::SwapAnimBlock (src/world/ani_swap.cpp) is the body of Valve's
+// ByteswapAnimData for the bone animation only. Valve's ByteswapANIFile also
+// swaps what else an animdesc keeps in its block: the mstudioikrule_t array at
+// animblockikruleindex and each rule's error keys. Nothing read those until a
+// scene played a gesture: gman_intro.vcd's "HG_headback" took
+// CIKContext::AddDependencies through Studio_IKSequenceError, ikrule.chain
+// came back as 0x4638 and m_ikChainRule.Element( chain ) faulted
+// (docs/ENGINE_BRINGUP.md section 9.17).
+//
+// This follows ByteswapIKRules (common/studiobyteswap.cpp) field for field,
+// with the header native and the block little-endian, as SwapAnimBlock does.
+// Every offset is checked against the block; a rule that does not fit is left
+// alone and counted. Local hierarchy data, which Valve's swapper handles next
+// to the IK rules, is not swapped: no HL2 model has any, and a model that does
+// is reported.
+//-----------------------------------------------------------------------------
+namespace
+{
+	inline void HL2U_Swap32InPlace( unsigned char *p, int nWords )
+	{
+		for ( int i = 0; i < nWords; ++i, p += 4 )
+		{
+			unsigned char t;
+			t = p[0]; p[0] = p[3]; p[3] = t;
+			t = p[1]; p[1] = p[2]; p[2] = t;
+		}
+	}
+
+	inline void HL2U_Swap16InPlace( unsigned char *p, int nShorts )
+	{
+		for ( int i = 0; i < nShorts; ++i, p += 2 )
+		{
+			unsigned char t = p[0]; p[0] = p[1]; p[1] = t;
+		}
+	}
+
+	// One mstudiocompressedikerror_t at nOfs and the six RLE value streams it
+	// points to. The streams are mstudioanimvalue_t runs: a { valid, total }
+	// byte pair, then 'valid' shorts, until 'total' adds up to nTotalError.
+	bool HL2U_SwapCompressedIKError( unsigned char *pBlock, int nBlockSize, int nOfs, int nTotalError )
+	{
+		if ( nOfs < 0 || nOfs + (int)sizeof( mstudiocompressedikerror_t ) > nBlockSize )
+			return false;
+
+		unsigned char *p = pBlock + nOfs;
+		HL2U_Swap32InPlace( p, 6 );			// scale[6]
+		HL2U_Swap16InPlace( p + 24, 6 );	// offset[6]
+
+		const mstudiocompressedikerror_t *pCompressed = (const mstudiocompressedikerror_t *)p;
+		for ( int idx = 0; idx < 6; ++idx )
+		{
+			if ( !pCompressed->offset[idx] )
+				continue;
+
+			int nValueOfs = nOfs + pCompressed->offset[idx];
+			int nError = 0;
+			while ( nError < nTotalError )
+			{
+				if ( nValueOfs < 0 || nValueOfs + 2 > nBlockSize )
+					return false;
+				const int nValid = pBlock[nValueOfs];
+				const int nTotal = pBlock[nValueOfs + 1];
+				nValueOfs += 2;
+				if ( nTotal == 0 || nValueOfs + nValid * 2 > nBlockSize )
+					return false;	// a zero-length run would never end
+				HL2U_Swap16InPlace( pBlock + nValueOfs, nValid );
+				nValueOfs += nValid * 2;
+				nError += nTotal;
+			}
+		}
+		return true;
+	}
+
+	void HL2U_SwapAnimBlockIKRules( const studiohdr_t *pHdr, int iBlock, unsigned char *pBlock, int nBlockSize )
+	{
+		if ( !pHdr || !pBlock || nBlockSize <= 0 || iBlock <= 0 )
+			return;
+
+		COMPILE_TIME_ASSERT( sizeof( mstudioikrule_t ) == 152 );
+		COMPILE_TIME_ASSERT( sizeof( mstudioikerror_t ) == 28 );
+		COMPILE_TIME_ASSERT( sizeof( mstudiocompressedikerror_t ) == 36 );
+
+		int nRules = 0, nRejected = 0, nLocalHierarchy = 0;
+		CUtlVector< int > done;		// two animdescs must not swap one array twice
+
+		for ( int a = 0; a < pHdr->numlocalanim; ++a )
+		{
+			const mstudioanimdesc_t *pDesc = pHdr->pLocalAnimdesc( a );
+			if ( pDesc->animblock != iBlock )
+				continue;
+
+			if ( pDesc->numlocalhierarchy > 0 && pDesc->localhierarchyindex )
+				++nLocalHierarchy;
+
+			// mstudioanimdesc_t::pIKRule: ikruleindex means the rules are in the
+			// .mdl, which StudioByteSwap has already done.
+			if ( pDesc->ikruleindex || !pDesc->animblockikruleindex || pDesc->numikrules <= 0 )
+				continue;
+
+			const int nRulesOfs = pDesc->animblockikruleindex;
+			if ( done.Find( nRulesOfs ) != done.InvalidIndex() )
+				continue;
+			done.AddToTail( nRulesOfs );
+
+			if ( nRulesOfs < 0 ||
+				 nRulesOfs + pDesc->numikrules * (int)sizeof( mstudioikrule_t ) > nBlockSize )
+			{
+				++nRejected;
+				continue;
+			}
+
+			for ( int r = 0; r < pDesc->numikrules; ++r )
+			{
+				const int nRuleOfs = nRulesOfs + r * (int)sizeof( mstudioikrule_t );
+				// Every field of mstudioikrule_t is four bytes wide.
+				HL2U_Swap32InPlace( pBlock + nRuleOfs, (int)sizeof( mstudioikrule_t ) / 4 );
+				const mstudioikrule_t *pRule = (const mstudioikrule_t *)( pBlock + nRuleOfs );
+				++nRules;
+
+				// The number of error keys, as ByteswapIKRules works it out.
+				const int numFrames = pDesc->numframes;
+				const float start = floorf( pRule->start * ( numFrames - 1 ) + 0.5f );
+				const float end = floorf( pRule->end * ( numFrames - 1 ) + 0.5f );
+				int totalerror = (int)( end - start + 1 );
+				if ( end >= numFrames )
+					totalerror += 2;
+
+				if ( pRule->ikerrorindex )
+				{
+					const int nOfs = nRuleOfs + pRule->ikerrorindex;
+					if ( totalerror < 0 || nOfs < 0 ||
+						 nOfs + totalerror * (int)sizeof( mstudioikerror_t ) > nBlockSize )
+					{
+						++nRejected;
+					}
+					else
+					{
+						HL2U_Swap32InPlace( pBlock + nOfs, totalerror * (int)sizeof( mstudioikerror_t ) / 4 );
+					}
+				}
+
+				if ( pRule->compressedikerrorindex )
+				{
+					if ( !HL2U_SwapCompressedIKError( pBlock, nBlockSize,
+							nRuleOfs + pRule->compressedikerrorindex, totalerror ) )
+					{
+						++nRejected;
+					}
+				}
+			}
+		}
+
+		if ( nRejected || nLocalHierarchy )
+		{
+			Warning( "HL2U: studio: %s block %d - %d IK rule(s) swapped, %d item(s) refused as "
+					 "malformed, %d animation(s) with local hierarchy data left unswapped\n",
+					 pHdr->pszName(), iBlock, nRules, nRejected, nLocalHierarchy );
+		}
+	}
+}
+
 class CTempAllocHelper
 {
 public:
@@ -3175,6 +3339,7 @@ bool CMDLCache::ProcessDataIntoCache( MDLHandle_t handle, MDLCacheDataType_t typ
 				if ( IsByteswappedAssetPlatform() )
 				{
 					world::SwapAnimBlock( pStudioHdrCurrent, iAnimBlock, (unsigned char *)pData, nDataSize );
+					HL2U_SwapAnimBlockIKRules( pStudioHdrCurrent, iAnimBlock, (unsigned char *)pData, nDataSize );
 				}
 
 				CacheData( &pStudioDataCurrent->m_pAnimBlock[iAnimBlock], pData, nDataSize, pCacheName, MDLCACHE_ANIMBLOCK, MakeCacheID( handle, MDLCACHE_ANIMBLOCK) );
