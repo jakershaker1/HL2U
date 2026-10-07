@@ -184,7 +184,60 @@ When a fault only happens under a recompiler mode, it is an emulator fault
 until shown otherwise: rerun the same image with `--force-interpreter`
 before reading any code. Two have been found this way, the `realloc` one
 (ENGINE_BRINGUP §9.12, worked around in the port) and the saved-`cr0` one at
-the player's spawn (§9.15, open).
+the player's spawn (§9.15; pinned and avoided, see below).
+
+#### The recompiler's stale-`mfcr` fault, and `tools/cemu_cr_audit.py`
+
+The saved-`cr0` fault is pinned (docs/CEMU_RECOMPILER_CR_BUG.md): Cemu's
+recompiler loses a volatile CR field that is set in one basic block and read
+with `mfcr` in a later one. The build avoids the shape GCC makes most often
+with `-fno-gcse -fno-cse-follow-jumps` (root `CMakeLists.txt`). With those
+options the `engine` path ran under the default multi-core recompiler past
+the player's spawn and into the intro train car, 2 runs of 2 (170 s each,
+60 frames a second, no Cemu fault in the Windows event log). The table above
+was measured before them.
+
+`tools/cemu_cr_audit.py` lists what is left:
+
+```sh
+python tools/cemu_cr_audit.py build/engine_port/hl2u.elf --map hl2u.map
+```
+
+- It needs `powerpc-eabi-objdump` on the path, or `--objdump <path>`, or an
+  existing listing with `--disasm`. It takes about a minute on the full image.
+- `--map` is a GNU ld map (`-Wl,-Map=hl2u.map` on the `hl2u` link; the build
+  does not write one by default). With it, sites are split into code this
+  build compiles and prebuilt libraries (anything under devkitPro), and the
+  exit status is 1 only when a site is in code we compile. Without it any
+  site gives 1.
+- A `restore` site is an `mfcr rN` whose block does not set a volatile field
+  that a later `mtcrf` from `rN` restores. A `read` site is an `mfcr` whose
+  value is used as data in a block that sets no CR field (the usual source is
+  a comparator: `if (a < b) return -1; return a > b;`).
+- It over-reports. It does not check that every path after the `mfcr`
+  rewrites the field or leaves the function, which Cemu also needs to go
+  wrong.
+
+Measured at 43de7fd, the same tree built without and with the two options:
+
+| | without | with |
+|---|---:|---:|
+| `mfcr` in the image | 4,314 | 2,611 |
+| sites in code this build compiles | 599 | 36 |
+| sites in prebuilt libraries | 105 | 105 |
+| text + data + bss | 37,591,156 | 37,723,116 (+0.35%) |
+
+The 36 that remain are 11 `restore` sites and 25 `read` sites, in 16 objects;
+no single GCC option tried removes the `read` shape. The 105 prebuilt ones
+are in freetype (66), libstdc++'s exception and `dynamic_cast` support (14),
+libm's `pow` and `powf` (10), newlib (`strtod` 4, `fread`, `setjmp`, `__d2b`, `__gethex`: 8),
+libpng (4), zlib `inflate` (2) and brotli (1). None has been shown to
+misbehave; they are where to look first if a recompiler-only fault appears in
+text rendering, number parsing, `pow` or exception handling.
+
+Default-path cost (`d1_trainstation_01 freeze`, 3 runs each, the first
+119-frame report of each run): `world` 5.62, 5.40, 5.97 ms without and 5.59,
+5.11, 5.46 ms with. That is within the run-to-run spread.
 
 ### Option B — Real hardware (Aroma)
 
