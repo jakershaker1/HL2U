@@ -35,6 +35,11 @@ BEGIN_SHADER( VertexLitGenericWiiU,
                       "Cubemap reflected off this surface" )
         SHADER_PARAM( ENVMAPTINT, SHADER_PARAM_TYPE_COLOR, "[1 1 1]",
                       "How strongly, and in what colour, the reflection shows" )
+        SHADER_PARAM( ENVMAPMASK, SHADER_PARAM_TYPE_TEXTURE, "",
+                      "Where the reflection shows: its colour scales the envmap" )
+        SHADER_PARAM( BUMPMAP, SHADER_PARAM_TYPE_TEXTURE, "",
+                      "Normal map. Not lit by here; its alpha masks the "
+                      "reflection under $normalmapalphaenvmapmask" )
     END_SHADER_PARAMS
 
     SHADER_INIT_PARAMS()
@@ -53,6 +58,15 @@ BEGIN_SHADER( VertexLitGenericWiiU,
         if ( params[BASETEXTURE]->IsDefined() )
         {
             LoadTexture( BASETEXTURE );
+        }
+
+        if ( params[ENVMAPMASK]->IsDefined() )
+        {
+            LoadTexture( ENVMAPMASK );
+        }
+        if ( params[BUMPMAP]->IsDefined() && IS_FLAG_SET( MATERIAL_VAR_NORMALMAPALPHAENVMAPMASK ) )
+        {
+            LoadBumpMap( BUMPMAP );
         }
 
         if ( params[ENVMAP]->IsDefined() )
@@ -128,6 +142,7 @@ BEGIN_SHADER( VertexLitGenericWiiU,
             if ( bEnvMap )
             {
                 pShaderShadow->EnableTexture( SHADER_SAMPLER1, true );
+                pShaderShadow->EnableTexture( SHADER_SAMPLER2, true );   // the reflection's mask
             }
 
             // VERTEX_NORMAL is what separates this from every shader written
@@ -165,6 +180,38 @@ BEGIN_SHADER( VertexLitGenericWiiU,
                 float tint[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
                 params[ENVMAPTINT]->GetVecValue( tint, 3 );
                 pShaderAPI->SetPixelShaderConstant( 1, tint, 1 );
+
+                // The reflection's mask - Valve's specularFactor
+                // (vertexlit_and_unlit_generic_ps2x.fxc): $envmapmask's
+                // colour, or the normal map's alpha under
+                // $normalmapalphaenvmapmask, times ( 1 - base alpha ) under
+                // $basealphaenvmapmask. One program serves all of them: the
+                // mask texture is white when there is none, and C2 says
+                // whether to take its alpha ( .z ) and how the base alpha
+                // enters ( .x + .y * alpha ). Without a mask the reflection
+                // was added at full strength, which washed out every prop
+                // whose material relies on one - most reflective ones do.
+                float maskSel[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+                if ( params[ENVMAPMASK]->IsTexture() )
+                {
+                    BindTexture( SHADER_SAMPLER2, ENVMAPMASK, -1 );
+                }
+                else if ( IS_FLAG_SET( MATERIAL_VAR_NORMALMAPALPHAENVMAPMASK ) &&
+                          params[BUMPMAP]->IsTexture() )
+                {
+                    BindTexture( SHADER_SAMPLER2, BUMPMAP, -1 );
+                    maskSel[2] = 1.0f;
+                }
+                else
+                {
+                    pShaderAPI->BindStandardTexture( SHADER_SAMPLER2, TEXTURE_WHITE );
+                }
+                if ( IS_FLAG_SET( MATERIAL_VAR_BASEALPHAENVMAPMASK ) )
+                {
+                    maskSel[0] = 1.0f;
+                    maskSel[1] = -1.0f;
+                }
+                pShaderAPI->SetPixelShaderConstant( 2, maskSel, 1 );
             }
 
             // The combo is the bone count: 0 unskinned, 1 rigid, 2 and 3
