@@ -400,6 +400,10 @@ int HL2U_RunEngine( bool bParkAfterHostInit, const char *pszMap )
     // belongs to this one. mat_queue_mode >= 0 overrides the engine's choice
     // (CMaterialSystem::EndFrame). docs/ENGINE_BRINGUP.md section 9.16.
     CommandLine()->AppendParm( "+mat_queue_mode", "0" );
+    // The pad is the only input there is. "joystick" is an archived cvar that
+    // defaults to 0 on the PC; with it off CInput never reads the sticks and
+    // never executes 360controller.cfg (in_joystick.cpp).
+    CommandLine()->AppendParm( "+joystick", "1" );
     // A map to start, the way a PC launch line names one: "+map <name>",
     // which stuffcmds (run from valve.rc) turns into a console command after
     // Host_Init.

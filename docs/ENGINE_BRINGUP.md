@@ -5129,3 +5129,105 @@ the same tree plus the two fixes. The map line is
 - Model lighting on the default path away from the `freeze` camera.
 - Saves and `hl2_config.cfg` under the corrected mod name.
 - Anything about input beyond what the log says at start-up.
+
+### 9.19 Task 10, fifth part (2026-10-07): the intro hands over, the pad is bound, the player walks
+
+On the engine path the level now runs through its intro and leaves the
+player standing in the stopped train with control, and a stick pushed
+forward walks him down the car. The pad input in these runs was synthetic
+(a temporary script inside `PollInputState`, since removed); no real
+controller was used.
+
+#### What the intro does (entity I/O and player state, logged temporarily)
+
+Game time in seconds, one recompiler run:
+
+- 11 to about 65: the player is frozen (`FL_FROZEN`) and the view entity is
+  one `point_viewcontrol` after another (`viewcontrol_left_eye`,
+  `_left_cheek`, `_mouth`, `_final`).
+- After that: not frozen, view entity is the player, `MOVETYPE_WALK`. He
+  stands on the `func_tracktrain`, which carries him from x = -8041 at 71 s
+  to x = -5653 at 96 s and stops.
+- 109 to 144: the citizens leave. `lcs_MoveToLuggagedrop1/2` start their
+  scripted sequences, the luggage props spawn, `actbusy_passengers` takes
+  the two citizens over.
+- From 139: `lcs_tv_breencast` starts and loops (160, 228, ...).
+
+So nothing is stuck in the intro. In §9.18's runs the view did not change
+after the train stopped because nothing moved the player.
+
+#### Why he could not move: a lane of the SSE emulation is not a float
+
+`CreateMove` produced `forwardmove 449` and the server received it, but the
+player's origin did not change.
+
+- On the server the player never had a ground entity, not even on the
+  world at the first tick, so every move was an air move.
+- A hull trace straight down ended at the right height but returned the
+  plane (-1, 0, 0), type 0. `CategorizePosition` rejects a ground plane
+  whose normal has z below 0.7.
+- `IntersectRayWithBoxBrush` (cmodel.cpp) carries the six face ids 0 to 5
+  as integers in a `fltx4`, selects one with `MaskedAssign` and
+  `RotateLeft` and reads it with `SubInt`. It always read 0.
+- `common/sse2c.h`, the port's C stand-in for the SSE intrinsics, moved
+  every lane as a C `float`. A small integer's bit pattern is a denormal;
+  through a floating-point register, with the FPSCR's non-IEEE bit set, the
+  store writes zero.
+- `__m128` is now a union of `float m[4]` and `uint32_t u[4]`. Loads,
+  stores, shuffles, unpacks, the logic operations, the compare results and
+  `movemask` work on `u[]`. Arithmetic and ordered compares still read
+  `m[]`.
+
+After the fix, same test: ground entity `worldspawn`, then
+`func_tracktrain`; the down trace's plane is (0, 0, 1); `WalkMove` runs at
+150 units a second.
+
+This header is in every module, so it is not only collision. Anything that
+keeps integers or small values in a `fltx4` was affected on both paths; no
+other consumer was looked for.
+
+#### The pad is bound
+
+- `inputsystem_wiiu.cpp` defines `joy_xcontroller_found` (1, hidden).
+  Valve's input system owns that cvar and the port's replaces it; the
+  client looks it up by name and executes `360controller.cfg` when it is 1
+  and `joystick` is on.
+- The launcher appends `+joystick 1`: the cvar defaults to 0.
+- Seen in the log: the client queues `exec 360controller.cfg`; a left
+  stick held forward gives `CreateMove` `buttons 0x8` (`IN_FORWARD`) and
+  `forwardmove 449`; a right stick held to one side turns the yaw from
+  0.4 to 168 degrees.
+- With the collision fix the player walks from x = -5519 to x = -5050 in
+  about two seconds and stops against something; after the turn he walks
+  back to x = -5654.
+
+Not tested: the A button (the script pressed it; the log line that would
+show `IN_JUMP` was not captured), triggers, the d-pad, a real GamePad.
+
+On e98ceb7 (lit, textured train car) the same test walks him from
+x = -5519 to x = -5050 again; the screenshots show the car before and the
+far end of it after.
+
+#### Default path A/B (no `engine` word)
+
+Base is e98ceb7; both images were built in the same scratch tree, the new
+one with `sse2c.h`, the input cvar and `+joystick 1`. The map line is
+`d1_trainstation_01 freeze`.
+
+- **Log:** 1302 `OSConsole` lines on each side. The differences are timing
+  counters, pointer values, the image's name and the animation clock.
+- **Screenshot:** 17 pixels differ inside the game's picture, all on the
+  two animated citizens. (Cemu's title bar differs across its whole width:
+  the window was focused in one capture and not in the other.)
+
+#### Not verified
+
+- A real controller. Every input here was injected after `ReadGamePad`.
+- Buttons other than the sticks' directions.
+- Leaving the train: the player stops at x = -5050 against something, which
+  may be the car's end wall or door. The door and the platform were not
+  reached.
+- What else in the engine was reading zero from an integer lane before the
+  `sse2c.h` fix.
+- Saves and `hl2_config.cfg` (§9.18), and the remaining memory numbers of
+  §9.16.

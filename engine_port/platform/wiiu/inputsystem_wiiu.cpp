@@ -27,6 +27,7 @@
 #include "tier1/interface.h"
 #include "tier2/tier2.h"
 #include "tier0/dbg.h"
+#include "tier1/convar.h"
 
 #include <vpad/input.h>
 #include <padscore/kpad.h>
@@ -661,6 +662,23 @@ void CInputSystemWiiU::ReportPolls()
 }
 
 static CInputSystemWiiU g_InputSystemWiiU;
+
+//-----------------------------------------------------------------------------
+// The client's cue to bind the pad.
+//
+// Valve's input system defines this cvar (inputsystem.cpp) and sets it when
+// XInput finds a controller. The client's CInput::Joystick_Advanced looks it
+// up by name and, when it is 1 and "joystick" is on, executes
+// 360controller.cfg - the file that binds A to +jump, the triggers to attack
+// and maps the sticks. This input system replaces Valve's, so the cvar went
+// with it: "ConVarRef joy_xcontroller_found doesn't point to an existing
+// ConVar", and no button was bound to anything on the engine path.
+//
+// Always 1: the console always has a pad, and every pad here is reported with
+// the Xbox codes that file binds.
+//-----------------------------------------------------------------------------
+ConVar joy_xcontroller_found( "joy_xcontroller_found", "1", FCVAR_HIDDEN,
+                              "Automatically set to 1 if an xcontroller has been detected." );
 
 //-----------------------------------------------------------------------------
 // The census, reachable without the concrete type.

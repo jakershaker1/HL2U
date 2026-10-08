@@ -163,6 +163,9 @@ DEFINE_FIXEDSIZE_ALLOCATOR_MT( studiodata_t, 128, CUtlMemoryPool::GROW_SLOW );
 //
 // This follows ByteswapIKRules (common/studiobyteswap.cpp) field for field,
 // with the header native and the block little-endian, as SwapAnimBlock does.
+// It belongs in src/world/ani_swap.cpp beside that function, as part of the
+// one block swap; it is here only because that file was outside the task that
+// found the fault. Move it there when ani_swap.cpp is next open.
 // Every offset is checked against the block; a rule that does not fit is left
 // alone and counted. Local hierarchy data, which Valve's swapper handles next
 // to the IK rules, is not swapped: no HL2 model has any, and a model that does
