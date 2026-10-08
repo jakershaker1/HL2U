@@ -333,14 +333,30 @@ public:
 //	bool operator> (const float other) const	   { return GetFloat() > other; }
 
 protected:
+	// HL2U: these bitfields name the bits of a NATIVE word from the least
+	// significant end - mantissa lowest, sign highest - which is how every
+	// little-endian compiler (and MSVC on any target) lays them out. GCC on
+	// big-endian PowerPC gives the first-declared field the MOST significant
+	// bits, so on Espresso the fields are declared in the reverse order to
+	// name the same bits. Declared the x86 way, a float16 read its mantissa
+	// from the sign and exponent bits: every flex delta studiorender applied
+	// (mstudiovertanim_t::flDelta, byte-swapped to a native word by
+	// StudioByteSwap) decoded to garbage and flexed vertices - a face - flew
+	// apart by up to a quarter of the model's height.
 	union float32bits
 	{
 		float rawFloat;
 		struct 
 		{
+#if defined( __WIIU__ )
+			unsigned int sign : 1;
+			unsigned int biased_exponent : 8;
+			unsigned int mantissa : 23;
+#else
 			unsigned int mantissa : 23;
 			unsigned int biased_exponent : 8;
 			unsigned int sign : 1;
+#endif
 		} bits;
 	};
 
@@ -349,9 +365,15 @@ protected:
 		unsigned short rawWord;
 		struct
 		{
+#if defined( __WIIU__ )
+			unsigned short sign : 1;
+			unsigned short biased_exponent : 5;
+			unsigned short mantissa : 10;
+#else
 			unsigned short mantissa : 10;
 			unsigned short biased_exponent : 5;
 			unsigned short sign : 1;
+#endif
 		} bits;
 	};
 
