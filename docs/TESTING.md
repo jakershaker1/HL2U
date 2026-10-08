@@ -293,10 +293,42 @@ background01 nopvs freeze
 | `uitest` | Runs a scripted GamePad sequence into the menu (WORLD.md §8.6.5) - currently one D-pad down then A, which should open gameui's chapter picker. Proves the whole input path with no controller bound |
 | `lookat <substring>[,<dist>[,<aim>]]` | Park the camera in front of the first model whose path *or classname* contains the substring, and freeze it. `dist` scales the standoff (0.28 for a close-up) and `aim` picks the height to look at as a fraction of the model - 0.5 is the middle, 0.93 is a head. A third number turns the approach direction: characters need `-90` because their bind pose faces -y, not +x (WORLD.md §9.9.6). Packed with commas because the tokeniser splits on whitespace. A substring that matches nothing lists every model in the map. See WORLD.md §8.7.10 |
 | `uitest` (audio) | The scripted sequence is also the audio test: arming a menu item plays `UI/buttonrollover.wav` and activating it plays `UI/buttonclick.wav`, so `snd:` reporting `started` above zero proves the device, the mixer, the WAV decoder and the vgui sound hook in one run (WORLD.md §9.11.4) |
+| `padscript <file>` | **Engine path only.** Plays a scripted pad from a text file in the card's `wiiu/hl2u` directory (format below). The state replaces what the real pads reported, at the one place they are merged in `PollInputState`, so events, analog values, the stick-as-button codes and the client's bindings are the real path; only VPAD and KPAD themselves are left out. The log names each step as it starts (`HL2U: padscript: 102.00 s, step 10 of 29: ly=1`). |
 | `vguimessages` | Turns on vgui's own message trace. Loud, and the only practical way to find a message loop — it is what found the `vgui_nav_lock` hang |
 
 The port echoes each flag it recognised at startup, so a typo is visible in the
 log rather than silently doing nothing.
+
+#### `padscript` files
+
+One line per change of state: a time in seconds, then what the pad holds
+from then until the next line.
+
+```
+# d1_trainstation_01: out of the train car
+0      -
+102    ly=1            # left stick forward
+103.1  -
+103.5  rx=0.6          # turn right
+106.3  -
+107    ly=1 a          # forward, A held
+110    -
+```
+
+- Sticks: `lx ly rx ry`, -1 to 1, stick-style (`ly=1` is forward, `rx=1`
+  turns right).
+- Buttons, by the pad's own names: `a b x y l r zl zr start back ls rs up
+  down left right`.
+- `-` releases everything. `#` starts a comment. Times must not go
+  backwards; at most 512 lines.
+- Time zero is the first poll at which the engine says the local client is
+  in the game, so a script does not depend on how long the map took to
+  load. After that it is wall-clock time, so a run that drops frames walks
+  a different distance.
+- Map line: `d1_trainstation_01 engine padscript pad_train.txt`.
+- At 0.6 deflection the right stick turns about 32 degrees a second; a
+  full left stick walks 150 units a second.
+
 
 Two census lines print with the frame report and are the first thing to read
 when input or sound is suspect, because each one separates a class of fault

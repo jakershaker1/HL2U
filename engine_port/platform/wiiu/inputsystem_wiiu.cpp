@@ -28,11 +28,19 @@
 #include "tier2/tier2.h"
 #include "tier0/dbg.h"
 #include "tier1/convar.h"
+#include "cdll_int.h"
+// Valve's button and axis names (nilusr/inputsystem/key_translation.cpp,
+// compiled into this library): "JOY1", "A_BUTTON", "Z AXIS POS", "X AXIS".
+#include "../../nilusr/inputsystem/key_translation.h"
 
 #include <vpad/input.h>
 #include <padscore/kpad.h>
 #include <padscore/wpad.h>
 
+#include <whb/sdcard.h>
+
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 
@@ -59,6 +67,9 @@ public:
     virtual void *QueryInterface(const char *pInterfaceName) override { return NULL; }
     virtual InitReturnVal_t Init() override
     {
+        // The name tables, as Valve's CInputSystem::Init does.
+        ButtonCode_InitKeyTranslationTable();
+
         // VPAD has to be initialised before VPADRead will answer. Cemu is
         // forgiving about this and returns samples regardless; real hardware
         // is not, and reports VPAD_READ_UNINITIALIZED forever - which reads
@@ -204,10 +215,20 @@ public:
         m_nEventCount = 0;
     }
     virtual void SetPrimaryUserId(int userId) override { }
-    virtual const char * ButtonCodeToString(ButtonCode_t code) const override { return NULL; }
-    virtual const char * AnalogCodeToString(AnalogCode_t code) const override { return NULL; }
-    virtual ButtonCode_t StringToButtonCode(const char *pString) const override { return ButtonCode_t(); }
-    virtual AnalogCode_t StringToAnalogCode(const char *pString) const override { return AnalogCode_t(); }
+    // Names, by Valve's own tables. These four were stubs returning NULL and
+    // code 0, which is what "bind" asks: every bind in every config, and so
+    // all of 360controller.cfg, named BUTTON_CODE_INVALID's neighbour and
+    // bound nothing (docs/ENGINE_BRINGUP.md section 9.20). The pad is always
+    // an "xcontroller" here, so both spellings of a pad button are accepted
+    // ("JOY1" and "A_BUTTON"), as on a PC with a 360 pad plugged in.
+    virtual const char * ButtonCodeToString(ButtonCode_t code) const override
+    { return ( code >= 0 && code < BUTTON_CODE_LAST ) ? ButtonCode_ButtonCodeToString( code, true ) : ""; }
+    virtual const char * AnalogCodeToString(AnalogCode_t code) const override
+    { return ( code >= 0 && code < ANALOG_CODE_LAST ) ? AnalogCode_AnalogCodeToString( code ) : ""; }
+    virtual ButtonCode_t StringToButtonCode(const char *pString) const override
+    { return ButtonCode_StringToButtonCode( pString, true ); }
+    virtual AnalogCode_t StringToAnalogCode(const char *pString) const override
+    { return AnalogCode_StringToAnalogCode( pString ); }
     virtual void SleepUntilInput(int nMaxSleepTimeMS) override { }
     virtual ButtonCode_t VirtualKeyToButtonCode(int nVirtualKey) const override { return ButtonCode_t(); }
     virtual int ButtonCodeToVirtualKey(ButtonCode_t code) const override { return 0; }
@@ -563,6 +584,203 @@ void CInputSystemWiiU::ReadKPad( PollState_t &state )
 }
 
 //-----------------------------------------------------------------------------
+// "padscript <file>" in hl2u_map.txt: a scripted pad for the engine path.
+//
+// The file is text in the card's wiiu/hl2u directory. Each line is a time in
+// seconds and the state the pad holds from then until the next line:
+//
+//     # seconds   state
+//     0      -
+//     4      ly=1              left stick forward
+//     9.5    ly=1 rx=0.4       ... while turning right
+//     11     a                 A held
+//     11.2   -
+//
+// Sticks are lx ly rx ry in -1..1, stick-style (ly=1 is forward, rx=1 is
+// right). Buttons are a b x y l r zl zr start back ls rs up down left right,
+// the pad's own names. "-" is everything released. '#' starts a comment.
+//
+// Time zero is the first poll at which the engine says the local client is in
+// the game (IVEngineClient::IsInGame), so a script does not depend on how long
+// the map took to load. It is wall-clock time after that.
+//
+// The state replaces whatever the real pads reported, at the one place they
+// are merged, so everything downstream - events, analog values, the stick-as-
+// button codes, the client's bindings - is the real path. What it leaves out
+// is VPAD and KPAD themselves. docs/TESTING.md section 4.1.
+//-----------------------------------------------------------------------------
+namespace
+{
+    struct PadScriptStep_t
+    {
+        float    m_flTime;
+        uint32_t m_nButtons;
+        float    m_flLeftX, m_flLeftY, m_flRightX, m_flRightY;
+        char     m_szText[64];
+    };
+
+    const int        kMaxPadScriptSteps = 512;
+    PadScriptStep_t  s_PadScript[kMaxPadScriptSteps];
+    int              s_nPadScriptSteps = 0;
+    int              s_iPadScriptStep = -1;
+    double           s_flPadScriptStart = -1.0;
+    IVEngineClient  *s_pPadScriptEngine = NULL;
+
+    const char *const kPadScriptButtons[LB_COUNT] =
+    {
+        "a", "b", "x", "y", "l", "r", "zl", "zr", "start", "back",
+        "ls", "rs", "up", "down", "left", "right",
+    };
+
+    bool ParsePadScriptToken( const char *pszToken, PadScriptStep_t &step )
+    {
+        if ( !strcmp( pszToken, "-" ) )
+            return true;
+
+        float *pAxis = NULL;
+        if ( !strncmp( pszToken, "lx=", 3 ) ) pAxis = &step.m_flLeftX;
+        else if ( !strncmp( pszToken, "ly=", 3 ) ) pAxis = &step.m_flLeftY;
+        else if ( !strncmp( pszToken, "rx=", 3 ) ) pAxis = &step.m_flRightX;
+        else if ( !strncmp( pszToken, "ry=", 3 ) ) pAxis = &step.m_flRightY;
+        if ( pAxis )
+        {
+            float fl = (float)atof( pszToken + 3 );
+            *pAxis = fl < -1.0f ? -1.0f : ( fl > 1.0f ? 1.0f : fl );
+            return true;
+        }
+
+        for ( int i = 0; i < LB_COUNT; ++i )
+        {
+            if ( !strcmp( pszToken, kPadScriptButtons[i] ) )
+            {
+                step.m_nButtons |= ( 1u << i );
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The scripted state for this poll, if a script is loaded and running.
+    void ApplyPadScript( PollState_t &state )
+    {
+        if ( s_nPadScriptSteps <= 0 )
+            return;
+
+        if ( s_flPadScriptStart < 0.0 )
+        {
+            if ( !s_pPadScriptEngine )
+            {
+                s_pPadScriptEngine = (IVEngineClient *)CreateInterface(
+                    VENGINE_CLIENT_INTERFACE_VERSION, NULL );
+            }
+            if ( !s_pPadScriptEngine || !s_pPadScriptEngine->IsInGame() )
+                return;
+            s_flPadScriptStart = Plat_FloatTime();
+            Msg( "HL2U: padscript: client is in the game, clock started\n" );
+        }
+
+        const float flNow = (float)( Plat_FloatTime() - s_flPadScriptStart );
+        int iStep = s_iPadScriptStep;
+        while ( iStep + 1 < s_nPadScriptSteps && s_PadScript[iStep + 1].m_flTime <= flNow )
+            ++iStep;
+        if ( iStep < 0 )
+            return;
+
+        const PadScriptStep_t &step = s_PadScript[iStep];
+        if ( iStep != s_iPadScriptStep )
+        {
+            s_iPadScriptStep = iStep;
+            Msg( "HL2U: padscript: %.2f s, step %d of %d: %s\n", flNow,
+                 iStep + 1, s_nPadScriptSteps, step.m_szText );
+        }
+
+        state.m_bAnyDevice = true;
+        state.m_nButtons = step.m_nButtons;
+        state.m_flLeftX = step.m_flLeftX;
+        state.m_flLeftY = step.m_flLeftY;
+        state.m_flRightX = step.m_flRightX;
+        state.m_flRightY = step.m_flRightY;
+    }
+}
+
+// Called by main() when hl2u_map.txt names a script. pszName is a file name
+// in the card's wiiu/hl2u directory.
+bool HL2U_LoadPadScript( const char *pszName )
+{
+    char szPath[256];
+    const char *pszMount = WHBGetSdCardMountPath();
+    snprintf( szPath, sizeof( szPath ), "%s/wiiu/hl2u/%s",
+              pszMount ? pszMount : "/vol/external01", pszName );
+
+    FILE *fp = fopen( szPath, "r" );
+    if ( !fp )
+    {
+        Warning( "HL2U: padscript: cannot open %s\n", szPath );
+        return false;
+    }
+
+    s_nPadScriptSteps = 0;
+    char szLine[256];
+    int nLine = 0, nBad = 0;
+    while ( fgets( szLine, sizeof( szLine ), fp ) && s_nPadScriptSteps < kMaxPadScriptSteps )
+    {
+        ++nLine;
+        if ( char *pszComment = strchr( szLine, '#' ) )
+            *pszComment = 0;
+
+        char *pszSave = NULL;
+        char *pszTok = strtok_r( szLine, " \t\r\n", &pszSave );
+        if ( !pszTok )
+            continue;
+
+        PadScriptStep_t step;
+        memset( &step, 0, sizeof( step ) );
+        step.m_flTime = (float)atof( pszTok );
+
+        bool bOk = true;
+        size_t nText = 0;
+        while ( ( pszTok = strtok_r( NULL, " \t\r\n", &pszSave ) ) != NULL )
+        {
+            if ( !ParsePadScriptToken( pszTok, step ) )
+            {
+                Warning( "HL2U: padscript: %s line %d: unknown token '%s'\n", pszName, nLine, pszTok );
+                bOk = false;
+            }
+            const size_t nLen = strlen( pszTok );
+            if ( nText + nLen + 2 < sizeof( step.m_szText ) )
+            {
+                if ( nText ) step.m_szText[nText++] = ' ';
+                memcpy( step.m_szText + nText, pszTok, nLen );
+                nText += nLen;
+            }
+        }
+        if ( nText == 0 )
+            strcpy( step.m_szText, "-" );
+
+        // Times must not go backwards: the player walks the list once.
+        if ( s_nPadScriptSteps > 0 && step.m_flTime < s_PadScript[s_nPadScriptSteps - 1].m_flTime )
+        {
+            Warning( "HL2U: padscript: %s line %d: time goes backwards, line ignored\n", pszName, nLine );
+            bOk = false;
+        }
+        if ( !bOk )
+        {
+            ++nBad;
+            continue;
+        }
+        s_PadScript[s_nPadScriptSteps++] = step;
+    }
+    fclose( fp );
+
+    s_iPadScriptStep = -1;
+    s_flPadScriptStart = -1.0;
+    Msg( "HL2U: padscript: %s - %d step(s), %d line(s) refused, last at %.2f s\n", szPath,
+         s_nPadScriptSteps, nBad,
+         s_nPadScriptSteps ? s_PadScript[s_nPadScriptSteps - 1].m_flTime : 0.0f );
+    return s_nPadScriptSteps > 0;
+}
+
+//-----------------------------------------------------------------------------
 // Read every controller and turn the result into Source input.
 //-----------------------------------------------------------------------------
 void CInputSystemWiiU::PollInputState()
@@ -579,6 +797,9 @@ void CInputSystemWiiU::PollInputState()
         ReadGamePad( state );
         ReadKPad( state );
     }
+
+    // "padscript": a scripted state stands in for the pads' (see above).
+    ApplyPadScript( state );
 
     // Say once what answered, and what did not.
     //

@@ -21,6 +21,13 @@
 #include "profile.h"
 #include "server.h"
 #include "cdll_int.h"
+#if defined( __WIIU__ ) && !defined( SWDS )
+// HL2U: for DispatchAllStoredGameMessages, as sys_mainwind.cpp includes them.
+#include "keys.h"
+#include "VGuiMatSurface/IMatSystemSurface.h"
+#include "tier3/tier3.h"
+#include "inputsystem/iinputsystem.h"
+#endif
 
 // HL2U: PC gates this whole file behind SWDS, the dedicated-server build -
 // the one IGame consumer that was never sys_mainwind.cpp's windowed CGame.
@@ -228,15 +235,51 @@ void CGame::SetActiveApp( bool active )
 	m_bActiveApp = active;
 }
 
-// HL2U: on PC this drains the queue CGame::WindowProc (sys_mainwind.cpp)
-// fills from the real OS message pump - SWDS has no window and so no queue,
-// and neither does CafeOS. This is where a Wii U message pump would hand off
-// to the engine if this class ever grew one: today
-// engine_port/platform/wiiu/inputsystem_wiiu.cpp polls VPAD/KPAD directly
-// through IInputSystem (docs/WORLD.md 9.12.1) without going through IGame at
-// all, so there is nothing for this function to dispatch yet. Not wired here.
+// HL2U: the input system's events, handed to the engine.
+//
+// On the PC this is sys_mainwind.cpp's CGame::DispatchAllStoredGameMessages
+// and DispatchInputEvent: after CEngineAPI::PumpMessages has polled the input
+// system, every button event goes to Key_Event - tools, vgui, the client and
+// then the key bindings - and every other event to vgui's surface. That file
+// is not built here (SDL / Win32 window code), and this one stood in for it
+// with an empty body, written when nothing read input through the engine.
+//
+// So on the engine path the pad's sticks worked, because the client reads
+// analog values by polling, and no button did anything: Key_Event was never
+// called, with 360controller.cfg's bindings all in place
+// (docs/ENGINE_BRINGUP.md section 9.20).
+//
+// The body below is the PC's, less the VCR recording and less the window
+// message handlers (g_GameMessageHandlers: close, activate, move), which have
+// no source on this console.
 void CGame::DispatchAllStoredGameMessages()
 {
+#if defined( __WIIU__ ) && !defined( SWDS )
+	if ( !g_pInputSystem )
+		return;
+
+	int nEventCount = g_pInputSystem->GetEventCount();
+	const InputEvent_t *pEvents = g_pInputSystem->GetEventData();
+	for ( int i = 0; i < nEventCount; ++i )
+	{
+		const InputEvent_t &event = pEvents[i];
+		switch ( event.m_nType )
+		{
+		case IE_ButtonPressed:
+		case IE_ButtonDoubleClicked:
+		case IE_ButtonReleased:
+			Key_Event( event );
+			break;
+
+		default:
+			if ( g_pMatSystemSurface )
+			{
+				g_pMatSystemSurface->HandleInputEvent( event );
+			}
+			break;
+		}
+	}
+#endif
 }
 
 void CGame::GetDesktopInfo( int &width, int &height, int &refreshRate )

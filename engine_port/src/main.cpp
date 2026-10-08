@@ -37,6 +37,10 @@ extern void HL2U_ReportInputPolls();
 // word "engine" in hl2u_map.txt. One function; same reasoning as above.
 extern int HL2U_RunEngine(bool bParkAfterHostInit, const char* pszMap);
 
+// The scripted pad for that path: "padscript <file>" in hl2u_map.txt
+// (platform/wiiu/inputsystem_wiiu.cpp, docs/TESTING.md section 4.1).
+extern bool HL2U_LoadPadScript(const char* pszName);
+
 #include "audio/snd_wiiu.h"
 #include "audio/snd_wiiu.h"
 #include "VGuiMatSurface/IMatSystemSurface.h"
@@ -1923,6 +1927,14 @@ int main(int argc, char** argv) {
                 V_strncpy(szMap, pszFile + ((unsigned char)pszFile[0] == 0xEF ? 3 : 0), sizeof(szMap));
                 for (char* p = szMap; *p; ++p) {
                     if ((unsigned char)*p <= ' ') { *p = 0; break; }
+                }
+                if (const char* pszScript = Q_stristr(pszFile, "padscript ")) {
+                    char szScript[64] = { 0 };
+                    V_strncpy(szScript, pszScript + 10, sizeof(szScript));
+                    for (char* p = szScript; *p; ++p) {
+                        if ((unsigned char)*p <= ' ') { *p = 0; break; }
+                    }
+                    HL2U_LoadPadScript(szScript);
                 }
                 const int nRet = HL2U_RunEngine(Q_stristr(pszFile, "enginepark") != NULL,
                                                 Q_stristr(szMap, "engine") ? "" : szMap);

@@ -5182,7 +5182,8 @@ After the fix, same test: ground entity `worldspawn`, then
 `func_tracktrain`; the down trace's plane is (0, 0, 1); `WalkMove` runs at
 150 units a second.
 
-This header is in every module, so it is not only collision. Anything that
+This header is in every module, so it is not only collision: other consumers
+exist and may have been silently wrong on both paths. Anything that
 keeps integers or small values in a `fltx4` was affected on both paths; no
 other consumer was looked for.
 
@@ -5231,3 +5232,107 @@ one with `sse2c.h`, the input cvar and `+joystick 1`. The map line is
   `sse2c.h` fix.
 - Saves and `hl2_config.cfg` (§9.18), and the remaining memory numbers of
   §9.16.
+
+### 9.20 Task 10, sixth part (2026-10-08): buttons reach the bindings; a scripted pad; onto the platform
+
+On the engine path a scripted pad now walks the player out of the train
+car and along the platform, and the pad's buttons do what
+`360controller.cfg` binds them to. Still no real controller: everything
+here was played from a `padscript` file.
+
+#### `padscript`
+
+A word in `hl2u_map.txt` for the engine path, `padscript <file>`. The file
+is a list of timed pad states; `inputsystem_wiiu.cpp` substitutes the
+current one for what VPAD and KPAD reported, before anything is derived
+from it. Format and rules are in docs/TESTING.md section 4.1.
+
+#### Why no button did anything
+
+Sticks moved the player in section 9.19 and buttons did not. Two separate
+holes, both on the way from the input system to the bindings:
+
+1. **`CGame::DispatchAllStoredGameMessages` was empty.**
+   - On the PC that function (sys_mainwind.cpp) hands every button event
+     the input system queued to `Key_Event`, and everything else to vgui's
+     surface. sys_mainwind.cpp is not built here; sys_stubwind.cpp stands
+     in, and its version did nothing.
+   - The client reads stick values by polling, which is why they worked.
+   - sys_stubwind.cpp now has the PC's loop, without the VCR recording and
+     the window-message handlers.
+2. **The input system could not name a button.**
+   - `bind "JOY1" "+jump"` asks `IInputSystem::StringToButtonCode`. The
+     port's returned code 0 for every name, and `ButtonCodeToString`
+     returned NULL. So no bind in any config bound anything.
+   - Valve's tables are in `nilusr/inputsystem/key_translation.cpp`. That
+     file is now compiled into `hl2u_platform` and the port's four name
+     functions call it, with the "xcontroller" spellings enabled.
+
+Seen with temporary logging in `Key_Event` and `CInput::CreateMove`:
+
+| pad | code | binding | `CUserCmd::buttons` |
+|---|---|---|---|
+| A | `A_BUTTON` | `+jump` | 0x2 `IN_JUMP` |
+| B | `B_BUTTON` | `toggle_duck` | (a toggle; not seen in the one sampled command) |
+| X | `X_BUTTON` | `+use` | 0x20 `IN_USE` |
+| ZR | `R_TRIGGER` | `+attack` | 0x1 `IN_ATTACK` |
+| L | `L_SHOULDER` | `+jump` | 0x2 |
+| right stick click | `STICK2` | `+duck` | 0x4 `IN_DUCK` |
+| START | `START` | `pause` | taken by vgui: the game menu opens |
+| Y | `Y_BUTTON` | `togglescores` | none |
+| left stick click | `STICK1` | `voicemenu 0 0` | none |
+
+The bindings are whatever the card's `360controller.cfg` and `config.cfg`
+say; some of them (`togglescores`, `voicemenu`) are not Half-Life 2's and
+were not looked into.
+
+#### Off the train
+
+`pad_train.txt`, times from the client entering the game:
+
+- 102 s: forward 1.1 s, from x = -5519 to x = -5346, level with the car's
+  side door.
+- 103.5 s: right stick 0.6 for 2.8 s turns the view 90 degrees.
+- 107 s: forward. He leaves the car through the door and stops at the
+  platform's edge, y = -1969.
+- 110.5 s: turn back left, then forward for 10 s: along the platform from
+  x = -5345 to x = -3880 at 150 units a second, where he stops against a
+  wall. The floor height changes from 16 to -31 on the way.
+
+That is 1465 units of the level walked. Nothing past the first stretch of
+platform was reached: the gate, the scanner and everything after need a
+longer script or a controller.
+
+#### A fault in the method: stale objects in the scratch tree
+
+The scratch tree is refreshed with `git archive | tar -x`, which gives
+every file the commit's time stamp. A file restored that way after a
+temporary edit is older than the object built from the edit, so make keeps
+the object.
+
+- The "clean" image of section 9.19 (`new5`) still contained that
+  section's temporary logging in the game DLLs; its engine-path log has
+  301 such lines. The committed sources were right, and the default-path
+  A/B does not run that code.
+- From this section on, restored files are touched before the build, and
+  the image is checked for the temporary strings (none in this one).
+
+#### Default path A/B (no `engine` word)
+
+Base is 1c668ae; both images were built in the same scratch tree. The map
+line is `d1_trainstation_01 freeze`.
+
+- **Log:** 1299 `OSConsole` lines on each side. The differences are timing
+  counters, pointer values, the image's name and the animation clock.
+- **Screenshot:** 262 pixels differ in the game's picture: the FPS digits
+  and the two animated citizens.
+- The default path's menu was not driven. Its button names now come from
+  Valve's tables instead of being empty; nothing there was checked.
+
+#### Not verified
+
+- A real GamePad or Pro Controller.
+- The d-pad, ZL, R, BACK.
+- Whether jump, use, duck and attack do anything in the world. Only the
+  command bits were read.
+- The level past x = -3880.

@@ -413,6 +413,10 @@ if(HL2U_USE_VENDORED_NILUSR)
             # Minimal IInputSystem. vguimatsurface dereferences g_pInputSystem
             # unconditionally every frame; Source's real one is SDL-based.
             platform/wiiu/inputsystem_wiiu.cpp
+            # Valve's button/axis name tables, for the four name functions of
+            # IInputSystem. The rest of nilusr/inputsystem is the SDL/Win32
+            # input system this library replaces.
+            "${HL2U_VENDORED_NILUSR_DIR}/inputsystem/key_translation.cpp"
         )
         target_include_directories(hl2u_platform PUBLIC
             "${CMAKE_CURRENT_SOURCE_DIR}/include"
