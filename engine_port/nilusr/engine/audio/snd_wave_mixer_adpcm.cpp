@@ -11,6 +11,16 @@
 // max size of ADPCM block in bytes
 #define MAX_BLOCK_SIZE	4096
 
+// HL2U: the fmt chunk (header) and the block headers of a PC ADPCM wave are
+// little-endian bytes. The 360 converted its waves offline; the Wii U (big-
+// endian) reads the PC files, so every multi-byte field is read here by byte
+// position, which is correct on either endianness.
+static inline int ADPCM_ReadLE16( const void *p )
+{
+	const unsigned char *b = (const unsigned char *)p;
+	return (short)( b[0] | ( b[1] << 8 ) );
+}
+
 
 //-----------------------------------------------------------------------------
 // Purpose: Mixer for ADPCM encoded audio
@@ -36,6 +46,8 @@ private:
 
 	const ADPCMWAVEFORMAT	*m_pFormat;
 	const ADPCMCOEFSET		*m_pCoefficients;
+	int						m_nChannels;		// HL2U: host-order copies of the little-endian header fields
+	int						m_nSamplesPerBlock;
 
 	short					*m_pSamples;
 	int						m_sampleCount;
@@ -51,6 +63,8 @@ private:
 CAudioMixerWaveADPCM::CAudioMixerWaveADPCM( IWaveData *data ) : CAudioMixerWave( data ) 
 {
 	m_pSamples = NULL;
+	m_nChannels = 0;
+	m_nSamplesPerBlock = 1;
 	m_sampleCount = 0;
 	m_samplePosition = 0;
 	m_offset = 0;
@@ -67,14 +81,16 @@ CAudioMixerWaveADPCM::CAudioMixerWaveADPCM( IWaveData *data ) : CAudioMixerWave(
 	if ( m_pFormat )
 	{
 		m_pCoefficients = (ADPCMCOEFSET *)((char *)m_pFormat + sizeof(WAVEFORMATEX) + 4);
+		m_nChannels = (unsigned short)ADPCM_ReadLE16( &m_pFormat->wfx.nChannels );
+		m_nSamplesPerBlock = (unsigned short)ADPCM_ReadLE16( &m_pFormat->wSamplesPerBlock );
 
 		// create the decode buffer
-		m_pSamples = new short[m_pFormat->wSamplesPerBlock * m_pFormat->wfx.nChannels];
+		m_pSamples = new short[m_nSamplesPerBlock * m_nChannels];
 
 		// number of bytes for samples
-		m_blockSize = ((m_pFormat->wSamplesPerBlock - 2) * m_pFormat->wfx.nChannels ) / 2;
+		m_blockSize = ((m_nSamplesPerBlock - 2) * m_nChannels ) / 2;
 		// size of channel header
-		m_blockSize += 7 * m_pFormat->wfx.nChannels;
+		m_blockSize += 7 * m_nChannels;
 		Assert( m_blockSize < MAX_BLOCK_SIZE );
 
 		m_totalBytes = source.DataSize();
@@ -92,7 +108,7 @@ int	CAudioMixerWaveADPCM::NumChannels( void )
 {
 	if ( m_pFormat )
 	{
-		return m_pFormat->wfx.nChannels;
+		return m_nChannels;
 	}
 	return 0;
 }
@@ -119,12 +135,13 @@ static int error_coefficients_lut[] = { 230, 230, 230, 230, 307, 409, 512, 614,
 void CAudioMixerWaveADPCM::DecompressBlockMono( short *pOut, const char *pIn, int count )
 {
 	int pred = *pIn++;
-	int co1 = m_pCoefficients[pred].iCoef1;
-	int co2 = m_pCoefficients[pred].iCoef2;
+	int co1 = ADPCM_ReadLE16( &m_pCoefficients[pred].iCoef1 );
+	int co2 = ADPCM_ReadLE16( &m_pCoefficients[pred].iCoef2 );
 
 	// read initial delta
 	short data[3];
-	memcpy( data, pIn, sizeof(data) );
+	for ( int j = 0; j < 3; j++ )
+		data[j] = (short)ADPCM_ReadLE16( pIn + j*2 );
 	pIn += sizeof(data);
 
 	int delta = data[0];
@@ -212,8 +229,8 @@ void CAudioMixerWaveADPCM::DecompressBlockStereo( short *pOut, const char *pIn, 
 	for ( i = 0; i < 2; i++ )
 	{
 		pred[i] = *pIn++;
-		co1[i] = m_pCoefficients[pred[i]].iCoef1;
-		co2[i] = m_pCoefficients[pred[i]].iCoef2;
+		co1[i] = ADPCM_ReadLE16( &m_pCoefficients[pred[i]].iCoef1 );
+		co2[i] = ADPCM_ReadLE16( &m_pCoefficients[pred[i]].iCoef2 );
 	}
 
 	int delta[2], samp1[2], samp2[2];
@@ -221,17 +238,17 @@ void CAudioMixerWaveADPCM::DecompressBlockStereo( short *pOut, const char *pIn, 
 	for ( i = 0; i < 2; i++, pIn += 2 )
 	{
 		// read initial delta
-		delta[i] = *((short *)pIn);
+		delta[i] = ADPCM_ReadLE16( pIn );
 	}
 
 	// read initial samples for prediction
 	for ( i = 0; i < 2; i++, pIn += 2 )
 	{
-		samp1[i] = *((short *)pIn);
+		samp1[i] = ADPCM_ReadLE16( pIn );
 	}
 	for ( i = 0; i < 2; i++, pIn += 2 )
 	{
-		samp2[i] = *((short *)pIn);
+		samp2[i] = ADPCM_ReadLE16( pIn );
 	}
 
 	// write out the initial samples (stored in reverse order)
@@ -367,10 +384,17 @@ bool CAudioMixerWaveADPCM::DecodeBlock( void )
 	int channelCount = NumChannels();
 
 	// this is sample pairs for stereo, samples for mono
-	m_sampleCount = m_pFormat->wSamplesPerBlock;
+	m_sampleCount = m_nSamplesPerBlock;
+
+	// HL2U: NumChannels() is 0 when the source has no header. GCC proves the
+	// division below is by zero on that path and plants a 'tweqi' trap guard,
+	// which Cemu 2.6 hangs on even when it is not taken - so the case is
+	// handled here, where it can be, before the divide.
+	if ( channelCount <= 0 )
+		return false;
 
 	// short block?, fixup sample count (2 samples per byte, divided by number of channels per sample set)
-	m_sampleCount -= ((m_blockSize - available) * 2) / channelCount;
+	m_sampleCount -=((m_blockSize - available) * 2) / channelCount;
 
 	// new block, start at the first sample
 	m_samplePosition = firstSample;
@@ -435,9 +459,9 @@ void CAudioMixerWaveADPCM::SetSampleStart( int newPosition )
 	CAudioMixerWave::SetSampleStart( newPosition );
 	
 	// which block is the desired starting sample in?
-	int blockStart = newPosition / m_pFormat->wSamplesPerBlock;
+	int blockStart = newPosition / m_nSamplesPerBlock;
 	// how far into the block is the sample
-	int blockOffset = newPosition % m_pFormat->wSamplesPerBlock;
+	int blockOffset = newPosition % m_nSamplesPerBlock;
 
 	// set the file position
 	m_offset = blockStart * m_blockSize;

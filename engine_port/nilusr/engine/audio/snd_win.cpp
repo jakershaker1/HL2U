@@ -9,6 +9,10 @@
 #if defined( USE_SDL )
 #include "snd_dev_sdl.h"
 #endif
+#if defined( __WIIU__ )
+// HL2U: the Wii U's own device, AX under Valve's software mixer.
+#include "snd_dev_wiiu.h"
+#endif
 #ifdef OSX
 #include "snd_dev_openal.h"
 #include "snd_dev_mac_audioqueue.h"
@@ -128,20 +132,16 @@ IAudioDevice *IAudioDevice::AutoDetectInit( bool waveOnly )
 		}
 #endif // NEVER
 
-// HL2U: Wii U has no IAudioDevice backend of its own. Every backend this
-// file could pick between - DirectSound, winmm waveOut, XAudio2/XMA, OpenAL,
-// CoreAudio/AudioQueue, SDL - is Win32/Xbox/Mac/SDL-specific and excluded
-// from nilusr_engine (see engine_port/CMakeLists.txt's nilusr_engine source
-// list, and docs/ENGINE_BRINGUP.md section 1.3). The port's own output
-// device (engine_port/src/audio/snd_wiiu.cpp, AX at 48 kHz with a software
-// mixer) does not implement IAudioDevice - see docs/WORLD.md 9.11.4 and this
-// change's commit message for why, and what an adapter over it would need.
-// Until that adapter exists, take the same fallback Valve's own dedicated/
-// headless server path takes: hand back the null device so S_Init() and
-// every g_AudioDevice-> call site below are safe, silent, and correct. This
-// is a bring-up placeholder, not a decision that Wii U ships silent.
+// HL2U: Wii U has no stock backend: every one this chain could pick between
+// (DirectSound, winmm waveOut, XAudio2/XMA, OpenAL, CoreAudio/AudioQueue, SDL)
+// is another platform's. snd_dev_wiiu.cpp is the Wii U's own: Valve's mixer
+// painting through AX (docs/AUDIO.md). If AX will not start, take the same
+// fallback Valve's dedicated/headless path takes - the null device - so
+// S_Init() and every g_AudioDevice-> call site stay safe, and silent.
 #elif defined( __WIIU__ )
-		pDevice = Audio_GetNullDevice();
+		pDevice = Audio_CreateWiiUAudioDevice();
+		if ( !pDevice )
+			pDevice = Audio_GetNullDevice();
 #else
 #error
 #endif
