@@ -33,4 +33,22 @@ if(WIIU_BUILD)
     add_compile_options(-fno-gcse -fno-cse-follow-jumps)
 endif()
 
+# HL2U: keep GCC from planting PowerPC trap instructions.
+#
+# Cemu 2.6 hangs on any `tw`/`twi` instruction, conditional or not (see
+# docs/AUDIO.md, "Faults found" section 1). GCC emits them where it can prove
+# undefined behaviour on one path: -fisolate-erroneous-paths-dereference turns
+# a path that dereferences a null pointer into a bare `trap`, and the divide
+# the same analysis flags (INT_MIN / -1 in vgui::ListViewPanel::ScrollToItem)
+# became `tweqi r31,-1`. The image built at 4b9510a had 1600 `trap` and 3
+# conditional traps, almost all in code this build compiles. With
+# -fno-isolate-erroneous-paths-dereference ListViewPanel.cpp goes from 1 trap
+# to 0; the -attribute twin is the same hazard for nonnull/returns_nonnull
+# paths and is turned off with it. Real hardware does not need either, and
+# the generated code only loses the trap on a path that is undefined anyway.
+if(WIIU_BUILD)
+    add_compile_options(-fno-isolate-erroneous-paths-dereference
+                        -fno-isolate-erroneous-paths-attribute)
+endif()
+
 add_subdirectory(engine_port)

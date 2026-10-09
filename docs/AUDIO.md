@@ -66,8 +66,15 @@ The null device never showed either, because it is not `IsActive()` and the
 whole `S_Update` path is skipped. Found by running Cemu with `--enable-gdbstub`
 and sampling the main thread with `powerpc-eabi-gdb` (the PC sat on one
 instruction). Any remaining conditional trap in an image shows up with
-`objdump -d | grep "	tw"`; the only one left is
-`vgui::ListViewPanel::ScrollToItem` (INT_MIN / -1).
+`objdump -d | grep "	tw"`; `vgui::ListViewPanel::ScrollToItem` was the
+last hand-found one (INT_MIN / -1, `tweqi r31,-1`).
+
+That is now closed globally: the root `CMakeLists.txt` adds
+`-fno-isolate-erroneous-paths-dereference` and `-fno-isolate-erroneous-paths-attribute`
+for the Wii U build. The image at 4b9510a had 1600 `trap` and 3 conditional
+traps; the clean rebuild at 891c33e has none in code this build compiles. Two
+unconditional `trap`s remain, in the prebuilt FreeType (`TT_RunIns`,
+`ft_glyphslot_preset_bitmap`), outside any flag we control.
 
 Byte order, at the load point, each marked `// HL2U:`:
 
