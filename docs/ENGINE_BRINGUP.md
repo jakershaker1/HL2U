@@ -5336,3 +5336,78 @@ line is `d1_trainstation_01 freeze`.
 - Whether jump, use, duck and attack do anything in the world. Only the
   command bits were read.
 - The level past x = -3880.
+
+### 9.21 Task 10, seventh part (2026-10-08): the walk through `d1_trainstation_01`, as far as the turnstile
+
+A scripted pad (section 9.20) walks the player from the train to the
+turnstile at the end of the first hall. He enters it and it does not turn.
+That is the first place the level needs the player to push a physics
+object, and it is where this stops.
+
+#### The route, from the map's entity lump
+
+The level was walked blind at first and the first three attempts went the
+wrong way (see below). The route was then read from the BSP's entity lump:
+trigger and door positions, with brush entities placed by their model's
+bounds. In order:
+
+| stage | where (x, y) | what is there |
+|---|---|---|
+| train door | (-5346, -1900) | `train_door_2`, opened by its own triggers |
+| platform | y = -2010, x from -5345 to -4040 | the trigger for `train_platform_scanner` is at (-5312, -1952) |
+| chain-link area | (-4028, -1535) | `trigger_lcs_chainlink_onlyones`; a metrocop, luggage carts |
+| turnstile | (-4086, -1452) | `func_physbox` `turnstyle_1` on a `phys_hinge` |
+| break room | (-3980, -1388) to (-4827, -1216) | lockers, soda machine, the clock |
+| customs queue | y = -920, x from -4800 to -4368 | `actbusy_customs_queue` |
+| gate and Barney's door | (-4245, -411), (-4076, -493) | `razor_train_gate_2`, `barney_door_1` |
+| Barney's room | (-3760, -517) to (-3520, -512) | `barney_lead_trigger_1`, `trigger_barney_bang_door` |
+| exit | (-3104, -152) | `trigger_changelevel` |
+
+There is no can in this map; that scene is in `d1_trainstation_02`.
+
+#### What the run shows, stage by stage
+
+One recompiler run, 60 frames a second except while new models first
+draw (32 at the metrocop). Positions from temporary once-a-second logging.
+
+- **Train door and platform: pass.** The door opens; the player walks
+  1300 units along the platform. Trains, benches, the clock, litter and a
+  pigeon are drawn.
+- **Chain-link area: pass.** The metrocop and the citizen he shoves are
+  drawn and lit; the `ss_VortSweep` sequences fire (the vortigaunt
+  sweeping).
+  The luggage carts block the direct line north at y = -1751; the way
+  round is 240 units west.
+- **Turnstile: blocked.** The player walks 40 units into it, to
+  (-4095, -1481), and stays there for 20 s with the stick held forward.
+  The view is from inside the turnstile's arms, with the break room
+  beyond.
+
+#### The blocker
+
+`turnstyle_1` is a brush physics object held by a hinge; the player turns
+it by walking into it. Nothing else so far has needed the player's hull to
+move a vphysics object. Not investigated; the candidates, none checked:
+
+- the player's physics shadow or the push it applies
+  (`CBasePlayer::VPhysicsShadowUpdate`, the game movement's physics push);
+- the hinge constraint, or the physbox's mass and inertia as built from the
+  map's collision lump at load;
+- whether vphysics objects simulate at all on this path. The luggage that
+  the citizens drop (section 9.19) was not looked at.
+
+#### Three wrong turns, for whoever scripts this next
+
+- South of the platform's end at x = -4040 is a fenced pen, 215 units
+  wide, closed by a chain-link panel at y = -2622. The panel is static;
+  `+use` does nothing to it. A metrocop and a citizen stand beyond it.
+- The platform ends in a wall at x = -3880.
+- The script is `pad_train.txt` on Cemu C's card; a copy is in the scratch
+  run directory. It is not in the repository.
+
+#### Not verified
+
+- Everything past the turnstile.
+- Saves: no save or config file has been written to the card on this
+  path in any run. Not investigated.
+- The memory numbers still owed from section 9.16.
