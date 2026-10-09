@@ -5339,10 +5339,14 @@ line is `d1_trainstation_01 freeze`.
 
 ### 9.21 Task 10, seventh part (2026-10-08): the walk through `d1_trainstation_01`, as far as the turnstile
 
-A scripted pad (section 9.20) walks the player from the train to the
-turnstile at the end of the first hall. He enters it and it does not turn.
-That is the first place the level needs the player to push a physics
-object, and it is where this stops.
+A scripted pad (section 9.20) walks the player from the train, through the
+turnstile at the end of the first hall and into the break room beyond.
+
+**Correction (same day).** This section first reported the turnstile as a
+blocker: "he enters it and it does not turn". That was wrong. It turns; the
+script had walked him into the wrong part of it. See "The turnstile" below.
+The scripted walk stops here by decision: the level is being played by
+hand from now on.
 
 #### The route, from the map's entity lump
 
@@ -5378,23 +5382,46 @@ draw (32 at the metrocop). Positions from temporary once-a-second logging.
   sweeping).
   The luggage carts block the direct line north at y = -1751; the way
   round is 240 units west.
-- **Turnstile: blocked.** The player walks 40 units into it, to
-  (-4095, -1481), and stays there for 20 s with the stick held forward.
-  The view is from inside the turnstile's arms, with the break room
-  beyond.
+- **Turnstile: pass**, when entered on its left side.
+- **Break room: reached.** West past the clock to x = -4823, then back
+  east along y = -1150 to x = -4236. Nothing there was looked at.
 
-#### The blocker
+#### The turnstile
 
-`turnstyle_1` is a brush physics object held by a hinge; the player turns
-it by walking into it. Nothing else so far has needed the player's hull to
-move a vphysics object. Not investigated; the candidates, none checked:
+`turnstyle_1` is a `func_physbox` on a `phys_hinge` at (-4086, -1452); the
+player turns it by walking into it. It is the first vphysics object the
+player's hull has had to move on this path.
 
-- the player's physics shadow or the push it applies
-  (`CBasePlayer::VPhysicsShadowUpdate`, the game movement's physics push);
-- the hinge constraint, or the physbox's mass and inertia as built from the
-  map's collision lump at load;
-- whether vphysics objects simulate at all on this path. The luggage that
-  the citizens drop (section 9.19) was not looked at.
+Measured with temporary logging of the object every 3 s, three runs:
+
+| run | player's x on entering | result |
+|---|---:|---|
+| 1 | -4095 | stays at y = -1481 for 20 s |
+| 2 | -4104 | stays at y = -1468; the turnstile spins the whole time |
+| 3 and 4 | -4111, -4114 | through in under 2 s |
+
+- The object exists and is sane: mass 35.1, motion enabled, moveable, not
+  static, collisions on. It sleeps until touched.
+- The hinge exists: `IPhysicsConstraint` created, with a reference and an
+  attached object.
+- It turns under the player in every run, the jammed ones included: yaw
+  goes from 0 through several full turns, angular velocity up to 128
+  degrees a second.
+- So the jam is where he stood, not the physics. With the hinge at
+  x = -4086 the passable side starts about 22 units to its left.
+- Whether a player on the PC also jams at x = -4104 is not known. If not,
+  the remaining suspect is how the arms push the player's hull; nothing
+  measured here points at it.
+
+Also seen in the same logging:
+
+- The physics environment steps at 15 ms, and is not mid-simulation when
+  the game frame runs.
+- The luggage the citizens drop (`luggage_phys`, `luggage_phys2`, mass 10)
+  appears, comes to rest and sleeps.
+- `IPhysicsObject::GetShadowController()` on the player's physics object
+  returns null. He collides with and turns the turnstile regardless; what
+  that null means was not followed up.
 
 #### Three wrong turns, for whoever scripts this next
 
@@ -5407,7 +5434,8 @@ move a vphysics object. Not investigated; the candidates, none checked:
 
 #### Not verified
 
-- Everything past the turnstile.
+- Everything past the break room.
+- That the turnstile behaves as on the PC (see above).
 - Saves: no save or config file has been written to the card on this
   path in any run. Not investigated.
 - The memory numbers still owed from section 9.16.
