@@ -478,7 +478,9 @@ void *CFlexSceneFileManager::FindSceneFile( IHasLocalToGlobalFlexSettings *insta
 	m_FileList.AddToTail( pfile );
 
 	// Swap the entire file
-	if ( IsX360() )
+	// HL2U: expression (.vfe) files are little-endian PC data; the gate was IsX360(), which left a
+	// big-endian PC-asset host reading raw numkeys etc. (a 6-digit numkeys -> operator new throws).
+	if ( IsByteswappedAssetPlatform() )
 	{
 		CByteswap swap;
 		swap.ActivateByteSwapping( true );
