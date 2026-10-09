@@ -5503,3 +5503,106 @@ big-endian int. A PC save starts "JSAV". So:
   progress, the scripted sequences. Only the origin was compared.
 - Loading a save in a fresh process. The load here was in the process that
   saved.
+
+### 9.23 The swap came before the copy: a black intro and a train ride without a world (2026-10-09)
+
+Two faults from a play test of the engine path had one cause, in the backend's
+`Present`.
+
+#### What was on screen
+
+- **The intro.** Black from the start of the map until the white flash
+  before the G-Man appears in the train car, about 57 s of game time. The
+  sound ran.
+- **The train ride.** From the moment `script_intro` deactivates (68 s,
+  x = -8320) until the train stops (93 s), the picture was the last frame of
+  the intro with a few live things over it: window glass, decals, glow
+  sprites, the HUD. With motion blur on, each frame's blur read that stale
+  picture back and smeared it further, which is the "world unloading" the
+  player saw. The view was correct again the moment the train stopped.
+
+#### Cause
+
+The engine's order within a frame is `BeginFrame`, the draws,
+`SwapBuffers`, `EndFrame`: `Shader_SwapBuffers` runs before
+`materials->EndFrame`. The backend mapped these as:
+
+| call | WHBGfx | GX2 |
+|---|---|---|
+| `Present` | `WHBGfxFinishRender`, `WHBGfxBeginRender` | `GX2SwapScanBuffers` |
+| `EndFrame` | `WHBGfxFinishRenderTV` | `GX2CopyColorBufferToScanBuffer` |
+
+So the copy of the TV colour buffer into the scan buffer was issued after
+the swap. WHBGfx's own order is the copy, then the swap.
+
+Under Cemu, with the two reversed, what a frame drew before its first
+render-target change or surface copy did not reach the picture.
+
+- A frame with one view and no copy loses its sky, world and opaque pass.
+  The translucent pass and the HUD arrive.
+- A frame of the opening sequence draws two views. The first, the camera
+  view that goes into full-frame texture 0, is lost; the second arrives.
+  The intro was black until its blends started to show the second view;
+  which blend modes those are was not worked out.
+- A frame with a monitor view first (`_rt_Camera`) loses nothing in the main
+  view. `relay_train_reached_station` turns the Breen-cast camera on, which
+  is why the picture came back exactly when the train stopped, and would be why the
+  platform and the station looked right in sections 9.19 to 9.21.
+
+Why Cemu drops exactly those draws was not looked into. The fault is the
+same under `--force-interpreter`.
+
+#### Fix
+
+`CWiiUShaderAPI::Present` closes the TV pass (`CGX2Framebuffer::EndFrame`)
+before `WHBGfxFinishRender`. The `EndFrame` that follows finds the frame
+already closed and does nothing.
+
+#### How it was found
+
+What it was not, each from a run with the engine's own cvars set from a
+timed command file (a temporary hook, not committed):
+
+- visibility: `r_novis`, `r_portalsopenall`; the whole ride is in one area
+  and its leaves carry the sky flag (host-side parse);
+- occlusion: `r_occlusion 0`, and `r_occlusionspew` reports 2 to 30 of about
+  100 tests occluded;
+- shadows, post-processing, fog, the depth clear, the depth-stencil laid
+  over the TV depth buffer's memory, Cemu's asynchronous shader compile.
+
+What it was:
+
+- The client collates about 100 opaque renderables a frame during the ride
+  and the backend receives about 330 draws with correct matrices, buffers
+  and state.
+- Cutting a frame's draw list short showed that nothing before the
+  translucent pass landed, whatever the raster state was forced to.
+- The backend's log of one frame put `Present` before `EndFrame`.
+
+#### Runs
+
+Same scratch tree, 4b9510a with and without the change, default recompiler:
+
+- before: intro black to 57 s; ride stale from 68 s to 93 s;
+- after: the G-Man's face from the first frame of the map, the intro's
+  scenes and blends, and the car and the yard through the whole ride.
+
+#### Default path A/B (no `engine` word)
+
+The default path never calls `Present`. Base is 4b9510a; the map line is
+`d1_trainstation_01 freeze`.
+
+- **Log:** 1299 `OSConsole` lines on each side; the only difference after
+  normalising numbers is the image's name.
+- **Screenshot:** 322 pixels differ in the game's picture, on the two
+  animated citizens.
+
+#### Not verified
+
+- Real hardware. The order is now the documented one, so it should be
+  right there too; nothing was run.
+- The intro against a PC reference. Several stretches of two to six seconds
+  are plain white, and blend mode 5 still lacks its HSV step (RENDERER.md
+  section 5.8).
+- The seats' colour differs from run to run (pink, orange, purple, red).
+  Not looked into.

@@ -623,8 +623,24 @@ public:
     // never both present one frame. Before this, the engine's frames ran
     // (300/s under Cemu) and none reached the screen
     // (docs/ENGINE_BRINGUP.md section 9.15).
+    //
+    // HL2U (R18-V): the TV pass is closed here, before the swap. The engine's
+    // order is BeginFrame, the frame's draws, SwapBuffers, EndFrame
+    // (Shader_SwapBuffers runs before materials->EndFrame), and EndFrame is
+    // where WHBGfxFinishRenderTV - GX2CopyColorBufferToScanBuffer - used to
+    // be issued: after GX2SwapScanBuffers. WHBGfx's own order is copy, then
+    // swap. With the two reversed, under Cemu everything a frame drew before
+    // its first render-target change or surface copy was missing from the
+    // picture: the sky, world and opaque pass of a frame with one view (the
+    // intro train ride), and the first of the opening sequence's two views
+    // (a black cut scene). EndFrame after this is a no-op: the frame is
+    // already closed (docs/ENGINE_BRINGUP.md section 9.23).
     virtual void Present() override
     {
+        if (m_pFramebuffer)
+        {
+            m_pFramebuffer->EndFrame();
+        }
         WHBGfxFinishRender();
         WHBGfxBeginRender();
     }
