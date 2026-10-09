@@ -5439,3 +5439,67 @@ Also seen in the same logging:
 - Saves: no save or config file has been written to the card on this
   path in any run. Not investigated.
 - The memory numbers still owed from section 9.16.
+
+### 9.22 Saves on the engine path (2026-10-08): `save` and `load` work; this map has no autosave
+
+No autosave had appeared on the card in any engine-path run. That is the
+map, not a fault: `d1_trainstation_01.bsp` contains no `logic_autosave` or
+`trigger_autosave` (the string "autosave" does not occur in the file). None is
+written at the start of a game begun with `map` either; the first one
+would be at the level change, which has not been reached.
+
+#### `save` then `load`, one run
+
+Temporary code in the server issued `save hl2utest` at game time 104.5 s
+and `load hl2utest` at 110 s; a pad script walked the player in between.
+
+| | player origin |
+|---|---|
+| at the save | (-5340, -1863, 16) |
+| 5 s later, having walked | (-5050, -1871, 16) |
+| after the load | (-5340, -1863, 16), and it stays there |
+
+- The load takes about 9 s. The world is drawn again afterwards, at 60
+  frames a second; game time continues from the saved value.
+- No restore error is in the log.
+- One thing differs: the turnstile's physics object (section 9.21) was
+  asleep at yaw 0 before the save and is awake at yaw 54.6 after the load.
+  Nothing had touched it. Not followed up; it suggests a physics object's
+  angles do not all come back as saved.
+
+#### Where saves land
+
+In the mod's `save` directory on the card, the same place as on the PC:
+
+```
+sd:/wiiu/hl2u/save/hl2utest.sav              857,556 bytes
+sd:/wiiu/hl2u/save/hl2utest.tga               54,018    the thumbnail
+sd:/wiiu/hl2u/save/d1_trainstation_01.HL1    788,453    left over from the save
+sd:/wiiu/hl2u/save/d1_trainstation_01.HL2     63,204
+sd:/wiiu/hl2u/save/d1_trainstation_01.HL3          4
+```
+
+The mod-name change of section 9.18 did not move them: the directory comes
+from the search path, not from the mod's name. No `hl2_config.cfg` or
+`config.cfg` has been written; the test runs are killed, not quit.
+
+#### The format is this machine's byte order
+
+The file starts `56 41 53 4A`, "VASJ": the tag `JSAV` written as a native
+big-endian int. A PC save starts "JSAV". So:
+
+- a save written here loads here;
+- the PC saves already on the card (`autosave.sav` and others, from
+  February) will not load, and a save made here will not load on a PC;
+- nothing in the save code was changed or needs to be for the console to
+  save and load its own games.
+
+#### Not verified
+
+- A save across a level change (the `.HL1/.HL2/.HL3` transition files), and
+  autosave itself.
+- Loading from the menu, and the saved-game list with its thumbnail.
+- What state besides the player's origin survives: NPCs, scenes in
+  progress, the scripted sequences. Only the origin was compared.
+- Loading a save in a fresh process. The load here was in the process that
+  saved.
