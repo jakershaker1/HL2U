@@ -116,11 +116,16 @@
 ; $ATTRIB_VARS[3].type = "vec4"
 ; $ATTRIB_VARS[3].location = 3
 
+; HL2U (R20-E): the third interpolator is SEMANTIC_2 of the FIRST id register
+; (each register names the semantics of params 0-3). It was declared as
+; ID[1].SEMANTIC_0, which names param 4 - never exported - so the pixel shader
+; read an undefined reflection vector: a tint that was constant within a run
+; and differed between runs (pink / orange / purple seats and rails).
 ; $SPI_VS_OUT_CONFIG.VS_EXPORT_COUNT = 2
-; $NUM_SPI_VS_OUT_ID = 2
+; $NUM_SPI_VS_OUT_ID = 1
 ; $SPI_VS_OUT_ID[0].SEMANTIC_0 = 0
 ; $SPI_VS_OUT_ID[0].SEMANTIC_1 = 1
-; $SPI_VS_OUT_ID[1].SEMANTIC_0 = 2
+; $SPI_VS_OUT_ID[0].SEMANTIC_2 = 2
 
 00 CALL_FS NO_BARRIER
 01 ALU:

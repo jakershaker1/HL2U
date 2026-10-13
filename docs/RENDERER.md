@@ -641,8 +641,10 @@ third as `$SPI_VS_OUT_ID[0].SEMANTIC_2 = 2` (with `NUM_SPI_VS_OUT_ID = 1`, as
 `lightmapped.vsh` does), not `$SPI_VS_OUT_ID[1].SEMANTIC_0 = 2`: each ID register
 holds four semantics for params 0-3, so the second register names param 4, which
 is never exported, and the pixel shader reads zeros for that input.
-`vertexlitenvmap.vsh` has the second form (see its header), so its reflection
-vector input is probably zero - not changed here.
+`vertexlitenvmap.vsh` had the second form, so its reflection vector input was
+undefined: every enveloped model (the train car's seats and rails, the benches)
+took a tint that was constant within a run and different between runs.
+Fixed in R20-E (job 2); no other program used the `[1]` form.
 
 ---
 
