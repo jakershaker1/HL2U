@@ -714,10 +714,17 @@ namespace gx2
     void CGX2Mesh::ModifyBegin(bool bReadOnly, int nFirstIndex, int nIndexCount, IndexDesc_t& desc)
     {
         (void)bReadOnly;
-        (void)nFirstIndex;
         if (!m_bIsDynamic)
         {
+            // HL2U: the modified range starts at nFirstIndex, as in the DX8
+            // mesh (its desc points at the first index modified, m_nFirstIndex
+            // 0). Ignoring it wrote every caller's indices at the buffer's
+            // start - see ModifyBeginEx.
             m_pLockIndices = static_cast<uint16_t*>(IndexData());
+            if (m_pLockIndices && nFirstIndex > 0)
+            {
+                m_pLockIndices += nFirstIndex;
+            }
         }
         BuildIndexDesc(desc, nIndexCount >= 0 && nIndexCount <= IndexCount());
     }
@@ -751,13 +758,28 @@ namespace gx2
     void CGX2Mesh::ModifyBeginEx(bool bReadOnly, int nFirstVertex, int nVertexCount, int nFirstIndex, int nIndexCount, MeshDesc_t& desc)
     {
         (void)bReadOnly;
-        (void)nFirstVertex;
-        (void)nFirstIndex;
 
         if (!m_bIsDynamic)
         {
+            // HL2U: the descriptor must point at the first vertex/index being
+            // modified, as meshdx8's ModifyBegin does (its desc.m_nFirstVertex
+            // is 0). This ignored both offsets, so every displacement - all
+            // the displacements of a lightmap group share one static mesh and
+            // each writes its slice at m_iVertOffset/m_iIndexOffset
+            // (disp_mapload.cpp, disp.cpp) - wrote over the first one's
+            // vertices at the start of the buffer, leaving the rest of the
+            // buffer unwritten: terrain that draws as nothing, the skybox
+            // showing through the ground.
             m_pLockVertices = static_cast<unsigned char*>(VertexData());
+            if (m_pLockVertices && nFirstVertex > 0)
+            {
+                m_pLockVertices += (size_t)nFirstVertex * GX2_VERTEX_STRIDE;
+            }
             m_pLockIndices = static_cast<uint16_t*>(IndexData());
+            if (m_pLockIndices && nFirstIndex > 0)
+            {
+                m_pLockIndices += nFirstIndex;
+            }
         }
 
         BuildVertexDesc((VertexDesc_t&)desc,
