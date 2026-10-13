@@ -781,6 +781,155 @@ bool HL2U_LoadPadScript( const char *pszName )
 }
 
 //-----------------------------------------------------------------------------
+// "cmdscript <file>" in hl2u_map.txt: timed console commands for the engine
+// path, the companion of "padscript" for getting somewhere without walking.
+//
+// The file is text in the card's wiiu/hl2u directory. Each line is a time in
+// seconds and a console command line, issued once when the time is reached:
+//
+//     # seconds   command
+//     5      sv_cheats 1
+//     6      noclip
+//     7      setpos -4236 -1154 64
+//     8      setang 0 90 0
+//     20     changelevel d1_trainstation_02
+//
+// Time zero is the same as padscript's: the first poll at which the local
+// client is in the game. The clock then runs on (wall time) through later
+// level changes, so lines after a "changelevel" are timed from the first map.
+// A line is held back while the client is not in the game (a level is
+// loading), and issued at the first poll after it is.
+//
+// The commands go through IVEngineClient::ClientCmd_Unrestricted, i.e. into
+// the engine's own command buffer exactly as if typed at the console. Cheat-
+// protected commands need "sv_cheats 1" first, and that only takes once a map
+// is active - which is why time zero is where it is. docs/TESTING.md 4.1.
+//-----------------------------------------------------------------------------
+namespace
+{
+    struct CmdScriptStep_t
+    {
+        float m_flTime;
+        char  m_szCmd[200];
+    };
+
+    const int        kMaxCmdScriptSteps = 256;
+    CmdScriptStep_t  s_CmdScript[kMaxCmdScriptSteps];
+    int              s_nCmdScriptSteps = 0;
+    int              s_iCmdScriptNext = 0;
+    double           s_flCmdScriptStart = -1.0;
+    IVEngineClient  *s_pCmdScriptEngine = NULL;
+
+    void RunCmdScript()
+    {
+        if ( s_iCmdScriptNext >= s_nCmdScriptSteps )
+            return;
+
+        if ( !s_pCmdScriptEngine )
+        {
+            s_pCmdScriptEngine = (IVEngineClient *)CreateInterface(
+                VENGINE_CLIENT_INTERFACE_VERSION, NULL );
+        }
+        if ( !s_pCmdScriptEngine || !s_pCmdScriptEngine->IsInGame() )
+            return;
+
+        if ( s_flCmdScriptStart < 0.0 )
+        {
+            s_flCmdScriptStart = Plat_FloatTime();
+            Msg( "HL2U: cmdscript: client is in the game, clock started\n" );
+        }
+
+        // One command per poll: a command that changes the level must not be
+        // followed in the same buffer by lines meant for the next map.
+        const float flNow = (float)( Plat_FloatTime() - s_flCmdScriptStart );
+        const CmdScriptStep_t &step = s_CmdScript[s_iCmdScriptNext];
+        if ( step.m_flTime > flNow )
+            return;
+
+        ++s_iCmdScriptNext;
+        Msg( "HL2U: cmdscript: %.2f s, line %d of %d: %s\n", flNow,
+             s_iCmdScriptNext, s_nCmdScriptSteps, step.m_szCmd );
+        s_pCmdScriptEngine->ClientCmd_Unrestricted( step.m_szCmd );
+    }
+}
+
+// Called by main() when hl2u_map.txt names a command script. pszName is a file
+// name in the card's wiiu/hl2u directory.
+bool HL2U_LoadCmdScript( const char *pszName )
+{
+    char szPath[256];
+    const char *pszMount = WHBGetSdCardMountPath();
+    snprintf( szPath, sizeof( szPath ), "%s/wiiu/hl2u/%s",
+              pszMount ? pszMount : "/vol/external01", pszName );
+
+    FILE *fp = fopen( szPath, "r" );
+    if ( !fp )
+    {
+        Warning( "HL2U: cmdscript: cannot open %s\n", szPath );
+        return false;
+    }
+
+    s_nCmdScriptSteps = 0;
+    char szLine[256];
+    int nLine = 0, nBad = 0;
+    while ( fgets( szLine, sizeof( szLine ), fp ) && s_nCmdScriptSteps < kMaxCmdScriptSteps )
+    {
+        ++nLine;
+        if ( char *pszComment = strchr( szLine, '#' ) )
+            *pszComment = 0;
+
+        // <seconds> <rest of the line, verbatim>
+        char *psz = szLine;
+        while ( *psz == ' ' || *psz == '\t' )
+            ++psz;
+        char *pszEnd = NULL;
+        const float flTime = (float)strtod( psz, &pszEnd );
+        if ( pszEnd == psz )
+        {
+            if ( *psz && *psz != '\r' && *psz != '\n' )
+            {
+                Warning( "HL2U: cmdscript: %s line %d: no time, line ignored\n", pszName, nLine );
+                ++nBad;
+            }
+            continue;
+        }
+        psz = pszEnd;
+        while ( *psz == ' ' || *psz == '\t' )
+            ++psz;
+        size_t nLen = strlen( psz );
+        while ( nLen > 0 && (unsigned char)psz[nLen - 1] <= ' ' )
+            psz[--nLen] = 0;
+        if ( nLen == 0 )
+            continue;
+
+        CmdScriptStep_t &step = s_CmdScript[s_nCmdScriptSteps];
+        if ( nLen >= sizeof( step.m_szCmd ) )
+        {
+            Warning( "HL2U: cmdscript: %s line %d: command too long, line ignored\n", pszName, nLine );
+            ++nBad;
+            continue;
+        }
+        if ( s_nCmdScriptSteps > 0 && flTime < s_CmdScript[s_nCmdScriptSteps - 1].m_flTime )
+        {
+            Warning( "HL2U: cmdscript: %s line %d: time goes backwards, line ignored\n", pszName, nLine );
+            ++nBad;
+            continue;
+        }
+        step.m_flTime = flTime;
+        memcpy( step.m_szCmd, psz, nLen + 1 );
+        ++s_nCmdScriptSteps;
+    }
+    fclose( fp );
+
+    s_iCmdScriptNext = 0;
+    s_flCmdScriptStart = -1.0;
+    Msg( "HL2U: cmdscript: %s - %d command(s), %d line(s) refused, last at %.2f s\n", szPath,
+         s_nCmdScriptSteps, nBad,
+         s_nCmdScriptSteps ? s_CmdScript[s_nCmdScriptSteps - 1].m_flTime : 0.0f );
+    return s_nCmdScriptSteps > 0;
+}
+
+//-----------------------------------------------------------------------------
 // Read every controller and turn the result into Source input.
 //-----------------------------------------------------------------------------
 void CInputSystemWiiU::PollInputState()
@@ -800,6 +949,9 @@ void CInputSystemWiiU::PollInputState()
 
     // "padscript": a scripted state stands in for the pads' (see above).
     ApplyPadScript( state );
+
+    // "cmdscript": timed console commands (see above).
+    RunCmdScript();
 
     // Say once what answered, and what did not.
     //

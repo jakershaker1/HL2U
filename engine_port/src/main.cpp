@@ -41,6 +41,10 @@ extern int HL2U_RunEngine(bool bParkAfterHostInit, const char* pszMap);
 // (platform/wiiu/inputsystem_wiiu.cpp, docs/TESTING.md section 4.1).
 extern bool HL2U_LoadPadScript(const char* pszName);
 
+// Timed console commands for that path: "cmdscript <file>" in hl2u_map.txt
+// (same file, same section of the docs).
+extern bool HL2U_LoadCmdScript(const char* pszName);
+
 #include "audio/snd_wiiu.h"
 #include "audio/snd_wiiu.h"
 #include "VGuiMatSurface/IMatSystemSurface.h"
@@ -1935,6 +1939,14 @@ int main(int argc, char** argv) {
                         if ((unsigned char)*p <= ' ') { *p = 0; break; }
                     }
                     HL2U_LoadPadScript(szScript);
+                }
+                if (const char* pszScript = Q_stristr(pszFile, "cmdscript ")) {
+                    char szScript[64] = { 0 };
+                    V_strncpy(szScript, pszScript + 10, sizeof(szScript));
+                    for (char* p = szScript; *p; ++p) {
+                        if ((unsigned char)*p <= ' ') { *p = 0; break; }
+                    }
+                    HL2U_LoadCmdScript(szScript);
                 }
                 const int nRet = HL2U_RunEngine(Q_stristr(pszFile, "enginepark") != NULL,
                                                 Q_stristr(szMap, "engine") ? "" : szMap);

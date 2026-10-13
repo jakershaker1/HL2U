@@ -294,6 +294,7 @@ background01 nopvs freeze
 | `lookat <substring>[,<dist>[,<aim>]]` | Park the camera in front of the first model whose path *or classname* contains the substring, and freeze it. `dist` scales the standoff (0.28 for a close-up) and `aim` picks the height to look at as a fraction of the model - 0.5 is the middle, 0.93 is a head. A third number turns the approach direction: characters need `-90` because their bind pose faces -y, not +x (WORLD.md §9.9.6). Packed with commas because the tokeniser splits on whitespace. A substring that matches nothing lists every model in the map. See WORLD.md §8.7.10 |
 | `uitest` (audio) | The scripted sequence is also the audio test: arming a menu item plays `UI/buttonrollover.wav` and activating it plays `UI/buttonclick.wav`, so `snd:` reporting `started` above zero proves the device, the mixer, the WAV decoder and the vgui sound hook in one run (WORLD.md §9.11.4) |
 | `padscript <file>` | **Engine path only.** Plays a scripted pad from a text file in the card's `wiiu/hl2u` directory (format below). The state replaces what the real pads reported, at the one place they are merged in `PollInputState`, so events, analog values, the stick-as-button codes and the client's bindings are the real path; only VPAD and KPAD themselves are left out. The log names each step as it starts (`HL2U: padscript: 102.00 s, step 10 of 29: ly=1`). |
+| `cmdscript <file>` | **Engine path only.** Issues console commands at set times from a text file in the card's `wiiu/hl2u` directory (format below) - the way to reach a place in a level without walking there. Each goes into the engine's command buffer through `IVEngineClient::ClientCmd_Unrestricted`, as if typed at the console. The log names each as it is issued (`HL2U: cmdscript: 7.01 s, line 3 of 5: setpos -4236 -1154 64`). Can be combined with `padscript`. |
 | `vguimessages` | Turns on vgui's own message trace. Loud, and the only practical way to find a message loop — it is what found the `vgui_nav_lock` hang |
 
 The port echoes each flag it recognised at startup, so a typo is visible in the
@@ -328,6 +329,35 @@ from then until the next line.
 - Map line: `d1_trainstation_01 engine padscript pad_train.txt`.
 - At 0.6 deflection the right stick turns about 32 degrees a second; a
   full left stick walks 150 units a second.
+
+#### `cmdscript` files
+
+One line per command: a time in seconds, then the console command line,
+issued once when the time is reached.
+
+```
+# d1_trainstation_01: fly to a spot, then change level
+5      sv_cheats 1
+6      noclip
+7      setpos -4236 -1154 64
+8      setang 0 90 0
+20     changelevel d1_trainstation_02
+```
+
+- Time zero is the same as `padscript`'s: the first poll at which the local
+  client is in the game. The clock then runs on, in wall time, through any
+  later level change - a line timed after a `changelevel` is still counted
+  from the first map. A line that comes due while a level is loading waits
+  for the client to be in the game again.
+- Cheat-protected commands (`noclip`, `setpos`, `god`, `ent_fire`, ...) need
+  `sv_cheats 1` first, from the script itself: the engine refuses to set it
+  before a map is active, so it cannot go in a config file.
+- One command is issued per frame, in file order. `#` starts a comment, so
+  a command cannot contain one. Times must not go backwards; at most 256
+  lines of up to 199 characters.
+- Map line: `d1_trainstation_01 engine cmdscript cmd_goto.txt`.
+- Implemented beside `padscript` in `platform/wiiu/inputsystem_wiiu.cpp`
+  (`RunCmdScript`, called from `PollInputState`).
 
 
 Two census lines print with the frame report and are the first thing to read
