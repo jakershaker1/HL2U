@@ -38,6 +38,8 @@
 //   known and deliberate loss, recorded here rather than discovered later:
 //   doing it properly needs per-eye look direction, which needs a posed
 //   skeleton, which the port does not have yet. See docs/WORLD.md section 9.9.
+//   [HL2U R20-E: superseded. Eyes and Teeth are real shaders now, in
+//   wiiu_eyes.cpp; only Eyeball and the Refract chain are still aliases here.]
 //
 //   Teeth is the closest of the four - the real shader is VertexLitGeneric
 //   plus a forward-lighting term that darkens the inside of the mouth.
@@ -72,15 +74,16 @@
 // The face. $basetexture is the sclera; the iris it would be composited with
 // is lost - see the header.
 //-----------------------------------------------------------------------------
-DEFINE_FALLBACK_SHADER( Eyes, VertexLitGenericWiiU )
+// HL2U (R20-E): Eyes and Teeth are real shaders now (wiiu_eyes.cpp); the
+// header above describes the state before. Eyeball is a dead shader in Valve
+// (fallback Wireframe) and stays a VertexLitGeneric.
 DEFINE_FALLBACK_SHADER( Eyeball, VertexLitGenericWiiU )
-DEFINE_FALLBACK_SHADER( Teeth, VertexLitGenericWiiU )
 
 //-----------------------------------------------------------------------------
 // Named so the VMT's own "Eyes_dx8" block chains in and supplies the
 // $basetexture that EyeRefract does not carry at the top level.
 //-----------------------------------------------------------------------------
-DEFINE_FALLBACK_SHADER( Eyes_DX8, VertexLitGenericWiiU )
+// HL2U (R20-E): Eyes_DX8 is defined in wiiu_eyes.cpp, as the real Eyes shader.
 DEFINE_FALLBACK_SHADER( EyeRefract, Eyes_DX8 )
 
 //-----------------------------------------------------------------------------

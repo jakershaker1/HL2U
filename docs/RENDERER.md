@@ -609,6 +609,41 @@ transform, and any of it driven by the particle system rather than the harness.
 Under Cemu's recompiler the engine path now reaches further and crashes inside
 `Cemu.exe` during texture uploads; with `--force-interpreter` it does not.
 
+### 5.9 Eyes and Teeth (R20-E, 2026-10-13)
+
+`Eyes` (alias `Eyes_dx9`, and `Eyes_DX8`, which `EyeRefract` chains to) and `Teeth`
+are real shaders (`shaderwiiu/wiiu_eyes.cpp`), transcribed from Valve's
+`eyes_vs20/ps2x.fxc` and `teeth_vs20.fxc`; before this they were aliases of
+VertexLitGeneric and an eyeball drew its sclera alone. The vertex programs are
+the three `vertexlit*.vsh` (unskinned, rigid, weighted) with Valve's two changes
+spliced in by `tools/gen_eyes_programs.py` (generated files `eyes*.vsh`,
+`teeth*.vsh`; do not edit): Eyes synthesises the lighting normal from
+`$eyeorigin`/`$eyeup` and exports the iris and glint coordinates (planar
+projections of the world position by `$irisu/v`, `$glintu/v`, which StudioRender
+sets per eyeball) as interpolator 2; Teeth scales the lighting by
+`$illumfactor * saturate(dot(N, $forward))` before the gamma step. `eyes.psh` is
+`lerp(sclera, iris, iris.a) * lighting + glint * damping`. Vertex constants C48..C53
+(SHADER_SPECIFIC_CONST_0..5); the shader API now reports
+`GetAmbientLightCubeLuminance` (Valve's glint damping).
+
+On the engine path the eyeballs draw unskinned (StudioRender software-skins
+them into world space under an identity model matrix) and the teeth rigid.
+
+Simplifications: no flashlight pass, no `$intro`, no `$dilation` (commented out in
+Valve's pixel shader), no `$halflambert`, no vertex-flex morph (the engine
+path software-flexes), no pixel fog; the glint is added after the port's gamma
+step instead of in linear light. The projection is taken relative to the eye's
+centre with the offset folded on the CPU in double precision (Valve does it from
+the world position): irrelevant on PC, but costs nothing.
+
+**Trap (found here).** A vertex program with three interpolators declares the
+third as `$SPI_VS_OUT_ID[0].SEMANTIC_2 = 2` (with `NUM_SPI_VS_OUT_ID = 1`, as
+`lightmapped.vsh` does), not `$SPI_VS_OUT_ID[1].SEMANTIC_0 = 2`: each ID register
+holds four semantics for params 0-3, so the second register names param 4, which
+is never exported, and the pixel shader reads zeros for that input.
+`vertexlitenvmap.vsh` has the second form (see its header), so its reflection
+vector input is probably zero - not changed here.
+
 ---
 
 ## 6. Vertex data

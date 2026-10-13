@@ -75,6 +75,12 @@
 #include "shaders/sc_animadd2_2_gsh.h"
 #include "shaders/sc_dualanim_gsh.h"
 #include "shaders/sc_dualanimself_gsh.h"
+#include "shaders/eyes_gsh.h"
+#include "shaders/eyesskinned_gsh.h"
+#include "shaders/eyesweighted_gsh.h"
+#include "shaders/teeth_gsh.h"
+#include "shaders/teethskinned_gsh.h"
+#include "shaders/teethweighted_gsh.h"
 
 #include <whb/log.h>
 
@@ -169,6 +175,12 @@ namespace gx2
             { "sc_animadd2_2", g_SC_animadd2_2, g_SC_animadd2_2Size },
             { "sc_dualanim", g_SC_dualanim, g_SC_dualanimSize },
             { "sc_dualanimself", g_SC_dualanimself, g_SC_dualanimselfSize },
+            { "eyes",            g_EyesShader,           g_EyesShaderSize           },
+            { "eyesskinned",     g_EyesSkinnedShader,    g_EyesSkinnedShaderSize    },
+            { "eyesweighted",    g_EyesWeightedShader,   g_EyesWeightedShaderSize   },
+            { "teeth",           g_TeethShader,          g_TeethShaderSize          },
+            { "teethskinned",    g_TeethSkinnedShader,   g_TeethSkinnedShaderSize   },
+            { "teethweighted",   g_TeethWeightedShader,  g_TeethWeightedShaderSize  },
         };
     }
 

@@ -27,8 +27,7 @@
 // section 8): verified drawing into an _rt_eyeglint-like 32x32 BGRA8888 target
 // and sampling it back, with the scene untouched. StudioRender creates
 // _rt_eyeglint itself. The glint only runs for a material that carries $glint,
-// which is the Eyes shader's; this port does not implement Eyes yet (it falls
-// back to VertexLitGeneric, wiiu_character.cpp), so nothing requests one.
+// which is the Eyes shader's (wiiu_eyes.cpp, R20-E), which samples the target.
 //=============================================================================
 
 #include "shaderlib/cshader.h"

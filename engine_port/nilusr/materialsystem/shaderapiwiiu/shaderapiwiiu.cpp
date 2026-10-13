@@ -1999,6 +1999,21 @@ public:
         }
         SetVertexShaderConstant(VERTEX_SHADER_AMBIENT_LIGHT,
                                 cube[0].Base(), 6, false);
+
+        // HL2U (R20-E): kept for GetAmbientLightCubeLuminance (Eyes' glint).
+        const Vector4D lum(0.3f, 0.59f, 0.11f, 0.0f);
+        float sum = 0.0f;
+        for (int i = 0; i < 6; ++i)
+        {
+            sum += lum.Dot(cube[i]);
+        }
+        m_flAmbientCubeLuminance = sum / 6.0f;
+    }
+
+    // HL2U (R20-E): as CShaderAPIDx8::GetAmbientLightCubeLuminance.
+    virtual float GetAmbientLightCubeLuminance() override
+    {
+        return m_flAmbientCubeLuminance;
     }
 
     //--------------------------------------------------------------------------
@@ -3023,6 +3038,7 @@ private:
     LightDesc_t m_Lights[MAX_DYNAMIC_LIGHTS];
     // Fog, as the render context last set it.
     MaterialFogMode_t m_FogMode = MATERIAL_FOG_NONE;
+    float m_flAmbientCubeLuminance = 0.0f;   // HL2U (R20-E)
     float m_flFogMaxDensity = 1.0f;
     float m_flFogStart = 0.0f;
     float m_flFogEnd = 0.0f;

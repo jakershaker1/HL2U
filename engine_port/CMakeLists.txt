@@ -806,6 +806,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_shadow.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_shadowbuild.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_eyeglint.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_eyes.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_bufferclear.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_debugshaders.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_sprite.cpp
@@ -887,6 +888,14 @@ if(HL2U_USE_VENDORED_NILUSR)
         # weighted forms; three pixel halves pair with each.
         hl2u_add_latte_shader(shadow g_ShadowShader)
         hl2u_add_latte_shader(eyeglint g_EyeGlintShader)
+        # Eyes and Teeth (R20-E): vertex halves generated from the vertexlit
+        # ones by tools/gen_eyes_programs.py; teeth share vertexlit's pixel half.
+        hl2u_add_latte_shader(eyes g_EyesShader)
+        hl2u_add_latte_shader(eyesskinned g_EyesSkinnedShader eyes)
+        hl2u_add_latte_shader(eyesweighted g_EyesWeightedShader eyes)
+        hl2u_add_latte_shader(teeth g_TeethShader vertexlit)
+        hl2u_add_latte_shader(teethskinned g_TeethSkinnedShader vertexlit)
+        hl2u_add_latte_shader(teethweighted g_TeethWeightedShader vertexlit)
         hl2u_add_latte_shader(shadowbuild g_ShadowBuildShader
                               shadowbuild depthuv)
         hl2u_add_latte_shader(shadowbuildskinned g_ShadowBuildSkinnedShader
