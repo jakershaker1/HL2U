@@ -5606,3 +5606,70 @@ The default path never calls `Present`. Base is 4b9510a; the map line is
   section 5.8).
 - The seats' colour differs from run to run (pink, orange, purple, red).
   Not looked into.
+
+### 9.24 Inline animations: Quaternion48 and Quaternion64 by value in the `.mdl` swap (2026-10-12)
+
+`StudioByteSwap`'s `ByteswapAnimData` (common/studiobyteswap.cpp) swapped the
+two compressed quaternion types byte by byte: three shorts for
+`Quaternion48`, one 64-bit word for `Quaternion64`. Both are bitfields, and
+GCC for PowerPC allocates bitfields from the high bit (section 9.18). After
+the plain swap `Quaternion48`'s `z` was read from the top fifteen bits of its
+word - half its value - with `wneg` from `z`'s low bit, and every field of
+`Quaternion64` was wrong.
+
+- The `.ani` blocks have been repacked by value since `src/world/ani_swap.cpp`
+  (WORLD.md section 9.10). That code only runs for blocks above 0.
+- The animations a `.mdl` carries inline (block 0) and the zero-frame data
+  went through Valve's swap. They now go through two field-wise writers in
+  the same file, used when the source is being swapped.
+- Nothing is converted twice: `mdlcache` hands blocks above 0 to
+  `world::SwapAnimBlock` and never to `ByteswapANI`.
+
+Counted on the host over the 2,201 stock models: 3,100 inline animations,
+with 1,336 `Quaternion48` rotations in 243 models and 2,100 `Quaternion64`
+rotations in 21 models. `Quaternion32`, `Vector32` and `Normal32` are not
+animation formats and are not in these files.
+
+What it looked like: a prop with a single-frame inline sequence stood
+rotated. The host-side decode of `@idle` in `suitcase_passenger_physics`,
+`pushbroom` and `blastwindow` puts the root 90.0 degrees from its bone-table
+rotation; read the old way it comes out at 69.6. The same family is named
+in the user's report (suitcases, `door01_left`, the helmets); those were
+checked on the console by another task, not here.
+
+#### Zero frames
+
+The block after it, `/** ZERO FRAMES **/`, read `zeroframeindex`,
+`zeroframecount` and the bone flags raw from the source file, so
+byte-reversed. For the animation-only models that have zero frames (68
+models, 7,199 animations, bone flags `0x00600300`) no reversed flag matched
+and the block did nothing: the data stayed little-endian. The three fields
+are read with `SrcNative` now, and the rotations written by value. The host
+parse finds no zero-frame run that leaves its file.
+
+Zero frames are what `CalcZeroframeData` shows while an animation block is
+not loaded yet. Whether that happens on this port was not checked, and no
+picture of it was taken.
+
+#### Default path A/B (no `engine` word)
+
+Base is 33002dc; the map line is `d1_trainstation_01 freeze`.
+
+- **Log:** 1299 `OSConsole` lines on each side. Besides the image's name,
+  three lines of the animation census differ: the model reported furthest
+  from its bind pose was `blastwindow` at 53% with the root turned 68
+  degrees, and is `pushbroom` at 54% with the root turned 90. 90 is what the
+  host decode gives for both. (The census calls a root turned from its
+  bone-table rotation "displaced"; it is how these props are authored.)
+- **Screenshot:** 755 pixels differ in the game's picture, in the box that
+  holds the two animated citizens.
+
+#### Not verified
+
+- The vortigaunt's sweep against a PC reference. Its animations are in
+  `.ani` blocks, which this does not change; `vortigaunt_slave.mdl` has one
+  inline animation with 8 `Quaternion48` rotations. Through the fence it
+  walks and carries its broom before and after.
+- Any model with inline `Quaternion64` data on screen (pigeon, seagull,
+  headcrab, scanner props).
+- Animations that are both inline and sectioned: one in the stock set.
