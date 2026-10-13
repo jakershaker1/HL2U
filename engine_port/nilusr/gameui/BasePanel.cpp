@@ -1633,6 +1633,15 @@ CGameMenu *CBasePanel::RecursiveLoadGameMenu(KeyValues *datafile)
 			|| !Q_stricmp( cmd, "engine bug" )) )
 			continue;
 
+#ifdef __WIIU__
+		// HL2U: no Achievements entry. The dialog behind it is built on Steam
+		// (ISteamUserStats, the achievement manager's Steam back end) and
+		// there is no Steam on this console: opening it crashed. GameMenu.res
+		// comes out of the VPKs, so the entry is dropped here.
+		if ( cmd && !Q_stricmp( cmd, "OpenAchievementsDialog" ) )
+			continue;
+#endif
+
 		menu->AddMenuItem(name, label, cmd, this, dat);
 	}
 
