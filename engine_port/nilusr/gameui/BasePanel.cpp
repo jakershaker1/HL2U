@@ -521,6 +521,22 @@ public:
 			break;
 		}
 
+#ifdef __WIIU__
+		// HL2U: one pad press moved the selection two items, and A clicked
+		// twice. A press reaches vgui here as both a Pressed and a Typed
+		// (vguimatsurface/Input.cpp: nothing else on this console produces
+		// the Typed that vgui::Menu navigates on, as WM_XCONTROLLER_KEY did
+		// on the 360), and Menu::OnKeyCodeTyped moves the selection and
+		// activates the item. The block below is the PC's Steam Controller
+		// path, written for a pad that only ever sends Pressed; with it the
+		// same press was acted on a second time. The Typed path is the one
+		// the key repeat in OnThink uses, so that is the one kept.
+		if ( nDir != 0 || code == KEY_XBUTTON_A )
+		{
+			Menu::OnKeyCodePressed( code );		// keyboard mode, as below
+			return;
+		}
+#endif
 		if ( nDir != 0 )
 		{
 			CUtlSortVector< SortedPanel_t, CSortedPanelYLess > vecSortedButtons;

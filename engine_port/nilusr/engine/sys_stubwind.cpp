@@ -140,6 +140,22 @@ void VCR_EnterPausedState()
 
 bool CGame::CreateGameWindow( void )
 {
+#if defined( __WIIU__ ) && !defined( SWDS )
+	// HL2U: tell vgui's surface that the engine drives its input.
+	//
+	// sys_mainwind.cpp's CGame does this when it attaches the surface to its
+	// window (AttachToWindow( hWnd, true )). Until it is told, the surface
+	// feeds itself: CMatSystemSurface::RunFrame hands every event of the poll
+	// to vgui. DispatchAllStoredGameMessages below hands the same events to
+	// Key_Event, which also passes them to vgui - so every button press
+	// arrived twice and the menu's selection moved two items at a time.
+	// There is no window here; a null one is the surface's own spelling of
+	// "never generate input from RunFrame".
+	if ( g_pMatSystemSurface )
+	{
+		g_pMatSystemSurface->AttachToWindow( NULL, true );
+	}
+#endif
 	return true;
 }
 
