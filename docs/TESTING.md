@@ -358,6 +358,20 @@ issued once when the time is reached.
 - Map line: `d1_trainstation_01 engine cmdscript cmd_goto.txt`.
 - Implemented beside `padscript` in `platform/wiiu/inputsystem_wiiu.cpp`
   (`RunCmdScript`, called from `PollInputState`).
+- `hl2u_mem [label]` is a console command of the port's
+  (`src/engine/engine_launcher.cpp`): it logs
+  `HL2U: mem [label] largest block N MiB, total in 8 MiB chunks N MiB`, the
+  same line start-up prints. Put one before and one after a level change.
+- The intro owns the view of `d1_trainstation_01` until about 68 s, so a
+  `setpos` before that moves the player and shows nothing. `getpos` logs
+  where the player is (eye height, 64 above the `setpos` z).
+- `noclip` is a toggle, and a noclipping player does not fire triggers:
+  turn it off before a `setpos` into a `trigger_changelevel`.
+  `setpos -3104 -150 -60` is inside the one at the end of
+  `d1_trainstation_01`.
+- `ent_fire <name> <input>` reaches the map's own logic, for example
+  `ent_fire gordon_cop_template ForceSpawn` to have Barney in the corridor
+  at (-3985, -522) without playing up to him.
 
 
 Two census lines print with the frame report and are the first thing to read

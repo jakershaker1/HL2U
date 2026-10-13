@@ -46,6 +46,7 @@
 #include "materialsystem/imaterialsystem.h"
 #include "tier0/dbg.h"
 #include "tier0/icommandline.h"
+#include "tier1/convar.h"
 #include "tier1/interface.h"
 #include "tier1/strtools.h"
 #include "tier2/tier2.h"
@@ -387,6 +388,20 @@ extern "C" void HL2U_OnTraceInitReturn( const char *pszInit )
 // The engine path. Called by main() after the base group (cvar, filesystem)
 // is up, in place of everything the port's own path does after that.
 //-----------------------------------------------------------------------------
+// "hl2u_mem [label]": the heap, at any moment of a run.
+//
+// wiiu::reportMemory is called at fixed points of start-up; this is the same
+// line on demand - from the console or from a "cmdscript" - for comparing the
+// heap before and after a level change or a load:
+//
+//     HL2U: mem [after_changelevel] largest block 612 MiB, total in 8 MiB chunks 640 MiB
+//
+// It measures by allocating and freeing, so it costs a few milliseconds.
+CON_COMMAND( hl2u_mem, "Log the largest free block and the total free memory: hl2u_mem [label]" )
+{
+    wiiu::reportMemory( args.ArgC() > 1 ? args[1] : "hl2u_mem" );
+}
+
 int HL2U_RunEngine( bool bParkAfterHostInit, const char *pszMap )
 {
     g_bParkAfterHostInit = bParkAfterHostInit;
