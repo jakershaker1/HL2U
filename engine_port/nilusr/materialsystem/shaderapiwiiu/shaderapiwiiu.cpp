@@ -850,6 +850,31 @@ public:
     }
 
     //--------------------------------------------------------------------------
+    // HL2U (R18-V): CShaderAPIDx8::IsTranslucent / IsAlphaTested - the
+    // snapshot's alpha-blend and alpha-test enables. Both were stubs that
+    // answered false, so CMaterial::IsTranslucent was true only for a
+    // material carrying the $translucent flag: an $additive material, or any
+    // other whose shader simply enables blending, was opaque to the engine.
+    // The engine sorts by this, and for a brush model it decides whether the
+    // model is drawn at all - Mod_RecomputeTranslucency clears
+    // MODELFLAG_TRANSLUCENT every frame and sets it again from the
+    // materials, while the faces keep the SURFDRAW_TRANS the BSP gave them,
+    // and R_DrawBrushModel's opaque path skips those. The Breen-cast
+    // screens are such a model (docs/ENGINE_BRINGUP.md section 9.25).
+    //--------------------------------------------------------------------------
+    virtual bool IsTranslucent(StateSnapshot_t id) const override
+    {
+        const gx2::ShadowState_t* pState = g_Snapshots.Get((int)id);
+        return pState && pState->m_bBlend != 0;
+    }
+
+    virtual bool IsAlphaTested(StateSnapshot_t id) const override
+    {
+        const gx2::ShadowState_t* pState = g_Snapshots.Get((int)id);
+        return pState && pState->m_bAlphaTest != 0;
+    }
+
+    //--------------------------------------------------------------------------
     // Snapshots and passes
     //
     // The shape of this is set by the material system, not by us: it binds a

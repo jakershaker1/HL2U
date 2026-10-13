@@ -5673,3 +5673,77 @@ Base is 33002dc; the map line is `d1_trainstation_01 freeze`.
 - Any model with inline `Quaternion64` data on screen (pigeon, seagull,
   headcrab, scanner props).
 - Animations that are both inline and sectioned: one in the stock set.
+
+### 9.25 The Breen-cast screens: a material's translucency comes from its snapshot (2026-10-13)
+
+The jumbotron over the platform showed nothing: the housing was there and
+the screens were not.
+
+#### What was and was not happening
+
+- The camera view was rendered. Each frame the backend got 12 to 14 draws on
+  the 256x256 `_rt_Camera` target: Breen's face, eyes, clothes, the wall
+  behind him. (Before section 9.23 that view was the frame's first and was
+  lost; the screens were missing for a second reason as well.)
+- The `func_monitor` brush (model `*34`, 26 faces, materials
+  `dev/dev_combinemonitor_3` and `_b`) reached `C_BaseEntity::DrawBrushModel`
+  and `R_DrawBrushModel`. The backend got no draw for it.
+
+#### Cause
+
+- `IShaderAPI::IsTranslucent( snapshot )` and `IsAlphaTested( snapshot )`
+  were stubs that answered false. On DX9 they return the snapshot's
+  alpha-blend and alpha-test enables, and `CMaterial::IsTranslucent` is
+  mostly that answer. So the only translucent materials were those with the
+  `$translucent` flag.
+- The monitor materials are `UnlitTwoTexture` with `$additive`, and the port
+  mapped `UnlitTwoTexture` onto its `UnlitGeneric` stand-in, which did not
+  read `$additive` at all.
+- vbsp marks an additive face `SURF_TRANS`, so the faces carry
+  `SURFDRAW_TRANS`. `Mod_RecomputeTranslucency` clears the model's
+  `MODELFLAG_TRANSLUCENT` every frame and sets it again from the materials.
+  With no material translucent the model took `R_DrawBrushModel`'s opaque
+  path, and that path skips `SURFDRAW_TRANS` faces. Nothing was drawn.
+
+#### Fix
+
+- The backend answers `IsTranslucent` and `IsAlphaTested` from the snapshot
+  (two fields added to `ShadowState_t`).
+- `UnlitTwoTexture` is a shader of its own (`wiiu_modulate.cpp`), with
+  Valve's blend rules and modulation colour. It draws with the sprite
+  program, texel times vertex colour times a constant, so a screen has its
+  picture, its `$color` tint and its additive blend.
+
+Seen after it: Breen's face on the jumbotron from the platform, 900 units
+away, with a scripted pad looking up at it.
+
+#### What is still missing
+
+- `$texture2`, the scan lines. Sampling a second texture needs a Latte
+  shader of its own and a registry row.
+- Both texture transforms, fog, sRGB and the cloak pass of
+  `UnlitTwoTexture`.
+- `MonitorScreen` (`dev/dev_tvmonitor2a`) has no shader here and still falls
+  to the wireframe. No monitor in this map uses it.
+- `UnlitGeneric` with `$additive` is still opaque: the stand-in was left
+  alone because it is being changed elsewhere.
+- Breen's eyes are plain white on the screen, as every character's are.
+
+#### Default path A/B (no `engine` word)
+
+Base is 9bb07e8; the map line is `d1_trainstation_01 freeze`.
+
+- **Log:** 1299 lines against 1301. The shader census names
+  `UnlitTwoTextureWiiU` for `overlays/shorewave*`, which was counted under
+  `TexturedWiiU`.
+- **Screenshot:** 1562 pixels differ in the game's picture, all inside the
+  box that holds the two animated citizens.
+
+#### Not verified
+
+- Every other material whose shader enables blending without the
+  `$translucent` flag now sorts as translucent on the engine path, as on a
+  PC. Nothing wrong was seen between the train and the fence by the
+  vortigaunt; the rest of the level was not walked.
+- The small monitors (`dev_tvmonitor1a`, the security camera) and the screen
+  seen from close by.

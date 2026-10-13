@@ -121,10 +121,110 @@ DEFINE_FALLBACK_SHADER( DecalModulate, ModulateWiiU )
 DEFINE_FALLBACK_SHADER( Sky, UnlitGeneric )
 
 //-----------------------------------------------------------------------------
-// UnlitTwoTexture blends two textures with no lighting - 1.3% of the game's
-// materials, mostly overlays and weapon screens. The second texture is not
-// sampled here, so the surface renders as its first texture alone: dimmer or
-// flatter than intended, but in the right place with the right silhouette,
-// which is a better failure than the error material.
+// HL2U (R18-V): UnlitTwoTexture - monitors, overlays, weapon screens.
+//
+// Valve's unlittwotexture_dx9.cpp: base texel * second texel * modulation
+// colour, with the blend chosen from $additive and from whether anything is
+// translucent. It used to be an alias of the port's UnlitGeneric stand-in,
+// which looks close enough on an opaque surface and is fatal on an additive
+// one: the stand-in ignored $additive, so the material did not report itself
+// translucent, the engine did not flag a brush model built from it
+// MODELFLAG_TRANSLUCENT, and R_DrawBrushModel's opaque path skipped every one
+// of its faces - which the BSP does mark SURFDRAW_TRANS. That is why the
+// Breen-cast screens (dev/dev_combinemonitor_*, func_monitor) were not drawn
+// at all (docs/ENGINE_BRINGUP.md section 9.25).
+//
+// The blend rules and the modulation are Valve's. The program is the sprite
+// one (texel * vertex colour * C1): what it lacks is the second texture, so a
+// monitor has its picture, its tint and its blend, and not its scan lines.
+// Sampling $texture2 needs a Latte shader of its own. The two texture
+// transforms, fog, sRGB and the cloak pass are not done either.
 //-----------------------------------------------------------------------------
-DEFINE_FALLBACK_SHADER( UnlitTwoTexture, UnlitGeneric )
+BEGIN_SHADER( UnlitTwoTextureWiiU, "Help for UnlitTwoTexture" )
+
+    BEGIN_SHADER_PARAMS
+        SHADER_PARAM( TEXTURE2, SHADER_PARAM_TYPE_TEXTURE, "shadertest/BaseTexture", "second texture" )
+        SHADER_PARAM( FRAME2, SHADER_PARAM_TYPE_INTEGER, "0", "frame number for $texture2" )
+        SHADER_PARAM( TEXTURE2TRANSFORM, SHADER_PARAM_TYPE_MATRIX, "center .5 .5 scale 1 1 rotate 0 translate 0 0", "$texture2 texcoord transform" )
+    END_SHADER_PARAMS
+
+    SHADER_INIT_PARAMS()
+    {
+    }
+
+    SHADER_INIT
+    {
+        if ( params[BASETEXTURE]->IsDefined() )
+        {
+            LoadTexture( BASETEXTURE );
+        }
+    }
+
+    SHADER_DRAW
+    {
+        SHADOW_STATE
+        {
+            pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
+
+            // Either a constant modulation or alpha in the texture. Valve also
+            // asks $texture2, which is not loaded here.
+            const bool bTranslucent = IsAlphaModulating() || TextureIsTranslucent( BASETEXTURE, true );
+            if ( bTranslucent )
+            {
+                if ( IS_FLAG_SET( MATERIAL_VAR_ADDITIVE ) )
+                {
+                    EnableAlphaBlending( SHADER_BLEND_SRC_ALPHA, SHADER_BLEND_ONE );
+                }
+                else
+                {
+                    EnableAlphaBlending( SHADER_BLEND_SRC_ALPHA, SHADER_BLEND_ONE_MINUS_SRC_ALPHA );
+                }
+            }
+            else
+            {
+                if ( IS_FLAG_SET( MATERIAL_VAR_ADDITIVE ) )
+                {
+                    EnableAlphaBlending( SHADER_BLEND_ONE, SHADER_BLEND_ONE );
+                }
+                else
+                {
+                    DisableAlphaBlending();
+                }
+            }
+
+            const bool bVertexColor = IS_FLAG_SET( MATERIAL_VAR_VERTEXCOLOR );
+            int nTexCoordDims = 2;
+            pShaderShadow->VertexShaderVertexFormat(
+                bVertexColor ? ( VERTEX_POSITION | VERTEX_COLOR ) : VERTEX_POSITION,
+                1, &nTexCoordDims, 0 );
+
+            // Static 0 reads the vertex colour, static 1 substitutes white.
+            pShaderShadow->SetVertexShader( "wiiu_sprite_vs", bVertexColor ? 0 : 1 );
+            pShaderShadow->SetPixelShader( "wiiu_sprite_ps", bVertexColor ? 0 : 1 );
+        }
+
+        DYNAMIC_STATE
+        {
+            if ( params[BASETEXTURE]->IsDefined() )
+            {
+                BindTexture( SHADER_SAMPLER0, BASETEXTURE, FRAME );
+            }
+            else
+            {
+                pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_WHITE );
+            }
+
+            // $color * $color2 and $alpha, the entity's modulation folded in:
+            // SetModulationPixelShaderDynamicState. C1, because the backend
+            // rewrites pixel C0 with the fog colour on every draw.
+            float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+            ComputeModulationColor( color );
+            pShaderAPI->SetPixelShaderConstant( 1, color, 1 );
+        }
+
+        Draw();
+    }
+
+END_SHADER
+
+DEFINE_FALLBACK_SHADER( UnlitTwoTexture, UnlitTwoTextureWiiU )

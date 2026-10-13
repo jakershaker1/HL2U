@@ -99,6 +99,12 @@ namespace gx2
         uint32_t m_bDepthTest;
         uint32_t m_nDepthFunc;          // GX2CompareFunction
 
+        // HL2U (R18-V): queried through IShaderAPI::IsTranslucent and
+        // IsAlphaTested( snapshot ), which is where CMaterial learns that a
+        // material blends - see the note in shaderapiwiiu.cpp.
+        uint32_t m_bBlend;
+        uint32_t m_bAlphaTest;
+
         // Applies every register in this snapshot to the current context.
         void Apply() const;
     };
