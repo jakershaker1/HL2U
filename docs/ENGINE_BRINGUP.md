@@ -5747,3 +5747,170 @@ Base is 9bb07e8; the map line is `d1_trainstation_01 freeze`.
   vortigaunt; the rest of the level was not walked.
 - The small monitors (`dev_tvmonitor1a`, the security camera) and the screen
   seen from close by.
+
+### 9.26 The level change, console commands, the menu's double step (2026-10-13)
+
+From the first full play-through of `d1_trainstation_01`. Four faults, one
+of them fixed by section 9.24's change before it was traced here.
+
+#### The level change killed the emulator: a zero-frame offset read byte-reversed
+
+Reported as "Cemu hangs at the level change; Task Manager cannot close it".
+The log of that run ends inside the load of `d1_trainstation_02`:
+
+```
+Loading game from //MOD/save/d1_trainstation_01.HL1...
+```
+
+That line is the last one Cemu had flushed, not the place. With
+`developer 2` the same run gets through `CSaveRestore::LoadAdjacentEnts`
+(55 entities transferred, the player last) and stops two lines later:
+
+```
+Transferring player (1)
+Loading: models/crow.mdl
+```
+
+On the test instance the emulator process then disappears; Windows logs
+Event 1000, exception `0xc0000005` in a module with no name (the
+recompiler's code). Same guest fault as the user's hang, a different way of
+dying.
+
+- **Cause.** `ByteswapMDLFile`'s zero-frame block read
+  `mstudioanimdesc_t::zeroframeindex` from the source file without swapping
+  it, then wrote the swapped frames at `animdesc + that offset`. For
+  `crow.mdl`'s first sequence the offset 1684 read as -1811546112. Whether a
+  bone's frames were written at all depended on its flags, also read
+  reversed: `BONE_HAS_SAVEFRAME_POS/ROT` (0x200000, 0x400000) land on
+  `BONE_USED_BY_VERTEX_LOD3/LOD4` (0x2000, 0x4000). The animation-only
+  models of section 9.24 have neither bit and nothing happened; `crow.mdl`
+  is a complete model with inline zero frames - 14 of 15 sequences, and all
+  22 bones carry both bits - so every one of its bones wrote several words
+  some 2 GiB away from the buffer.
+- **Why at the level change.** `d1_trainstation_01` has no birds.
+  `crow.mdl` is first loaded by `d1_trainstation_02`, late-precached just
+  after the transition. It was not a fault of the transition.
+- **Fix.** Commit 9bb07e8 (section 9.24) reads the offset, the count and the
+  bone flags with `SrcNative`. Nothing further was changed for this.
+- **Evidence.** Same script, four runs (`cmdscript`: teleport into the
+  `trigger_changelevel` on foot):
+
+  | build | result |
+  |---|---|
+  | HEAD | `d1_trainstation_02` runs, 60 frames a second |
+  | HEAD without the `studiobyteswap.cpp` change of 9bb07e8 | emulator dies at `Loading models/crow.mdl` |
+  | 33002dc + the script hook | emulator dies at the same line |
+  | HEAD, second run | as the first |
+
+At HEAD, in one process: the map's own `trigger_changelevel`, then `save`,
+then `map d1_trainstation_02` from the running map; and in a fresh process
+`load` of that save. All four complete.
+
+- The player crosses at (-3104, -150) in the old map and stands at
+  (-4256, -150) in the new one: the two `info_landmark`s are at x = -3104
+  and x = -4256, so the landmark arithmetic is right.
+- `changelevel d1_trainstation_02` (no landmark, no transition save) and
+  `changelevel2 d1_trainstation_02 trainstation_01_to_02` also complete.
+
+Memory, from `hl2u_mem` (largest free block / total free, MiB):
+
+| | largest | total |
+|---|---|---|
+| after `Host_Init` | 709 | 704 |
+| `d1_trainstation_01`, 70 s in | 435 | 432 |
+| after the level change | 363 | 368 |
+| after `map d1_trainstation_02` on top of that | 363 | 368 |
+| fresh process, `load` of the save made in `d1_trainstation_02` | 368 | 368 |
+
+The second map costs about 70 MiB more than the first. Loading it again
+costs nothing, and a fresh process that loads straight into it ends at the
+same figure, so that is the map's size and not a leak across the change.
+
+Not verified: the change after a real play-through (every run here
+teleported to the trigger within two minutes), `d1_trainstation_02` beyond
+its first room, and the user's own emulator instance.
+
+#### Server commands from the console did nothing
+
+`noclip`, `god`, `setpos`, `give` - no effect and no message, from the
+console and from a script.
+
+- **Cause.** `Cmd_ExecuteCommand` names the listen server's player as the
+  command client only for a command flagged `FCVAR_GAMEDLL`. On a PC each
+  DLL has its own tier1 and registers its commands with its own flag. Here
+  the engine, the client and the server are one image with one tier1 and
+  one `ConVar_Register` (the image has a single
+  `ConCommandBase::s_pConCommandBases` and a single `s_nCVarFlag`), run
+  once by whoever is first, so no command carries the flag. The command
+  client stayed -1, `UTIL_GetCommandClient()` returned NULL and each
+  command returned at its first line.
+- **Fix.** `nilusr/engine/cmd.cpp`, under `__WIIU__`: any command from the
+  console (`src_command`, not a dedicated server) sets the listen server's
+  player as the command client.
+- **Evidence.** `setpos` then `getpos`: before, the view stayed in the
+  train car; after, `getpos` reports the scripted position and the screen
+  shows it.
+- **Not looked at.** The other uses of `FCVAR_GAMEDLL` / `FCVAR_CLIENTDLL`.
+
+#### One press moved the menu two items
+
+- **Cause.** Every button event reached vgui twice.
+  `sys_mainwind.cpp`'s `CGame` attaches vgui's surface to its window with
+  `bLetAppDriveInput = true`; the stub `CGame` this console builds
+  (`sys_stubwind.cpp`) never did. So `CMatSystemSurface::RunFrame` handed
+  each poll's events to vgui itself, and `DispatchAllStoredGameMessages` ->
+  `Key_Event` (section 9.20) handed vgui the same events again.
+- **Fix.** The stub's `CreateGameWindow` calls
+  `g_pMatSystemSurface->AttachToWindow( NULL, true )`: the surface's own
+  spelling of "the application drives input".
+- **A second copy, in gameui.** `CGameMenu::OnKeyCodePressed` has the PC's
+  Steam Controller navigation, which moves the selection on the Pressed.
+  `vguimatsurface/Input.cpp` also turns every press into a Typed on this
+  console, and `Menu::OnKeyCodeTyped` moves the selection on that. The
+  Pressed block is skipped under `__WIIU__`; the Typed path is the one the
+  menu's key repeat uses.
+- **Evidence.** Pause menu, d-pad down three times and up once. Before:
+  Resume Game, Load Game, Options, Load Game. After: Console, Resume Game,
+  New Game, Resume Game. Six downs and A open Options, once.
+- Key bindings were not doubled: `Key_Event` ran once per event, only vgui
+  received the second copy. Not re-measured in the game.
+
+#### No Achievements entry
+
+`CBasePanel::RecursiveLoadGameMenu` skips the item whose command is
+`OpenAchievementsDialog` under `__WIIU__`. The dialog is built on Steam's
+stats interface, there is no Steam here, and opening it crashed. The crash
+itself was not traced. `GameMenu.res` comes out of the VPKs, which now win
+over loose files, so the entry is dropped in code. Checked on the pause
+menu; the menu at start-up was not looked at.
+
+#### The Options dialog, as far as a scripted pad reaches
+
+Tabs present: Difficulty, Keyboard, Mouse, Audio, Video. With the tab strip
+focused, d-pad left and right change tab and B closes. All five open and
+draw; no crash, and the game runs on after the dialog closes.
+
+- The Video tab's "HUD Aspect Ratio" box is empty.
+- The Keyboard tab lists PC keys beside the pad's buttons.
+- The Mouse tab was left in: it also holds "Enable the gamepad" and the
+  stick sensitivity and invert settings.
+- **Not tested:** anything inside a tab - changing a value, OK and Apply,
+  "Advanced...", "Adjust brightness levels...", "Edit key", the drop-down
+  lists.
+
+#### The rotated props, checked on screen
+
+Section 9.24's fix, looked at in the level: the suitcase a citizen holds in
+the train car hangs from his hand by its handle; the suitcases stacked on
+the luggage cart lie flat; the double door in the station corridor is
+closed and flush; Barney's helmet (spawned with
+`ent_fire gordon_cop_template ForceSpawn`) sits on his head, from the front
+and from behind. Not seen: the luggage the citizens drop on the platform, a
+door while it swings, and the faceplate in Barney's hand during his scene.
+There are no pictures of these from before the fix.
+
+#### Tools added
+
+- `cmdscript <file>` in `hl2u_map.txt`: timed console commands
+  (docs/TESTING.md section 4.1).
+- `hl2u_mem [label]`: the `HL2U: mem [...]` line on demand.
