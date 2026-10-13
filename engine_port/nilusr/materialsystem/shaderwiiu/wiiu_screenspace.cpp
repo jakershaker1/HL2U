@@ -15,8 +15,8 @@
 //     bloomadd_ps20: HL2's non-HDR bloom (Generate8BitBloomTexture:
 //     full frame -> _rt_SmallFB0 (downsample), -> _rt_SmallFB1 (blur X),
 //     -> _rt_SmallFB0 (blur Y), then dev/bloomadd adds it to the frame).
-//     IntroScreenSpaceEffect: the G-Man opening of d1_trainstation_01 (mode 5's
-//     HSV adjustment is the one thing not done - see ss_intro5).
+//     IntroScreenSpaceEffect: the G-Man opening of d1_trainstation_01 (mode 5 with
+//     its HSV step, ss_intro5).
 //   Executed only on rare paths, simplified:
 //     Engine_Post: the client uses it only for colour correction or (360-only)
 //     software AA; this is its bloom term - no AA, no 3D colour lookups.

@@ -1,4 +1,4 @@
-; ss_intro5.psh - IntroScreenSpaceEffect, MODE 5: the scene where it is lit, otherwise the G-Man layer (HSV adjustment not done).
+; ss_intro5.psh - IntroScreenSpaceEffect, MODE 5: the scene where it is lit, otherwise the G-Man layer (with Valve's HSV step).
 ;
 ; Valve's IntroScreenSpaceEffect_ps2x.fxc. The opening sequence (script_intro,
 ; viewrender.cpp) renders the world twice - the player's view into the first
@@ -26,18 +26,44 @@
     0  SAMPLE R1.xyzw, R0.xy0x, t0, s0
     1  SAMPLE R2.xyzw, R0.xy0x, t1, s1
 01 ALU:
-    2  x: ADD R3.x, 0.0f, -R1.x
-    3  x: CNDGT R4.x, R1.x, 1.0f, 0.0f
-    4  x: ADD R5.x, 1.0f, -R4.x
-    5  x: MUL R6.x, R1.x, R4.x
-       y: MUL R6.y, R1.y, R4.x
-       z: MUL R6.z, R1.z, R4.x
-    6  x: MULADD R7.x, R2.x, R5.x, R6.x
-       y: MULADD R7.y, R2.y, R5.x, R6.y
-       z: MULADD R7.z, R2.z, R5.x, R6.z
-    7  x: MOV R20.x, R7.x
-       y: MOV R20.y, R7.y
-       z: MOV R20.z, R7.z
+    2  x: MAX R3.x, R2.x, R2.y
+    3  x: MAX R3.x, R3.x, R2.z
+    4  y: MIN R3.y, R2.x, R2.y
+    5  y: MIN R3.y, R3.y, R2.z
+    6  z: ADD R3.z, R3.x, -R3.y
+    7  w: MAX R3.w, R3.z, (0x358637BD, 0.000001f)
+    8  t: RECIP_IEEE R4.x, R3.w
+    9  y: MAX R4.y, R3.x, (0x358637BD, 0.000001f)
+    10 t: RECIP_IEEE R4.z, R4.y
+    11 x: MUL R5.x, R3.z, R4.z
+    12 y: ADD R5.y, R3.x, (0xBF000000, -0.5f)
+    13 z: ADD R5.z, 1.0f, R5.y
+    14 w: ADD R5.w, 1.0f, -R5.y
+    15 x: MUL R6.x, R3.x, R5.z
+    16 y: MUL R6.y, R5.x, R5.w
+    17 z: ADD R6.z, 1.0f, -R6.y
+    18 z: MUL R6.z, R6.x, R6.z
+    19 w: MUL R6.w, R6.x, R6.y
+    20 x: ADD R7.x, R2.x, -R3.y
+       y: ADD R7.y, R2.y, -R3.y
+       z: ADD R7.z, R2.z, -R3.y
+    21 x: MUL R7.x, R7.x, R4.x
+       y: MUL R7.y, R7.y, R4.x
+       z: MUL R7.z, R7.z, R4.x
+    22 x: MULADD R8.x, R7.x, R6.w, R6.z
+       y: MULADD R8.y, R7.y, R6.w, R6.z
+       z: MULADD R8.z, R7.z, R6.w, R6.z
+    23 x: CNDGT R9.x, R1.x, 1.0f, 0.0f
+    24 y: ADD R9.y, 1.0f, -R9.x
+    25 x: MUL R10.x, R1.x, R9.x
+       y: MUL R10.y, R1.y, R9.x
+       z: MUL R10.z, R1.z, R9.x
+    26 x: MULADD R11.x, R8.x, R9.y, R10.x
+       y: MULADD R11.y, R8.y, R9.y, R10.y
+       z: MULADD R11.z, R8.z, R9.y, R10.z
+    27 x: MOV R20.x, R11.x
+       y: MOV R20.y, R11.y
+       z: MOV R20.z, R11.z
        w: MOV R20.w, C1.x
 02 EXP_DONE: PIX0, R20.xyzw
 END_OF_PROGRAM

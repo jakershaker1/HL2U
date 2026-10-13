@@ -556,7 +556,7 @@ none). Same method: Valve's `stdshaders` original transcribed into
 | `ParticleSphere` (1) | `wiiu_particlesphere.cpp` | `particlesphere.vsh/psh` | complete |
 | `Occlusion` (1) | `wiiu_occlusion.cpp` | the vertex-colour program | complete (every write off) |
 | non-HDR bloom: `Downsample_nohdr`, `BlurFilterX/Y`, `screenspace_general` (bloomadd) | `wiiu_screenspace.cpp` | `ssfx.vsh` + `ss_*.psh` | exact; this is what HL2 runs with HDR off |
-| `IntroScreenSpaceEffect` (1) | same | `ss_intro0..8.psh` | the G-Man opening; all nine modes, mode 5 without its HSV step |
+| `IntroScreenSpaceEffect` (1) | same | `ss_intro0..8.psh` | the G-Man opening; all nine modes, mode 5 with its HSV step |
 | `MotionBlur`, `Engine_Post` | same | `ss_motion1..3`, `ss_engine_post` | MotionBlur exact; Engine_Post is its bloom term (no 3D colour-correction lookups, no 360 software AA) |
 | `Downsample`, `floattoscreen`, `floatcombine`, `screenspace_general` luminance_compare / constant_color | same | `ss_downsample_avg`, `ss_copy`, `ss_floatcombine`, `ss_lumcompare`, `ss_constant` | HDR-only paths (below): stand-ins so the materials resolve |
 
