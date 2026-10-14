@@ -81,6 +81,7 @@ namespace gx2
         for (int i = 0; i < MAX_TEXTURES; ++i)
         {
             m_SourceFormats[i] = -1;
+            m_DecodedCubeFormat[i] = 0;
         }
     }
 
@@ -162,6 +163,28 @@ namespace gx2
             WHBLogPrintf("HL2U: texture pool exhausted (%d slots) - cannot allocate %ux%u",
                          MAX_TEXTURES, width, height);
             return result;
+        }
+
+        // HL2U (R21-P): a block-compressed cubemap is stored decoded, as
+        // R8G8B8A8. Under Cemu 2.6 a linear BC cube's slices are fetched at
+        // four times the stride GX2CalcSurfaceSizeAndAlignment gives them
+        // (pitch x height in texel rows rather than block rows), so every
+        // face after the first was read from past the end of the image: the
+        // rainbow patches and purple tint on the train car's seats and rails
+        // (environment maps/train_01, a 32x32 DXT1 cube), different from run
+        // to run with whatever followed the image in memory. Shown by
+        // filling the memory after the image with magenta (the reflections
+        // turned magenta) and by placing the faces at the 4x stride (they
+        // turned right). An uncompressed texel is its own element, so the two
+        // readings agree, and this is right on hardware too. Cubes are few
+        // and small (a map's are 32x32), so the extra memory is a few MB.
+        m_DecodedCubeFormat[nSlot] = 0;
+        if (bCubemap && ((format & 0xFFu) == 0x31 || (format & 0xFFu) == 0x32 ||
+                         (format & 0xFFu) == 0x33))
+        {
+            m_DecodedCubeFormat[nSlot] = format;
+            format = (format & 0x400u) ? (uint32_t)GX2_SURFACE_FORMAT_SRGB_R8_G8_B8_A8
+                                       : (uint32_t)GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
         }
 
         GX2Texture* pTexture = (GX2Texture*)memalign(64, sizeof(GX2Texture));
@@ -292,6 +315,135 @@ namespace gx2
             case 0x35: return 16;  // BC5
             default:   return 0;
             }
+        }
+
+        //--------------------------------------------------------------------
+        // HL2U (R21-P): BC1/BC2/BC3 to R8G8B8A8, for cubemaps (see
+        // AllocateTexture). The block data is the PC's: its 16- and 32-bit
+        // fields are little-endian, and are read here byte by byte so the
+        // host's byte order does not enter into it.
+        //--------------------------------------------------------------------
+        void DecodeBCColour(const uint8_t* b, bool bFourColour, uint8_t out[16][4])
+        {
+            const uint32_t c0 = (uint32_t)b[0] | ((uint32_t)b[1] << 8);
+            const uint32_t c1 = (uint32_t)b[2] | ((uint32_t)b[3] << 8);
+            uint8_t pal[4][4];
+            for (int i = 0; i < 2; ++i)
+            {
+                const uint32_t c = i ? c1 : c0;
+                const uint32_t r = (c >> 11) & 31, g = (c >> 5) & 63, bl = c & 31;
+                pal[i][0] = (uint8_t)((r << 3) | (r >> 2));
+                pal[i][1] = (uint8_t)((g << 2) | (g >> 4));
+                pal[i][2] = (uint8_t)((bl << 3) | (bl >> 2));
+                pal[i][3] = 255;
+            }
+            if (bFourColour || c0 > c1)
+            {
+                for (int k = 0; k < 3; ++k)
+                {
+                    pal[2][k] = (uint8_t)((2 * pal[0][k] + pal[1][k]) / 3);
+                    pal[3][k] = (uint8_t)((pal[0][k] + 2 * pal[1][k]) / 3);
+                }
+                pal[2][3] = 255;
+                pal[3][3] = 255;
+            }
+            else
+            {
+                for (int k = 0; k < 3; ++k)
+                {
+                    pal[2][k] = (uint8_t)((pal[0][k] + pal[1][k]) / 2);
+                    pal[3][k] = 0;
+                }
+                pal[2][3] = 255;
+                pal[3][3] = 0;
+            }
+            const uint32_t bits = (uint32_t)b[4] | ((uint32_t)b[5] << 8) |
+                                  ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24);
+            for (int i = 0; i < 16; ++i)
+            {
+                memcpy(out[i], pal[(bits >> (2 * i)) & 3], 4);
+            }
+        }
+
+        // One level, tightly packed, into w x h R8G8B8A8 texels. False for a
+        // format it does not decode.
+        bool DecodeBCToRGBA8(uint32_t nFormat, const uint8_t* pSrc, uint32_t nSrcSize,
+                             uint32_t w, uint32_t h, uint8_t* pDst)
+        {
+            const uint32_t nKind = nFormat & 0xFFu;
+            if (nKind != 0x31 && nKind != 0x32 && nKind != 0x33)
+            {
+                return false;
+            }
+            const uint32_t nBlockBytes = BytesPerBlock(nFormat);
+            const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+            for (uint32_t by = 0; by < bh; ++by)
+            {
+                for (uint32_t bx = 0; bx < bw; ++bx)
+                {
+                    const uint32_t nOff = (by * bw + bx) * nBlockBytes;
+                    if (nOff + nBlockBytes > nSrcSize)
+                    {
+                        return true;    // a short source leaves the rest as it was
+                    }
+                    const uint8_t* b = pSrc + nOff;
+                    uint8_t texel[16][4];
+                    if (nKind == 0x31)
+                    {
+                        DecodeBCColour(b, false, texel);
+                    }
+                    else if (nKind == 0x32)
+                    {
+                        DecodeBCColour(b + 8, true, texel);
+                        for (int i = 0; i < 16; ++i)
+                        {
+                            const uint32_t a = (b[i / 2] >> (4 * (i & 1))) & 15;
+                            texel[i][3] = (uint8_t)(a * 17);
+                        }
+                    }
+                    else
+                    {
+                        DecodeBCColour(b + 8, true, texel);
+                        uint32_t a[8];
+                        a[0] = b[0];
+                        a[1] = b[1];
+                        if (a[0] > a[1])
+                        {
+                            for (int k = 1; k < 7; ++k)
+                            {
+                                a[k + 1] = ((7 - k) * a[0] + k * a[1]) / 7;
+                            }
+                        }
+                        else
+                        {
+                            for (int k = 1; k < 5; ++k)
+                            {
+                                a[k + 1] = ((5 - k) * a[0] + k * a[1]) / 5;
+                            }
+                            a[6] = 0;
+                            a[7] = 255;
+                        }
+                        uint64_t bits = 0;
+                        for (int k = 0; k < 6; ++k)
+                        {
+                            bits |= (uint64_t)b[2 + k] << (8 * k);
+                        }
+                        for (int i = 0; i < 16; ++i)
+                        {
+                            texel[i][3] = (uint8_t)a[(bits >> (3 * i)) & 7];
+                        }
+                    }
+                    for (int i = 0; i < 16; ++i)
+                    {
+                        const uint32_t x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+                        if (x < w && y < h)
+                        {
+                            memcpy(pDst + (y * w + x) * 4, texel[i], 4);
+                        }
+                    }
+                }
+            }
+            return true;
         }
 
         //--------------------------------------------------------------------
@@ -490,6 +642,30 @@ namespace gx2
         {
             WHBLogPrintf("HL2U: upload into tiled texture %u (a render target) refused", nID);
             return;
+        }
+
+        // HL2U (R21-P): a block-compressed cube's data is decoded here into
+        // the R8G8B8A8 it is stored as (AllocateTexture).
+        struct DecodeBuffer_t
+        {
+            uint8_t* m_p;
+            DecodeBuffer_t() : m_p(NULL) {}
+            ~DecodeBuffer_t() { free(m_p); }
+        } decoded;
+        const int nDecodeSlot = SlotForID(nID);
+        if (nDecodeSlot >= 0 && m_DecodedCubeFormat[nDecodeSlot] != 0)
+        {
+            const uint32_t w = (pTexture->surface.width >> nLevel) ? (pTexture->surface.width >> nLevel) : 1u;
+            const uint32_t h = (pTexture->surface.height >> nLevel) ? (pTexture->surface.height >> nLevel) : 1u;
+            decoded.m_p = static_cast<uint8_t*>(malloc((size_t)w * h * 4));
+            if (!decoded.m_p ||
+                !DecodeBCToRGBA8(m_DecodedCubeFormat[nDecodeSlot],
+                                 static_cast<const uint8_t*>(pData), nDataSize, w, h, decoded.m_p))
+            {
+                return;
+            }
+            pData = decoded.m_p;
+            nDataSize = w * h * 4;
         }
 
         // mipLevelOffset does NOT start at level 1.

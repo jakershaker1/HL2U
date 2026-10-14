@@ -231,6 +231,11 @@ namespace gx2
         // Also parallel to m_Textures; -1 means never set.
         int m_SourceFormats[MAX_TEXTURES];
 
+        // HL2U (R21-P): parallel to m_Textures. A block-compressed cubemap is
+        // stored decoded to R8G8B8A8; this is the GX2 BC format its uploads
+        // arrive in, or 0. See AllocateTexture.
+        uint32_t m_DecodedCubeFormat[MAX_TEXTURES];
+
         // First free slot, or -1.
         int FindFreeSlot() const;
 

@@ -909,6 +909,19 @@ against a tiled layout.
   Z-up world convention do not match GX2's `+X,-X,+Y,-Y,+Z,-Z` — expect to swap
   faces, and expect a wrong swap to look like *plausible* reflections pointing
   the wrong way.
+- **A block-compressed cube is stored decoded** (R21-P, 2026-10-14). Under Cemu
+  2.6 a linear BC cube's slices are fetched at four times the stride
+  `GX2CalcSurfaceSizeAndAlignment` gives them (pitch × height in texel rows,
+  not block rows), so every face after the first came from past the end of the
+  image: rainbow patches and a purple tint, different on every run, on the
+  train car's seats and rails (`environment maps/train_01`, 32×32 DXT1). Found
+  by filling the memory after the image with magenta (the reflections turned
+  magenta) and by placing the faces at the 4× stride (they turned right).
+  `AllocateTexture` now allocates a BC1/2/3 cube as R8G8B8A8 and
+  `UploadTextureLevel` decodes each face into it (`DecodeBCToRGBA8`, reading
+  the little-endian blocks byte by byte). An uncompressed texel is its own
+  element, so both readings agree — right on hardware too. The cost is 4–8×
+  the memory of a few small cubes.
 
 ### 7.3 Samplers
 
