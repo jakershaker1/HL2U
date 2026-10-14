@@ -334,7 +334,17 @@ bool CLinuxFont::CreateFromMemory(const char *windowsFontName, void *data, int d
 			// Full bounding box ascent and descent:
 			//   ( a * b ) / 0x10000. y_scale is 16.16.
 			//$ ascender = FT_MulFix( m_face->bbox.yMax, m_face->size->metrics.y_scale );
+#ifdef __WIIU__
+			// HL2U: the font's own descender, not the bounding box's. DejaVu Sans'
+			// bbox reaches -0.46 em (stacked diacritics) while the real descender is
+			// -0.24 em, so the size search below (grow the em until ascent + descent
+			// fits the requested height) stopped at an em 20% smaller than the
+			// Windows font the .res files were laid out for: every label, button and
+			// menu entry came out small against its widget. See ENGINE_BRINGUP 9.28.
+			descender = m_face->size->metrics.descender;
+#else
 			descender = FT_MulFix( m_face->bbox.yMin, m_face->size->metrics.y_scale );
+#endif
 
 			// Metrics ascent and descent
 			ascender = m_face->size->metrics.ascender;

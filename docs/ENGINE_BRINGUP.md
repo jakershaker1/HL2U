@@ -6022,3 +6022,33 @@ There are no pictures of these from before the fix.
   with no owner). Resolution and Aspect Ratio each list one usable entry here.
   Not tried: Difficulty radio buttons, Mouse page (same code path as Audio),
   OK/Start after a changed value, the Gamma dialog.
+
+### 9.28 The font: DejaVu at 80% of the intended size (2026-10-14)
+
+"The font has been bothering me this whole time. Nothing is aligned properly."
+
+- **What the engine uses.** Valve's Linux font path (`linuxfont.cpp`): every
+  scheme font (Tahoma, Verdana, Trebuchet, ...) resolves to
+  `platform/resource/linux_fonts/dejavusans.ttf` (bold/oblique variants,
+  Liberation Mono for Courier New), FreeType from the portlibs. That is
+  Valve's own Linux behaviour, not a lookup failure; DejaVu is a Verdana-class
+  face, so widths are close to what the layouts expect.
+- **Cause.** `CreateFromMemory` grows the em until `ascent + descent` equals
+  the requested height, taking the descent from the face's *bounding box*.
+  DejaVu's bbox reaches -948/2048 em (stacked diacritics); its real descender is
+  -0.24 em. Logged per font (`FT_Set_Pixel_Sizes` result against the request):
+  requested 18 -> 12 px em, 13 -> 9, 27 -> 19, 48 -> 34, i.e. an em 20-30%
+  below what a Windows font of that cell height has. Text was small against
+  every widget (labels short of their boxes, descriptions fitting on one line
+  where PC wraps them) and, at 8-9 px, hinted advances rounded to whole pixels
+  (`e` 6, `t` 4, `r` 4, `n` 6 px) gave visibly uneven gaps ("CON SOLE").
+  Glyph bitmaps, bearings (`bitmap_left` equals the ABC `a` everywhere logged),
+  row pitch and the space glyph's empty bitmap were all correct.
+- **Fix.** `__WIIU__`: use `size->metrics.descender`. The em for a requested 18
+  px cell is now about 14 px; rounding error per glyph shrinks accordingly.
+- **Evidence.** Before/after of the Options dialog and main menu: the menu
+  entries sit on one baseline and left edge, the Difficulty descriptions wrap
+  to two lines as on a PC, tab labels fill their tabs.
+- **Not done.** Advances are still integers (hinting on, positions whole
+  pixels, as on Windows); sub-pixel layout would touch every text path in
+  `MatSystemSurface.cpp`. The HalfLife2 icon font and the logo are unaffected.
