@@ -1,8 +1,14 @@
 # Testing HL2U
 
-How to build the port, verify what currently works, and triage a crash when it
-does not. Read [What success looks like](#5-what-success-looks-like) first —
-the port is early, and knowing what it is *not* yet supposed to do saves time.
+How to build the port, run it, verify what currently works, and triage a crash
+when it does not.
+
+**Two paths share one image.** The *engine path* (the word `engine` in
+`hl2u_map.txt`) runs Valve's real engine and is what the project is aimed at:
+see [4.0 Running the engine path](#40-running-the-engine-path) and
+[4.3 Cemu instances](#43-cemu-instances-for-parallel-testing). The *default
+path* (no `engine` word) is the port's own renderer; section 5 below was written
+for its earliest bring-up screen and is labelled as such.
 
 If you are chasing a crash, jump to [Triaging a crash](#6-triaging-a-crash);
 that workflow resolved every failure during bring-up.
@@ -36,7 +42,10 @@ cmake --build build -j8
 
 Or just `./tools/build_wiiu.sh`.
 
-**Expected:** 21 targets, no errors, ~1–2 min on 8 cores.
+**Expected:** no errors and the two final lines below. The "21 targets,
+~1-2 min on 8 cores" this section used to give was measured before the real
+engine was linked in (ENGINE_BRINGUP §9.13); no doc records a from-scratch time
+since, and a changed compiler flag needs a full rebuild (docs/BUILD.md).
 
 ```
 [100%] Built target hl2u
@@ -47,9 +56,9 @@ Artifacts in `build/engine_port/`:
 
 | File | Size | Use |
 |---|---|---|
-| `hl2u.rpx` | ~2.9 MB | Cemu, or `sd:/wiiu/apps/hl2u/` |
-| `hl2u.wuhb` | ~2.9 MB | Aroma / Wii U Menu bundle |
-| `hl2u.elf` | ~51 MB | symbols for debugging; not deployed |
+| `hl2u.rpx` | 21.1 MB (build listed 2026-10-13) | Cemu, or `sd:/wiiu/apps/hl2u/` |
+| `hl2u.wuhb` | 21.1 MB (same) | Aroma / Wii U Menu bundle |
+| `hl2u.elf` | 651 MB (same; with debug info) | symbols for debugging; not deployed |
 
 ### Build-level checks worth running
 
@@ -63,8 +72,11 @@ powerpc-eabi-nm -C build/engine_port/hl2u.elf | grep '_reg$' | sort
 powerpc-eabi-nm -C -u build/engine_port/hl2u.elf
 ```
 
-**36 registrations** is current and correct, and each version *string* must
-appear exactly once. Two registrations of one string means the winner depends
+**36 registrations** was the count when this was written (before the engine
+was linked; not re-counted since), and each version *string* must
+appear exactly once. `python tools/interface_audit.py build/engine_port/hl2u.elf`
+(section 9) is the check that matters; ENGINE_BRINGUP §9.13 and §9.8 record it
+passing (170/170 and 172/172 at the points named there). Two registrations of one string means the winner depends
 on static-initialiser order — that is a real bug, not a style issue.
 
 (It was 26 until the port started supplying the engine interfaces gameui is
@@ -101,12 +113,32 @@ With HL2 content on the card the directory also needs the port's
 at the filesystem group with "gameinfo.txt is missing". The port writes
 `hl2u_fs_probe.txt` into the directory and reads it back.
 
-> No HL2 content is needed yet, and mounting it would not help — the renderer
-> cannot draw geometry. See [section 5](#5-what-success-looks-like).
+> The text above is the minimum for the bring-up screens of section 5. For
+> anything real, the card needs the full stock PC `hl2/` content plus
+> `platform/` (README, "Assets are expected at ...") and the port's
+> `gameinfo.txt`.
 
 ---
 
 ## 4. Run it
+
+### 4.0 Running the engine path
+
+1. Card contents as in section 3 and the README: stock PC `hl2/` content,
+   `platform/` copied to `sd:/wiiu/hl2u/platform/`, and
+   `assets/gameinfo/gameinfo.txt` as `sd:/wiiu/hl2u/gameinfo.txt`.
+2. `sd:/wiiu/hl2u/hl2u_map.txt` holds one line, e.g.
+   `d1_trainstation_01 engine` (section 4.1 for the words, and for which of
+   them the engine path reads).
+3. Run `hl2u.rpx` under Cemu (Option A below). Timing in the recorded runs:
+   about 50 s to the first map frame under the interpreter (CPU-mode table
+   below).
+4. Read the log: the engine path prints `HL2U: engine: ...` lines from
+   `src/engine/engine_launcher.cpp` (app system group, `SetStartupInfo`,
+   `+map`, ConVar count, `engine group Run() -> N`), then the engine's own
+   console output (routed to the log), then `HL2U: mem [...]` heap lines.
+   `host_initialized == true` and the map load are in ENGINE_BRINGUP §9.14 and
+   §9.15.
 
 ### Option A — Cemu
 
@@ -260,6 +292,16 @@ and nothing else. So a one-line file on the card does the job instead —
 **`sd:/wiiu/hl2u/hl2u_map.txt`** (under Cemu:
 `%APPDATA%\Cemu\sdcard\wiiu\hl2u\hl2u_map.txt`).
 
+**Which path reads which word.** The engine path (`engine` present) is entered
+from `main()` before the default path's flag parsing, and acts on only these
+words (found in `main.cpp`, `engine_launcher.cpp`, `appsystem_group.cpp` and
+`inputsystem_wiiu.cpp`): the map name, `engine`, `enginepark`, `padscript`,
+`cmdscript` and `vguimessages`. Every other word below (`freeze`, `lookat`,
+`nopvs`, `noskin`, the bone probes, `uitest`, ...) is read by the default path
+only. (`freeze` is parsed at `main.cpp` line 2087, after the engine path has
+already returned.) `enginepark` holds the engine inside `Sys_InitGame` once
+`Host_Init` has returned, for inspecting that point.
+
 The first token is a bare map name; the rest are flags, in any order:
 
 ```
@@ -297,8 +339,18 @@ background01 nopvs freeze
 | `cmdscript <file>` | **Engine path only.** Issues console commands at set times from a text file in the card's `wiiu/hl2u` directory (format below) - the way to reach a place in a level without walking there. Each goes into the engine's command buffer through `IVEngineClient::ClientCmd_Unrestricted`, as if typed at the console. The log names each as it is issued (`HL2U: cmdscript: 7.01 s, line 3 of 5: setpos -4236 -1154 64`). Can be combined with `padscript`. |
 | `vguimessages` | Turns on vgui's own message trace. Loud, and the only practical way to find a message loop — it is what found the `vgui_nav_lock` hang |
 
-The port echoes each flag it recognised at startup, so a typo is visible in the
-log rather than silently doing nothing.
+The default path echoes each flag it recognised at startup, so a typo is
+visible in the log rather than silently doing nothing.
+
+**Writing the file from PowerShell.** Agents have written the map file wrongly
+three times without an error (project notes, 2026-10-01): a file named after the
+intended *content* appeared in the repo root while the real map file kept its old
+flags, and the run tested the wrong thing. Write it with
+`Set-Content -LiteralPath <file> -Value <line> -NoNewline -Encoding ascii`, read
+it back, and confirm the map and flags from the run's own first log line
+(`HL2U: engine: hl2u_map.txt = '...'`). PowerShell variables are
+case-insensitive (`$p` and `$P` are one variable), which caused stray files in
+the cwd twice during instance setup.
 
 #### `padscript` files
 
@@ -463,7 +515,105 @@ Two ways it lies, both with a cheap tell:
   normal-rate `idle_subtle` directly, no amplification, and got 5,100-5,700
   pixels changing over 3 s on the citizens (WORLD.md §9.16.3).
 
-## 5. What success looks like
+### 4.3 Cemu instances for parallel testing
+
+One Cemu is a bottleneck when several people (or agents) test at once, so there
+are four independent instances on this machine. Paths and layout were checked on
+disk on 2026-10-14; the pitfalls marked *reported* come from the instance
+set-up notes and were not re-measured here.
+
+| Instance | Folder | Version | Data |
+|---|---|---|---|
+| A | `C:\Users\jscha\Desktop\Cemu_2.6\Cemu.exe` | 2.6 | `%APPDATA%\Cemu` (the user's own; log `%APPDATA%\Cemu\log.txt`) |
+| B | `...\Desktop\Cemu_2.6_B\` | 2.6 portable | `portable\` beside the exe |
+| C | `...\Desktop\Cemu_2.6_C\` | 2.6 portable | `portable\` |
+| D | `...\Desktop\Cemu_2.5_D\` | 2.5 portable | `portable\` |
+
+Portable mode means a `portable\` folder next to `Cemu.exe` holds all user data:
+`portable\log.txt`, `portable\settings.xml`, `portable\shaderCache`,
+`portable\sdcard\wiiu\hl2u\hl2u_map.txt` (each instance has its own map
+file).
+
+- **Sharing the content.** The instance cards share A's bulk content so each costs
+  little disk (instance B: about 230 MB real, per the set-up notes). On disk now:
+  `maps`, `materials`, `models`, `resource`, `scripts`, `sound` are directory
+  junctions to A's folders, the large `*.vpk` files are NTFS hard links to A's,
+  and `cfg`, `save`, `platform`, `gameinfo.txt`, `hl2u_map.txt` and the script
+  files are real copies. A VPK that is replaced in A by delete-and-create
+  leaves the others pointing at the old file.
+- **Per-instance state.** Each has its own shader cache, which starts cold, so
+  compare timings within one instance only. Instance D (2.5) exists to ask
+  whether a fault is specific to 2.6 (the recompiler's defects were found in
+  both: docs/CEMU_RECOMPILER_CR_BUG.md).
+- **Kill by PID only.** All instances have the same window title and the same
+  process name. Launch with `Start-Process -PassThru`, keep the PID, and
+  screenshot and kill by that PID; never kill `Cemu` by name, which would take
+  down someone else's run (including the user's).
+- **Launch.** `Cemu.exe -g <path to hl2u.rpx>`, plus `--force-interpreter` when
+  the interpreter is wanted (4, CPU modes). For the recompiler modes use the
+  title-folder recipe in 4 so a game profile applies.
+- ***Reported:*** Cemu rewrites `settings.xml` on `-g` launches, so a hand edit
+  to an instance's settings (for example the OSReport log flag) can be
+  overwritten; check `<logflag>` after launching and restore a known copy of the
+  file if an A/B needs identical settings (ENGINE_BRINGUP §9.7 and §9.8
+  compared `settings.xml` by MD5 before and after).
+- ***Reported:*** `PrintWindow` blocks when the window it targets is hung, so a
+  screenshot helper must not wait on it without a timeout; a hung or crashed
+  Cemu is then recognised from the log and the process list instead.
+- **Silent crashes.** Some Cemu deaths leave no crash report in `log.txt`. They
+  show only in the Windows Application event log: Event 1000, exception
+  `0xc0000005`, faulting module with no name, which is the recompiler's
+  generated code (ENGINE_BRINGUP §9.16 and §9.26 record such cases).
+- **Cemu truncates `log.txt` on every launch**: copy it before relaunching.
+- **Disk.** A full build tree is about 20 GB (project notes, 2026-10-13, when C:
+  filled up); keep one build tree and delete scratch binaries.
+
+### 4.4 The A/B method: census plus screenshot
+
+How a change that must not alter behaviour is checked (ENGINE_BRINGUP §9.6 and
+§9.7 are the worked examples; the method below is what those sections did):
+
+1. Build the two binaries from the same sources, differing only in the change.
+2. Run each on the same map line (`background01 freeze` for the menu over a
+   world and `d1_trainstation_01 freeze` for a larger scene) in separate
+   instances or one after the other. Take two screenshots about 3 s apart and
+   copy the log immediately.
+3. **Census.** Compare the `HL2U:` lines up to the first frame report after
+   removing timestamps, Cemu's per-binary identity lines, pointer values and
+   decimals; counters that depend on timing (the `anim:` decode counts) are
+   expected to differ. Compare memory at the `HL2U: mem` checkpoints and the
+   frame report's totals.
+4. **Screenshot.** Diff the two PNGs pixel for pixel. Differences confined to the
+   animated citizens and the FPS digits are normal. A scene meant to be static
+   is not proven live by identical pixels (4.2).
+5. Use `--force-interpreter` to separate a code defect from a recompiler defect
+   (4).
+
+(`freeze` is a default-path word; the A/B examples in §9.6/§9.7 are default-path
+runs.) `tools/framedump_to_png.py`, `tools/map_shader_census.py` and
+`tools/vmt_shader_census.py` are host-side helpers for pictures and shader
+censuses.
+
+### 4.5 Tools that audit the image
+
+- `python tools/interface_audit.py build/engine_port/hl2u.elf` : interface
+  version strings registered twice (section 9).
+- `python tools/cemu_cr_audit.py build/engine_port/hl2u.elf --map hl2u.map` :
+  sites the Cemu recompiler can mis-run (4, "The recompiler's stale-`mfcr`
+  fault").
+- `python tools/gsh_dump.py <file.gsh>` : what an assembled shader contains
+  (docs/BUILD.md).
+
+## 5. What success looks like (default path, earliest bring-up screen)
+
+> **Scope.** This section describes the bring-up screens the default path draws
+> (clear colour, triangle, quad, vgui test panel; `main.cpp` still contains
+> them) and the log of that stage. It was written at M1-M2 and was not
+> re-walked in this documentation pass. For the engine path, success is: the
+> `HL2U: engine:` lines of 4.0, `host_initialized == true`, the map loading,
+> and the picture of the level (ENGINE_BRINGUP §9.15-§9.26 record what each
+> stage looked like and the frame rate: 60 frames a second in §9.18, §9.21 and
+> §9.26).
 
 **On screen:** the TV shows a solid colour that **animates smoothly**. That is
 the pass/fail signal, and it is a stronger one than it looks — the colour comes
@@ -628,11 +778,11 @@ had ever logged a literal `%`.
   poll to `CMatSystemSurface::RunFrame`. Harmless; the tidy fix is
   `SetAppDrivesInput(true)` since we drive the pump ourselves.
 
-**Known cosmetic mismatch:** `GX2Framebuffer initialized (1920x1080)` but
-`GX2 device up at 1280x720`. The TV surface WHBGfx hands us is 1080p while
-`main.cpp` hardcodes 720p in the config — which is also why the vgui root panel
-comes up 1920x1080. Reconcile before laying out any real UI, or it will be
-positioned against the wrong extents.
+**Resolved (was a "known cosmetic mismatch"):** the log lines above show the
+1080p/720p disagreement of the early days. Since 2f2e863 the back buffer is
+1280x720 on every console and everything sizes itself from it
+(`HL2U_RENDER_HEIGHT`, docs/RENDERER.md §3.5), so a current log's
+`GX2Framebuffer initialized` line is not expected to read 1920x1080.
 
 ---
 
@@ -913,8 +1063,11 @@ powerpc-eabi-nm -C -u build/engine_port/hl2u.elf
 
 ### The game modules' symbol boundary
 
-Only applies to a `-DHL2U_FULL_ENGINE=ON` tree (see docs/ENGINE_BRINGUP.md
-§3.5, §2.5 and §2.6). `game/client` and `game/server` are two different
+Applies to any tree that builds the game modules (see docs/ENGINE_BRINGUP.md
+§3.5, §2.5 and §2.6). `hl2u` links the localised module objects in every
+configuration since §9.13, and the `build_full` paths below are from the
+`-DHL2U_FULL_ENGINE=ON` tree, which now only adds the link probe and the
+soundsystem. `game/client` and `game/server` are two different
 programs that share source text, and the only thing keeping their 1789
 identically spelled symbols apart is that each archive is partially linked
 and then localised against an exports file. `nilusr_datacache`,
