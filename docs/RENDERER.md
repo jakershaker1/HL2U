@@ -10,6 +10,17 @@ in [§10 Traps already in the tree](#10-traps-already-in-the-tree).
 Read [README.md](../README.md) for the port's overall state and
 [TESTING.md](TESTING.md) for how to run what you build.
 
+> **Status (2026-10-14).** The backend described here now serves **Valve's own
+> renderer** on the engine path (the word `engine` in `hl2u_map.txt`,
+> [ENGINE_BRINGUP.md](ENGINE_BRINGUP.md) "Current state") as well as the port's
+> default-path world renderer ([WORLD.md](WORLD.md)). Built since the plan below
+> was written: render targets, viewports, scissor and stencil (§8), dynamic-mesh
+> page chains and `GetDynamicMesh` overrides (§6.5), vertex formats computed from
+> the passes (§10), translucency and alpha-test taken from the snapshot, a
+> 1280x720 back buffer (§3.5), and the shader set inventoried in §5.10. Sections
+> that read as a plan are marked where they are now built. Open rendering bugs
+> are in §10 and the README.
+
 ---
 
 ## 1. The one thing to understand first
@@ -73,8 +84,8 @@ API earns its keep — see §4.
 | Lighting | `shaderapiwiiu.cpp` | Ambient cube, up to four directional lights, world-space model matrix |
 | Skinning | `shaderapiwiiu.cpp`, `vertexlit*.vsh` | Rigid one-bone and weighted three-bone, selected by the dynamic index |
 | Fog | `shaderapiwiiu.cpp` | Linear, incl. `LINEAR_BELOW_FOG_Z` treated as linear. `FogMaxDensity` recorded, not applied |
-| The port's own `IShader`s | `materialsystem/shaderwiiu/` | `LightmappedGeneric` (+`$detail`), `WorldVertexTransition`, `VertexLitGeneric` (+`$envmap`, +skinning), `UnlitGeneric`, `Modulate`/`DecalModulate`, `Water` (stand-in), `Sky` and `UnlitTwoTexture` by fallback |
-| Shader coverage | — | **87.6%** of the game's 5,205 materials resolve to a real shader (`tools/vmt_shader_census.py`). The rest are sprites, eyes, teeth, cable and refract |
+| The port's own `IShader`s | `materialsystem/shaderwiiu/` | See §5.10 for the full inventory (the original list here was the M4-era subset) |
+| Shader coverage | — | **87.6%** of the game's 5,205 materials resolved to a real shader when `tools/vmt_shader_census.py` last ran for this table; the sprite, cable, particle, screen-space, eye and teeth shaders (§5.7-§5.9) have been added since and the figure was not re-measured. Every registered shader is listed in §5.10 |
 | Batch limits | `shaderapiwiiu.cpp` | 8192 vertices / 32768 indices, reported through `GetMaxVerticesToRender` / `GetMaxIndicesToRender` |
 | Render targets, viewports, stencil | `gx2_framebuffer.cpp`, `gx2_texture.cpp`, `shaderapiwiiu.cpp` | Yes (§8) — colour targets, D24S8 depth-stencil surfaces, `SetRenderTarget[Ex]`, real viewports and scissor, `CopyRenderTargetToTexture[Ex]`, rectangle clears, dynamic stencil and `ClearBuffersObeyStencil[Ex]`. One colour target at a time; no MSAA, no sampleable depth |
 | ~280 other `IShaderAPI` methods | `shaderapiwiiu_stubs.h` | Inert defaults. Roughly half are capability queries or fixed-function paths where a stub *is* the right answer (§2.1) |
@@ -645,6 +656,50 @@ is never exported, and the pixel shader reads zeros for that input.
 undefined: every enveloped model (the train car's seats and rails, the benches)
 took a tint that was constant within a run and different between runs.
 Fixed in R20-E (job 2); no other program used the `[1]` form.
+
+### 5.10 Inventory: every shader registered in `shaderwiiu/`
+
+Derived from the registrations in `engine_port/nilusr/materialsystem/shaderwiiu/`
+(`BEGIN_SHADER*` and `DEFINE_FALLBACK_SHADER`) on 2026-10-14. A material's VMT
+names the left-hand column; `alias` means the name is registered as a fallback
+to the shader in the third column and gets that shader's behaviour. Status:
+**ported** (transcribed from Valve's `stdshaders`, render state unchanged; the
+section named has the detail and what was and was not verified), **simplified**
+(draws, but a stated part of Valve's contract is missing), **stand-in** (looks
+plausible, is not the real thing), **alias**, **bring-up** (the port's own
+early shaders).
+
+| VMT shader name(s) | File | Class / target | Status |
+|---|---|---|---|
+| `UnlitGeneric` | `wiiu_textured.cpp` | `TexturedWiiU` | simplified: the file header says it honours little of the contract; commit 3215ff7 made it honour `$color` and `$alpha`; `$additive` is not honoured (project note, not re-checked) |
+| `LightmappedGeneric` | `wiiu_lightmapped.cpp` | `LightmappedGenericWiiU` | simplified (§2 lists `$detail`; file header says bump mapping, self-illumination and env maps are outside it) |
+| `WorldVertexTransition` | `wiiu_worldvertextransition.cpp` | `WorldVertexTransitionWiiU` | simplified |
+| `VertexLitGeneric`, `Eyeball` | `wiiu_vertexlit.cpp`, `wiiu_character.cpp` | `VertexLitGenericWiiU` (`Eyeball` is an alias; it is a dead shader in Valve) | simplified: ambient cube, four lights, `$envmap`, skinning; no phong, rim, bump, flashlight; `$halflambert` open |
+| `Modulate`, `DecalModulate` | `wiiu_modulate.cpp` | `ModulateWiiU` | alias of one port shader |
+| `UnlitTwoTexture` | `wiiu_modulate.cpp` | `UnlitTwoTextureWiiU` | simplified; translucency from the snapshot since 324a64e (ENGINE_BRINGUP §9.25); `$texture2` overlay open |
+| `Sky` | `wiiu_modulate.cpp` | alias of `UnlitGeneric` | alias |
+| `Water`, `Water_DX60`, `_DX70`, `_DX80`, `_DX81`, `_DX90` | `wiiu_water.cpp` | `WaterWiiU` | stand-in (no reflection or refraction; §10) |
+| `Refract`, `Refract_DX60` | `wiiu_character.cpp` | `Refract` -> `Refract_DX60` -> `UnlitGeneric` | alias chain; a VMT with `$fallbackmaterial` follows that instead |
+| `Eyes`, `Eyes_dx9`, `Eyes_DX8`, `EyeRefract`, `Teeth` | `wiiu_eyes.cpp`, `wiiu_character.cpp` | `Eyes_dx9`, `Teeth_DX9` (`Eyes_DX8` alias of `Eyes_dx9`; `EyeRefract` alias of `Eyes_DX8`) | ported, with listed omissions (§5.9) |
+| `EyeGlint` | `wiiu_eyeglint.cpp` | `EyeGlint_dx9` | ported (§5.7) |
+| `Sprite` | `wiiu_sprite.cpp` | `Sprite_DX9` | ported, all render modes (§5.8) |
+| `Spritecard` | `wiiu_spritecard.cpp` | `Spritecard` | ported for the seven pixel variants HL2 uses; `$splinetype`, `$depthblend` not ported (§5.8) |
+| `Cable` | `wiiu_cable.cpp` | `Cable_DX9` | ported (§5.8) |
+| `ParticleSphere` | `wiiu_particlesphere.cpp` | `ParticleSphere_DX9` | ported (§5.8) |
+| `Occlusion` | `wiiu_occlusion.cpp` | `Occlusion_DX9` | ported (§5.8) |
+| `WriteZ`, `DepthWrite`, `Shadow`, `ShadowBuild`, `BufferClearObeyStencil` | `wiiu_writez.cpp`, `wiiu_depthwrite.cpp`, `wiiu_shadow.cpp`, `wiiu_shadowbuild.cpp`, `wiiu_bufferclear.cpp` | same names (`WriteZ_DX9`, `ShadowBuild_DX9`, `BufferClearObeyStencil_DX9`) | ported (§5.7) |
+| `DebugLuxels`, `Fillrate`, `DebugDepth`, `DebugNormalMap`, `DebugDrawEnvmapMask` | `wiiu_debugshaders.cpp` | same names | ported, unskinned (§5.7) |
+| `Wireframe` | `wiiu_wireframe.cpp` | `Wireframe_DX9` | the error-material fallback (§5.6) |
+| `Downsample_nohdr`, `BlurFilterX`, `BlurFilterY`, `screenspace_general` (bloomadd) | `wiiu_screenspace.cpp` | same names (`screenspace_general_dx9`) | ported, exact for the non-HDR bloom chain (§5.8) |
+| `IntroScreenSpaceEffect` | `wiiu_screenspace.cpp` | same | ported, all nine modes (§5.8; mode 5's HSV step in 9ce4fbb) |
+| `MotionBlur` | `wiiu_screenspace.cpp` | `MotionBlur_dx9` | ported (§5.8) |
+| `Engine_Post` | `wiiu_screenspace.cpp` | `Engine_Post_dx9` | simplified: bloom term only (§5.8) |
+| `Downsample`, `floattoscreen`, `floatcombine`, `screenspace_general` luminance_compare / constant_color | `wiiu_screenspace.cpp` | same names | stand-in: HDR-only paths the port never selects (§5.8) |
+| *(none; used by code)* `VertexColorWiiU`, `World3DWiiU` | `wiiu_vertexcolor.cpp`, `wiiu_world3d.cpp` | same | bring-up shaders (M2 test quad; first 3D shader) |
+
+The default path's `TexturedWiiU` is also what vguimatsurface's materials run on.
+Nothing else is registered in the directory: this list is the complete set of
+`BEGIN_SHADER*` and `DEFINE_FALLBACK_SHADER` lines at the date above.
 
 ---
 
@@ -1307,9 +1362,26 @@ and verified on device; they are kept because the reasoning is the useful part.
 | `CGX2Mesh::BeginCastBuffer` | Silently ignores 32-bit index requests |
 | Program cache combo space | `(static 1, dynamic ≥1)` has no program: a material that is both reflective and skinned draws the magenta marker |
 | `WaterWiiU` | A stand-in that looks plausible, which is the dangerous kind. Render targets exist now (§8); replacing it still needs clip planes |
-| Render-target memory | The well-known targets cost 55.7 MB at the 1920x1080 the TV surface has under Cemu (§8.6). §3.5's 720p lock is the lever |
+| Render-target memory | The well-known targets cost 55.7 MB at the 1920x1080 the TV surface has under Cemu (§8.6). The 720p lock (§3.5, 2f2e863) is in: 25.5 MB on the engine path |
 | `clearScreens()` in `platform_wiiu.cpp` | `WHBGfxClearColor` clears WHBGfx's FLOAT_R32 view of the TV depth memory, which the backend now uses as D24S8 (§8.2). Harmless while it only runs outside material-system frames; do not call it mid-frame |
 | Cemu readback | The emulator never writes render targets back to emulated RAM, so no GPU readback path can be tested on it — not this one, and not a future `ReadPixels` |
+
+**Open rendering items on the engine path** (user play tests, 2026-10-14, plus
+code comments; each is open unless a commit says otherwise, and none had one when
+this was written):
+
+| Item | Evidence / note |
+|---|---|
+| Queued/threaded rendering forced off | The launcher appends `+mat_queue_mode 0` (`engine_launcher.cpp`). Reason in its comment: a queued mesh builds its vertices in memory described by `IShaderAPI::ComputeVertexDescription`, which is an empty stub in the backend, and the queue replays on a pool thread while the GX2 context belongs to the main one (ENGINE_BRINGUP §9.16) |
+| `SetColorMesh` is a no-op | `gx2_mesh.h`, `SetColorMesh(...) override {}` |
+| Grass detail sprites float indoors and smear into streaks; smoke similar | User report |
+| `d1_trainstation_02` sunbeams wrong | User report (the `$additive` UnlitGeneric stand-in is the suspect named in the project notes, not verified) |
+| Reflection cubemap shows rainbow noise patches | User report |
+| No flashlight pass | User report; the Eyes and Teeth shaders omit it explicitly (§5.9) |
+| `$halflambert` not applied | User report; §5.9 lists it for Eyes |
+| Breen-screen scan-line overlay (`$texture2`) missing | User report |
+| Vortigaunt's eyes look wrong | User report, after the Eyes shader landed (§5.9) |
+| Fonts misaligned (vgui falls back to DejaVu Sans) | User report |
 
 ---
 
@@ -1339,7 +1411,7 @@ Two notes that cost time to establish, so they are written down:
 
 ## 11. Decisions to make before M2
 
-1. **720p lock** — recommended yes (§3.5).
+1. **720p lock** — recommended yes (§3.5). Adopted (2f2e863).
 2. **HDR off, water reflections off to start** — recommended yes (§8).
 3. **Vertex compression off** — recommended yes (§6.7).
 4. **Compile Valve's `stdshaders` C++ selectively vs. write bespoke `IShader`s** —
