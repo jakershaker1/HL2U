@@ -5990,3 +5990,35 @@ There are no pictures of these from before the fix.
 - `cmdscript <file>` in `hl2u_map.txt`: timed console commands
   (docs/TESTING.md section 4.1).
 - `hl2u_mem [label]`: the `HL2U: mem [...]` line on demand.
+
+### 9.27 Options: the pad could switch tabs and nothing else (2026-10-14)
+
+"I can go to different menus in Options but I cannot select anything in them."
+
+- **Cause.** The PC options dialog is a mouse-and-keyboard page: Tab walks the
+  controls (only those the .res gives a `tabPosition`), the arrows change a
+  slider or combo. None of that is reachable from the pad's codes. The d-pad
+  events bubble up from the focused control to `PropertySheet::OnKeyCodePressed`
+  (`Panel::OnKeyCodePressed` hands on what no nav key claimed), and the sheet
+  turned every Left/Right into "next tab" wherever the focus was, while
+  Up/Down went nowhere. Sliders have no tab position at all, so even Tab
+  could not have reached them.
+- **Fix** (`vgui2/vgui_controls/PropertySheet.cpp`, `__WIIU__` block):
+  with the focus inside the active page, Up/Down move to the nearest control
+  above/below on screen (buttons, check boxes, combos, sliders, lists), Left/Right
+  go to the control as the arrow keys it already understands (a combo steps its
+  item), A already activates a Button. The shoulders switch tabs from anywhere and
+  land on the page's first control, X is Apply, Start is OK (the dialog's own
+  buttons are outside the page), B already cancelled. A list takes the pad with
+  a row selected. `OptionsSubKeyboard.cpp`: the typed half of A starts the
+  binding capture, as Enter does.
+- **Evidence** (padscript, screenshots): Audio - Game volume slider moved by
+  Left/Right and Apply enabled; Sound quality High -> Medium -> Low -> Medium;
+  Video - the combos take focus; Keyboard - a binding row selected with Down,
+  A opens the capture box, Y binds `Y_BUTTON`, the nested Advanced dialog's
+  check boxes toggle with A; X greyed Apply; B closes.
+- **Not fixed.** Video's "HUD Aspect Ratio" combo is empty because the .res
+  declares it and no code in `OptionsSubVideo.cpp` ever fills it (a control
+  with no owner). Resolution and Aspect Ratio each list one usable entry here.
+  Not tried: Difficulty radio buttons, Mouse page (same code path as Audio),
+  OK/Start after a changed value, the Gamma dialog.

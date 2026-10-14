@@ -20,6 +20,7 @@
 #include <vgui_controls/Label.h>
 #include <vgui_controls/PropertySheet.h>
 #include <vgui_controls/ComboBox.h>
+#include <vgui_controls/Menu.h>
 #include <vgui_controls/Panel.h>
 #include <vgui_controls/ToolWindow.h>
 #include <vgui_controls/TextImage.h>
@@ -1376,6 +1377,84 @@ void PropertySheet::OnOpenContextMenu( KeyValues *params )
 	}
 }
 
+#ifdef __WIIU__
+#include <vgui_controls/Slider.h>
+#include <vgui_controls/ListPanel.h>
+#include <vgui_controls/SectionedListPanel.h>
+// HL2U: the controls a pad can land on in a PC property page, by position.
+// PC pages are tab-ordered only where the .res gives a tabPosition, and
+// sliders have none (a mouse drags them), so Tab never reaches them. A pad
+// has to be able to, so Up/Down pick the nearest control in that direction
+// on screen instead of walking the tab order.
+static void HL2U_CollectFocusable( Panel *pParent, CUtlVector< Panel * > &out )
+{
+	for ( int i = 0; i < pParent->GetChildCount(); i++ )
+	{
+		Panel *c = pParent->GetChild( i );
+		if ( !c || !c->IsVisible() || !c->IsEnabled() )
+			continue;
+		if ( dynamic_cast< Slider * >( c ) || dynamic_cast< ComboBox * >( c ) || dynamic_cast< ListPanel * >( c ) || dynamic_cast< SectionedListPanel * >( c ) )
+		{
+			out.AddToTail( c );
+			continue;
+		}
+		if ( dynamic_cast< Button * >( c ) )
+		{
+			out.AddToTail( c );
+			continue;
+		}
+		HL2U_CollectFocusable( c, out );
+	}
+}
+
+// dir: +1 down, -1 up. pFrom may be NULL (take the first/last in reading order).
+static bool HL2U_FocusByPosition( Panel *pPage, Panel *pFrom, int dir )
+{
+	CUtlVector< Panel * > list;
+	HL2U_CollectFocusable( pPage, list );
+	int fx = 0, fy = -100000 * dir;
+	if ( pFrom )
+	{
+		int x, y, w, h;
+		ipanel()->GetAbsPos( pFrom->GetVPanel(), x, y );
+		pFrom->GetSize( w, h );
+		fx = x + w / 2; fy = y + h / 2;
+	}
+	Panel *best = NULL;
+	int bestScore = 0x7fffffff;
+	for ( int i = 0; i < list.Count(); i++ )
+	{
+		Panel *c = list[i];
+		if ( c == pFrom )
+			continue;
+		int x, y, w, h;
+		ipanel()->GetAbsPos( c->GetVPanel(), x, y );
+		c->GetSize( w, h );
+		int cx = x + w / 2, cy = y + h / 2;
+		int dy = ( cy - fy ) * dir;
+		if ( dy < 3 )
+			continue;
+		int score = pFrom ? ( dy + 2 * abs( cx - fx ) ) : ( dy * 16 + cx ); // from nowhere: reading order
+		if ( score < bestScore ) { bestScore = score; best = c; }
+	}
+	if ( !best )
+		return false;
+	best->RequestFocus();
+	if ( SectionedListPanel *pSec = dynamic_cast< SectionedListPanel * >( best ) )
+	{
+		if ( pSec->GetSelectedItem() < 0 && pSec->GetItemCount() > 0 )
+			pSec->SetSelectedItem( pSec->GetItemIDFromRow( 0 ) );
+	}
+	// a list takes the pad with a row selected, so Up/Down/A have something to act on
+	if ( ListPanel *pList = dynamic_cast< ListPanel * >( best ) )
+	{
+		if ( pList->GetSelectedItemsCount() == 0 && pList->GetItemCount() > 0 )
+			pList->SetSingleSelectedItem( pList->GetItemIDFromRow( 0 ) );
+	}
+	return true;
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: Handle key presses, through tabs.
 //-----------------------------------------------------------------------------
@@ -1395,6 +1474,78 @@ void PropertySheet::OnKeyCodePressed(KeyCode code)
 			return;
 		}
 	}
+
+#ifdef __WIIU__
+	// HL2U: a pad can move inside a PC property page.
+	//
+	// The PC options dialog is built for a mouse and a keyboard: Tab walks
+	// the controls, Left/Right and Up/Down change a slider or a combo, and
+	// the PC build never navigates with the pad's own codes. The d-pad
+	// events here bubbled up from the focused control (Panel::
+	// OnKeyCodePressed hands on what no nav key claimed), so this sheet saw
+	// every Left/Right as "next tab" no matter where the focus was, and
+	// Up/Down went nowhere: tabs switched, nothing in a page could be
+	// reached. When the focus is inside the active page, translate here:
+	// Down/Up step the focus along the page's tab order, Left/Right are
+	// posted to the control as the arrow keys it already understands.
+	if ( IsKBNavigationEnabled() )
+	{
+		ButtonCode_t nPad = GetBaseButtonCode( code );
+		VPANEL vFocus = input()->GetFocus();
+		Panel *pFocus = vFocus ? ipanel()->GetPanel( vFocus, GetModuleName() ) : NULL;
+		Panel *pPage = GetActivePage();
+		const bool bInPage = pFocus && pPage && pFocus != pPage && ipanel()->HasParent( vFocus, pPage->GetVPanel() );
+
+		if ( bInPage && ( nPad == KEY_XBUTTON_UP || nPad == KEY_XBUTTON_DOWN || nPad == KEY_XBUTTON_LEFT || nPad == KEY_XBUTTON_RIGHT ||
+			nPad == KEY_XSTICK1_UP || nPad == KEY_XSTICK1_DOWN || nPad == KEY_XSTICK1_LEFT || nPad == KEY_XSTICK1_RIGHT ) )
+		{
+			// a popup menu (an open combo box) takes its own d-pad
+			if ( dynamic_cast< Menu * >( pFocus ) )
+				return;
+
+			switch ( nPad )
+			{
+			case KEY_XBUTTON_DOWN: case KEY_XSTICK1_DOWN: if ( !HL2U_FocusByPosition( pPage, pFocus, 1 ) ) pFocus->RequestFocusNext(); break;
+			case KEY_XBUTTON_UP: case KEY_XSTICK1_UP: if ( !HL2U_FocusByPosition( pPage, pFocus, -1 ) ) pFocus->RequestFocusPrev(); break;
+			case KEY_XBUTTON_LEFT: case KEY_XSTICK1_LEFT:
+				// a slider: Left is down; a combo box: Up is the previous item
+				if ( ComboBox *pCombo = dynamic_cast< ComboBox * >( pFocus ) ) { int r = pCombo->GetActiveItem() - 1; if ( r >= 0 ) pCombo->ActivateItemByRow( r ); }
+				else PostMessage( pFocus, new KeyValues( "KeyCodeTyped", "code", (int)KEY_LEFT ) );
+				break;
+			default:
+				if ( ComboBox *pCombo = dynamic_cast< ComboBox * >( pFocus ) ) { int r = pCombo->GetActiveItem() + 1; if ( r < pCombo->GetItemCount() ) pCombo->ActivateItemByRow( r ); }
+				else PostMessage( pFocus, new KeyValues( "KeyCodeTyped", "code", (int)KEY_RIGHT ) );
+				break;
+			}
+			return;
+		}
+
+		// X applies, Start accepts: the dialog's own buttons are outside the page
+		if ( ( nPad == KEY_XBUTTON_X || nPad == KEY_XBUTTON_START ) && GetParent() )
+		{
+			PostMessage( GetParent(), new KeyValues( "Command", "command", nPad == KEY_XBUTTON_X ? "Apply" : "OK" ) );
+			return;
+		}
+
+		// the shoulders switch tabs from anywhere, as on the 360
+		if ( nPad == KEY_XBUTTON_RIGHT_SHOULDER || nPad == KEY_XBUTTON_LEFT_SHOULDER )
+		{
+			ChangeActiveTab( _activeTabIndex + ( nPad == KEY_XBUTTON_RIGHT_SHOULDER ? 1 : -1 ) );
+			// land on the first control of the new page, by position (tab order skips sliders)
+			if ( GetActivePage() && !HL2U_FocusByPosition( GetActivePage(), NULL, 1 ) )
+				RequestFocus();
+			return;
+		}
+
+		// the tab strip (the sheet itself) has the focus: Down enters the page
+		if ( !bInPage && pPage && ( nPad == KEY_XBUTTON_DOWN || nPad == KEY_XSTICK1_DOWN ) )
+		{
+			if ( !HL2U_FocusByPosition( pPage, NULL, 1 ) )
+				pPage->RequestFocus( 1 );
+			return;
+		}
+	}
+#endif
 
 	if ( IsKBNavigationEnabled() )
 	{
