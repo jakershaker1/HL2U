@@ -1,5 +1,17 @@
 # Physics: vphysics over IVP, running on Espresso
 
+> **Status (2026-10-14).** This file records the *smoke test*: the port's own
+> harness (`src/physics/phys_smoke.cpp`, default path, switched on by `physics`
+> words in `hl2u_map.txt`) that first made vphysics execute on this target. On the
+> **engine path** vphysics now runs for real inside Valve's server code and the
+> smoke test is not involved: the player's physics shadows are created at the
+> spawn (ENGINE_BRINGUP §9.15), the turnstile (`func_physbox` on a `phys_hinge`)
+> turns and luggage props are physical (§9.21), and saves include the physics
+> state's entities (§9.22; what a save does with physics objects was not
+> separately examined). The byte-order fixes in §2 apply to both. Sections 4-6
+> are the smoke test's measurements and are unchanged; the "not verified" list in
+> §6 is annotated where the engine path has since covered an item.
+
 Valve's physics had never executed on this target (ENGINE_BRINGUP.md §6:
 "vphysics actually running"). This is the record of the first time it did:
 what was stood up, what was wrong on a big-endian host, how each fault was
@@ -282,7 +294,7 @@ bodies, in both the scenario and `physicsall`.
 - **Real hardware.** Everything above is Cemu.
 - **Constraints, ragdolls** (multi-solid `.phy`: only solid 0 of a model is
   created here), **vehicles, shadow controllers** (the player's physics
-  shadow), **motion controllers, fluids** (the world's `fluid` blocks are
+  shadow: created on the engine path, ENGINE_BRINGUP §9.15, not examined here), **motion controllers, fluids** (the world's `fluid` blocks are
   skipped), **friction snapshots, collision events** (no handlers are set:
   vphysics' empty listener receives them), **save/restore**.
 - **Virtual terrain** (displacement collision) and **MOPPs**.
@@ -295,6 +307,7 @@ bodies, in both the scenario and `physicsall`.
   `byte_swap()` bodies) were left as they are because they behave the same.
 - **`physicsall`'s 45 movers**, individually (§4).
 - **The world-load cost's cause** (§5).
-- **mdlcache's `.phy` path.** datacache does not swap `.phy` (ENGINE_BRINGUP
-  §9.8); this test calls `ByteswapPHY` itself. `CMDLCache::GetVCollide` will
-  need the same call before anything loads a `.phy` through the cache.
+- **mdlcache's `.phy` path.** *Done since:* `datacache/mdlcache.cpp` runs
+  `StudioByteSwap::ByteswapPHY` before `VCollideLoad` (ENGINE_BRINGUP §9.15,
+  item 3), so the engine path loads props' `.phy` through the cache. This test
+  still calls `ByteswapPHY` itself.
