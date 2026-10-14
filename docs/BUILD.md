@@ -66,7 +66,8 @@ cmake .. -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/WiiU.cmake -DWIIU_BUILD=ON
 cmake --build .
 ```
 
-Or use the wrapper scripts (same thing, run from the MSYS2 shell):
+Or use the wrapper scripts (same thing, run from the MSYS2 shell; from plain
+PowerShell `tools/build_wiiu.ps1` shells into `C:\devkitPro\msys2` for you):
 
 ```bash
 ./tools/build_wiiu.sh
@@ -76,6 +77,49 @@ This produces, under `build/engine_port/`:
 - `hl2u.elf` — the linked ELF
 - `hl2u.rpx` — the Wii U executable format (via `wut_create_rpx`)
 - `hl2u.wuhb` — a homebrew bundle runnable via the Homebrew Launcher (via `wut_create_wuhb`)
+
+Sizes of the files in this tree's `build/engine_port/` as listed on 2026-10-13
+(the build at the head of that day's work): `hl2u.rpx` 21.1 MB, `hl2u.wuhb`
+21.1 MB, `hl2u.elf` 651 MB (with debug info; not deployed). Earlier docs gave
+~2.9 MB for the rpx, which was before the real engine was linked in
+(docs/ENGINE_BRINGUP.md §9.13). A from-scratch build time is **not measured**
+in any doc; the old "1-2 minutes" in TESTING.md was for the pre-engine image.
+
+The one image contains both paths: the engine path (Valve's engine, selected at
+run time by the word `engine` in `hl2u_map.txt`) and the port's own
+"default path" renderer. There is no build option that chooses between them.
+
+### Configure options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `WIIU_BUILD` | OFF | Wii U build settings. Required (`-DWIIU_BUILD=ON`); the compiler flags below are conditional on it |
+| `HL2U_USE_VENDORED_NILUSR` | ON | Use `engine_port/nilusr` |
+| `HL2U_FULL_ENGINE` | OFF | **Only** adds the `hl2u_linkprobe` measurement target and `nilusr_soundsystem` on top of what `hl2u` already links (`engine_port/CMakeLists.txt`, comment above the option). It does *not* switch the real engine on: `hl2u` links the engine in every configuration since ENGINE_BRINGUP §9.13. You do not need it to run the engine path |
+
+`HL2U_RENDER_HEIGHT` (default 720) is not a CMake option: it is a
+preprocessor define read by `include/platform_wiiu.h` (override with
+`-DHL2U_RENDER_HEIGHT=1080` on the compiler command line), and the link uses
+`-Wl,--wrap=GX2GetSystemTVScanMode` (`platform/wiiu/platform_wiiu.cpp`) so
+WHBGfx sizes the TV buffers from it. See docs/RENDERER.md §3.5 for what it
+measures. The link also uses `-Wl,--wrap=realloc` (below).
+
+### Compiler and linker flags, and why
+
+Set in the root `CMakeLists.txt` (before `add_subdirectory`, so every target
+gets them, the vendored engine included) when `WIIU_BUILD` is on. Each works
+around a Cemu emulator fault; real hardware does not need them.
+
+| Flag | Why | Where explained |
+|---|---|---|
+| `-fno-gcse -fno-cse-follow-jumps` | Cemu's recompiler loses a CR field set in one block and read by `mfcr` in a later one. These flags cut the sites in code this build compiles from 599 to 36, for +0.35% image size | [CEMU_RECOMPILER_CR_BUG.md](CEMU_RECOMPILER_CR_BUG.md); TESTING.md §4 (audit tool `tools/cemu_cr_audit.py`) |
+| `-fno-isolate-erroneous-paths-dereference -fno-isolate-erroneous-paths-attribute` | GCC plants PowerPC `tw`/`twi` trap instructions on paths it proves undefined; Cemu 2.6 hangs on any of them (commit 7877ca3) | root `CMakeLists.txt` comment; [AUDIO.md](AUDIO.md) "Faults found" |
+| `-Wl,--wrap=realloc` | Cemu's recompiler drops a word in newlib's moving `realloc` copy of a 40-byte block | ENGINE_BRINGUP.md §9.12 (commit 76c3b08) |
+| `-Wl,--wrap=GX2GetSystemTVScanMode` | Chooses the render resolution | RENDERER.md §3.5 |
+
+Changing either of the first two rows needs a **full rebuild**: they alter code
+generation in every object, and the engine path fails at the player's spawn
+under Cemu's default recompiler without the first (ENGINE_BRINGUP §9.15).
 
 ## Shaders
 
@@ -148,6 +192,12 @@ Built separately from the port, and only when you need them:
 (it needs `msys-2.0.dll` on PATH).
 
 ## Running
+
+For the engine path and every runtime switch (`hl2u_map.txt`), see
+[TESTING.md](TESTING.md) §3-§4.1. In short: put the content and the port's
+`assets/gameinfo/gameinfo.txt` on the card, write `d1_trainstation_01 engine`
+into `sd:/wiiu/hl2u/hl2u_map.txt`, and run under Cemu with
+`--force-interpreter` or with the build flags above.
 
 - **Cemu** (Wii U emulator): load `hl2u.rpx` directly, or the `.wuhb`.
   **Enable *Debug → Logging → OSReport*** or you will see none of the port's
