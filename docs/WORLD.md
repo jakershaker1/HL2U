@@ -1,5 +1,18 @@
 # The world: linking the renderer to the engine, and rendering a BSP
 
+> **Status (2026-10-14).** This document is the design and log of the port's own
+> world renderer, the **default path** (no `engine` word in `hl2u_map.txt`). For
+> gameplay it is **superseded by the engine path**: Valve's engine, loader,
+> game code and renderer running on the same GX2 backend
+> ([ENGINE_BRINGUP.md](ENGINE_BRINGUP.md) "Current state"). The default path is
+> kept in the image for A/B comparisons (docs/TESTING.md §4.4). Read what follows
+> as the record of that path: option C in §1 was chosen when the
+> full engine was priced at "months", and [ENGINE_BRINGUP.md](ENGINE_BRINGUP.md)
+> is where that price was replaced by a measurement. "No game DLL", "no
+> physics" and "M4 unmet" below describe the default path as the sections were
+> written; the engine path has game code and physics. Statements here were not
+> re-audited against the code in this pass.
+
 M4's acceptance is "a loaded map renders recognisably, lit", and it is the one
 milestone whose shaders are finished and verified while the milestone itself is
 unmet. Nothing has ever handed `LightmappedGeneric` a real surface, because the
