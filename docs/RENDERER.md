@@ -622,7 +622,7 @@ Under Cemu's recompiler the engine path now reaches further and crashes inside
 
 ### 5.9 Eyes and Teeth (R20-E, 2026-10-13)
 
-`Eyes` (alias `Eyes_dx9`, and `Eyes_DX8`, which `EyeRefract` chains to) and `Teeth`
+`Eyes` (alias `Eyes_dx9`, and `Eyes_DX8`) and `Teeth`
 are real shaders (`shaderwiiu/wiiu_eyes.cpp`), transcribed from Valve's
 `eyes_vs20/ps2x.fxc` and `teeth_vs20.fxc`; before this they were aliases of
 VertexLitGeneric and an eyeball drew its sclera alone. The vertex programs are
@@ -646,6 +646,19 @@ path software-flexes), no pixel fog; the glint is added after the port's gamma
 step instead of in linear light. The projection is taken relative to the eye's
 centre with the offset folded on the CPU in double precision (Valve does it from
 the world position): irrelevant on PC, but costs nothing.
+
+**EyeRefract** (R20-E, Vortigaunt eyes). `models/vortigaunt/{vort_eye,upmideyeball,
+uplefteyeball,uprighteyeball}.vmt` are `EyeRefract` with `$iris` = `new_vort_eye`, a
+red eye with a glowing orange iris - the whole eye, not an iris over a sclera. Falling
+back through the VMT's `Eyes_dx8` block drew `eyeball`/`pupil` as the Eyes shader (on
+screen: pale eyes with a dark dot), so EyeRefract is now its own shader
+(`wiiu_eyerefract.cpp`, `eyerefract.psh`) on the Eyes vertex programs (Valve's refract
+vertex shader bends the lighting normal by `normalize(-$irisu.xyz)`, the slot Eyes
+fills with `$eyeup`). The pixel half takes Valve's iris lookup at `projection * 0.5 +
+0.25`, the pupil-dilation remap of the uv, `+ 0.1 * cornea noise` (iris alpha) and the
+`$ambientocclcolor` tint through `$ambientoccltexture`. Not ported: the sphere ray cast
+and parallax, the cornea normal map and its iris highlight, the `$envmap` reflection and
+specular highlights, flashlight, `$lightwarptexture`, cloak and emissive passes.
 
 **Trap (found here).** A vertex program with three interpolators declares the
 third as `$SPI_VS_OUT_ID[0].SEMANTIC_2 = 2` (with `NUM_SPI_VS_OUT_ID = 1`, as
@@ -680,7 +693,8 @@ early shaders).
 | `Sky` | `wiiu_modulate.cpp` | alias of `UnlitGeneric` | alias |
 | `Water`, `Water_DX60`, `_DX70`, `_DX80`, `_DX81`, `_DX90` | `wiiu_water.cpp` | `WaterWiiU` | stand-in (no reflection or refraction; §10) |
 | `Refract`, `Refract_DX60` | `wiiu_character.cpp` | `Refract` -> `Refract_DX60` -> `UnlitGeneric` | alias chain; a VMT with `$fallbackmaterial` follows that instead |
-| `Eyes`, `Eyes_dx9`, `Eyes_DX8`, `EyeRefract`, `Teeth` | `wiiu_eyes.cpp`, `wiiu_character.cpp` | `Eyes_dx9`, `Teeth_DX9` (`Eyes_DX8` alias of `Eyes_dx9`; `EyeRefract` alias of `Eyes_DX8`) | ported, with listed omissions (§5.9) |
+| `Eyes`, `Eyes_dx9`, `Eyes_DX8`, `Teeth` | `wiiu_eyes.cpp` | `Eyes_dx9`, `Teeth_DX9` (`Eyes_DX8` alias of `Eyes_dx9`) | ported, with listed omissions (§5.9) |
+| `EyeRefract` | `wiiu_eyerefract.cpp` | `EyeRefract` (Eyes vertex programs + `eyerefract.psh`) | simplified: iris colour and noise, pupil dilation, ambient-occlusion tint; no ray cast, parallax, cornea normal, reflection or specular (§5.9) |
 | `EyeGlint` | `wiiu_eyeglint.cpp` | `EyeGlint_dx9` | ported (§5.7) |
 | `Sprite` | `wiiu_sprite.cpp` | `Sprite_DX9` | ported, all render modes (§5.8) |
 | `Spritecard` | `wiiu_spritecard.cpp` | `Spritecard` | ported for the seven pixel variants HL2 uses; `$splinetype`, `$depthblend` not ported (§5.8) |
@@ -791,6 +805,18 @@ Three details that are not obvious:
 
 - **The draw's region is latched at `Draw()`, not read at `RenderPass()`.** The
   next lock moves the bump on, and a multipass material renders after that.
+- **A lock that wrote nothing draws nothing** (R21-P, 2026-10-14). `Unlock`
+  records the written counts on a dynamic mesh even when they are zero; it
+  used to keep the previous lock's, so `CMeshBuilder::End` + `Draw()` with
+  nothing written drew the *new* region with the *old* counts — whatever an
+  earlier frame or draw had left in that memory, under the current material.
+  Valve's `CDynamicMeshDX8::Draw` draws nothing for zero vertices or indices.
+  It is common: every visible leaf's detail sprites culled
+  (`RenderFastSprites`), a particle batch that culled everything or ended on a
+  batch boundary (`DrawMaterialParticles`), a shadow with nothing to project.
+  Measured in `d1_trainstation_01` on the engine path: 50 to 100 such draws a
+  second under `decals/simpleshadow`, `detail/detailsprites` and the smoke
+  particles, none after the change; none at all on the default path.
 - **The attribute buffer bound is the draw's own region**, so the indices
   `CMeshBuilder` wrote — which count from zero within its lock — address it
   directly, with no base-vertex arithmetic.

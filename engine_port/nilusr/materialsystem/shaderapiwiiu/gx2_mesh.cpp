@@ -586,9 +586,25 @@ namespace gx2
         // Flush the whole written span, clamped to what was actually locked -
         // a caller overclaiming (logged above) must not turn into an
         // out-of-range flush.
-        if (nVertexCount > 0)
+        // HL2U: a dynamic mesh records the count even when it is zero. Its
+        // Draw() draws the LAST lock - this lock's region with this count -
+        // and "nothing written" has to mean "nothing drawn", as it does in
+        // CDynamicMeshDX8::Draw (m_TotalVertices/m_TotalIndices of 0 draw
+        // nothing). Keeping the previous lock's count instead drew this
+        // lock's fresh region with it: whatever an earlier frame or an earlier
+        // draw had left in that memory, under the current material. Callers
+        // end with zero written all the time - every leaf of detail sprites
+        // culled (RenderFastSprites), a particle batch that culled every
+        // particle or ended on a batch boundary (DrawMaterialParticles), a
+        // shadow with nothing to project - and each of those drew a stale
+        // copy of something else (measured in d1_trainstation_01: 50 to 100
+        // a second, under decals/simpleshadow, detail/detailsprites and the
+        // smoke particles; docs/RENDERER.md 6.5).
+        // A static mesh keeps its old count: it is written once and an empty
+        // relock does not empty it.
+        if (nVertexCount > 0 || m_bIsDynamic)
         {
-            m_nWrittenVertexCount = nVertexCount;
+            m_nWrittenVertexCount = nVertexCount > 0 ? nVertexCount : 0;
         }
 
         if (m_pLockVertices && m_nLockedVertexCount > 0 && nVertexCount > 0)
@@ -686,9 +702,10 @@ namespace gx2
         }
 
         // Same cache-coherency rule as the vertex path above.
-        if (nWrittenIndexCount > 0)
+        // HL2U: zero included on a dynamic mesh - see the vertex Unlock.
+        if (nWrittenIndexCount > 0 || m_bIsDynamic)
         {
-            m_nWrittenIndexCount = nWrittenIndexCount;
+            m_nWrittenIndexCount = nWrittenIndexCount > 0 ? nWrittenIndexCount : 0;
         }
 
         if (m_pLockIndices && m_nLockedIndexCount > 0 && nWrittenIndexCount > 0)
