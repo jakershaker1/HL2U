@@ -6,9 +6,7 @@
 > **engine path** vphysics now runs for real inside Valve's server code and the
 > smoke test is not involved: the player's physics shadows are created at the
 > spawn (ENGINE_BRINGUP §9.15), the turnstile (`func_physbox` on a `phys_hinge`)
-> turns and luggage props are physical (§9.21), and saves include the physics
-> state's entities (§9.22; what a save does with physics objects was not
-> separately examined). The byte-order fixes in §2 apply to both. Sections 4-6
+> turns and luggage props are physical (§9.21). The byte-order fixes in §2 apply to both. Sections 4-6
 > are the smoke test's measurements and are unchanged; the "not verified" list in
 > §6 is annotated where the engine path has since covered an item.
 
