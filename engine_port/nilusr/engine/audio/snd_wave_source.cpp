@@ -1846,8 +1846,8 @@ CAudioSource *Audio_CreateStreamedWave( CSfxTable *pSfx )
 #if defined( MP3_SUPPORT )
 	if ( Audio_IsMP3( pSfx->GetFileName() ) )
 	{
-		// HL2U: no MP3 decoder on the Wii U (vaudio_minimp3 is not built: its
-		// minimp3_ex.h is not in the tree). An MP3 source with no decoder
+		// HL2U: vaudio_minimp3 (minimp3, thirdparty/minimp3) provides the decoder.
+		// Should it ever not load: an MP3 source with no decoder
 		// reports a 0 Hz rate and the mixer would spin on it every frame, so
 		// the sound simply fails to load, the way a missing file does.
 		if ( !vaudio )

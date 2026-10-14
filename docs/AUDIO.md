@@ -101,12 +101,21 @@ own through `CUtlCachedFileData`, written and read on this host. A PC-built
 ## What plays and what does not
 
 - PCM 8- and 16-bit, mono and stereo, and MS-ADPCM: play.
-- **MP3 does not.** The decoder is `vaudio_minimp3`, excluded from the build
-  because `minimp3_ex.h` is not in the tree. The intro music
-  (`music/HL2_intro.mp3`) and the 50-odd other MP3s are refused: a source with
-  no decoder reported 0 Hz and the mixer spun on it, so
-  `Audio_Create{Streamed,Memory}Wave` now return NULL for an MP3 when `vaudio`
-  is NULL and the load fails as a missing file does.
+- **MP3 plays** (R20-E). The decoder is Valve's own `vaudio_minimp3`
+  (`engine/voice_codecs/minimp3/mp3codecs.cpp`, an `IVAudio` that wraps lieff's
+  minimp3), now built into `nilusr_engine`; `snd_dma.cpp`'s `VAudioInit` finds it
+  through the static `Sys_LoadModule`/`CreateInterface`. It was excluded because
+  `minimp3_ex.h` was missing from `engine_port/nilusr/`; `minimp3.h`,
+  `minimp3_ex.h` and `LICENSE` (CC0, public domain) now live in
+  `engine_port/nilusr/thirdparty/minimp3/`, copied from the nilusr submodule's
+  `thirdparty/` (`third_party/nilusr`). Verified under Cemu: the intro's
+  `music/HL2_intro.mp3` opens as 44 100 Hz, 2 channels, 7 476 480 samples and
+  decodes 16 KiB per call; the mixer's channel count rises with it. Not verified:
+  how the music sounds (no device capture of it was analysed). Note the engine
+  decodes a whole MP3 into memory (`Audio_CreateMemoryMP3`: the streamed path is
+  marked "TOSUCK" in the vendored source), so a long track costs its PCM size in
+  heap: `HL2_intro.mp3` (85 s) is about 15 MB decoded. The `Audio_Create*Wave` guard
+  that returns NULL when `vaudio` is NULL stays, for a build without the module.
 - Sentences, soundscripts, DSP, spatialisation: Valve's, untouched.
 
 ## Verification (Cemu 2.6, instance B, `d1_trainstation_01 engine padscript pad_train.txt`)

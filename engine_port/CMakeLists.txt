@@ -2202,7 +2202,6 @@ if(HL2U_USE_VENDORED_NILUSR)
             logofile_shared.cpp            # uses CLogoFilename/SVC_LogoFileData; no header declares them
             sv_logofile.cpp                # same missing declarations
             vgui_budgetfpspanel.cpp        # #include "vgui_BudgetFPSPanel.H" - header was never vendored
-            voice_codecs/minimp3/mp3codecs.cpp # minimp3_ex.h is absent from the tree
 
             # --- one-line fixes, deliberately not made in this pass so the
             #     measurement stays honest about what is untouched source.
@@ -2276,6 +2275,12 @@ if(HL2U_USE_VENDORED_NILUSR)
             "${HL2U_VENDORED_NILUSR_DIR}/common"
             "${HL2U_VENDORED_NILUSR_DIR}/engine/audio"
             "${CMAKE_CURRENT_SOURCE_DIR}/platform/wiiu/compat")
+        # HL2U (R20-E): vaudio_minimp3's decoder (voice_codecs/minimp3/mp3codecs.cpp,
+        # EXPOSE_INTERFACE IVAudio) over lieff/minimp3, CC0, vendored from the
+        # nilusr submodule's thirdparty/ - minimp3.h and minimp3_ex.h. Whole-archived
+        # with the rest of nilusr_engine, so its InterfaceReg survives the link.
+        target_include_directories(nilusr_engine PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/thirdparty/minimp3")
         target_compile_definitions(nilusr_engine PRIVATE
             ENGINE_DLL=1
             DISABLE_STEAM=1
