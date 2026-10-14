@@ -807,6 +807,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_shadowbuild.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_eyeglint.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_eyes.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_eyerefract.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_bufferclear.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_debugshaders.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_sprite.cpp
@@ -896,6 +897,10 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_latte_shader(teeth g_TeethShader vertexlit)
         hl2u_add_latte_shader(teethskinned g_TeethSkinnedShader vertexlit)
         hl2u_add_latte_shader(teethweighted g_TeethWeightedShader vertexlit)
+        # EyeRefract (R20-E): the eyes vertex halves, its own pixel half.
+        hl2u_add_latte_shader(eyerefract g_EyeRefractShader eyerefract eyes)
+        hl2u_add_latte_shader(eyerefractskinned g_EyeRefractSkinnedShader eyerefract eyesskinned)
+        hl2u_add_latte_shader(eyerefractweighted g_EyeRefractWeightedShader eyerefract eyesweighted)
         hl2u_add_latte_shader(shadowbuild g_ShadowBuildShader
                               shadowbuild depthuv)
         hl2u_add_latte_shader(shadowbuildskinned g_ShadowBuildSkinnedShader

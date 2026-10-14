@@ -81,6 +81,9 @@
 #include "shaders/teeth_gsh.h"
 #include "shaders/teethskinned_gsh.h"
 #include "shaders/teethweighted_gsh.h"
+#include "shaders/eyerefract_gsh.h"
+#include "shaders/eyerefractskinned_gsh.h"
+#include "shaders/eyerefractweighted_gsh.h"
 
 #include <whb/log.h>
 
@@ -181,6 +184,9 @@ namespace gx2
             { "teeth",           g_TeethShader,          g_TeethShaderSize          },
             { "teethskinned",    g_TeethSkinnedShader,   g_TeethSkinnedShaderSize   },
             { "teethweighted",   g_TeethWeightedShader,  g_TeethWeightedShaderSize  },
+            { "eyerefract",      g_EyeRefractShader,     g_EyeRefractShaderSize     },
+            { "eyerefractskinned", g_EyeRefractSkinnedShader, g_EyeRefractSkinnedShaderSize },
+            { "eyerefractweighted", g_EyeRefractWeightedShader, g_EyeRefractWeightedShaderSize },
         };
     }
 

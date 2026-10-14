@@ -484,6 +484,14 @@ namespace gx2
               BUILTIN_SHADER_TEETH_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
             { "wiiu_teeth_vs", kAnyStaticIndex, 3,
               BUILTIN_SHADER_TEETH_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_eyerefract_vs", kAnyStaticIndex, 0,
+              BUILTIN_SHADER_EYEREFRACT, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_eyerefract_vs", kAnyStaticIndex, 1,
+              BUILTIN_SHADER_EYEREFRACT_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_eyerefract_vs", kAnyStaticIndex, 2,
+              BUILTIN_SHADER_EYEREFRACT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_eyerefract_vs", kAnyStaticIndex, 3,
+              BUILTIN_SHADER_EYEREFRACT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
 
             // ---- HL2U (R15-S): the engine's own materials' shaders ----------
 

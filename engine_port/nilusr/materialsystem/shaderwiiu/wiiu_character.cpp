@@ -84,7 +84,7 @@ DEFINE_FALLBACK_SHADER( Eyeball, VertexLitGenericWiiU )
 // $basetexture that EyeRefract does not carry at the top level.
 //-----------------------------------------------------------------------------
 // HL2U (R20-E): Eyes_DX8 is defined in wiiu_eyes.cpp, as the real Eyes shader.
-DEFINE_FALLBACK_SHADER( EyeRefract, Eyes_DX8 )
+// HL2U (R20-E): EyeRefract is a real shader now (wiiu_eyerefract.cpp).
 
 //-----------------------------------------------------------------------------
 // Refraction needs a copy of the frame behind the surface, which this backend
