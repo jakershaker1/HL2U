@@ -40,6 +40,11 @@ BEGIN_SHADER( VertexLitGenericWiiU,
         SHADER_PARAM( BUMPMAP, SHADER_PARAM_TYPE_TEXTURE, "",
                       "Normal map. Not lit by here; its alpha masks the "
                       "reflection under $normalmapalphaenvmapmask" )
+        // HL2U: as Valve's VertexLitGeneric (vertexlitgeneric_dx9.cpp).
+        SHADER_PARAM( ENVMAPCONTRAST, SHADER_PARAM_TYPE_FLOAT, "0.0",
+                      "contrast 0 == normal 1 == color*color" )
+        SHADER_PARAM( ENVMAPSATURATION, SHADER_PARAM_TYPE_FLOAT, "1.0",
+                      "saturation 0 == greyscale 1 == normal" )
     END_SHADER_PARAMS
 
     SHADER_INIT_PARAMS()
@@ -51,6 +56,16 @@ BEGIN_SHADER( VertexLitGenericWiiU,
         // shader does skin in the vertex program.
         SET_FLAGS2( MATERIAL_VAR2_SUPPORTS_HW_SKINNING );
         SET_FLAGS2( MATERIAL_VAR2_LIGHTING_VERTEX_LIT );
+
+        // HL2U: InitParamsVertexLitGeneric_DX9's InitFloatParam defaults.
+        if ( !params[ENVMAPCONTRAST]->IsDefined() )
+        {
+            params[ENVMAPCONTRAST]->SetFloatValue( 0.0f );
+        }
+        if ( !params[ENVMAPSATURATION]->IsDefined() )
+        {
+            params[ENVMAPSATURATION]->SetFloatValue( 1.0f );
+        }
     }
 
     SHADER_INIT
@@ -179,7 +194,17 @@ BEGIN_SHADER( VertexLitGenericWiiU,
 
                 float tint[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
                 params[ENVMAPTINT]->GetVecValue( tint, 3 );
+                // HL2U: $envmapcontrast rides in C1.w and $envmapsaturation
+                // in C3, applied after the tint as Valve's pixel shaders do
+                // (vertexlit_and_unlit_generic_bump_ps2x.fxc). Without them
+                // the train seats' reflection ($envmapcontrast 1) was added
+                // unsquared - glossy white streaks over the vinyl.
+                tint[3] = params[ENVMAPCONTRAST]->GetFloatValue();
                 pShaderAPI->SetPixelShaderConstant( 1, tint, 1 );
+
+                float saturation[4] = { 1.0f, 1.0f, 1.0f, 0.0f };
+                params[ENVMAPSATURATION]->GetVecValue( saturation, 3 );
+                pShaderAPI->SetPixelShaderConstant( 3, saturation, 1 );
 
                 // The reflection's mask - Valve's specularFactor
                 // (vertexlit_and_unlit_generic_ps2x.fxc): $envmapmask's

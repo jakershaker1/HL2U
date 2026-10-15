@@ -670,6 +670,15 @@ undefined: every enveloped model (the train car's seats and rails, the benches)
 took a tint that was constant within a run and different between runs.
 Fixed in R20-E (job 2); no other program used the `[1]` form.
 
+**`$envmapcontrast` / `$envmapsaturation` (found later).** The seats were still
+glossy: `traincar_seats001` has `$envmaptint .8` and `$envmapcontrast 1`, and Valve's
+pixel shaders square the tinted reflection by that much
+(`lerp( spec, spec * spec, contrast )`, then a saturation lerp to grey) before adding
+it. `vertexlitenvmap.psh` added it unsquared, about twice as bright in the mid-tones.
+Both now ride in C1.w and C3 (`wiiu_vertexlit.cpp`). Still missing against PC: the
+normal map does not perturb the reflection or the lighting (no tangent frame here),
+so the seats lack the scuffed, broken-up highlights.
+
 ### 5.10 Inventory: every shader registered in `shaderwiiu/`
 
 Derived from the registrations in `engine_port/nilusr/materialsystem/shaderwiiu/`
