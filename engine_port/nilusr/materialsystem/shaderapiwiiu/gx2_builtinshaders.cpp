@@ -85,6 +85,13 @@
 #include "shaders/eyerefract_gsh.h"
 #include "shaders/eyerefractskinned_gsh.h"
 #include "shaders/eyerefractweighted_gsh.h"
+// HL2U: VertexLitGeneric with $bumpmap.
+#include "shaders/vertexlitbump_gsh.h"
+#include "shaders/vertexlitbumpskinned_gsh.h"
+#include "shaders/vertexlitbumpweighted_gsh.h"
+#include "shaders/vertexlitbumpenvmap_gsh.h"
+#include "shaders/vertexlitbumpenvmapskinned_gsh.h"
+#include "shaders/vertexlitbumpenvmapweighted_gsh.h"
 
 #include <whb/log.h>
 
@@ -189,6 +196,12 @@ namespace gx2
             { "eyerefract",      g_EyeRefractShader,     g_EyeRefractShaderSize     },
             { "eyerefractskinned", g_EyeRefractSkinnedShader, g_EyeRefractSkinnedShaderSize },
             { "eyerefractweighted", g_EyeRefractWeightedShader, g_EyeRefractWeightedShaderSize },
+            { "vertexlitbump", g_VertexLitBumpShader, g_VertexLitBumpShaderSize },
+            { "vertexlitbumpskinned", g_VertexLitBumpSkinnedShader, g_VertexLitBumpSkinnedShaderSize },
+            { "vertexlitbumpweighted", g_VertexLitBumpWeightedShader, g_VertexLitBumpWeightedShaderSize },
+            { "vertexlitbumpenvmap", g_VertexLitBumpEnvMapShader, g_VertexLitBumpEnvMapShaderSize },
+            { "vertexlitbumpenvmapskinned", g_VertexLitBumpEnvMapSkinnedShader, g_VertexLitBumpEnvMapSkinnedShaderSize },
+            { "vertexlitbumpenvmapweighted", g_VertexLitBumpEnvMapWeightedShader, g_VertexLitBumpEnvMapWeightedShaderSize },
         };
     }
 

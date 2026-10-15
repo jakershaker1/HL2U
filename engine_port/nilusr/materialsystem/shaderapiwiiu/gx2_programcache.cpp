@@ -273,6 +273,142 @@ namespace gx2
             },
         };
 
+        // HL2U: the three model tables above plus the tangent, for the
+        // bump-mapped VertexLitGeneric programs (vertexlitbump*.vsh), whose
+        // tangent location follows the bone attributes.
+        const ProgramAttrib_t kAttribsPosNrmUvColTan[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                // HL2U: tangent S and the binormal sign, the 4D user data
+                // studiorender writes for a bumped material
+                // (VERTEX_USERDATA_SIZE( 4 )). Floats, so the swap applies.
+                "aTangent", 0, VTX_OFFSET_USER_DATA,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
+        const ProgramAttrib_t kAttribsPosNrmUvColBoneTan[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                // Bytes, so no endian swap and a straight component order.
+                "aBoneIndex", 0, VTX_OFFSET_BONE_INDEX,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                // HL2U: tangent S and the binormal sign, the 4D user data
+                // studiorender writes for a bumped material
+                // (VERTEX_USERDATA_SIZE( 4 )). Floats, so the swap applies.
+                "aTangent", 0, VTX_OFFSET_USER_DATA,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
+        const ProgramAttrib_t kAttribsPosNrmUvColBoneWeightTan[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                // Bytes, so no endian swap and a straight component order.
+                "aBoneIndex", 0, VTX_OFFSET_BONE_INDEX,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                // Floats, so the swap applies. The unused components read 0
+                // and 1 rather than whatever the vertex happens to hold.
+                "aBoneWeight", 0, VTX_OFFSET_BONE_WEIGHT,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                // HL2U: tangent S and the binormal sign, the 4D user data
+                // studiorender writes for a bumped material
+                // (VERTEX_USERDATA_SIZE( 4 )). Floats, so the swap applies.
+                "aTangent", 0, VTX_OFFSET_USER_DATA,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
         // EyeGlint: clip-space position and three texture coordinate sets,
         // the last a float3 (the glint colour). Slot 2 is 12 bytes wide, which
         // is why the superset vertex pads its texcoord block (gx2_mesh.h).
@@ -467,6 +603,25 @@ namespace gx2
             // the eye, both of which it already had.
             { "wiiu_vertexlit_vs", 1, 0, BUILTIN_SHADER_VERTEXLIT_ENVMAP,
               kAttribsPosNrmUvCol, 4 },
+            // HL2U: static 2 is $bumpmap, static 3 $bumpmap with $envmap
+            // (Valve's bump path, CUBEMAP 0 / 1), in each skinning combo.
+            // Above the kAnyStaticIndex rows, which would otherwise answer.
+            { "wiiu_vertexlit_vs", 2, 0, BUILTIN_SHADER_VERTEXLIT_BUMP,
+              kAttribsPosNrmUvColTan, 5 },
+            { "wiiu_vertexlit_vs", 2, 1, BUILTIN_SHADER_VERTEXLIT_BUMP_SKINNED,
+              kAttribsPosNrmUvColBoneTan, 6 },
+            { "wiiu_vertexlit_vs", 2, 2, BUILTIN_SHADER_VERTEXLIT_BUMP_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeightTan, 7 },
+            { "wiiu_vertexlit_vs", 2, 3, BUILTIN_SHADER_VERTEXLIT_BUMP_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeightTan, 7 },
+            { "wiiu_vertexlit_vs", 3, 0, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP,
+              kAttribsPosNrmUvColTan, 5 },
+            { "wiiu_vertexlit_vs", 3, 1, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_SKINNED,
+              kAttribsPosNrmUvColBoneTan, 6 },
+            { "wiiu_vertexlit_vs", 3, 2, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeightTan, 7 },
+            { "wiiu_vertexlit_vs", 3, 3, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeightTan, 7 },
             { "wiiu_vertexlit_vs", kAnyStaticIndex, 1,
               BUILTIN_SHADER_VERTEXLIT_SKINNED, kAttribsPosNrmUvColBone, 5 },
             // Two and three bones share one program: the weighted shader

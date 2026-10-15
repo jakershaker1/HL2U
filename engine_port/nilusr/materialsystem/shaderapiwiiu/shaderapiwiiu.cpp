@@ -2008,6 +2008,83 @@ public:
             sum += lum.Dot(cube[i]);
         }
         m_flAmbientCubeLuminance = sum / 6.0f;
+
+        // HL2U: kept for SetPixelShaderStateAmbientLightCube, as
+        // CShaderAPIDx8 keeps m_DynamicState.m_AmbientLightCube.
+        memcpy(m_AmbientLightCube, cube, sizeof(m_AmbientLightCube));
+    }
+
+    //--------------------------------------------------------------------------
+    // HL2U: the pixel-shader lighting state Valve's bump path reads
+    // (vertexlitgeneric_dx9_helper.cpp: SetPixelShaderStateAmbientLightCube( 5 ),
+    // CommitPixelShaderLighting( 13 )). Transcribed from CShaderAPIDx8
+    // (shaderapidx8.cpp:8857, :11122).
+    //--------------------------------------------------------------------------
+    virtual void SetPixelShaderStateAmbientLightCube(int pshReg, bool bForceToBlack) override
+    {
+        Vector4D tempCube[6];
+        const float* pCubeBase = m_AmbientLightCube[0].Base();
+        if (bForceToBlack)
+        {
+            for (int i = 0; i < 6; ++i)
+            {
+                tempCube[i].Init();
+            }
+            pCubeBase = tempCube[0].Base();
+        }
+        SetPixelShaderConstant(pshReg, pCubeBase, 6, false);
+    }
+
+    virtual void SetLightingOrigin(Vector vLightingOrigin) override
+    {
+        m_vLightingOrigin = vLightingOrigin;
+    }
+
+    // Valve's packing, PixelShaderLightInfo cLightInfo[3] with the fourth
+    // light spread over the w components (common_vertexlitgeneric_dx9.h).
+    // One difference: Valve packs the enabled lights in SortLights order and
+    // picks a NUM_LIGHTS combo; this packs slot i into place i, a disabled
+    // slot as black, because the Latte bump programs evaluate all four and
+    // read light i's attenuation from the vertex shader's light i, which
+    // CommitLights uploads unsorted. Black at a far position (not at the
+    // origin) so normalize( pos - worldPos ) can never be 0/0.
+    virtual void CommitPixelShaderLighting(int pshReg) override
+    {
+        // Offset to create a point light from directional
+        const float fFarAway = 10000.0f;
+
+        Vector vPos[MAX_DYNAMIC_LIGHTS];
+        Vector vColor[MAX_DYNAMIC_LIGHTS];
+        for (int i = 0; i < MAX_DYNAMIC_LIGHTS; ++i)
+        {
+            const LightDesc_t& light = m_Lights[i];
+            if (light.m_Type == MATERIAL_LIGHT_DIRECTIONAL)
+            {
+                vColor[i] = light.m_Color;
+                vPos[i] = m_vLightingOrigin - light.m_Direction * fFarAway;
+            }
+            else if (light.m_Type == MATERIAL_LIGHT_POINT ||
+                     light.m_Type == MATERIAL_LIGHT_SPOT)
+            {
+                vColor[i] = light.m_Color;
+                vPos[i] = light.m_Position;
+            }
+            else
+            {
+                vColor[i].Init(0.0f, 0.0f, 0.0f);
+                vPos[i].Init(0.0f, 0.0f, 1.0e6f);
+            }
+        }
+
+        Vector4D lightState[6];
+        lightState[0].Init(vColor[0].x, vColor[0].y, vColor[0].z, vColor[3].x);
+        lightState[1].Init(vPos[0].x, vPos[0].y, vPos[0].z, vColor[3].y);
+        lightState[2].Init(vColor[1].x, vColor[1].y, vColor[1].z, vColor[3].z);
+        lightState[3].Init(vPos[1].x, vPos[1].y, vPos[1].z, vPos[3].x);
+        lightState[4].Init(vColor[2].x, vColor[2].y, vColor[2].z, vPos[3].y);
+        lightState[5].Init(vPos[2].x, vPos[2].y, vPos[2].z, vPos[3].z);
+
+        SetPixelShaderConstant(pshReg, lightState[0].Base(), 6, false);
     }
 
     // HL2U (R20-E): as CShaderAPIDx8::GetAmbientLightCubeLuminance.
@@ -3039,6 +3116,8 @@ private:
     // Fog, as the render context last set it.
     MaterialFogMode_t m_FogMode = MATERIAL_FOG_NONE;
     float m_flAmbientCubeLuminance = 0.0f;   // HL2U (R20-E)
+    Vector4D m_AmbientLightCube[6];          // HL2U: for the pixel-shader copy
+    Vector m_vLightingOrigin = Vector(0.0f, 0.0f, 0.0f);   // HL2U: SetLightingOrigin
     float m_flFogMaxDensity = 1.0f;
     float m_flFogStart = 0.0f;
     float m_flFogEnd = 0.0f;

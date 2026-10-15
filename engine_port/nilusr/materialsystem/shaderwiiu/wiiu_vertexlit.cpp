@@ -17,6 +17,16 @@
 //   Not an implementation of VertexLitGeneric: that shader carries bump maps,
 //   phong, rim lighting, self-illumination, detail textures and env maps. This
 //   honours $basetexture and the ambient cube.
+//
+//   HL2U: and $envmap (with its mask, tint, contrast and saturation) and
+//   $bumpmap. A bumped material takes Valve's bump path
+//   (vertexlitgeneric_dx9_helper.cpp, vertexlit_and_unlit_generic_bump_vs20 /
+//   _ps2x): tangent S as 4D user data, lighting per pixel from the normal map,
+//   and the reflection through the bumped normal - static index 2 / 3, the
+//   programs from tools/gen_vertexlitbump_programs.py. Still ignored: $phong,
+//   $selfillum, $detail, $halflambert, $lightwarptexture, $rimlight, the
+//   flashlight, $color / $color2 / alpha modulation, $basetexturetransform,
+//   $nocull, $additive (docs/RENDERER.md 5.9).
 //=============================================================================
 
 #include "shaderlib/cshader.h"
@@ -37,9 +47,10 @@ BEGIN_SHADER( VertexLitGenericWiiU,
                       "How strongly, and in what colour, the reflection shows" )
         SHADER_PARAM( ENVMAPMASK, SHADER_PARAM_TYPE_TEXTURE, "",
                       "Where the reflection shows: its colour scales the envmap" )
+        // HL2U: lit per pixel through Valve's bump path (below).
         SHADER_PARAM( BUMPMAP, SHADER_PARAM_TYPE_TEXTURE, "",
-                      "Normal map. Not lit by here; its alpha masks the "
-                      "reflection under $normalmapalphaenvmapmask" )
+                      "Normal map; also the reflection's mask under "
+                      "$normalmapalphaenvmapmask" )
         // HL2U: as Valve's VertexLitGeneric (vertexlitgeneric_dx9.cpp).
         SHADER_PARAM( ENVMAPCONTRAST, SHADER_PARAM_TYPE_FLOAT, "0.0",
                       "contrast 0 == normal 1 == color*color" )
@@ -66,6 +77,44 @@ BEGIN_SHADER( VertexLitGenericWiiU,
         {
             params[ENVMAPSATURATION]->SetFloatValue( 1.0f );
         }
+
+        // HL2U: InitParamsVertexLitGeneric_DX9's bump rules
+        // (vertexlitgeneric_dx9_helper.cpp). A bumped material draws through
+        // the bump path, which takes its reflection mask from the normal
+        // map's alpha only - so $envmapmask goes, and without
+        // $normalmapalphaenvmapmask the envmap goes with it, as on PC.
+        if ( g_pConfig->UseBumpmapping() && params[BUMPMAP]->IsDefined() )
+        {
+            SET_FLAGS2( MATERIAL_VAR2_NEEDS_TANGENT_SPACES );
+        }
+        else // no tangent space needed
+        {
+            CLEAR_FLAGS( MATERIAL_VAR_NORMALMAPALPHAENVMAPMASK );
+        }
+
+        bool hasNormalMapAlphaEnvmapMask = IS_FLAG_SET( MATERIAL_VAR_NORMALMAPALPHAENVMAPMASK );
+        if ( hasNormalMapAlphaEnvmapMask )
+        {
+            params[ENVMAPMASK]->SetUndefined();
+            CLEAR_FLAGS( MATERIAL_VAR_BASEALPHAENVMAPMASK );
+        }
+
+        if ( IS_FLAG_SET( MATERIAL_VAR_BASEALPHAENVMAPMASK ) &&
+             params[BUMPMAP]->IsDefined() && !hasNormalMapAlphaEnvmapMask )
+        {
+            Warning( "material %s has a normal map and $basealphaenvmapmask.  Must use $normalmapalphaenvmapmask to get specular.\n\n", pMaterialName );
+            params[ENVMAP]->SetUndefined();
+        }
+
+        if ( params[ENVMAPMASK]->IsDefined() && params[BUMPMAP]->IsDefined() )
+        {
+            params[ENVMAPMASK]->SetUndefined();
+            if ( !hasNormalMapAlphaEnvmapMask )
+            {
+                Warning( "material %s has a normal map and an envmapmask.  Must use $normalmapalphaenvmapmask.\n\n", pMaterialName );
+                params[ENVMAP]->SetUndefined();
+            }
+        }
     }
 
     SHADER_INIT
@@ -79,9 +128,14 @@ BEGIN_SHADER( VertexLitGenericWiiU,
         {
             LoadTexture( ENVMAPMASK );
         }
-        if ( params[BUMPMAP]->IsDefined() && IS_FLAG_SET( MATERIAL_VAR_NORMALMAPALPHAENVMAPMASK ) )
+        // HL2U: InitVertexLitGeneric_DX9.
+        if ( g_pConfig->UseBumpmapping() )
         {
-            LoadBumpMap( BUMPMAP );
+            if ( params[BUMPMAP]->IsDefined() )
+            {
+                LoadBumpMap( BUMPMAP );
+                SET_FLAGS2( MATERIAL_VAR2_DIFFUSE_BUMPMAPPED_MODEL );
+            }
         }
 
         if ( params[ENVMAP]->IsDefined() )
@@ -154,10 +208,22 @@ BEGIN_SHADER( VertexLitGenericWiiU,
             // picks a static combo. Skinning stays on the dynamic index - the
             // two axes are independent, which is the point of having both.
             const bool bEnvMap = params[ENVMAP]->IsDefined();
+            // HL2U: Valve's bHasBump. The bump path has its own mask (the
+            // normal map's alpha) and needs tangent S as 4D user data.
+            const bool bHasBump = params[BUMPMAP]->IsTexture();
+            int userDataSize = 0;
             if ( bEnvMap )
             {
                 pShaderShadow->EnableTexture( SHADER_SAMPLER1, true );
-                pShaderShadow->EnableTexture( SHADER_SAMPLER2, true );   // the reflection's mask
+                if ( !bHasBump )
+                {
+                    pShaderShadow->EnableTexture( SHADER_SAMPLER2, true );   // the reflection's mask
+                }
+            }
+            if ( bHasBump )
+            {
+                pShaderShadow->EnableTexture( SHADER_SAMPLER3, true );
+                userDataSize = 4; // tangent S
             }
 
             // VERTEX_NORMAL is what separates this from every shader written
@@ -167,10 +233,13 @@ BEGIN_SHADER( VertexLitGenericWiiU,
             int nTexCoordDims = 2;
             pShaderShadow->VertexShaderVertexFormat(
                 VERTEX_POSITION | VERTEX_NORMAL | VERTEX_COLOR,
-                1, &nTexCoordDims, 0 );
+                1, &nTexCoordDims, userDataSize );
 
-            pShaderShadow->SetVertexShader( "wiiu_vertexlit_vs", bEnvMap ? 1 : 0 );
-            pShaderShadow->SetPixelShader( "wiiu_vertexlit_ps", bEnvMap ? 1 : 0 );
+            // HL2U: static 2 / 3 are the bump path without / with CUBEMAP
+            // (vertexlit_and_unlit_generic_bump_vs20 / _ps2x).
+            const int nStaticIndex = ( bHasBump ? 2 : 0 ) + ( bEnvMap ? 1 : 0 );
+            pShaderShadow->SetVertexShader( "wiiu_vertexlit_vs", nStaticIndex );
+            pShaderShadow->SetPixelShader( "wiiu_vertexlit_ps", nStaticIndex );
         }
 
         DYNAMIC_STATE
@@ -184,10 +253,24 @@ BEGIN_SHADER( VertexLitGenericWiiU,
                 pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_WHITE );
             }
 
-            // Skinning is a per-draw property, not a per-material one: the same
-            // material draws a static prop and an animated one. So it selects a
-            // combo of this shader rather than a different shader, which is
-            // what the dynamic index is for.
+            // HL2U: Valve's bump path (vertexlitgeneric_dx9_helper.cpp): the
+            // normal map on sampler 3, the ambient cube and the lights as
+            // pixel-shader constants, since the lighting is per pixel.
+            const bool bHasBump = params[BUMPMAP]->IsTexture();
+            if ( bHasBump )
+            {
+                if ( !g_pConfig->m_bFastNoBump )
+                {
+                    BindTexture( SHADER_SAMPLER3, BUMPMAP, -1 );
+                }
+                else
+                {
+                    pShaderAPI->BindStandardTexture( SHADER_SAMPLER3, TEXTURE_NORMALMAP_FLAT );
+                }
+                pShaderAPI->SetPixelShaderStateAmbientLightCube( 5 );
+                pShaderAPI->CommitPixelShaderLighting( 13 );
+            }
+
             if ( params[ENVMAP]->IsDefined() )
             {
                 BindTexture( SHADER_SAMPLER1, ENVMAP, FRAME );
@@ -217,7 +300,13 @@ BEGIN_SHADER( VertexLitGenericWiiU,
                 // was added at full strength, which washed out every prop
                 // whose material relies on one - most reflective ones do.
                 float maskSel[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
-                if ( params[ENVMAPMASK]->IsTexture() )
+                if ( bHasBump )
+                {
+                    // HL2U: the bump program reads only C2.z - Valve's
+                    // NORMALMAPALPHAENVMAPMASK combo; sampler 2 is unused.
+                    maskSel[2] = IS_FLAG_SET( MATERIAL_VAR_NORMALMAPALPHAENVMAPMASK ) ? 1.0f : 0.0f;
+                }
+                else if ( params[ENVMAPMASK]->IsTexture() )
                 {
                     BindTexture( SHADER_SAMPLER2, ENVMAPMASK, -1 );
                 }
@@ -239,6 +328,10 @@ BEGIN_SHADER( VertexLitGenericWiiU,
                 pShaderAPI->SetPixelShaderConstant( 2, maskSel, 1 );
             }
 
+            // Skinning is a per-draw property, not a per-material one: the same
+            // material draws a static prop and an animated one. So it selects a
+            // combo of this shader rather than a different shader, which is
+            // what the dynamic index is for.
             // The combo is the bone count: 0 unskinned, 1 rigid, 2 and 3
             // weighted. Clamped because the constant file holds a fixed number
             // of matrices and a shader picked for four bones would read past
