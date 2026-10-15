@@ -63,6 +63,15 @@ BEGIN_SHADER( WindowImposter_DX90, "Help for WindowImposter_DX90" )
         DYNAMIC_STATE
         {
             BindTexture( SHADER_SAMPLER0, ENVMAP, -1 );
+
+            // SetModulationVertexShaderDynamicState: $color and $alpha, which
+            // carries the func_areaportalwindow fade (its "fading_part" brush is
+            // drawn with render blend -> $alpha, 0 when the player is close).
+            // Valve passes it as cModulationColor through the vertex colour;
+            // here it is pixel C1 (the backend rewrites C0 with the fog colour).
+            float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+            ComputeModulationColor( color );
+            pShaderAPI->SetPixelShaderConstant( 1, color, 1 );
         }
 
         Draw();

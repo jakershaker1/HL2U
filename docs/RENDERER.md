@@ -563,7 +563,7 @@ none). Same method: Valve's `stdshaders` original transcribed into
 |---|---|---|---|
 | `Sprite` (347, every `*_rendermode_N`) | `wiiu_sprite.cpp` | `sprite.psh` on `tex_vertexcolor.vsh` | all of kRenderNormal, TransColor, TransTexture, Glow, TransAlpha, TransAdd, TransAddFrameBlend, TransAlphaAdd, WorldGlow, per Valve's blend factors and depth state; no fog, no sRGB |
 | `Cable` (40) | `wiiu_cable.cpp` | `cable.vsh/psh` | complete; sRGB folded into one pow |
-| `WindowImposter` (about 20 `dev_windowportal_*` per map, d1_trainstation_03) | `wiiu_windowimposter.cpp` | `windowimposter.vsh/psh` | Valve's DX9 path: cubemap along the eye-to-vertex direction, SRC_ALPHA blend, no depth writes; no fog, no sRGB, no DX80/DX60 fallbacks |
+| `WindowImposter` (about 20 `dev_windowportal_*` per map, d1_trainstation_03) | `wiiu_windowimposter.cpp` | `windowimposter.vsh/psh` | Valve's DX9 path: cubemap along the eye-to-vertex direction times the modulation colour ($alpha carries the func_areaportalwindow fade), SRC_ALPHA blend, no depth writes; vertex fog only, no sRGB, no DX80/DX60 fallbacks |
 | `SpriteCard` (12 precached, 81 in the game) | `wiiu_spritecard.cpp` | `spritecard{0,1,2,dual}.vsh` x `spritecard_*.psh` | the seven pixel variants HL2's 81 materials use, three orientations; see below |
 | `ParticleSphere` (1) | `wiiu_particlesphere.cpp` | `particlesphere.vsh/psh` | complete |
 | `Occlusion` (1) | `wiiu_occlusion.cpp` | the vertex-colour program | complete (every write off) |
