@@ -84,8 +84,25 @@ BEGIN_SHADER( TexturedWiiU,
                                       IS_FLAG_SET( MATERIAL_VAR_VERTEXALPHA ) ||
                                       IsAlphaModulating();
 
-            pShaderShadow->EnableBlending( bTranslucent );
-            if ( bTranslucent )
+            // HL2U: $additive. Valve's UnlitGeneric adds rather than blends
+            // when the material asks (CBaseShader::SetDefaultBlendingShadowState
+            // -> SetAdditiveBlendingShadowState: ONE/ONE, or SRC_ALPHA/ONE when
+            // something supplies an alpha, depth writes off). Ignoring the flag
+            // drew additive materials opaque - the vol_light shafts in
+            // d1_trainstation_02 ($additive, no $translucent) came out as solid
+            // black slabs, since their texture is light on black and only
+            // works added to what is behind it. Call Valve's helper itself so
+            // the factor choice is exactly its own.
+            if ( IS_FLAG_SET( MATERIAL_VAR_ADDITIVE ) )
+            {
+                SetAdditiveBlendingShadowState( BASETEXTURE, true );
+            }
+            else
+            {
+                pShaderShadow->EnableBlending( bTranslucent );
+            }
+
+            if ( bTranslucent && !IS_FLAG_SET( MATERIAL_VAR_ADDITIVE ) )
             {
                 pShaderShadow->BlendFunc( SHADER_BLEND_SRC_ALPHA,
                                           SHADER_BLEND_ONE_MINUS_SRC_ALPHA );
