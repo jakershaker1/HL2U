@@ -26,7 +26,14 @@ CSheet::CSheet( CUtlBuffer &buf )
 	memset( m_bSequenceIsCopyOfAnotherSequence, 0, sizeof( m_bSequenceIsCopyOfAnotherSequence ) );
 
 	// lets read a sheet
-	buf.ActivateByteSwappingIfBigEndian();
+	// HL2U: the VTF_RSRC_SHEET blob is stored little-endian and vtf.cpp leaves it
+	// raw. ActivateByteSwappingIfBigEndian only fires on IsX360()/IsPS3(), so on
+	// Wii U the counts were read byte-reversed (nFrameCount huge), the Samples[]
+	// loop ran off the stack and trashed the caller's CUtlBuffer.
+	if ( IsByteswappedAssetPlatform() )
+		buf.ActivateByteSwapping( true );
+	else
+		buf.ActivateByteSwappingIfBigEndian();
 	int nVersion = buf.GetInt();								// version#
 	int nNumCoordsPerFrame = (nVersion)?MAX_IMAGES_PER_FRAME_ON_DISK:1;
 
