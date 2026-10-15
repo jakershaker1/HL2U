@@ -52,7 +52,7 @@ hardware**).
   `d1_trainstation_02`, by trigger or `changelevel`/`map` (§9.26); console
   commands such as `noclip`, `god`, `setpos` (§9.26).
 - Audio through a new AX `IAudioDevice` for Valve's mixer, WAV PCM and
-  MS-ADPCM, soundscripts, speech ([AUDIO.md](docs/AUDIO.md)). **No MP3.**
+  MS-ADPCM, soundscripts, speech ([AUDIO.md](docs/AUDIO.md)). **MP3 fixed in 98c889f, not yet play-tested.**
 - Rendering through the GX2 backend at 1280x720 (`HL2U_RENDER_HEIGHT`,
   [RENDERER.md](docs/RENDERER.md) §3.5): render targets, viewports and stencil
   (§8), dynamic-mesh page chains (§6.5), real vertex formats, translucency from
@@ -135,7 +135,7 @@ Building and linking into `hl2u.rpx` today, shared by both paths unless noted:
 | Default path: map entities & NPCs | **Entities parsed and placed.** Entities read from the entity lump, NPC models placed at their origin and angles, brush entities drawn, trigger/areaportal volumes skipped. Their skeletons pose from a chosen idle (see the animation row). |
 | Default path: skeletal animation | **Idle animations playing.** 72-bone characters animating at their own sequence rate. Pose rebuilt every frame at ~1.05 ms per 17 models (§9.15 first measured 0.50 ms), plus ~0.06 ms per animated instance on screen for its own phase. Idle only; each instance plays at a stable per-instance phase offset of the model's shared cycle. |
 | Default path: free-fly camera input | **VPAD and KPAD working.** Free-fly camera controlled via left stick (movement), right stick (look), ZL/ZR (vertical), L or R for 4x speed. Pro Controller, Classic Controller, and Wii Remote via KPAD. |
-| Valve's gameui hosted | Menu works on both paths (on the engine path the pad moves one item per press, ENGINE_BRINGUP §9.26; no Achievements entry). Options tabs open and draw with a scripted pad; their contents are untested and the user reports Options cannot be entered with the pad (open). |
+| Valve's gameui hosted | Menu works on both paths (on the engine path the pad moves one item per press, ENGINE_BRINGUP §9.26; no Achievements entry). Options tabs open and draw with a scripted pad; their contents are untested and the user reported Options could not be entered with the pad (fixed in 35c733a, not yet play-tested). |
 | Audio | Default path: the port's own AX mixer. Engine path: Valve's mixer on an AX `IAudioDevice`. Both in docs/AUDIO.md. MP3 fixed in 98c889f (minimp3 built), not yet play-tested. |
 | Rendering | The material path — bind, snapshot, pass, submit — is real. The port's `IShader`s are inventoried in docs/RENDERER.md §5.10. The 87.6% of 5,205 materials resolving to a real shader was measured by `tools/vmt_shader_census.py` before the sprite, particle, screen-space and eye shaders were added (RENDERER.md §2); not re-measured. |
 
