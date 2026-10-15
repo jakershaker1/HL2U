@@ -36,6 +36,7 @@
 #include "shaders/debugdepth_gsh.h"
 #include "shaders/sprite_gsh.h"
 #include "shaders/cable_gsh.h"
+#include "shaders/windowimposter_gsh.h"
 #include "shaders/particlesphere_gsh.h"
 #include "shaders/ss_bloomadd_gsh.h"
 #include "shaders/ss_copy_gsh.h"
@@ -139,6 +140,7 @@ namespace gx2
             { "debugdepth",      g_DebugDepthShader,     g_DebugDepthShaderSize     },
             { "sprite",          g_SpriteShader,         g_SpriteShaderSize         },
             { "cable",           g_CableShader,          g_CableShaderSize          },
+            { "windowimposter",  g_WindowImposterShader, g_WindowImposterShaderSize },
             { "particlesphere",  g_ParticleSphereShader, g_ParticleSphereShaderSize },
             { "ss_bloomadd", g_SsBloomaddShader, g_SsBloomaddShaderSize },
             { "ss_copy", g_SsCopyShader, g_SsCopyShaderSize },

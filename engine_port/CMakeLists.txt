@@ -812,6 +812,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_debugshaders.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_sprite.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_cable.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_windowimposter.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_spritecard.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_particlesphere.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_occlusion.cpp
@@ -865,6 +866,8 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_latte_shader(lightmapped g_LightmappedShader)
         hl2u_add_latte_shader(vertexlit g_VertexLitShader)
         hl2u_add_latte_shader(vertexlitenvmap g_VertexLitEnvMapShader)
+        # WindowImposter: a cubemap along the eye-to-vertex direction.
+        hl2u_add_latte_shader(windowimposter g_WindowImposterShader)
         # Detail-textured world surfaces: its own pixel half, but the vertex
         # half is identical to the plain lightmapped one, so it is shared.
         hl2u_add_latte_shader(lightmapped_detail g_LightmappedDetailShader

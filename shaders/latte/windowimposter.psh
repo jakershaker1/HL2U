@@ -1,0 +1,32 @@
+; windowimposter.psh - WindowImposter's pixel half: the cubemap texel.
+;
+; Valve's windowimposter_ps20 is a single cube lookup along the interpolated
+; eye-to-vertex direction; the colour and the alpha both come from the cubemap
+; (the blend is SRC_ALPHA, ONE_MINUS_SRC_ALPHA). The CUBE / RECIP_IEEE face
+; addressing is explained in vertexlitenvmap.psh.
+;
+; Interpolant: R0.xyz direction (semantic 0). Fog is not applied.
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "sEnvMap"
+; $SAMPLER_VARS[0].type = "SamplerCube"
+; $SAMPLER_VARS[0].location = 0
+
+00 ALU:
+    0  x: CUBE R3.x, R0.z, R0.y
+       y: CUBE R3.y, R0.z, R0.x
+       z: CUBE R3.z, R0.x, R0.z
+       w: CUBE R3.w, R0.y, R0.z
+    1  t: RECIP_IEEE R4.x, |R3|.z
+    2  x: MULADD R5.x, R3.y, R4.x, (0x3FC00000, 1.5f)
+       y: MULADD R5.y, R3.x, R4.x, (0x3FC00000, 1.5f)
+       z: MOV R5.z, R3.w
+01 TEX:
+    3  SAMPLE R6.xyzw, R5.xyzx, t0, s0
+02 EXP_DONE: PIX0, R6.xyzw
+END_OF_PROGRAM

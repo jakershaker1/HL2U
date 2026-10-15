@@ -32,6 +32,17 @@ namespace gx2
         //     ARGB rather than the BGRA every PC build assumes, so the colour
         //     stream takes no swap and a .yzwx component select instead.
         //--------------------------------------------------------------------
+        // Position only: the shader derives everything from it.
+        const ProgramAttrib_t kAttribsPos[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
         const ProgramAttrib_t kAttribsPosCol[] =
         {
             {
@@ -557,6 +568,10 @@ namespace gx2
             // surface's table.
             { "wiiu_cable_vs", kAnyStaticIndex, kAnyDynamicIndex,
               BUILTIN_SHADER_CABLE, kAttribsPosUv2Col, 4 },
+
+            // WindowImposter: position only.
+            { "wiiu_windowimposter_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_WINDOWIMPOSTER, kAttribsPos, 1 },
 
             // ParticleSphere: position, bump texcoord, ambient colour.
             { "wiiu_particlesphere_vs", kAnyStaticIndex, kAnyDynamicIndex,

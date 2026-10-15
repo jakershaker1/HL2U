@@ -116,6 +116,9 @@ namespace gx2
         // Cable: half-lambert from a normal map, tinted by the rope's light.
         BUILTIN_SHADER_CABLE,
 
+        // WindowImposter: a cubemap looked up along the eye-to-vertex direction.
+        BUILTIN_SHADER_WINDOWIMPOSTER,
+
         // ParticleSphere: env_smokestack's lit sphere-map billboards.
         BUILTIN_SHADER_PARTICLESPHERE,
 
