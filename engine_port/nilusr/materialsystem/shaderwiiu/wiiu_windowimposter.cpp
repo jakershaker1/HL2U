@@ -7,19 +7,19 @@
 // through it is $envmap, a cubemap, looked up along the direction from the eye
 // to each point on the quad - a room at infinite distance, with no parallax.
 //
-// What it draws: the cubemap texel, colour and alpha, blended
-// SRC_ALPHA / ONE_MINUS_SRC_ALPHA with depth writes off (windowimposter.vsh,
-// windowimposter.psh). The only parameter is $envmap.
+// What it draws (windowimposter_vs20.fxc / windowimposter_ps2x.fxc): the
+// cubemap texel, alpha 1, times the material's modulation colour, fogged,
+// blended SRC_ALPHA / ONE_MINUS_SRC_ALPHA with depth writes off. The only
+// parameter is $envmap.
 //
 // Programs: windowimposter.vsh and windowimposter.psh. Differences from Valve:
 //   - No sRGB: Valve enables sRGB writes under HDR; the port's textures and
 //     framebuffer are not sRGB.
-//   - No fog (FogToFogColor is kept as Valve's statement of intent).
-//   - Valve's pixel shader eye position constant (PSREG_EYEPOS_SPEC_EXPONENT)
-//     is not set; the direction is built in the vertex shader instead.
+//   - Linear vertex fog only (no per-pixel fog, no water fog); ENV_MAP_SCALE
+//     (cLightScale.z) and tone-map scale are 1 without HDR.
+//   - The pixel-shader eye position Valve uploads is only used for pixel fog
+//     (g_EyePos_SpecExponent.z), which is not done, so it is not set.
 //   - The DX80 / DX60 fallbacks are not registered; this backend is DX9-class.
-//   - Valve's DX9 draw sets nothing else, so alpha test, culling and the
-//     vertex format (position only) are as written there.
 //=============================================================================
 
 #include "shaderlib/cshader.h"

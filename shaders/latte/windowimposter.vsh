@@ -19,7 +19,8 @@
 ; this port has none for this shader.
 ;
 ;   location 0  aPosition -> R1
-;   R5  clip position    R6  world position    R7  eye-to-vertex direction
+;   R5  clip position    R6  world position    R7  direction + fog
+;   R8  fog scratch
 
 ; $MODE = "UniformRegister"
 
@@ -63,7 +64,10 @@
     7  x: ADD R7.x, R6.x, -C2.x
        y: ADD R7.y, R6.y, -C2.y
        z: ADD R7.z, R6.z, -C2.z
-       w: MOV R7.w, 0.0f
+       w: ADD R8.w, C16.x, -R5.w
+    8  w: MUL R8.w, R8.w, C16.y
+    9  w: MAX R8.w, R8.w, 0.0f
+    10 w: MIN R7.w, R8.w, 1.0f
 02 EXP_DONE: POS0, R5.xyzw
 03 EXP_DONE: PARAM0, R7.xyzw NO_BARRIER
 END_OF_PROGRAM
