@@ -72,7 +72,8 @@ fault is suspected.
 not yet play-tested)**
 
 - Grass detail sprites float indoors and smear into streaks; smoke looks
-  similar. Open.
+  similar. Fixed in 1a49640 (an empty dynamic-mesh lock drew stale indices),
+  not yet play-tested.
 - `d1_trainstation_02` sunbeams are wrong. Open.
 - The reflection cubemap shows rainbow noise patches. Fixed in f3ee053, not yet play-tested.
 - Options pages cannot be entered or selected with the pad. Fixed in 35c733a, not yet play-tested. (§9.26
