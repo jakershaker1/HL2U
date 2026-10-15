@@ -75,6 +75,7 @@ not yet play-tested)**
   similar. Fixed in 1a49640 (an empty dynamic-mesh lock drew stale indices),
   not yet play-tested.
 - `d1_trainstation_02` sunbeams drew as black slabs ($additive was ignored by the UnlitGeneric stand-in). Fixed in acbabfb, verified on screen under Cemu, not yet play-tested.
+- `d1_canals_01` crashed (IP 0) 0.4 s after spawn: particle sheets (`CSheet`) read the little-endian VTF sheet resource unswapped. Fixed in fc62481, verified under Cemu (3.5 min past spawn, no crash), not yet play-tested.
 - The reflection cubemap shows rainbow noise patches. Fixed in f3ee053, not yet play-tested.
 - Options pages cannot be entered or selected with the pad. Fixed in 35c733a, not yet play-tested. (§9.26
   opened all five tabs with a scripted pad and left their contents untested.)
