@@ -68,20 +68,20 @@ recompiler with those flags it ran past the spawn in the runs recorded in
 [TESTING.md](docs/TESTING.md) §4; `--force-interpreter` is the fallback when a
 fault is suspected.
 
-**Open (user play tests, 2026-10-14; none of these has a commit as of this
-writing)**
+**Open (user play tests, 2026-10-14; items marked fixed have a commit but are
+not yet play-tested)**
 
 - Grass detail sprites float indoors and smear into streaks; smoke looks
   similar. Open.
 - `d1_trainstation_02` sunbeams are wrong. Open.
-- The reflection cubemap shows rainbow noise patches. Open.
-- Options pages cannot be entered or selected with the pad. Open. (§9.26
+- The reflection cubemap shows rainbow noise patches. Fixed in f3ee053, not yet play-tested.
+- Options pages cannot be entered or selected with the pad. Fixed in 35c733a, not yet play-tested. (§9.26
   opened all five tabs with a scripted pad and left their contents untested.)
-- Fonts are misaligned (vgui uses a DejaVu Sans fallback). Open.
-- The vortigaunt's eyes look wrong. Open (the Eyes shader is ported,
-  RENDERER.md §5.9).
+- Fonts are misaligned (vgui uses a DejaVu Sans fallback). Fixed in 4ae222d, not yet play-tested.
+- The vortigaunt's eyes look wrong. Fixed in 80c624a (EyeRefract shader,
+  RENDERER.md §5.9), not yet play-tested.
 - No flashlight pass. Open.
-- No MP3, so no music ([AUDIO.md](docs/AUDIO.md)). Open.
+- No MP3, so no music ([AUDIO.md](docs/AUDIO.md)). Fixed in 98c889f (minimp3 built), not yet play-tested.
 - Queued/threaded rendering is forced off: the launcher appends
   `+mat_queue_mode 0` (`engine_launcher.cpp`; reason in ENGINE_BRINGUP §9.16).
 - Breen-screen scan-line overlay (`$texture2`) is missing. Open.
@@ -136,7 +136,7 @@ Building and linking into `hl2u.rpx` today, shared by both paths unless noted:
 | Default path: skeletal animation | **Idle animations playing.** 72-bone characters animating at their own sequence rate. Pose rebuilt every frame at ~1.05 ms per 17 models (§9.15 first measured 0.50 ms), plus ~0.06 ms per animated instance on screen for its own phase. Idle only; each instance plays at a stable per-instance phase offset of the model's shared cycle. |
 | Default path: free-fly camera input | **VPAD and KPAD working.** Free-fly camera controlled via left stick (movement), right stick (look), ZL/ZR (vertical), L or R for 4x speed. Pro Controller, Classic Controller, and Wii Remote via KPAD. |
 | Valve's gameui hosted | Menu works on both paths (on the engine path the pad moves one item per press, ENGINE_BRINGUP §9.26; no Achievements entry). Options tabs open and draw with a scripted pad; their contents are untested and the user reports Options cannot be entered with the pad (open). |
-| Audio | Default path: the port's own AX mixer. Engine path: Valve's mixer on an AX `IAudioDevice`. Both in docs/AUDIO.md. No MP3. |
+| Audio | Default path: the port's own AX mixer. Engine path: Valve's mixer on an AX `IAudioDevice`. Both in docs/AUDIO.md. MP3 fixed in 98c889f (minimp3 built), not yet play-tested. |
 | Rendering | The material path — bind, snapshot, pass, submit — is real. The port's `IShader`s are inventoried in docs/RENDERER.md §5.10. The 87.6% of 5,205 materials resolving to a real shader was measured by `tools/vmt_shader_census.py` before the sprite, particle, screen-space and eye shaders were added (RENDERER.md §2); not re-measured. |
 
 **M4 (a real HL2 map loaded and a lit frame rendered) was met on the default
