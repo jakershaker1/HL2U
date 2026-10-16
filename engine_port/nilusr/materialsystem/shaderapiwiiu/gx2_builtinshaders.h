@@ -94,6 +94,13 @@ namespace gx2
         BUILTIN_SHADER_SHADOWBUILD_SKINNED,
         BUILTIN_SHADER_SHADOWBUILD_WEIGHTED,
 
+        // HL2U: ShadowModel - a render-to-texture shadow projected onto a
+        // studio model (kill outside the shadow box, shadow colour). Same
+        // three skinning combos.
+        BUILTIN_SHADER_SHADOWMODEL,
+        BUILTIN_SHADER_SHADOWMODEL_SKINNED,
+        BUILTIN_SHADER_SHADOWMODEL_WEIGHTED,
+
         // DepthWrite's texel (for the alpha test), and with $color_depth the
         // distance over the far plane in red. Same three skinning combos.
         BUILTIN_SHADER_DEPTHWRITE,

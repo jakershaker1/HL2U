@@ -805,6 +805,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_depthwrite.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_shadow.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_shadowbuild.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_shadowmodel.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_eyeglint.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_eyes.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_eyerefract.cpp
@@ -919,6 +920,12 @@ if(HL2U_USE_VENDORED_NILUSR)
                               shadowbuild depthuvskinned)
         hl2u_add_latte_shader(shadowbuildweighted g_ShadowBuildWeightedShader
                               shadowbuild depthuvweighted)
+        # ShadowModel: a render-to-texture shadow projected onto a model.
+        hl2u_add_latte_shader(shadowmodel g_ShadowModelShader)
+        hl2u_add_latte_shader(shadowmodelskinned g_ShadowModelSkinnedShader
+                              shadowmodel shadowmodelskinned)
+        hl2u_add_latte_shader(shadowmodelweighted g_ShadowModelWeightedShader
+                              shadowmodel shadowmodelweighted)
         hl2u_add_latte_shader(depthwrite g_DepthWriteShader
                               depthwrite depthuv)
         hl2u_add_latte_shader(depthwriteskinned g_DepthWriteSkinnedShader

@@ -684,6 +684,16 @@ namespace gx2
             { "wiiu_shadowbuild_vs", kAnyStaticIndex, 3,
               BUILTIN_SHADER_SHADOWBUILD_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
 
+            // HL2U: ShadowModel, the same skinning combos and attribute tables.
+            { "wiiu_shadowmodel_vs", kAnyStaticIndex, 0,
+              BUILTIN_SHADER_SHADOWMODEL, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_shadowmodel_vs", kAnyStaticIndex, 1,
+              BUILTIN_SHADER_SHADOWMODEL_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_shadowmodel_vs", kAnyStaticIndex, 2,
+              BUILTIN_SHADER_SHADOWMODEL_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_shadowmodel_vs", kAnyStaticIndex, 3,
+              BUILTIN_SHADER_SHADOWMODEL_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+
             // DepthWrite. Static 0 is the plain depth pass, static 1 is
             // $color_depth (depth written as colour); each in the same four
             // skinning combos.

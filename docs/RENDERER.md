@@ -513,6 +513,7 @@ in `shaderwiiu/` over programs in `shaders/latte/`, transcribed from Valve's
 | `DepthWrite` | `wiiu_depthwrite.cpp` | `depthuv*.vsh` + `depthwrite.psh` / `depthwrite_color.psh` | complete: plain, `$alphatest`, `$color_depth`, rigid and weighted skinning |
 | `Shadow` | `wiiu_shadow.cpp` | `shadow.vsh/psh` | complete (no sRGB, no pixel fog) |
 | `ShadowBuild` | `wiiu_shadowbuild.cpp` | `depthuv*.vsh` + `shadowbuild.psh` | complete; draws into a render target (verified) |
+| `ShadowModel` | `wiiu_shadowmodel.cpp` | `shadowmodel*.vsh` + `shadowmodel.psh` | complete (no water fog; T0.w taken as 1). `decals/rendermodelshadow` loads with it when `r_shadowrendertotexture 1` (it was an unknown-shader error). HL2 never draws it: only flashlight shadows are added to studio models, with a NULL material, so the draw is unverified |
 | `EyeGlint` | `wiiu_eyeglint.cpp` | `eyeglint.vsh/psh` | complete; draws into a render target (verified) |
 | `BufferClearObeyStencil` | `wiiu_bufferclear.cpp` | the clip-space position+colour program | complete; drawn by `ClearBuffersObeyStencil[Ex]` under the stencil state (verified) |
 | `DebugLuxels`, `Fillrate`, `DebugDepth`, `DebugNormalMap`, `DebugDrawEnvmapMask` | `wiiu_debugshaders.cpp` | `debugluxel`, `fillrate`, `debugdepth`; the textured program | the `mat_*` overlays; unskinned, see the file header |
@@ -759,6 +760,7 @@ early shaders).
 | `ParticleSphere` | `wiiu_particlesphere.cpp` | `ParticleSphere_DX9` | ported (§5.8) |
 | `Occlusion` | `wiiu_occlusion.cpp` | `Occlusion_DX9` | ported (§5.8) |
 | `WriteZ`, `DepthWrite`, `Shadow`, `ShadowBuild`, `BufferClearObeyStencil` | `wiiu_writez.cpp`, `wiiu_depthwrite.cpp`, `wiiu_shadow.cpp`, `wiiu_shadowbuild.cpp`, `wiiu_bufferclear.cpp` | same names (`WriteZ_DX9`, `ShadowBuild_DX9`, `BufferClearObeyStencil_DX9`) | ported (§5.7) |
+| `ShadowModel` | `wiiu_shadowmodel.cpp` | `ShadowModel_DX9` | ported, loads but never drawn by HL2 (§5.7) |
 | `DebugLuxels`, `Fillrate`, `DebugDepth`, `DebugNormalMap`, `DebugDrawEnvmapMask` | `wiiu_debugshaders.cpp` | same names | ported, unskinned (§5.7) |
 | `Wireframe` | `wiiu_wireframe.cpp` | `Wireframe_DX9` | the error-material fallback (§5.6) |
 | `Downsample_nohdr`, `BlurFilterX`, `BlurFilterY`, `screenspace_general` (bloomadd) | `wiiu_screenspace.cpp` | same names (`screenspace_general_dx9`) | ported, exact for the non-HDR bloom chain (§5.8) |

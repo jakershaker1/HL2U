@@ -25,6 +25,9 @@
 #include "shaders/shadowbuild_gsh.h"
 #include "shaders/shadowbuildskinned_gsh.h"
 #include "shaders/shadowbuildweighted_gsh.h"
+#include "shaders/shadowmodel_gsh.h"
+#include "shaders/shadowmodelskinned_gsh.h"
+#include "shaders/shadowmodelweighted_gsh.h"
 #include "shaders/depthwrite_gsh.h"
 #include "shaders/depthwriteskinned_gsh.h"
 #include "shaders/depthwriteweighted_gsh.h"
@@ -132,6 +135,11 @@ namespace gx2
               g_ShadowBuildSkinnedShaderSize },
             { "shadowbuildweighted", g_ShadowBuildWeightedShader,
               g_ShadowBuildWeightedShaderSize },
+            { "shadowmodel",     g_ShadowModelShader,    g_ShadowModelShaderSize    },
+            { "shadowmodelskinned", g_ShadowModelSkinnedShader,
+              g_ShadowModelSkinnedShaderSize },
+            { "shadowmodelweighted", g_ShadowModelWeightedShader,
+              g_ShadowModelWeightedShaderSize },
             { "depthwrite",      g_DepthWriteShader,     g_DepthWriteShaderSize     },
             { "depthwriteskinned", g_DepthWriteSkinnedShader,
               g_DepthWriteSkinnedShaderSize },
