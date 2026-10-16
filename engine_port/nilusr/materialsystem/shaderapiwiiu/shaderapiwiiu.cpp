@@ -641,6 +641,13 @@ public:
         {
             m_pFramebuffer->EndFrame();
         }
+        // GamePad step 1: a solid clear on the DRC so it is not left blank. Runs
+        // after the TV pass is closed and before the single swap, so the flip
+        // keeps one owner. The next BeginFrame's WHBGfxBeginRenderTV rebinds the
+        // TV context state and buffers; ApplyTargetState re-applies the port's.
+        WHBGfxBeginRenderDRC();
+        WHBGfxClearColor(0.1f, 0.1f, 0.12f, 1.0f);
+        WHBGfxFinishRenderDRC();
         WHBGfxFinishRender();
         WHBGfxBeginRender();
     }
