@@ -1677,7 +1677,15 @@ void CHudCloseCaption::AddWorkUnit( CCloseCaptionItem *item,
 	if ( wcslen( params.stream ) > 0 )
 #else
 	// params.stream is still in ucs2 format here so just do a basic zero compare for length or just space
+#if defined( __WIIU__ )
+	// HL2U: params.stream is wchar_t (4 bytes), not ucs2. On little-endian
+	// POSIX the first uint16 below is the character's low half; on the
+	// big-endian Wii U it is the high half, always 0, so every work unit was
+	// dropped and the caption box drew empty. Same test on the low half.
+	if ( (uint16)params.stream[0] != 0 && (uint16)params.stream[0] != 32 )
+#else
 	if ( ((uint16 *)params.stream)[0] != 0 && ((uint16 *)params.stream)[0] != 32  )		
+#endif
 #endif
 	{
 		CCloseCaptionWorkUnit *wu = new CCloseCaptionWorkUnit();
