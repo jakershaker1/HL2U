@@ -441,6 +441,46 @@ public:
 		
 		m_pColorCorrection->SetEnabled( mat_dxlevel.GetInt() >= 90 );
 		m_pMotionBlur->SetEnabled( mat_dxlevel.GetInt() >= 90 );
+
+#ifdef __WIIU__
+		// HL2U: hide the controls that do nothing on Wii U. Filtering is always
+		// trilinear (no aniso), vsync is fixed by the display, HDR / colour
+		// correction / shader detail have no effect, and water detail would only
+		// add reflection/refraction passes the GPU path does not draw. Multicore
+		// is pinned off: queued mode crashes (docs/ENGINE_BRINGUP.md 9.16). The
+		// matching ApplyChanges writes are skipped below. Each control's caption
+		// is the label panel just above it; found by position because the stock
+		// resource/OptionsSubVideoAdvancedDlg.res gives two labels the same name.
+		{
+			static const char *const s_HL2UHidden[] =
+			{
+				"FilteringMode", "VSync", "HDR", "ColorCorrection",
+				"ShaderDetail", "WaterDetail", "Multicore",
+			};
+			for ( int i = 0; i < ARRAYSIZE( s_HL2UHidden ); i++ )
+			{
+				Panel *pHide = FindChildByName( s_HL2UHidden[i] );
+				if ( !pHide )
+					continue;
+
+				int cx, cy;
+				pHide->GetPos( cx, cy );
+				pHide->SetVisible( false );
+
+				for ( int c = 0; c < GetChildCount(); c++ )
+				{
+					Panel *pChild = GetChild( c );
+					int lx, ly;
+					pChild->GetPos( lx, ly );
+					if ( pChild != pHide && abs( lx - cx ) <= 6 && ly < cy && cy - ly <= 30 && cy - ly >= 18 )
+					{
+						pChild->SetVisible( false );
+					}
+				}
+			}
+			m_pHDR->SetEnabled( false );	// also drops the mat_hdr_level write and restart check
+		}
+#endif
 		
 		if ( g_pCVar->FindVar( "fov_desired" ) == NULL )
 		{
@@ -695,6 +735,7 @@ public:
 		ApplyChangesToConVar( "r_rootlod", 2 - m_pModelDetail->GetActiveItem());
 		ApplyChangesToConVar( "mat_picmip", 2 - m_pTextureDetail->GetActiveItem());
 
+#ifndef __WIIU__	// HL2U: filtering mode control is hidden on Wii U
 		// reset everything tied to the filtering mode, then the switch sets the appropriate one
 		ApplyChangesToConVar( "mat_trilinear", false );
 		ApplyChangesToConVar( "mat_forceaniso", 1 );
@@ -722,6 +763,7 @@ public:
 			ApplyChangesToConVar( "mat_forceaniso", 1 );
 			break;
 		}
+#endif // __WIIU__
 
 		// Set the AA convars according to the menu item chosen
 		int nActiveAAItem = m_pAntialiasingMode->GetActiveItem();
@@ -751,9 +793,19 @@ public:
 			ApplyChangesToConVar( "r_flashlightdepthtexture", 1 );			// Turn on shadow depth textures
 		}
 
+#ifndef __WIIU__	// HL2U: shader detail is hidden on Wii U
 		ApplyChangesToConVar( "mat_reducefillrate", ( m_pShaderDetail->GetActiveItem() > 0 ) ? 0 : 1 );
+#endif
 
+#ifdef __WIIU__
+		// HL2U: water detail is hidden and pinned to "No reflections", the cheapest
+		// setting (cheap water, no reflect/refract passes), which is what Wii U draws.
+		ApplyChangesToConVar( "r_waterforceexpensive", false );
+		ApplyChangesToConVar( "r_waterforcereflectentities", false );
+		switch ( 0 )
+#else
 		switch ( m_pWaterDetail->GetActiveItem() )
+#endif
 		{
 		default:
 		case 0:
@@ -776,12 +828,18 @@ public:
 			break;
 		}
 
+#ifdef __WIIU__
+		// HL2U: vsync and colour correction are hidden; multicore is pinned off
+		// (the dialog must never write mat_queue_mode -1 here, see the hide block).
+		ApplyChangesToConVar( "mat_queue_mode", 0 );
+#else
 		ApplyChangesToConVar( "mat_vsync", m_pVSync->GetActiveItem() );	 
 
 		int iMC = m_pMulticore->GetActiveItem();
 		ApplyChangesToConVar( "mat_queue_mode", (iMC == 0) ? 0 : -1 );	 
 
 		ApplyChangesToConVar( "mat_colorcorrection", m_pColorCorrection->GetActiveItem() );
+#endif
 
 		ApplyChangesToConVar( "mat_motion_blur_enabled", m_pMotionBlur->GetActiveItem() );
 		
@@ -899,6 +957,10 @@ public:
 		//  -- For testing, we have -2, the legacy default setting as meaning multicore is disabled.
 		//  -- After that, we'll switch -2 to mean it's enabled.
 		m_pMulticore->ActivateItem( (iMC == 0) ? 0 : 1 );
+#ifdef __WIIU__
+		m_pMulticore->ActivateItem( 0 );		// HL2U: pinned off
+		m_pWaterDetail->ActivateItem( 0 );		// HL2U: pinned to the cheapest setting
+#endif
 
 		m_pColorCorrection->ActivateItem( mat_colorcorrection.GetInt() );
 
