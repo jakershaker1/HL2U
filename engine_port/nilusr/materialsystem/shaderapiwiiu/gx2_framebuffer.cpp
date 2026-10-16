@@ -376,7 +376,27 @@ namespace gx2
     // intersected with the colour target, the depth target when one is in use
     // (drawing past the end of a smaller depth surface writes past the end of
     // its allocation), and the user scissor when enabled.
+    //
+    // D3D9 pixel centres: everything above this layer is written for D3D9,
+    // where pixel (i, j) is sampled at (i, j) in window space. Latte, like GL
+    // and D3D10+, samples it at (i + 0.5, j + 0.5). Valve's 2D code depends on
+    // the D3D9 rule: CMatSystemSurface::StartDrawing sets
+    // Ortho(0.5, 0.5, w + 0.5, h + 0.5), which puts integer vgui coordinates
+    // on D3D9 pixel *edges* and makes each pixel centre interpolate a font
+    // page's texel centre. Under Latte's rule those same edges land exactly
+    // on pixel centres and the UVs exactly on texel edges, so whether a
+    // glyph's first row is covered, and which point-sampled texel row it
+    // reads, is decided per glyph by float rounding: letters of one string
+    // came out a pixel higher or lower than their neighbours (and picked up
+    // a row of the glyph above them in the page) on every vgui surface, TV
+    // and GamePad alike. ToGL, Valve's own D3D9-on-GL layer, applies the
+    // same half-pixel shift to every vertex (dx9asmtogl2.cpp, "Apply half
+    // pixel offset ... pixel center difference between D3D9 and OpenGL");
+    // shifting the viewport by +0.5 is the same transform for all draws that
+    // go through SetViewports. The scissor stays on whole pixels.
     //--------------------------------------------------------------------------
+    static const float kD3D9PixelCenterOffset = 0.5f;
+
     void CGX2Framebuffer::ApplyViewportScissor()
     {
         if (!m_bInFrame || !m_pCurColor)
@@ -392,8 +412,9 @@ namespace gx2
         if (vw < 0 || vw > nTargetW) vw = nTargetW;
         if (vh < 0 || vh > nTargetH) vh = nTargetH;
 
-        GX2SetViewport((float)m_nVpX, (float)m_nVpY, (float)vw, (float)vh,
-                       m_flVpMinZ, m_flVpMaxZ);
+        GX2SetViewport((float)m_nVpX + kD3D9PixelCenterOffset,
+                       (float)m_nVpY + kD3D9PixelCenterOffset,
+                       (float)vw, (float)vh, m_flVpMinZ, m_flVpMaxZ);
 
         int l = Max(m_nVpX, 0);
         int t = Max(m_nVpY, 0);
