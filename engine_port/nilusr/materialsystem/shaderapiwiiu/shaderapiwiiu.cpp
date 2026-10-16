@@ -637,17 +637,33 @@ public:
     // already closed (docs/ENGINE_BRINGUP.md section 9.23).
     virtual void Present() override
     {
+        // GamePad step 2: mirror the TV image onto the DRC. The TV colour buffer
+        // is complete here, and the port's own textured-quad Blit (bilinear when
+        // stretching) scales 1280x720 into WHBGfx's 854x480 DRC buffer. It has
+        // to run while the TV pass is still open (Blit needs the frame); the DRC
+        // pass brackets it so WHBGfxFinishRenderDRC copies the buffer to the DRC
+        // scan buffer. Blit's ApplyTargetState re-binds the TV target, and the
+        // next BeginFrame's WHBGfxBeginRenderTV restores the TV context state.
+        // Falls back to the step-1 clear when the blit is unavailable.
+        WHBGfxBeginRenderDRC();
+        bool bMirrored = false;
+        if (m_pFramebuffer && m_pFramebuffer->BackBufferColor())
+        {
+            GX2ColorBuffer* pTV = m_pFramebuffer->BackBufferColor();
+            GX2ColorBuffer* pDRC = WHBGfxGetDRCColourBuffer();
+            bMirrored = pDRC && m_pFramebuffer->Blit(pTV->surface, 0, 0,
+                            (int)pTV->surface.width, (int)pTV->surface.height,
+                            pDRC, 0, 0, (int)pDRC->surface.width, (int)pDRC->surface.height);
+        }
+        if (!bMirrored)
+        {
+            WHBGfxClearColor(0.1f, 0.1f, 0.12f, 1.0f);
+        }
+        WHBGfxFinishRenderDRC();
         if (m_pFramebuffer)
         {
             m_pFramebuffer->EndFrame();
         }
-        // GamePad step 1: a solid clear on the DRC so it is not left blank. Runs
-        // after the TV pass is closed and before the single swap, so the flip
-        // keeps one owner. The next BeginFrame's WHBGfxBeginRenderTV rebinds the
-        // TV context state and buffers; ApplyTargetState re-applies the port's.
-        WHBGfxBeginRenderDRC();
-        WHBGfxClearColor(0.1f, 0.1f, 0.12f, 1.0f);
-        WHBGfxFinishRenderDRC();
         WHBGfxFinishRender();
         WHBGfxBeginRender();
     }
