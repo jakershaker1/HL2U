@@ -1778,6 +1778,14 @@ void CEngineVGui::Paint( PaintMode_t mode )
 		vgui::ipanel()->SetParent( ingameToolsRoot, saveToolParent );
 
 		vgui::ipanel()->SetVisible( pVPanel, bSaveVisible );
+
+#if defined( __WIIU__ )
+		// HL2U: GamePad - paint the client's weapon-selection panel again,
+		// into the DRC's render target (engine_port/src/engine/drc_panel.cpp).
+		// With the game UI up the DRC mirrors the TV instead.
+		extern void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible );
+		HL2U_PaintDRCPanel( ingameRoot, IsGameUIVisible() );
+#endif
 	}
 
 	if ( mode & PAINT_CURSOR )

@@ -206,6 +206,21 @@ static gx2::CShadowStateBuilder g_ShadowBuilder;
 static gx2::CGX2SnapshotTable   g_Snapshots;
 
 //------------------------------------------------------------------------------
+// GamePad steps 3-4: the DRC panel. engine_port/src/engine/drc_panel.cpp
+// paints the weapon-selection HUD into the render target named below and
+// calls markDRCPanelFrame(); Present() then shows that target on the DRC for
+// the frame instead of mirroring the TV.
+//------------------------------------------------------------------------------
+static const char* const kDRCPanelRTName = "_rt_HL2U_DRC";
+static uint32_t g_nDRCPanelTexture = 0;
+static bool g_bDRCPanelFrame = false;
+
+namespace wiiu
+{
+void markDRCPanelFrame() { g_bDRCPanelFrame = true; }
+}
+
+//------------------------------------------------------------------------------
 // GX2 shader API.
 //------------------------------------------------------------------------------
 class CWiiUShaderAPI : public CShaderAPIWiiUStubs,
@@ -647,7 +662,20 @@ public:
         // Falls back to the step-1 clear when the blit is unavailable.
         WHBGfxBeginRenderDRC();
         bool bMirrored = false;
-        if (m_pFramebuffer && m_pFramebuffer->BackBufferColor())
+        if (g_bDRCPanelFrame && g_nDRCPanelTexture && m_pFramebuffer && m_pTextureManager)
+        {
+            // GamePad step 3: the weapon panel's render target, 1:1.
+            const gx2::TextureHandle* pPanel = m_pTextureManager->FindTexture(g_nDRCPanelTexture);
+            GX2ColorBuffer* pDRC = WHBGfxGetDRCColourBuffer();
+            if (pPanel && pPanel->IsValid() && pPanel->m_pColorBuffer && pDRC)
+            {
+                const GX2Surface& src = pPanel->m_pColorBuffer->surface;
+                bMirrored = m_pFramebuffer->Blit(src, 0, 0, (int)src.width, (int)src.height,
+                                pDRC, 0, 0, (int)pDRC->surface.width, (int)pDRC->surface.height);
+            }
+        }
+        g_bDRCPanelFrame = false;
+        if (!bMirrored && m_pFramebuffer && m_pFramebuffer->BackBufferColor())
         {
             GX2ColorBuffer* pTV = m_pFramebuffer->BackBufferColor();
             GX2ColorBuffer* pDRC = WHBGfxGetDRCColourBuffer();
@@ -1351,6 +1379,15 @@ public:
                 return INVALID_SHADERAPI_TEXTURE_HANDLE;
             }
             m_pTextureManager->SetSourceFormat(rtHandle.m_nID, (int)dstImageFormat);
+            if (pDebugName && !V_stricmp(pDebugName, kDRCPanelRTName))
+            {
+                g_nDRCPanelTexture = rtHandle.m_nID;
+                WHBLogPrintf("HL2U: drc: '%s' is handle %u, %ux%u, %u bytes",
+                             pDebugName, (unsigned)rtHandle.m_nID,
+                             (unsigned)rtHandle.m_pColorBuffer->surface.width,
+                             (unsigned)rtHandle.m_pColorBuffer->surface.height,
+                             (unsigned)rtHandle.m_pColorBuffer->surface.imageSize);
+            }
             return (ShaderAPITextureHandle_t)rtHandle.m_nID;
         }
 

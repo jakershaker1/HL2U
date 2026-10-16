@@ -101,6 +101,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             src/engine/engine_vgui.cpp
             src/engine/engine_misc.cpp
             src/engine/gameui_host.cpp
+            src/engine/drc_panel.cpp
 
             # The port's two CAppSystemGroups (docs/ENGINE_BRINGUP.md section
             # 9.4 task 2): main() starts them instead of calling Connect/Init

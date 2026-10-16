@@ -429,8 +429,27 @@ void CHudWeaponSelection::Paint()
 	int xpos;
 	int ypos;
 
+#if defined( __WIIU__ )
+	// HL2U: the GamePad paints this panel a second time each frame, into its
+	// own render target (engine_port/src/engine/drc_panel.cpp), and shows the
+	// slot layout there whether or not the selection is open. That paint is
+	// the one whose bound target is the surface's "fullscreen" target, which
+	// drc_panel.cpp sets to the GamePad's for it (it is NULL otherwise). It
+	// skips the selection-mode test; the TV paint is unchanged.
+	bool bHL2UDRCPaint = false;
+	{
+		int nX, nY, nW, nH;
+		ITexture *pDRCTarget = NULL;
+		g_pMatSystemSurface->GetFullscreenViewportAndRenderTarget( nX, nY, nW, nH, &pDRCTarget );
+		CMatRenderContextPtr pRenderContext( materials );
+		bHL2UDRCPaint = pDRCTarget && pDRCTarget == pRenderContext->GetRenderTarget();
+	}
+	if ( !bHL2UDRCPaint && !ShouldDraw() )
+		return;
+#else
 	if (!ShouldDraw())
 		return;
+#endif
 
 	C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
 	if ( !pPlayer )
@@ -448,6 +467,12 @@ void CHudWeaponSelection::Paint()
 		pSelectedWeapon = GetSelectedWeapon();
 		break;
 	}
+#if defined( __WIIU__ )
+	// HL2U: with the selection closed, the GamePad's paint (above) shows the
+	// weapon in hand as the selected one.
+	if ( bHL2UDRCPaint && !IsInSelectionMode() )
+		pSelectedWeapon = pPlayer->GetActiveWeapon();
+#endif
 	if ( !pSelectedWeapon )
 		return;
 
