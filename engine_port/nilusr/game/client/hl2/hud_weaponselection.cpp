@@ -21,6 +21,65 @@
 
 #include "vgui/ILocalize.h"
 
+#if defined( __WIIU__ )
+// HL2U: the boxes the GamePad's paint of this panel drew last frame, in the
+// render target's pixels, for the touch screen (engine_port/src/engine/
+// drc_panel.cpp). Filled by Paint() during that paint only.
+struct HL2UDRCBox_t
+{
+	int  x, y, w, h;
+	char szClassname[64];  // the weapon; for a slot's number box, its first weapon
+};
+static HL2UDRCBox_t s_HL2UDRCBoxes[ 64 ];
+static int s_nHL2UDRCBoxes = 0;
+
+static void HL2U_AddDRCBox( vgui::Panel *pPanel, int x, int y, int w, int h, const char *pszClassname )
+{
+	if ( s_nHL2UDRCBoxes >= ARRAYSIZE( s_HL2UDRCBoxes ) )
+		return;
+	HL2UDRCBox_t &box = s_HL2UDRCBoxes[ s_nHL2UDRCBoxes++ ];
+	pPanel->LocalToScreen( x, y );
+	box.x = x;
+	box.y = y;
+	box.w = w;
+	box.h = h;
+	V_strncpy( box.szClassname, pszClassname ? pszClassname : "", sizeof( box.szClassname ) );
+}
+
+// The command that selects the weapon of the box under (x, y), as the stock
+// HUD ends up running it once the selection is confirmed: "use <weapon>". A
+// slot's number box selects the first weapon in that slot, as pressing its
+// number does with the PC layout. False when nothing is hit.
+static bool HL2U_DRCWeaponAt( int x, int y, char *pszCmd, int nCmdLen )
+{
+	for ( int i = 0; i < s_nHL2UDRCBoxes; ++i )
+	{
+		const HL2UDRCBox_t &box = s_HL2UDRCBoxes[ i ];
+		if ( x < box.x || y < box.y || x >= box.x + box.w || y >= box.y + box.h )
+			continue;
+		V_snprintf( pszCmd, nCmdLen, "use %s", box.szClassname );
+		return true;
+	}
+	return false;
+}
+
+// The engine side (drc_panel.cpp) is another module and sends a tap here:
+// "hl2u_drc_touch <x> <y>", in the GamePad's 854x480 pixels.
+CON_COMMAND_F( hl2u_drc_touch, "GamePad: a tap at x y on the weapon panel", FCVAR_HIDDEN | FCVAR_DONTRECORD )
+{
+	if ( args.ArgC() < 3 )
+		return;
+	char szCmd[ 96 ];
+	if ( HL2U_DRCWeaponAt( atoi( args[1] ), atoi( args[2] ), szCmd, sizeof( szCmd ) ) )
+	{
+		Msg( "HL2U: touch %s -> %s\n", args.ArgS(), szCmd );
+		engine->ClientCmd_Unrestricted( szCmd );
+	}
+	else
+		Msg( "HL2U: touch %s -> no box\n", args.ArgS() );
+}
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -446,6 +505,8 @@ void CHudWeaponSelection::Paint()
 	}
 	if ( !bHL2UDRCPaint && !ShouldDraw() )
 		return;
+	if ( bHL2UDRCPaint )
+		s_nHL2UDRCBoxes = 0;
 #else
 	if (!ShouldDraw())
 		return;
@@ -724,6 +785,11 @@ void CHudWeaponSelection::Paint()
 												bSelected ? selectedColor : m_BoxColor, 
 												GetWeaponBoxAlpha( bSelected ), 
 												bDrawBucketNumber ? i + 1 : -1 );
+#if defined( __WIIU__ )
+							// HL2U: remember the box for the GamePad's touch screen.
+							if ( bHL2UDRCPaint )
+								HL2U_AddDRCBox( this, xpos, ypos, largeBoxWide, largeBoxTall, pWeapon->GetClassname() );
+#endif
 						}
 
 						// move down to the next bucket
@@ -740,6 +806,11 @@ void CHudWeaponSelection::Paint()
 					{
 						// draw has weapon in slot
 						DrawBox(xpos, ypos, m_flSmallBoxSize, m_flSmallBoxSize, m_BoxColor, m_flAlphaOverride, i + 1);
+#if defined( __WIIU__ )
+						// HL2U: remember the box for the GamePad's touch screen.
+						if ( bHL2UDRCPaint )
+							HL2U_AddDRCBox( this, xpos, ypos, m_flSmallBoxSize, m_flSmallBoxSize, GetFirstPos( i )->GetClassname() );
+#endif
 					}
 					else
 					{

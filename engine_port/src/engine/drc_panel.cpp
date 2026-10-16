@@ -73,9 +73,25 @@ static vgui::VPANEL FindByName( vgui::VPANEL parent, const char *pszName, int nD
     return 0;
 }
 
+// Defined in inputsystem_wiiu.cpp: a new touch-down, in DRC pixels.
+bool HL2U_GetDRCTouchDown( int *pX, int *pY );
+
 void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible )
 {
     using namespace wiiu;
+
+    // A tap on a weapon box of the last paint switches to that weapon: the
+    // client hit-tests it against the boxes it drew and runs the command the
+    // stock HUD ends up running (hud_weaponselection.cpp, hl2u_drc_touch).
+    // Taps in menus and while loading are taken and dropped.
+    int nTouchX, nTouchY;
+    if ( HL2U_GetDRCTouchDown( &nTouchX, &nTouchY ) && !bGameUIVisible &&
+         engineClient && engineClient->IsInGame() )
+    {
+        char szCmd[48];
+        V_snprintf( szCmd, sizeof( szCmd ), "hl2u_drc_touch %d %d", nTouchX, nTouchY );
+        engineClient->ClientCmd( szCmd );
+    }
     // Menus, the console's game UI, loading and no local player: no call to
     // markDRCPanelFrame(), so Present() mirrors the TV.
     if ( !hl2u_drcpanel.GetBool() || !clientRoot || !materials || bGameUIVisible )

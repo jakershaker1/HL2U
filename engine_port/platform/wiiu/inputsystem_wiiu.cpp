@@ -400,6 +400,29 @@ struct PollState_t
 };
 
 //-----------------------------------------------------------------------------
+// The GamePad's touch screen. A touch-down (not-touched to touched) is logged
+// and kept, scaled to the DRC's 854x480 pixels, until HL2U_GetDRCTouchDown
+// (drc_panel.cpp, once a frame) takes it. A touch is not a pad button: it
+// reaches no binding and no vgui event.
+//-----------------------------------------------------------------------------
+namespace
+{
+    bool s_bTouchHeld = false;
+    bool s_bTouchPending = false;
+    int  s_nTouchX = 0, s_nTouchY = 0;
+}
+
+bool HL2U_GetDRCTouchDown( int *pX, int *pY )
+{
+    if ( !s_bTouchPending )
+        return false;
+    s_bTouchPending = false;
+    *pX = s_nTouchX;
+    *pY = s_nTouchY;
+    return true;
+}
+
+//-----------------------------------------------------------------------------
 // The GamePad, through VPAD.
 //-----------------------------------------------------------------------------
 void CInputSystemWiiU::ReadGamePad( PollState_t &state )
@@ -433,6 +456,22 @@ void CInputSystemWiiU::ReadGamePad( PollState_t &state )
     }
 
     state.m_bAnyDevice = true;
+
+    {
+        VPADTouchData touch;
+        VPADGetTPCalibratedPoint( VPAD_CHAN_0, &touch, &status.tpNormal );
+        const bool bTouched = touch.touched != 0 && ( touch.validity & 0x3 ) == 0;
+        if ( bTouched && !s_bTouchHeld )
+        {
+            // Calibrated points are in the 1280x720 touch space.
+            s_nTouchX = (int)touch.x * 854 / 1280;
+            s_nTouchY = (int)touch.y * 480 / 720;
+            s_bTouchPending = true;
+            Msg( "HL2U: touch down raw %d,%d -> DRC %d,%d\n",
+                 (int)touch.x, (int)touch.y, s_nTouchX, s_nTouchY );
+        }
+        s_bTouchHeld = bTouched;
+    }
 
     const uint32_t h = status.hold;
     uint32_t nBefore = state.m_nButtons;
