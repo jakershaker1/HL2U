@@ -410,6 +410,23 @@ issued once when the time is reached.
 - Map line: `d1_trainstation_01 engine cmdscript cmd_goto.txt`.
 - Implemented beside `padscript` in `platform/wiiu/inputsystem_wiiu.cpp`
   (`RunCmdScript`, called from `PollInputState`).
+
+#### Testing the GamePad touch screen in Cemu
+
+Touch (the weapon panel on the GamePad, `hl2u_drc_touch`) is read from VPAD,
+and Cemu delivers VPAD data, mouse touch included, only when emulated
+controller 0 is a **Wii U GamePad**. With a Wii U Pro Controller in that slot
+(KPAD input) VPAD reports nothing, so a click does nothing. Normal pad input
+does not need the GamePad profile: the port reads both VPAD and KPAD, and a
+Pro Controller profile drives movement and firing as before.
+
+To test touch: Cemu, Options, Input settings, controller 0 type = Wii U
+GamePad (any controller, or none), and the GamePad window open (Options, View,
+"Separate GamePad view", or `open_pad` in settings.xml). In the game, click in the GamePad window: each touch-down logs
+`HL2U: touch down raw X,Y -> DRC x,y` and then `HL2U: touch x,y -> use
+<weapon>`, `-> no box`, or `dropped (menu or not in game)`. The window's
+client area is 854x480, the DRC's pixels. Back up controller0.xml first and
+restore it afterwards.
 - `hl2u_mem [label]` is a console command of the port's
   (`src/engine/engine_launcher.cpp`): it logs
   `HL2U: mem [label] largest block N MiB, total in 8 MiB chunks N MiB`, the

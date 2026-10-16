@@ -85,12 +85,16 @@ void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible )
     // stock HUD ends up running (hud_weaponselection.cpp, hl2u_drc_touch).
     // Taps in menus and while loading are taken and dropped.
     int nTouchX, nTouchY;
-    if ( HL2U_GetDRCTouchDown( &nTouchX, &nTouchY ) && !bGameUIVisible &&
-         engineClient && engineClient->IsInGame() )
+    if ( HL2U_GetDRCTouchDown( &nTouchX, &nTouchY ) )
     {
-        char szCmd[48];
-        V_snprintf( szCmd, sizeof( szCmd ), "hl2u_drc_touch %d %d", nTouchX, nTouchY );
-        engineClient->ClientCmd( szCmd );
+        if ( !bGameUIVisible && engineClient && engineClient->IsInGame() )
+        {
+            char szCmd[48];
+            V_snprintf( szCmd, sizeof( szCmd ), "hl2u_drc_touch %d %d", nTouchX, nTouchY );
+            engineClient->ClientCmd( szCmd );
+        }
+        else
+            Msg( "HL2U: touch %d,%d dropped (menu or not in game)\n", nTouchX, nTouchY );
     }
     // Menus, the console's game UI, loading and no local player: no call to
     // markDRCPanelFrame(), so Present() mirrors the TV.
