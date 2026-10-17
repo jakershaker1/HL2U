@@ -2195,19 +2195,33 @@ public:
         return m_FlashlightState;
     }
 
-    // HL2U: the eye in world space (CShaderAPIDx8::GetWorldSpaceCameraPosition).
-    // The world flashlight pass reads it as PSREG_EYEPOS_SPEC_EXPONENT. The
-    // stored view matrix is transposed (see MatrixMode), so it is turned back
-    // into Source's column-vector form before the rigid inverse, whose
-    // translation column is then the eye.
+    // HL2U: the eye in world space, as CShaderAPIDx8::GetWorldSpaceCameraPosition
+    // returns it: CacheWorldSpaceCameraPosition's formula, computed on demand
+    // instead of cached on every view-matrix change. The stored view matrix is
+    // already in D3D's row-vector layout (see MatrixMode), the layout Valve's
+    // GetTransform( MATERIAL_VIEW ) hands that formula, so it applies term for
+    // term: the translation is row 3, and the eye is minus that row through
+    // the transposed rotation. Read by CommitCameraPosition (cEyePos, vertex
+    // C2) and by the flashlight pass (PSREG_EYEPOS_SPEC_EXPONENT).
     virtual void GetWorldSpaceCameraPosition(float* pPos) const override
     {
-        VMatrix view, inv;
-        MatrixTranspose(m_Matrices[MATERIAL_VIEW], view);
-        MatrixInverseTR(view, inv);
-        pPos[0] = inv[0][3];
-        pPos[1] = inv[1][3];
-        pPos[2] = inv[2][3];
+        const VMatrix& view = m_Matrices[MATERIAL_VIEW];
+        pPos[0] = -( view[3][0] * view[0][0] +
+                     view[3][1] * view[0][1] +
+                     view[3][2] * view[0][2] );
+        pPos[1] = -( view[3][0] * view[1][0] +
+                     view[3][1] * view[1][1] +
+                     view[3][2] * view[1][2] );
+        pPos[2] = -( view[3][0] * view[2][0] +
+                     view[3][1] * view[2][1] +
+                     view[3][2] * view[2][2] );
+
+        // Protect against zero, as some pixel shaders will divide by this in
+        // CalcWaterFogAlpha() in common_ps_fxc.h (Valve's comment).
+        if (fabs(pPos[2]) <= 0.00001f)
+        {
+            pPos[2] = 0.01f;
+        }
     }
 
     // HL2U (R20-E): as CShaderAPIDx8::GetAmbientLightCubeLuminance.
@@ -3017,16 +3031,18 @@ private:
     // both functions of the normal alone, so until now no shader cared where
     // the surface was being looked at from.
     //
-    // The view matrix takes world space to view space, so the camera's world
-    // position is the translation of its inverse. It is a rotation and a
-    // translation, so the cheap rigid inverse is exact here - a general
-    // inverse would also work and cost more.
+    // HL2U: as CShaderAPIDx8::CommitVertexShaderTransforms' fog block uploads
+    // it: eyepos.x eyepos.y eyepos.z cWaterZ. This used to take the rigid
+    // inverse of the stored view matrix and read its column 3, which assumes
+    // Source's column-vector layout; the stored matrix is the transposed (D3D)
+    // one, whose column 3 is (0,0,0,1), so every shader saw the eye at the
+    // world origin. GetWorldSpaceCameraPosition is Valve's formula for the
+    // layout actually stored.
     void CommitCameraPosition()
     {
-        VMatrix inv;
-        MatrixInverseTR(m_Matrices[MATERIAL_VIEW], inv);
-
-        const float pos[4] = { inv[0][3], inv[1][3], inv[2][3], 1.0f };
+        float pos[4];
+        GetWorldSpaceCameraPosition(pos);
+        pos[3] = m_flFogZ;  // waterheight
         SetVertexShaderConstant(VERTEX_SHADER_CAMERA_POS, pos, 1, false);
     }
 
