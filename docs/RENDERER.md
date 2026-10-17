@@ -810,14 +810,22 @@ EyeRefract flashlight passes (those redraw their base pass), the
 `mat_fullbright 2` grey base. The normalizing cubemaps of Valve's world pass
 are replaced by arithmetic normalisation.
 
-**Brightness against PC.** Side by side with Steam HL2 at the same
-`setpos`/`setang` (d1_canals_01, `mat_hdr_level 0`,
-`r_flashlightdepthtexture 0`), the cone, its falloff and what it lights match;
-the port is 0.64-0.72x PC's gamma value everywhere it lights. That is
-Valve's `SetFlashLightColorFromState`: on a GPU with DX10 blending PC takes
-`UsesSRGBCorrectBlending()` and scales the flashlight by 2.5 (and blends in
-linear), and `2.5^(-1/2.2) = 0.66`. This backend reports the DX9 answer
-(false), so it draws what DX9-class hardware drew.
+**Brightness against PC.** Valve scales the flashlight by 2.5 when
+`UsesSRGBCorrectBlending()` - true on every PC GPU with DX10 blending, which
+is what PC HL2 runs on. Without it the port drew 0.64-0.72x PC's gamma value
+(`2.5^(-1/2.2) = 0.66`). The port now takes that scale unconditionally in
+`wiiu_shader::SetFlashLightColorFromState`, and only that: the flag itself
+stays false because it would also apply `$srgbtint` to every material's
+modulation colour (`CBaseShader::ComputeModulationColor`, the vertex/pixel
+modulation helpers), select VMT `srgb?` conditionals and `_srgb` fallback
+blocks (`cmaterial.cpp`), cut the episodic screen overlay alpha by 0.7 and the
+flashlight shadow attenuation to 0.1. Measured at the same `setpos`/`setang`
+in d1_canals_01 (`mat_hdr_level 0`, `r_flashlightdepthtexture 0`): dark
+corridor 0.97-1.08x PC on walls, crate and barrel (whole frame 1.04x); on a
+lamp-lit floor 1.02x and a pillar 1.19x, with 4.7% of the frame clipped to
+white against PC's 4.0%. The residue is the blend: PC blends in linear light,
+this framebuffer in gamma, so the cone adds slightly more over an already-lit
+surface.
 
 ---
 

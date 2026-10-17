@@ -105,7 +105,16 @@ namespace wiiu_shader
         }
 
         // DX10 requires some hackery due to sRGB/blend ordering change from DX9
-        if ( g_pHardwareConfig->UsesSRGBCorrectBlending() )
+        // HL2U: Valve picks this on UsesSRGBCorrectBlending(), true on every
+        // PC GPU with DX10 blending - which is what PC HL2 is played on, and
+        // without it the cone is 2.5^(-1/2.2) = 0.66x as bright as PC's.
+        // Only the scale is taken: flipping UsesSRGBCorrectBlending itself
+        // would also apply $srgbtint to every material's colour modulation,
+        // select VMTs' "srgb?" conditionals and "_srgb" fallback blocks,
+        // cut the episodic screen overlay alpha to 0.7 and the flashlight
+        // shadow attenuation to 0.1 - none of which this gamma-space
+        // framebuffer blends like DX10 hardware does.
+        if ( true /* g_pHardwareConfig->UsesSRGBCorrectBlending() */ )
         {
             flFlashlightScale *= 2.5f; // Magic number that works well on the NVIDIA 8800
         }
