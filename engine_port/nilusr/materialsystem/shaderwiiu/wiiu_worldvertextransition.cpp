@@ -19,6 +19,7 @@
 //=============================================================================
 
 #include "shaderlib/cshader.h"
+#include "wiiu_shaderutil.h"   // HL2U: the flashlight pass's constants
 
 // memdbgon must be the last include file in a .cpp file
 #include "tier0/memdbgon.h"
@@ -30,6 +31,10 @@ BEGIN_SHADER( WorldVertexTransitionWiiU,
     BEGIN_SHADER_PARAMS
         SHADER_PARAM( BASETEXTURE2, SHADER_PARAM_TYPE_TEXTURE, "shadertest/BaseTexture",
                       "The second material, selected where vertex alpha is 1" )
+        // HL2U: as Valve's WorldVertexTransition; the flashlight pass binds
+        // $basetexture2 by it (DrawFlashlight_dx90's m_nBaseTexture2FrameVar).
+        SHADER_PARAM( FRAME2, SHADER_PARAM_TYPE_INTEGER, "0",
+                      "frame number for $basetexture2" )
     END_SHADER_PARAMS
 
     SHADER_INIT_PARAMS()
@@ -50,8 +55,21 @@ BEGIN_SHADER( WorldVertexTransitionWiiU,
         }
     }
 
+    // HL2U: the flashlight pass, CBaseVSShader::DrawFlashlight_dx90.
+#include "wiiu_flashlight.inl"
+
     SHADER_DRAW
     {
+        // HL2U: as DrawLightmappedGeneric_DX9_Internal with
+        // m_bWorldVertexTransition: the flashlight snapshot draws only the
+        // additive flashlight pass, $basetexture blended to $basetexture2.
+        if ( UsingFlashlight( params ) )
+        {
+            DrawFlashlight_dx90( params, pShaderAPI, pShaderShadow, -1,
+                                 true, BASETEXTURE2, FRAME2 );
+            return;
+        }
+
         SHADOW_STATE
         {
             pShaderShadow->EnableDepthTest( true );

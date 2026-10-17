@@ -86,6 +86,16 @@ BEGIN_SHADER( ModulateWiiU,
 
         DYNAMIC_STATE
         {
+            // HL2U: as Valve's DecalModulate (decalmodulate_dx9.cpp): the
+            // flashlight pass draws nothing. (Valve's Modulate, which shares
+            // this shader here, would redraw its multiply - doubling it.)
+            if ( pShaderAPI->InFlashlightMode() )
+            {
+                // Don't draw anything for the flashlight pass
+                Draw( false );
+                return;
+            }
+
             if ( params[BASETEXTURE]->IsDefined() )
             {
                 BindTexture( SHADER_SAMPLER0, BASETEXTURE, FRAME );
@@ -205,6 +215,15 @@ BEGIN_SHADER( UnlitTwoTextureWiiU, "Help for UnlitTwoTexture" )
 
         DYNAMIC_STATE
         {
+            // HL2U: as Valve's UnlitTwoTexture (unlittwotexture_dx9.cpp): "Skip
+            // flashlight pass for unlit stuff".
+            if ( pShaderAPI->InFlashlightMode() )
+            {
+                // Don't draw anything for the flashlight pass
+                Draw( false );
+                return;
+            }
+
             if ( params[BASETEXTURE]->IsDefined() )
             {
                 BindTexture( SHADER_SAMPLER0, BASETEXTURE, FRAME );

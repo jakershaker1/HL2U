@@ -2147,6 +2147,69 @@ public:
         SetPixelShaderConstant(pshReg, lightState[0].Base(), 6, false);
     }
 
+    //--------------------------------------------------------------------------
+    // HL2U: the flashlight state, as CShaderAPIDx8 keeps it
+    // (shaderapidx8.cpp:4760, :13005-13038). The engine sets it per projected
+    // light (CShadowMgr::SetFlashlightRenderState / RenderFlashlights) and the
+    // shaders' flashlight snapshots read it back. Shadow-depth textures are not
+    // supported here (SupportsShadowDepthTextures is false), so - as Valve does
+    // without ps_2_b - the shadows are switched off and no depth texture kept.
+    //--------------------------------------------------------------------------
+    virtual bool InFlashlightMode() const override
+    {
+        return ShaderUtil() ? ShaderUtil()->InFlashlightMode() : false;
+    }
+
+    virtual void SetFlashlightState(const FlashlightState_t &state,
+                                    const VMatrix &worldToTexture) override
+    {
+        SetFlashlightStateEx(state, worldToTexture, NULL);
+    }
+
+    virtual void SetFlashlightStateEx(const FlashlightState_t &state,
+                                      const VMatrix &worldToTexture,
+                                      ITexture *pFlashlightDepthTexture) override
+    {
+        m_FlashlightState = state;
+        m_FlashlightWorldToTexture = worldToTexture;
+        m_pFlashlightDepthTexture = pFlashlightDepthTexture;
+
+        if (!SupportsShadowDepthTextures())
+        {
+            m_FlashlightState.m_bEnableShadows = false;
+            m_pFlashlightDepthTexture = NULL;
+        }
+    }
+
+    virtual const FlashlightState_t &GetFlashlightState(VMatrix &worldToTexture) const override
+    {
+        worldToTexture = m_FlashlightWorldToTexture;
+        return m_FlashlightState;
+    }
+
+    virtual const FlashlightState_t &GetFlashlightStateEx(VMatrix &worldToTexture,
+                                                          ITexture **ppFlashlightDepthTexture) const override
+    {
+        worldToTexture = m_FlashlightWorldToTexture;
+        *ppFlashlightDepthTexture = m_pFlashlightDepthTexture;
+        return m_FlashlightState;
+    }
+
+    // HL2U: the eye in world space (CShaderAPIDx8::GetWorldSpaceCameraPosition).
+    // The world flashlight pass reads it as PSREG_EYEPOS_SPEC_EXPONENT. The
+    // stored view matrix is transposed (see MatrixMode), so it is turned back
+    // into Source's column-vector form before the rigid inverse, whose
+    // translation column is then the eye.
+    virtual void GetWorldSpaceCameraPosition(float* pPos) const override
+    {
+        VMatrix view, inv;
+        MatrixTranspose(m_Matrices[MATERIAL_VIEW], view);
+        MatrixInverseTR(view, inv);
+        pPos[0] = inv[0][3];
+        pPos[1] = inv[1][3];
+        pPos[2] = inv[2][3];
+    }
+
     // HL2U (R20-E): as CShaderAPIDx8::GetAmbientLightCubeLuminance.
     virtual float GetAmbientLightCubeLuminance() override
     {
@@ -3178,6 +3241,10 @@ private:
     float m_flAmbientCubeLuminance = 0.0f;   // HL2U (R20-E)
     Vector4D m_AmbientLightCube[6];          // HL2U: for the pixel-shader copy
     Vector m_vLightingOrigin = Vector(0.0f, 0.0f, 0.0f);   // HL2U: SetLightingOrigin
+    // HL2U: SetFlashlightStateEx (CShaderAPIDx8 m_FlashlightState & co).
+    FlashlightState_t m_FlashlightState;
+    VMatrix m_FlashlightWorldToTexture;
+    ITexture* m_pFlashlightDepthTexture = NULL;
     float m_flFogMaxDensity = 1.0f;
     float m_flFogStart = 0.0f;
     float m_flFogEnd = 0.0f;

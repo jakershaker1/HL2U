@@ -194,6 +194,16 @@ namespace gx2
         BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_SKINNED,
         BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_WEIGHTED,
 
+        // HL2U: the flashlight passes, unshadowed (tools/gen_flashlight_programs.py):
+        // the world (lightmappedgeneric_flashlight_vs20 / flashlight_ps2x,
+        // plain and WORLDVERTEXTRANSITION) and VertexLitGeneric's FLASHLIGHT
+        // combo by skinning combo.
+        BUILTIN_SHADER_LM_FLASHLIGHT,
+        BUILTIN_SHADER_LM_FLASHLIGHT_WVT,
+        BUILTIN_SHADER_VL_FLASHLIGHT,
+        BUILTIN_SHADER_VL_FLASHLIGHT_SKINNED,
+        BUILTIN_SHADER_VL_FLASHLIGHT_WEIGHTED,
+
         BUILTIN_SHADER_COUNT
     };
 

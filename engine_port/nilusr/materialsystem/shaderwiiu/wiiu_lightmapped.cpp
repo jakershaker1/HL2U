@@ -18,9 +18,14 @@
 //   contract runs to bump mapping, detail textures, self-illumination, env
 //   maps and alpha blending; this honours $basetexture and the lightmap. See
 //   docs/RENDERER.md section 5.6.
+//
+//   HL2U: and the flashlight - the material's flashlight snapshot draws
+//   Valve's additive DrawFlashlight_dx90 pass, unshadowed (wiiu_flashlight.inl,
+//   docs/RENDERER.md 5.11).
 //=============================================================================
 
 #include "shaderlib/cshader.h"
+#include "wiiu_shaderutil.h"   // HL2U: the flashlight pass's constants
 
 // memdbgon must be the last include file in a .cpp file
 #include "tier0/memdbgon.h"
@@ -64,8 +69,20 @@ BEGIN_SHADER( LightmappedGenericWiiU,
         }
     }
 
+    // HL2U: the flashlight pass, CBaseVSShader::DrawFlashlight_dx90.
+#include "wiiu_flashlight.inl"
+
     SHADER_DRAW
     {
+        // HL2U: as DrawLightmappedGeneric_DX9_Internal: in the flashlight
+        // snapshot the material draws only the additive flashlight pass.
+        if ( UsingFlashlight( params ) )
+        {
+            DrawFlashlight_dx90( params, pShaderAPI, pShaderShadow, ALPHATESTREFERENCE,
+                                 false, -1, -1 );
+            return;
+        }
+
         SHADOW_STATE
         {
             pShaderShadow->EnableDepthTest( true );

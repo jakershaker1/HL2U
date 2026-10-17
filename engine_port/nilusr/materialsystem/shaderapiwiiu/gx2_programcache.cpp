@@ -622,6 +622,23 @@ namespace gx2
               kAttribsPosNrmUvColBoneWeightTan, 7 },
             { "wiiu_vertexlit_vs", 3, 3, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_WEIGHTED,
               kAttribsPosNrmUvColBoneWeightTan, 7 },
+            // HL2U: static 4 is the flashlight pass (Valve's FLASHLIGHT combo),
+            // in each skinning combo.
+            { "wiiu_vertexlit_vs", 4, 0, BUILTIN_SHADER_VL_FLASHLIGHT,
+              kAttribsPosNrmUvCol, 4 },
+            { "wiiu_vertexlit_vs", 4, 1, BUILTIN_SHADER_VL_FLASHLIGHT_SKINNED,
+              kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_vertexlit_vs", 4, 2, BUILTIN_SHADER_VL_FLASHLIGHT_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_vertexlit_vs", 4, 3, BUILTIN_SHADER_VL_FLASHLIGHT_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeight, 6 },
+            // HL2U: the world flashlight pass (lightmappedgeneric_flashlight_vs20);
+            // static 1 is WORLDVERTEXTRANSITION. Position, normal, base UV
+            // and the colour (whose alpha is the WVT blend).
+            { "wiiu_lmflashlight_vs", 0, kAnyDynamicIndex, BUILTIN_SHADER_LM_FLASHLIGHT,
+              kAttribsPosNrmUvCol, 4 },
+            { "wiiu_lmflashlight_vs", 1, kAnyDynamicIndex, BUILTIN_SHADER_LM_FLASHLIGHT_WVT,
+              kAttribsPosNrmUvCol, 4 },
             { "wiiu_vertexlit_vs", kAnyStaticIndex, 1,
               BUILTIN_SHADER_VERTEXLIT_SKINNED, kAttribsPosNrmUvColBone, 5 },
             // Two and three bones share one program: the weighted shader

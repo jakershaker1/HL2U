@@ -87,6 +87,72 @@ namespace wiiu_shader
         pShaderAPI->SetVertexShaderConstant( nVertexReg, transposed.Base(), 3 );
     }
 
+    //-------------------------------------------------------------------------
+    // HL2U: SetFlashLightColorFromState (stdshaders/BaseVSShader.h): the
+    // flashlight colour into cFlashlightColor (pixel C28), 2x without HDR,
+    // and the no-lambert term ( 0 or 2, added to N.L ) in .w.
+    //-------------------------------------------------------------------------
+    inline void SetFlashLightColorFromState( FlashlightState_t const &state, IShaderDynamicAPI *pShaderAPI,
+                                             int nPSRegister = 28, bool bFlashlightNoLambert = false )
+    {
+        // Force flashlight to 25% bright always
+        float flFlashlightScale = 0.25f;
+
+        if ( !g_pHardwareConfig->GetHDREnabled() )
+        {
+            // Non-HDR path requires 2.0 flashlight
+            flFlashlightScale = 2.0f;
+        }
+
+        // DX10 requires some hackery due to sRGB/blend ordering change from DX9
+        if ( g_pHardwareConfig->UsesSRGBCorrectBlending() )
+        {
+            flFlashlightScale *= 2.5f; // Magic number that works well on the NVIDIA 8800
+        }
+
+        float const *pFlashlightColor = state.m_Color;
+        float vPsConst[4] = { flFlashlightScale * pFlashlightColor[0], flFlashlightScale * pFlashlightColor[1],
+                              flFlashlightScale * pFlashlightColor[2], pFlashlightColor[3] };
+        vPsConst[3] = bFlashlightNoLambert ? 2.0f : 0.0f; // This will be added to N.L before saturate to force a 1.0 N.L term
+
+        pShaderAPI->SetPixelShaderConstant( nPSRegister, ( float * )vPsConst );
+    }
+
+    //-------------------------------------------------------------------------
+    // HL2U: CBaseVSShader::SetFlashlightVertexShaderConstants
+    // (stdshaders/BaseVSShader.cpp) for the unbumped, undetailed world pass:
+    // origin (C48), world-to-texture rows (C49..C52), attenuation (C53) and
+    // the $basetexturetransform rows (C54, C55).
+    //-------------------------------------------------------------------------
+    inline void SetFlashlightVertexShaderConstants( IShaderDynamicAPI *pShaderAPI, IMaterialVar **params,
+                                                    int nBaseTextureTransformVar )
+    {
+        VMatrix worldToTexture;
+        const FlashlightState_t &flashlightState = pShaderAPI->GetFlashlightState( worldToTexture );
+
+        // Set the flashlight origin
+        float pos[4];
+        pos[0] = flashlightState.m_vecLightOrigin[0];
+        pos[1] = flashlightState.m_vecLightOrigin[1];
+        pos[2] = flashlightState.m_vecLightOrigin[2];
+        pos[3] = 1.0f / ( ( 0.6f * flashlightState.m_FarZ ) - flashlightState.m_FarZ );		// DX8 needs this
+
+        pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_0, pos, 1 );
+
+        pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_1, worldToTexture.Base(), 4 );
+
+        // Set the flashlight attenuation factors
+        float atten[4];
+        atten[0] = flashlightState.m_fConstantAtten;
+        atten[1] = flashlightState.m_fLinearAtten;
+        atten[2] = flashlightState.m_fQuadraticAtten;
+        atten[3] = flashlightState.m_FarZ;
+        pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_5, atten, 1 );
+
+        SetVertexShaderTextureTransform( pShaderAPI, params, VERTEX_SHADER_SHADER_SPECIFIC_CONST_6,
+                                         nBaseTextureTransformVar );
+    }
+
     inline void LoadProjectionIntoVertexShaderConstant( IShaderDynamicAPI *pShaderAPI, int nVertexReg )
     {
         VMatrix proj, transposed;

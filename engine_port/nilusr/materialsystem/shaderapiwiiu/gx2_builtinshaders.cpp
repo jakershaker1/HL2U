@@ -95,6 +95,12 @@
 #include "shaders/vertexlitbumpenvmap_gsh.h"
 #include "shaders/vertexlitbumpenvmapskinned_gsh.h"
 #include "shaders/vertexlitbumpenvmapweighted_gsh.h"
+// HL2U: the flashlight passes.
+#include "shaders/lmflashlight_gsh.h"
+#include "shaders/lmflashlightwvt_gsh.h"
+#include "shaders/vlflashlight_gsh.h"
+#include "shaders/vlflashlightskinned_gsh.h"
+#include "shaders/vlflashlightweighted_gsh.h"
 
 #include <whb/log.h>
 
@@ -210,6 +216,11 @@ namespace gx2
             { "vertexlitbumpenvmap", g_VertexLitBumpEnvMapShader, g_VertexLitBumpEnvMapShaderSize },
             { "vertexlitbumpenvmapskinned", g_VertexLitBumpEnvMapSkinnedShader, g_VertexLitBumpEnvMapSkinnedShaderSize },
             { "vertexlitbumpenvmapweighted", g_VertexLitBumpEnvMapWeightedShader, g_VertexLitBumpEnvMapWeightedShaderSize },
+            { "lmflashlight", g_LmFlashlightShader, g_LmFlashlightShaderSize },
+            { "lmflashlightwvt", g_LmFlashlightWvtShader, g_LmFlashlightWvtShaderSize },
+            { "vlflashlight", g_VlFlashlightShader, g_VlFlashlightShaderSize },
+            { "vlflashlightskinned", g_VlFlashlightSkinnedShader, g_VlFlashlightSkinnedShaderSize },
+            { "vlflashlightweighted", g_VlFlashlightWeightedShader, g_VlFlashlightWeightedShaderSize },
         };
     }
 

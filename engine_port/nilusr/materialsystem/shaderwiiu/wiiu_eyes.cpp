@@ -24,7 +24,8 @@
 // step; the pixel half is vertexlit.psh. Constant C48 = ( $forward, $illumfactor ).
 //
 // Differences from Valve, all deliberate:
-//   - No flashlight pass (the port has no projected flashlight), no
+//   - No flashlight pass (in the flashlight snapshot the eye draws its
+//     base pass again, at the same depth; Valve adds the cookie), no
 //     $intro / WorldSpaceVertexProcess (Episode One's intro only), no $dilation
 //     (Valve's own pixel shader has it commented out), no vertex-flex morph
 //     (the engine path software-flexes: flexed vertices arrive in the stream).

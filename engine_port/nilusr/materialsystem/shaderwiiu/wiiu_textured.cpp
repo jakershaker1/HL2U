@@ -161,6 +161,15 @@ BEGIN_SHADER( TexturedWiiU,
 
         DYNAMIC_STATE
         {
+            // HL2U: as Valve's UnlitGeneric (unlitgeneric_dx9.cpp): unlit, so the
+            // flashlight pass draws nothing on it.
+            if ( pShaderAPI->InFlashlightMode() )
+            {
+                // Don't draw anything for the flashlight pass
+                Draw( false );
+                return;
+            }
+
             if ( params[BASETEXTURE]->IsDefined() )
             {
                 BindTexture( SHADER_SAMPLER0, BASETEXTURE, FRAME );
