@@ -340,10 +340,11 @@ namespace gx2
     {
         // The lock's region, not the start of the buffer: dynamic meshes hand
         // out a fresh range per lock.
-        DescribeVertices(bValid ? m_pLockVertices : NULL, desc);
+        DescribeVertices(bValid ? m_pLockVertices : NULL, desc, m_Format);
     }
 
-    void CGX2Mesh::DescribeVertices(unsigned char* pBase, VertexDesc_t& desc)
+    void CGX2Mesh::DescribeVertices(unsigned char* pBase, VertexDesc_t& desc,
+                                    VertexFormat_t vertexFormat)
     {
         memset(&desc, 0, sizeof(desc));
 
@@ -417,9 +418,21 @@ namespace gx2
             VTX_OFFSET_TEXCOORD3, VTX_OFFSET_TEXCOORD4, VTX_OFFSET_TEXCOORD5,
             VTX_OFFSET_TEXCOORD6, VTX_OFFSET_TEXCOORD7,
         };
+        // HL2U: and so do the slots the format does not carry, with size 0
+        // below (Valve's ComputeVertexDesc, shaderapidx9/meshbase.h). The
+        // size is how a caller tells the format: with every slot sized,
+        // the particle renderer took each SpriteCard material for a
+        // $dualsequence one (TextureCoordinateSize( 5 )) and built its
+        // vertices in RenderTwoSequenceSpriteCard, which skips the
+        // "animation rate as FPS" scaling - so env_fire's sheet ran out to
+        // its faint last frame almost at once - and writes slot 5 over slot
+        // 4's bytes (gx2_mesh.h).
+        bool bTexCoordUsed[VERTEX_MAX_TEXTURE_COORDINATES];
         for (int i = 0; i < VERTEX_MAX_TEXTURE_COORDINATES; ++i)
         {
-            if (i < VTX_SUPPORTED_TEXCOORDS)
+            bTexCoordUsed[i] = (i < VTX_SUPPORTED_TEXCOORDS) &&
+                               (vertexFormat == 0 || TexCoordSize(i, vertexFormat) != 0);
+            if (bTexCoordUsed[i])
             {
                 desc.m_pTexCoord[i] = (float*)(pBase + kTexCoordOffsets[i]);
             }
@@ -441,7 +454,7 @@ namespace gx2
         desc.m_VertexSize_UserData = nStride;
         for (int i = 0; i < VERTEX_MAX_TEXTURE_COORDINATES; ++i)
         {
-            desc.m_VertexSize_TexCoord[i] = nStride;
+            desc.m_VertexSize_TexCoord[i] = bTexCoordUsed[i] ? nStride : 0;
         }
 
         desc.m_ActualVertexSize = nStride;

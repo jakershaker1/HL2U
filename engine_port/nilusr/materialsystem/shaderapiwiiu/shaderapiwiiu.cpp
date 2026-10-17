@@ -322,6 +322,8 @@ public:
             // Raise it if the world draw ever reports skipped meshes; the
             // frame report prints the high-water mark every map load.
             m_pDynamicMesh = new gx2::CGX2Mesh(true, 16384, 49152);
+            // HL2U: no format until GetDynamicMeshEx gives one (every slot).
+            m_pDynamicMesh->SetVertexFormat(0);
         }
     }
 
@@ -851,20 +853,53 @@ public:
     virtual IMesh* GetDynamicMesh(IMaterial* pMaterial, int nHWSkinBoneCount, bool bBuffered,
                                   IMesh* pVertexOverride, IMesh* pIndexOverride) override
     {
-        if (m_pDynamicMesh)
-        {
-            m_pDynamicMesh->SetOverrides(static_cast<gx2::CGX2Mesh*>(pVertexOverride),
-                                         static_cast<gx2::CGX2Mesh*>(pIndexOverride));
-        }
-        return m_pDynamicMesh;
+        // HL2U: CShaderAPIDx8::GetDynamicMesh -> CMeshMgr::GetDynamicMesh with
+        // no format of its own, so the material's.
+        return GetDynamicMeshEx(pMaterial, 0, nHWSkinBoneCount, bBuffered,
+                                pVertexOverride, pIndexOverride);
     }
 
     virtual IMesh* GetDynamicMeshEx(IMaterial* pMaterial, VertexFormat_t vertexFormat,
                                     int nHWSkinBoneCount, bool bBuffered,
                                     IMesh* pVertexOverride, IMesh* pIndexOverride) override
     {
-        return GetDynamicMesh(pMaterial, nHWSkinBoneCount, bBuffered,
-                              pVertexOverride, pIndexOverride);
+        if (m_pDynamicMesh)
+        {
+            m_pDynamicMesh->SetOverrides(static_cast<gx2::CGX2Mesh*>(pVertexOverride),
+                                         static_cast<gx2::CGX2Mesh*>(pIndexOverride));
+
+            // HL2U: the vertex format, as CMeshMgr::GetDynamicMesh sets it
+            // (shaderapidx9/meshdx8.cpp): the caller's, else the material's
+            // without compression, with the requested bone weights. The lock
+            // describes only the texcoord slots it carries (gx2_mesh.cpp).
+            // No material and no format: unknown, every slot.
+            if (!pVertexOverride)
+            {
+                IMaterialInternal* pMatInternal = static_cast<IMaterialInternal*>(pMaterial);
+                VertexFormat_t materialFormat =
+                    pMatInternal ? (pMatInternal->GetVertexFormat() & ~VERTEX_FORMAT_COMPRESSED) : 0;
+                VertexFormat_t fmt = (vertexFormat != 0) ? vertexFormat : materialFormat;
+                if (vertexFormat != 0)
+                {
+                    int nVertexFormatBoneWeights = NumBoneWeights(vertexFormat);
+                    if (nHWSkinBoneCount < nVertexFormatBoneWeights)
+                    {
+                        nHWSkinBoneCount = nVertexFormatBoneWeights;
+                    }
+                }
+                if (fmt != 0)
+                {
+                    fmt &= ~VERTEX_BONE_WEIGHT_MASK;
+                    if (nHWSkinBoneCount > 0)
+                    {
+                        fmt |= VERTEX_BONEWEIGHT(2);
+                        fmt |= VERTEX_BONE_INDEX;
+                    }
+                }
+                m_pDynamicMesh->SetVertexFormat(fmt);
+            }
+        }
+        return m_pDynamicMesh;
     }
 
     // The layout a vertex buffer in this backend has, described at pBuffer:
@@ -883,7 +918,8 @@ public:
         // DescribeVertices treats NULL as "discard". A caller that only wants
         // the sizes passes 0: describe a dummy base, whose pointers it ignores.
         static unsigned char s_Dummy[gx2::GX2_VERTEX_STRIDE];
-        gx2::CGX2Mesh::DescribeVertices(pBuffer ? pBuffer : s_Dummy, desc);
+        // HL2U: texcoord slots per the format, as a lock describes them.
+        gx2::CGX2Mesh::DescribeVertices(pBuffer ? pBuffer : s_Dummy, desc, vertexFormat);
     }
 
     virtual int GetCurrentDynamicVBSize(void) override

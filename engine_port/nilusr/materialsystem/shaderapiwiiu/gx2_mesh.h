@@ -212,10 +212,23 @@ namespace gx2
             m_pIndexOverride = (pIndexOverride != this) ? pIndexOverride : NULL;
         }
 
+        // HL2U: CBaseMeshDX8::SetVertexFormat - the format CMeshMgr::
+        // GetDynamicMesh[Ex] gives the dynamic mesh for each request (the
+        // bound material's, or the caller's).
+        void SetVertexFormat(VertexFormat_t format) { m_Format = format; }
+
         // The superset vertex layout at pBase, or the zero-stride scratch
         // layout when pBase is NULL. What a lock hands CMeshBuilder, and what
         // IShaderAPI::ComputeVertexDescription describes.
-        static void DescribeVertices(unsigned char* pBase, VertexDesc_t& desc);
+        //
+        // HL2U: a texcoord slot that vertexFormat does not carry gets size 0
+        // and the discard target, as Valve's ComputeVertexDesc does
+        // (shaderapidx9/meshbase.h): callers read the size to learn the
+        // format - the particle renderer picks SpriteCard's dual-sequence
+        // vertex by TextureCoordinateSize( 5 ). vertexFormat 0 (unknown)
+        // keeps every slot.
+        static void DescribeVertices(unsigned char* pBase, VertexDesc_t& desc,
+                                     VertexFormat_t vertexFormat = 0);
 
         // Dynamic meshes: overflow pages allocated since start-up, across
         // all slices, vertex and index. For the frame report.
