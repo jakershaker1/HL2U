@@ -1785,6 +1785,9 @@ void CEngineVGui::Paint( PaintMode_t mode )
 		// With the game UI up the DRC mirrors the TV instead.
 		extern void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible );
 		HL2U_PaintDRCPanel( ingameRoot, IsGameUIVisible() );
+		// HL2U: the debug overlay's text (hl2u_debug_overlay), engine_port/src/engine/debug_overlay.cpp.
+		extern void HL2U_DebugOverlay();
+		HL2U_DebugOverlay();
 #endif
 	}
 

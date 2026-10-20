@@ -6,6 +6,7 @@
 #include "gx2_builtinshaders.h"
 #include "gx2_program.h"
 #include "gx2_texture.h"
+#include "gx2_stats.h"   // HL2U: debug overlay counters
 #include <gx2/clear.h>
 #include <gx2/context.h>
 #include <gx2/draw.h>
@@ -730,6 +731,7 @@ namespace gx2
         SetInternalDrawState(bColor, bAlpha, bDepth, bStencil, nStencil);
         m_pClearProgram->Apply();
         GX2SetAttribBuffer(0, 4 * sizeof(ClearVertex_t), sizeof(ClearVertex_t), pVerts);
+        CountDraw(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4);
         GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4, 0, 1);
 
         ApplyViewportScissor();
@@ -848,6 +850,7 @@ namespace gx2
         GX2SetPixelTexture(&m_BlitTexture, 0);
         GX2SetPixelSampler(bOneToOne ? &m_PointSampler : &m_LinearSampler, 0);
         GX2SetAttribBuffer(0, 4 * sizeof(BlitVertex_t), sizeof(BlitVertex_t), pVerts);
+        CountDraw(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4);
         GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4, 0, 1);
 
         // The destination is a texture the next draw may sample.

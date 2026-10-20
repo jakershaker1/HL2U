@@ -1948,6 +1948,12 @@ int main(int argc, char** argv) {
                     }
                     HL2U_LoadCmdScript(szScript);
                 }
+                // "debug": the on-screen debug overlay, compact. Before the
+                // engine starts so stuffcmds sets it with +map; a map name
+                // can't contain a space, so " debug" is only ever the word.
+                if (Q_stristr(pszFile, " debug")) {
+                    CommandLine()->AppendParm("+hl2u_debug_overlay", "1");
+                }
                 const int nRet = HL2U_RunEngine(Q_stristr(pszFile, "enginepark") != NULL,
                                                 Q_stristr(szMap, "engine") ? "" : szMap);
                 if (g_bBaseAppSystemsStarted) {

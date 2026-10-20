@@ -5,6 +5,7 @@
 #include "gx2_mesh.h"
 #include "gx2_internal.h"
 #include "gx2_trace.h"
+#include "gx2_stats.h"   // HL2U: debug overlay counters
 #include "materialsystem_global.h"      // ShaderUtil()
 #include "shaderapi/ishaderutil.h"      // IShaderUtil::OnDrawMesh
 #include <gx2/draw.h>
@@ -964,6 +965,7 @@ namespace gx2
 
         // GX2_INDEX_TYPE_U16, not U16_LE: these were written by a big-endian
         // CPU and are read back in native order.
+        CountDraw(ToGX2Primitive(m_PrimitiveType), (uint32_t)m_nDrawIndexCount);
         GX2DrawIndexedEx(ToGX2Primitive(m_PrimitiveType),
                          (uint32_t)m_nDrawIndexCount,
                          GX2_INDEX_TYPE_U16,

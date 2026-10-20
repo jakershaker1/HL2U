@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 //------------------------------------------------------------------------------
 // The tallest back buffer the port renders into: 720 or 1080. THE switch for
 // render resolution - nothing else hardcodes one.
@@ -42,6 +44,28 @@ void requestExit();
 // are trying to size - the useful number is almost always the delta between
 // two of these, not one on its own.
 void reportMemory(const char* pszWhen);
+
+// A cheap memory snapshot for the on-screen debug overlay (about 20 us; the
+// probing in reportMemory costs milliseconds and is for logs, not for a HUD).
+// All byte counts. A heap that cannot be queried reads 0 in every field.
+//
+//   m*Total / m*Free   the coreinit heap's data range and its free total
+//                      (MEM2: the block malloc grows into with sbrk; the base
+//                      heap above it always reads 0 free)
+//                      (MEMGetTotalFreeSizeForExpHeap)
+//   m*Largest          the largest block it can hand out at GX2's 256-byte
+//                      alignment (MEMGetAllocatableSizeForExpHeapEx)
+//   mMalloc*           newlib's view of the C heap the port allocates from
+//                      (mallinfo): bytes in use, free chunks inside the arena,
+//                      and the arena size. This is the number that moves when
+//                      the engine allocates, see reportMemory's comment.
+struct MemoryStats {
+    uint32_t mMem2Total, mMem2Free, mMem2Largest;
+    uint32_t mMem1Total, mMem1Free;
+    uint32_t mFGTotal, mFGFree;
+    uint32_t mMallocUsed, mMallocFree, mMallocArena;
+};
+void getMemoryStats(MemoryStats& out);
 
 // Dimensions of the TV colour buffer WHBGfx created - the back buffer. The
 // one answer to "how big is the screen": the material system's mode, the

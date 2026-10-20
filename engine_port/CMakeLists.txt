@@ -102,6 +102,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             src/engine/engine_misc.cpp
             src/engine/gameui_host.cpp
             src/engine/drc_panel.cpp
+            src/engine/debug_overlay.cpp
 
             # The port's two CAppSystemGroups (docs/ENGINE_BRINGUP.md section
             # 9.4 task 2): main() starts them instead of calling Connect/Init
@@ -134,6 +135,17 @@ if(HL2U_USE_VENDORED_NILUSR)
             COMMAND ${CMAKE_COMMAND} -E echo "Using vendored Nilusr from ${HL2U_VENDORED_NILUSR_DIR}"
         )
         add_dependencies(hl2u hl2u_nilusr_vendor_check)
+
+        # The commit hash the debug overlay shows (src/engine/debug_overlay.cpp),
+        # regenerated on every build; see gitrev.cmake.
+        set(HL2U_GITREV_HEADER "${CMAKE_BINARY_DIR}/gen/hl2u_gitrev.h")
+        add_custom_target(hl2u_gitrev ALL
+            COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${CMAKE_SOURCE_DIR}
+                    -DOUT=${HL2U_GITREV_HEADER}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/gitrev.cmake
+            BYPRODUCTS ${HL2U_GITREV_HEADER})
+        add_dependencies(hl2u hl2u_gitrev)
+        target_include_directories(hl2u PRIVATE "${CMAKE_BINARY_DIR}/gen")
 
         # Build settings shared by every vendored-Nilusr target.
         #

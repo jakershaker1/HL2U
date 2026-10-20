@@ -16,6 +16,7 @@
 #include <coreinit/memheap.h>
 #include <coreinit/memexpheap.h>
 #include <coreinit/memfrmheap.h>
+#include <unistd.h>
 
 #include <malloc.h>
 #include <stdio.h>
@@ -116,6 +117,11 @@ bool isRunning() {
 // never touch them and the base heaps genuinely have nothing left. The numbers
 // are real and describe a pool nothing in this port allocates from.
 //
+// (getMemoryStats below reads the block wut hands to malloc, which does have
+// moving numbers, for the overlay. This probe stays for the log: it asks the
+// allocator itself for the largest block at GX2 alignment, which is the
+// question that matters for a vertex buffer.)
+//
 // So this asks the allocator the question directly, which is also the question
 // actually worth answering: not "how much is free" but "how large a block can
 // a vertex buffer still get". Those differ once the heap is fragmented, and a
@@ -186,6 +192,97 @@ void reportMemory(const char* pszWhen) {
                  pszWhen ? pszWhen : "",
                  (unsigned int)(nLo / (1024u * 1024u)),
                  (unsigned int)(nTotal / (1024u * 1024u)));
+}
+
+namespace {
+    // One heap's data range and what it can still hand out. Expanded heaps
+    // report their free total and largest block; frame heaps their
+    // allocatable size (one number for both). Anything else reads zero.
+    void QueryHeap(MEMHeapHandle h, uint32_t& nTotal, uint32_t& nFree, uint32_t* pLargest) {
+        nTotal = nFree = 0;
+        if (pLargest) {
+            *pLargest = 0;
+        }
+        if (!h) {
+            return;
+        }
+        if (h->tag == MEM_EXPANDED_HEAP_TAG) {
+            nTotal = (uint32_t)((uintptr_t)h->dataEnd - (uintptr_t)h->dataStart);
+            nFree = MEMGetTotalFreeSizeForExpHeap(h);
+            if (pLargest) {
+                *pLargest = MEMGetAllocatableSizeForExpHeapEx(h, (int)kProbeAlign);
+            }
+        } else if (h->tag == MEM_FRAME_HEAP_TAG) {
+            nTotal = (uint32_t)((uintptr_t)h->dataEnd - (uintptr_t)h->dataStart);
+            nFree = MEMGetAllocatableSizeForFrmHeapEx(h, (int)kProbeAlign);
+            if (pLargest) {
+                *pLargest = nFree;
+            }
+        }
+    }
+
+    // MEM2 as malloc sees it.
+    //
+    // MEMGetBaseHeapHandle(MEM2) reads 0 free for the life of the process:
+    // wut's start-up (__init_wut_sbrk_heap) takes everything the base heap has
+    // as ONE block and malloc grows into it with sbrk. The base heap's free
+    // total is therefore a constant 0 and says nothing; the numbers that move
+    // are the block's own - how far the break has come, and what newlib holds
+    // free below it. The block is the largest one allocated from the base
+    // heap, found once by visiting them.
+    struct SbrkRegion_t {
+        uintptr_t m_nStart;
+        uint32_t m_nSize;
+    };
+
+    void VisitBlock(void* pBlock, MEMHeapHandle, void* pContext) {
+        SbrkRegion_t* r = (SbrkRegion_t*)pContext;
+        const uint32_t nSize = MEMGetSizeForMBlockExpHeap(pBlock);
+        if (nSize > r->m_nSize) {
+            r->m_nSize = nSize;
+            r->m_nStart = (uintptr_t)pBlock;
+        }
+    }
+
+    bool FindSbrkRegion(SbrkRegion_t& r) {
+        static SbrkRegion_t s_Region = { 0, 0 };
+        static bool s_bSearched = false;
+        if (!s_bSearched) {
+            s_bSearched = true;
+            MEMHeapHandle h = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
+            if (h && h->tag == MEM_EXPANDED_HEAP_TAG) {
+                MEMVisitAllocatedForExpHeap(h, VisitBlock, &s_Region);
+            }
+            WHBLogPrintf("HL2U: mem: sbrk region at %08x, %u MiB, break now %08x",
+                         (unsigned)s_Region.m_nStart,
+                         (unsigned)(s_Region.m_nSize >> 20),
+                         (unsigned)(uintptr_t)sbrk(0));
+        }
+        r = s_Region;
+        return r.m_nSize != 0;
+    }
+}
+
+void getMemoryStats(MemoryStats& out) {
+    memset(&out, 0, sizeof(out));
+    struct mallinfo mi = mallinfo();
+    SbrkRegion_t region;
+    if (FindSbrkRegion(region)) {
+        const uintptr_t nEnd = region.m_nStart + region.m_nSize;
+        const uintptr_t nBrk = (uintptr_t)sbrk(0);
+        const uint32_t nHeadroom = nEnd > nBrk ? (uint32_t)(nEnd - nBrk) : 0;
+        out.mMem2Total = region.m_nSize;
+        out.mMem2Free = nHeadroom + (uint32_t)mi.fordblks;
+        // The break can still grow by the headroom, and the free chunk at the
+        // top of the arena joins it.
+        out.mMem2Largest = nHeadroom + (uint32_t)mi.keepcost;
+    }
+    QueryHeap(MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM1), out.mMem1Total, out.mMem1Free, NULL);
+    QueryHeap(MEMGetBaseHeapHandle(MEM_BASE_HEAP_FG), out.mFGTotal, out.mFGFree, NULL);
+
+    out.mMallocUsed = (uint32_t)mi.uordblks;
+    out.mMallocFree = (uint32_t)mi.fordblks;
+    out.mMallocArena = (uint32_t)mi.arena;
 }
 
 void requestExit() {

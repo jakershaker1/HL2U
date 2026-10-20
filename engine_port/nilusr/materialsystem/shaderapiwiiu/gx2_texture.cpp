@@ -4,6 +4,7 @@
 
 #include "gx2_texture.h"
 #include "gx2_trace.h"
+#include "gx2_stats.h"   // HL2U: debug overlay counters
 #include <gx2/mem.h>
 #include <gx2/texture.h>
 #include <whb/log.h>
@@ -13,8 +14,38 @@
 
 namespace gx2
 {
+    // HL2U: the overlay counters (gx2_stats.h).
+    Stats_t g_Stats;
+}
+
+namespace wiiu
+{
+    // Read by engine_port/src/engine/debug_overlay.cpp, which cannot see this
+    // directory's headers. Monotonic counts; the caller takes differences.
+    void getGX2Stats(uint32_t* pDraws, uint32_t* pPrims,
+                     uint32_t* pTextureBytes, uint32_t* pRenderTargetBytes)
+    {
+        *pDraws = gx2::g_Stats.m_nDraws;
+        *pPrims = gx2::g_Stats.m_nPrims;
+        *pTextureBytes = gx2::g_Stats.m_nTextureBytes;
+        *pRenderTargetBytes = gx2::g_Stats.m_nRenderTargetBytes;
+    }
+}
+
+namespace gx2
+{
+
     namespace
     {
+        // HL2U: overlay accounting (gx2_stats.h). Every surface byte
+        // allocated below is added to g_Stats.m_nTextureBytes, and taken off
+        // again here.
+        void SubBytes(uint32_t n)
+        {
+            g_Stats.m_nTextureBytes = g_Stats.m_nTextureBytes > n
+                                          ? g_Stats.m_nTextureBytes - n : 0;
+        }
+
         // Frees the image memory a GX2Texture owns and the texture itself.
         void DestroyTexture(GX2Texture* pTexture)
         {
@@ -25,11 +56,13 @@ namespace gx2
 
             if (pTexture->surface.image)
             {
+                SubBytes(pTexture->surface.imageSize);
                 free(pTexture->surface.image);
                 pTexture->surface.image = NULL;
             }
             if (pTexture->surface.mipmaps)
             {
+                SubBytes(pTexture->surface.mipmapSize);
                 free(pTexture->surface.mipmaps);
                 pTexture->surface.mipmaps = NULL;
             }
@@ -253,6 +286,7 @@ namespace gx2
             return result;
         }
         memset(pTexture->surface.image, 0, pTexture->surface.imageSize);
+        g_Stats.m_nTextureBytes += pTexture->surface.imageSize;   // HL2U: overlay
 
         // Mip chains live in their own allocation; GX2 sizes it for us.
         if (nMipLevels > 1 && pTexture->surface.mipmapSize > 0)
@@ -268,6 +302,7 @@ namespace gx2
                 return result;
             }
             memset(pTexture->surface.mipmaps, 0, pTexture->surface.mipmapSize);
+            g_Stats.m_nTextureBytes += pTexture->surface.mipmapSize;   // HL2U: overlay
         }
 
         // Only now, with the image and mip pointers in place.
@@ -596,6 +631,7 @@ namespace gx2
             const uint32_t nBytes = m_Textures[nSlot].m_pTexture->surface.imageSize;
             m_nRenderTargetBytes = (m_nRenderTargetBytes > nBytes)
                                        ? m_nRenderTargetBytes - nBytes : 0;
+            g_Stats.m_nRenderTargetBytes = m_nRenderTargetBytes;   // HL2U: overlay
         }
         DestroyTargets(m_Textures[nSlot]);
         DestroyTexture(m_Textures[nSlot].m_pTexture);
@@ -886,6 +922,7 @@ namespace gx2
         if (result.IsRenderTarget())
         {
             m_nRenderTargetBytes += pTexture->surface.imageSize;
+            g_Stats.m_nRenderTargetBytes = m_nRenderTargetBytes;   // HL2U: overlay
         }
         return result;
     }
@@ -938,6 +975,7 @@ namespace gx2
                 return NULL;
             }
             memset(surf.image, 0, surf.imageSize);
+            g_Stats.m_nTextureBytes += surf.imageSize;   // HL2U: overlay
             GX2Invalidate(GX2_INVALIDATE_MODE_CPU, surf.image, surf.imageSize);
 
             pTexture->viewFirstMip = 0;

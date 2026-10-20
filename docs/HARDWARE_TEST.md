@@ -57,6 +57,41 @@ Maps are the names in `sd:/wiiu/hl2u/maps/` without `.bsp`. Keep the word
 re-stage, run the script with the map name as its argument, or edit the file
 on the card directly.
 
+## 5a. Debug overlay (read numbers off the TV)
+
+Add the word `debug` to `hl2u_map.txt` (`d1_trainstation_02 engine debug`) and
+a small text block appears in the TV's top-right corner once a map is running,
+refreshed four times a second. It is also the ConVar `hl2u_debug_overlay`
+(0 off, 1 compact, 2 full), so the console or the Options tab can change it.
+The GamePad is not drawn on. Off costs one integer compare.
+
+| Line | Meaning |
+|------|---------|
+| `60.1 fps  16.6 ms avg  19.3 ms worst` | frame rate, mean and worst frame over the last second |
+| `draws 78  prims 8070` | GX2 draw calls and primitives per frame (full: also `tex` and `rt`, live texture and render-target MB the backend holds) |
+| `MEM2 free 452/1002 MB  big 452` | the block malloc grows into: free, total, largest free block |
+| `<map>  x y z` | map and camera position |
+| `build 70823aa5` | commit the image was built from (stamped at build time, `engine_port/gitrev.cmake`) |
+
+Mode 2 adds: the engine's own CPU split (`host_speeds 2`: input, server, client,
+render, sound, cl_dll, exec in ms), `malloc used/free/arena`, MEM1 and the
+foreground bucket, the overlay's own cost, and every watched ConVar that is off
+its default (`set:`).
+
+`MEM2 free` is not the coreinit base heap: wut hands that heap to malloc as one
+block, so `MEMGetTotalFreeSizeForExpHeap` on it reads 0 forever. The overlay
+reads the block's remaining headroom plus newlib's free chunks instead
+(`wiiu::getMemoryStats`, `platform_wiiu.cpp`). MEM1 and the foreground bucket
+read 0 free under Cemu; the engine has no memory statistics of its own on this
+platform (`g_pMemAlloc->GlobalMemoryStatus` returns nothing off the Xbox 360).
+
+Cost, measured under Cemu by timing `CEngineVGui::Paint` with the overlay off
+and on, alternating every ten seconds on d1_trainstation_02: compact adds about
+0.17 ms per frame, full about 0.41 ms (most of that is vgui drawing the text;
+the overlay's own code averages 0.03 ms, with a 0.5 ms refresh frame four times
+a second). Cemu's CPU is not the console's, so treat these as a floor and
+read the `overlay` figure in mode 2 on the console.
+
 ## 6. Checklist (note result and rough fps for each)
 
 1. Boots from Aroma without a black-screen hang; time to first frame.
