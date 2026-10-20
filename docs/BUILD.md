@@ -197,7 +197,9 @@ For the engine path and every runtime switch (`hl2u_map.txt`), see
 [TESTING.md](TESTING.md) §3-§4.1. In short: put the content and the port's
 `assets/gameinfo/gameinfo.txt` on the card, write `d1_trainstation_01 engine`
 into `sd:/wiiu/hl2u/hl2u_map.txt`, and run under Cemu with
-`--force-interpreter` or with the build flags above.
+`--force-interpreter` or with the build flags above. The Options dialog's
+"Wii U" tab needs `assets/resource/OptionsSubWiiU.res` at
+`sd:/wiiu/hl2u/resource/` (`tools/stage_hardware.sh` copies it).
 
 - **Cemu** (Wii U emulator): load `hl2u.rpx` directly, or the `.wuhb`.
   **Enable *Debug → Logging → OSReport*** or you will see none of the port's

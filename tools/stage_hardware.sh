@@ -54,6 +54,9 @@ lctree "$STEAM/platform" "$DEST/platform"
 
 echo "== port files"
 cp "$REPO/assets/gameinfo/gameinfo.txt" "$DEST/gameinfo.txt"
+# The Wii U options tab's layout (engine_port/nilusr/gameui/OptionsSubWiiU.cpp).
+mkdir -p "$DEST/resource"
+cp "$REPO/assets/resource/OptionsSubWiiU.res" "$DEST/resource/OptionsSubWiiU.res"
 mkdir -p "$DEST/save"
 # Sound caches the port itself wrote (Cemu card); the engine rebuilds them if absent.
 if [ -d "$CEMU_SD" ]; then

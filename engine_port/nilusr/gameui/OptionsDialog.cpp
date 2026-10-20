@@ -29,6 +29,9 @@
 #include "OptionsSubMultiplayer.h"
 #include "OptionsSubDifficulty.h"
 #include "OptionsSubPortal.h"
+#ifdef __WIIU__
+#include "OptionsSubWiiU.h" // HL2U: the Wii U tab
+#endif
 #ifdef WIN32
 // NVNT haptic configuration dialog
 #include "OptionsSubHaptics.h"
@@ -108,6 +111,11 @@ COptionsDialog::COptionsDialog(vgui::Panel *parent) : PropertyDialog(parent, "Op
 		m_pOptionsSubMultiplayer = new COptionsSubMultiplayer(this);
 		AddPage(m_pOptionsSubMultiplayer, "#GameUI_Multiplayer");
 	}
+
+#ifdef __WIIU__
+	// HL2U: the Wii U tab (render-cost and debug toggles for hardware testing)
+	AddPage(new COptionsSubWiiU(this), "Wii U");
+#endif
 
 //	double s5 = system()->GetCurrentTime();
 //	Msg("COptionsDialog::COptionsDialog(): %.3fms\n", (float)(s5 - s4) * 1000.0f);
