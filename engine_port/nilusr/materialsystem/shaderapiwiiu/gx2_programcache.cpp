@@ -409,6 +409,45 @@ namespace gx2
             },
         };
 
+        // HL2U: cheap Water (watercheap.vsh): position, normal, the normal
+        // map's texcoord and the brush tangents S and T, which the engine
+        // writes for a material with MATERIAL_VAR2_NEEDS_TANGENT_SPACES
+        // (matsys_interface.cpp). Floats, so the swap applies; w reads 0 so
+        // the vertex half can dot them against the model rows as vectors.
+        const ProgramAttrib_t kAttribsPosNrmUvTanST[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTangentS", 0, VTX_OFFSET_TANGENT_S,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTangentT", 0, VTX_OFFSET_TANGENT_T,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
         // EyeGlint: clip-space position and three texture coordinate sets,
         // the last a float3 (the glint colour). Slot 2 is 12 bytes wide, which
         // is why the superset vertex pads its texcoord block (gx2_mesh.h).
@@ -639,6 +678,15 @@ namespace gx2
               kAttribsPosNrmUvCol, 4 },
             { "wiiu_lmflashlight_vs", 1, kAnyDynamicIndex, BUILTIN_SHADER_LM_FLASHLIGHT_WVT,
               kAttribsPosNrmUvCol, 4 },
+            // HL2U: cheap Water; static index FRESNEL + 2 * MULTITEXTURE.
+            { "wiiu_watercheap_vs", 0, kAnyDynamicIndex, BUILTIN_SHADER_WATERCHEAP,
+              kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_watercheap_vs", 1, kAnyDynamicIndex, BUILTIN_SHADER_WATERCHEAP_FRESNEL,
+              kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_watercheap_vs", 2, kAnyDynamicIndex, BUILTIN_SHADER_WATERCHEAP_MULTITEXTURE,
+              kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_watercheap_vs", 3, kAnyDynamicIndex,
+              BUILTIN_SHADER_WATERCHEAP_FRESNEL_MULTITEXTURE, kAttribsPosNrmUvTanST, 5 },
             { "wiiu_vertexlit_vs", kAnyStaticIndex, 1,
               BUILTIN_SHADER_VERTEXLIT_SKINNED, kAttribsPosNrmUvColBone, 5 },
             // Two and three bones share one program: the weighted shader

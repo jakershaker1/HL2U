@@ -101,6 +101,10 @@
 #include "shaders/vlflashlight_gsh.h"
 #include "shaders/vlflashlightskinned_gsh.h"
 #include "shaders/vlflashlightweighted_gsh.h"
+#include "shaders/watercheap_gsh.h"
+#include "shaders/watercheapf_gsh.h"
+#include "shaders/watercheapm_gsh.h"
+#include "shaders/watercheapfm_gsh.h"
 
 #include <whb/log.h>
 
@@ -221,6 +225,10 @@ namespace gx2
             { "vlflashlight", g_VlFlashlightShader, g_VlFlashlightShaderSize },
             { "vlflashlightskinned", g_VlFlashlightSkinnedShader, g_VlFlashlightSkinnedShaderSize },
             { "vlflashlightweighted", g_VlFlashlightWeightedShader, g_VlFlashlightWeightedShaderSize },
+            { "watercheap", g_WaterCheapShader, g_WaterCheapShaderSize },
+            { "watercheapf", g_WaterCheapFShader, g_WaterCheapFShaderSize },
+            { "watercheapm", g_WaterCheapMShader, g_WaterCheapMShaderSize },
+            { "watercheapfm", g_WaterCheapFMShader, g_WaterCheapFMShaderSize },
         };
     }
 

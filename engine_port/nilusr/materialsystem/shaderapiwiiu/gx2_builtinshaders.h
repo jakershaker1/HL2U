@@ -204,6 +204,14 @@ namespace gx2
         BUILTIN_SHADER_VL_FLASHLIGHT_SKINNED,
         BUILTIN_SHADER_VL_FLASHLIGHT_WEIGHTED,
 
+        // HL2U: cheap Water (watercheap_vs20 / watercheap_ps2x, BLEND 0;
+        // tools/gen_watercheap_programs.py): one vertex half, the pixel half
+        // by FRESNEL + 2 * MULTITEXTURE.
+        BUILTIN_SHADER_WATERCHEAP,
+        BUILTIN_SHADER_WATERCHEAP_FRESNEL,
+        BUILTIN_SHADER_WATERCHEAP_MULTITEXTURE,
+        BUILTIN_SHADER_WATERCHEAP_FRESNEL_MULTITEXTURE,
+
         BUILTIN_SHADER_COUNT
     };
 

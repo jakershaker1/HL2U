@@ -886,6 +886,13 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_latte_shader(vlflashlight g_VlFlashlightShader)
         hl2u_add_latte_shader(vlflashlightskinned g_VlFlashlightSkinnedShader vlflashlight)
         hl2u_add_latte_shader(vlflashlightweighted g_VlFlashlightWeightedShader vlflashlight)
+        # HL2U: cheap Water (Valve's watercheap_vs20 / _ps2x, BLEND 0), generated
+        # by tools/gen_watercheap_programs.py: one vertex half, the pixel half
+        # by FRESNEL and MULTITEXTURE.
+        hl2u_add_latte_shader(watercheap g_WaterCheapShader)
+        hl2u_add_latte_shader(watercheapf g_WaterCheapFShader watercheapf watercheap)
+        hl2u_add_latte_shader(watercheapm g_WaterCheapMShader watercheapm watercheap)
+        hl2u_add_latte_shader(watercheapfm g_WaterCheapFMShader watercheapfm watercheap)
         # WindowImposter: a cubemap along the eye-to-vertex direction.
         hl2u_add_latte_shader(windowimposter g_WindowImposterShader)
         # Detail-textured world surfaces: its own pixel half, but the vertex
