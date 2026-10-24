@@ -16,9 +16,13 @@
 #include <coreinit/memheap.h>
 #include <coreinit/memexpheap.h>
 #include <coreinit/memfrmheap.h>
+#include <coreinit/fastmutex.h>
+#include <coreinit/time.h>
+#include <whb/sdcard.h>
 #include <unistd.h>
 
 #include <malloc.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,6 +63,163 @@ extern "C" void __cxa_pure_virtual() {
     abort();
 }
 
+//------------------------------------------------------------------------------
+// The SD card log (platform_wiiu.h, HL2U_LogWrite). A third WHBLog sink next
+// to Cafe and UDP, so everything WHBLogPrintf/WHBLogWrite carries - the spew
+// from main.cpp's HL2USpewOutput, the engine console display, HL2U_LogWrite -
+// lands in the file too.
+//
+// Cost: a fwrite into a 16 KiB stdio buffer per line. The buffer goes to the
+// card (fflush) every kLinesPerFlush lines, and is fsync'd - the step that
+// makes it survive a power-off, since FAT's file size is only rewritten then -
+// for breadcrumb lines, every kLinesPerSync lines, or after a second without
+// one. In steady-state play the engine logs a handful of lines a second, so
+// none of this shows up in a frame.
+//------------------------------------------------------------------------------
+namespace {
+
+FILE*        g_pLogFile = NULL;
+char         g_LogFileBuffer[16 * 1024];
+OSFastMutex  g_LogFileMutex;
+unsigned     g_nLogLinesSinceFlush = 0;
+unsigned     g_nLogLinesSinceSync = 0;
+OSTime       g_LogLastSync = 0;
+const unsigned kLinesPerFlush = 4;
+const unsigned kLinesPerSync = 32;
+
+void LogFileSyncLocked() {
+    fflush(g_pLogFile);
+    fsync(fileno(g_pLogFile));
+    g_nLogLinesSinceFlush = 0;
+    g_nLogLinesSinceSync = 0;
+    g_LogLastSync = OSGetTime();
+}
+
+bool IsBreadcrumb(const char* pszMsg) {
+    return strstr(pszMsg, "TRACEINIT") || strstr(pszMsg, "HL2U: net") ||
+           strstr(pszMsg, "WARNING") || strstr(pszMsg, "FATAL") ||
+           strstr(pszMsg, "Sys_Error");
+}
+
+void SdLogHandler(const char* pszMsg) {
+    if (!g_pLogFile || !pszMsg) {
+        return;
+    }
+
+    // Everything reaching a WHBLog sink has had '%' doubled for the Cafe sink,
+    // which reads its message as a format string; undo that here.
+    char szLine[2048];
+    size_t o = 0;
+    for (const char* p = pszMsg; *p && o + 1 < sizeof(szLine); ++p) {
+        szLine[o++] = *p;
+        if (p[0] == '%' && p[1] == '%') {
+            ++p;
+        }
+    }
+    szLine[o] = '\0';
+
+    OSFastMutex_Lock(&g_LogFileMutex);
+    if (g_pLogFile) {
+        fputs(szLine, g_pLogFile);
+        if (o == 0 || szLine[o - 1] != '\n') {
+            fputc('\n', g_pLogFile);
+        }
+        ++g_nLogLinesSinceFlush;
+        ++g_nLogLinesSinceSync;
+        if (IsBreadcrumb(szLine) || g_nLogLinesSinceSync >= kLinesPerSync ||
+            OSTicksToMilliseconds(OSGetTime() - g_LogLastSync) >= 1000) {
+            LogFileSyncLocked();
+        } else if (g_nLogLinesSinceFlush >= kLinesPerFlush) {
+            fflush(g_pLogFile);
+            g_nLogLinesSinceFlush = 0;
+        }
+    }
+    OSFastMutex_Unlock(&g_LogFileMutex);
+}
+
+void OpenSdLog() {
+    OSFastMutex_Init(&g_LogFileMutex, "hl2u_log");
+    // Idempotent (wut keeps the mount); main.cpp's BringUpFileSystem mounts
+    // again later and gets the same answer.
+    if (!WHBMountSdCard()) {
+        WHBLogPrintf("HL2U: log: SD card did not mount; no hl2u_log.txt this run.");
+        return;
+    }
+    const char* pszMount = WHBGetSdCardMountPath();
+    char szPath[256], szPrev[256];
+    snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/hl2u_log.txt", pszMount);
+    snprintf(szPrev, sizeof(szPrev), "%s/wiiu/hl2u/hl2u_log_prev.txt", pszMount);
+    remove(szPrev);
+    rename(szPath, szPrev);
+    FILE* pFile = fopen(szPath, "w");
+    if (!pFile) {
+        WHBLogPrintf("HL2U: log: could not open %s; no SD log this run.", szPath);
+        return;
+    }
+    setvbuf(pFile, g_LogFileBuffer, _IOFBF, sizeof(g_LogFileBuffer));
+    g_LogLastSync = OSGetTime();
+    g_pLogFile = pFile;
+    WHBAddLogHandler(SdLogHandler);
+    WHBLogPrintf("HL2U: log: writing %s", szPath);
+}
+
+void CloseSdLog() {
+    if (!g_pLogFile) {
+        return;
+    }
+    WHBRemoveLogHandler(SdLogHandler);
+    OSFastMutex_Lock(&g_LogFileMutex);
+    FILE* pFile = g_pLogFile;
+    g_pLogFile = NULL;
+    fflush(pFile);
+    fclose(pFile);
+    OSFastMutex_Unlock(&g_LogFileMutex);
+}
+
+} // namespace
+
+extern "C" void HL2U_LogWrite(const char* pszText) {
+    if (!pszText || !pszText[0]) {
+        return;
+    }
+    // Double every '%' (the Cafe sink formats its message) and end the line,
+    // which also keeps the Cafe sink on its formatting path: it only treats a
+    // message as a format string when it ends in '\n'.
+    char szEscaped[2048];
+    size_t o = 0;
+    for (const char* p = pszText; *p && o + 3 < sizeof(szEscaped); ++p) {
+        szEscaped[o++] = *p;
+        if (*p == '%') {
+            szEscaped[o++] = '%';
+        }
+    }
+    if (szEscaped[o - 1] != '\n') {
+        szEscaped[o++] = '\n';
+    }
+    szEscaped[o] = '\0';
+    WHBLogWrite(szEscaped);
+}
+
+extern "C" void HL2U_LogPrintf(const char* pszFormat, ...) {
+    char szText[1024];
+    va_list args;
+    va_start(args, pszFormat);
+    vsnprintf(szText, sizeof(szText), pszFormat, args);
+    va_end(args);
+    HL2U_LogWrite(szText);
+}
+
+extern "C" void HL2U_LogFlush(void) {
+    if (!g_pLogFile) {
+        return;
+    }
+    OSFastMutex_Lock(&g_LogFileMutex);
+    if (g_pLogFile) {
+        LogFileSyncLocked();
+    }
+    OSFastMutex_Unlock(&g_LogFileMutex);
+}
+
 namespace wiiu {
 
 bool init() {
@@ -69,9 +230,13 @@ bool init() {
     //   UDP   - broadcasts on port 4405; on real hardware this is the only way
     //           to see any of this output. Watch it with devkitPro's
     //           udplogserver (see docs/TESTING.md).
+    // HL2U: and a third, the SD card file (OpenSdLog above), which needs no
+    // listener and survives a hang. Port text that used to call OSReport
+    // directly goes through HL2U_LogWrite now, so all three see everything.
     WHBLogCafeInit();
     WHBLogUdpInit();
     WHBProcInit();
+    OpenSdLog();
 
     if (!WHBGfxInit()) {
         WHBLogPrintf("HL2U: WHBGfxInit failed.");
@@ -94,6 +259,7 @@ void shutdown() {
     WHBLogPrintf("HL2U: WiiU platform layer shutting down.");
     WHBGfxShutdown();
     WHBProcShutdown();
+    CloseSdLog();
     WHBLogUdpDeinit();
     WHBLogCafeDeinit();
 }

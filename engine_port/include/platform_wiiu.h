@@ -25,6 +25,39 @@
 #define HL2U_RENDER_HEIGHT 720
 #endif
 
+//------------------------------------------------------------------------------
+// The port's one log entry point, for text that does not come through Valve's
+// spew: TRACEINIT, stdio, Sys_Error, the net bring-up breadcrumbs.
+//
+// Every WHBLog sink gets it: OSReport (Cemu's log window), UDP port 4405
+// (udplogserver on hardware) and the SD card log file. Before this, TRACEINIT
+// and stdout called OSReport directly, which on hardware nobody can see - the
+// reason a hardware hang's UDP log stopped at the last Msg() rather than the
+// last init step.
+//
+// The text is literal, not a format string: a '%' in it survives (WHBLog's
+// OSReport sink would otherwise read it as one, main.cpp's HL2USpewOutput has
+// the history). A missing trailing newline is added. C linkage, so vendored
+// engine files declare it themselves rather than include this header.
+//
+// HL2U_LogPrintf formats first (vsnprintf, 1 KiB), then does the same.
+//
+// The SD file is <sd>/wiiu/hl2u/hl2u_log.txt, opened by wiiu::init() (the
+// previous run's is kept as hl2u_log_prev.txt). It is a buffered FILE pushed to
+// the card every few lines, and at once, with an fsync, for breadcrumb lines
+// (TRACEINIT, "HL2U: net", WARNING, FATAL), so a hang leaves its last step on
+// the card. HL2U_LogFlush forces that by hand.
+//------------------------------------------------------------------------------
+#ifdef __cplusplus
+extern "C" {
+#endif
+void HL2U_LogWrite(const char* pszText);
+void HL2U_LogPrintf(const char* pszFormat, ...) __attribute__((format(printf, 1, 2)));
+void HL2U_LogFlush(void);
+#ifdef __cplusplus
+}
+#endif
+
 namespace wiiu {
 
 // ProcUI + GX2 (via WHBGfx) lifecycle.

@@ -24,6 +24,10 @@
 #if defined(__WIIU__)
 // HL2U: OSGetMemBound, for Sys_InitMemory's __WIIU__ branch.
 #include <coreinit/memory.h>
+// HL2U: the port's log (engine_port/include/platform_wiiu.h), for
+// Sys_Error_Internal's __WIIU__ line.
+extern "C" void HL2U_LogPrintf( const char *pszFormat, ... );
+extern "C" void HL2U_LogFlush( void );
 #endif
 
 #if defined( USE_SDL )
@@ -393,6 +397,16 @@ void Sys_Error_Internal( bool bMinidump, const char *error, va_list argsList )
 	}
 
 	bReentry = true;
+
+#if defined( __WIIU__ )
+	// HL2U: Sys_Printf below reaches stderr only with developer set, and the
+	// _exit at the bottom does not return the console to the menu - the app
+	// just stops. Without this a Sys_Error/Sys_Exit on hardware is a silent
+	// hang: NET_Init's "Couldn't allocate any client IP port" was exactly that.
+	// Log and push the SD log to the card before anything else can go wrong.
+	HL2U_LogPrintf( "HL2U: FATAL Sys_Error%s: %s\n", bMinidump ? "" : " (Sys_Exit)", text );
+	HL2U_LogFlush();
+#endif
 
 	if ( s_bIsDedicated )
 	{

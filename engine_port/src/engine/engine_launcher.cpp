@@ -139,7 +139,7 @@ ssize_t StdioWrite( struct _reent *, void *, const char *ptr, size_t len )
             n = sizeof( szBuf ) - 1;
         memcpy( szBuf, ptr + nDone, n );
         szBuf[n] = 0;
-        OSReport( "%s", szBuf );
+        HL2U_LogWrite( szBuf );
         nDone += n;
     }
     return (ssize_t)len;
@@ -367,18 +367,18 @@ extern "C" void HL2U_OnTraceInitReturn( const char *pszInit )
     if ( V_strncmp( pszInit, "Host_Init(", 10 ) != 0 )
         return;
 
-    OSReport( "HL2U: engine: Host_Init returned, host_initialized=%s\n",
-              host_initialized ? "true" : "false" );
+    HL2U_LogPrintf( "HL2U: engine: Host_Init returned, host_initialized=%s\n",
+                    host_initialized ? "true" : "false" );
     // Integers only: OSReport's formatter under Cemu is not trusted with %f.
-    OSReport( "HL2U: engine: host_parms.memsize=%u KiB, hunk used %d KiB of %d KiB committed\n",
-              host_parms.memsize / 1024, Hunk_Size() / 1024, Hunk_MallocSize() / 1024 );
+    HL2U_LogPrintf( "HL2U: engine: host_parms.memsize=%u KiB, hunk used %d KiB of %d KiB committed\n",
+                    host_parms.memsize / 1024, Hunk_Size() / 1024, Hunk_MallocSize() / 1024 );
     wiiu::reportMemory( "after Host_Init" );
 
     if ( g_bParkAfterHostInit )
     {
         // "enginepark": hold here, inside Sys_InitGame, rather than go on to
         // CEngineAPI::MainLoop and Host_Frame (section 9.4 task 10).
-        OSReport( "HL2U: engine: parked after Host_Init (enginepark)\n" );
+        HL2U_LogPrintf( "HL2U: engine: parked after Host_Init (enginepark)\n" );
         while ( wiiu::isRunning() )
             OSSleepTicks( OSMillisecondsToTicks( 100 ) );
     }

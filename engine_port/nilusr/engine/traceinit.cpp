@@ -13,8 +13,13 @@
 #include "common.h"
 
 #if defined( __WIIU__ )
-// HL2U: OSReport, for TraceInit/TraceInitFinish's __WIIU__ lines below.
+// HL2U: the port's log (engine_port/include/platform_wiiu.h), for
+// TraceInit/TraceInitFinish's __WIIU__ lines below: OSReport, UDP and the SD
+// card log. OSReport alone is invisible on hardware. Weak, with OSReport as
+// the fallback, so an image without the platform layer links unchanged.
 #include <coreinit/debug.h>
+extern "C" void HL2U_LogPrintf( const char *pszFormat, ... ) __attribute__(( weak ));
+#define HL2U_TRACE_LOG( ... ) ( HL2U_LogPrintf ? HL2U_LogPrintf( __VA_ARGS__ ) : OSReport( __VA_ARGS__ ) )
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -176,7 +181,7 @@ void TraceInit( const char *i, const char *s, int listnum )
 	// survives a step that breaks the engine's spew/console path itself
 	// (Sys_InitGame replaces the spew function before its first TRACEINIT).
 	// COM_TimestampedLog above writes a file only under -profile.
-	OSReport( "HL2U: TRACEINIT enter  %s\n", i );
+	HL2U_TRACE_LOG( "HL2U: TRACEINIT enter  %s\n", i );
 #endif
 }
 
@@ -191,7 +196,7 @@ extern "C" void HL2U_OnTraceInitReturn( const char *i ) __attribute__(( weak ));
 
 void TraceInitFinish( const char *i )
 {
-	OSReport( "HL2U: TRACEINIT return %s\n", i );
+	HL2U_TRACE_LOG( "HL2U: TRACEINIT return %s\n", i );
 	if ( HL2U_OnTraceInitReturn )
 	{
 		HL2U_OnTraceInitReturn( i );
