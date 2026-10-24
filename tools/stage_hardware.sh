@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build a ready-to-copy SD-card image of the port for a real Wii U (Aroma).
 #
-#   sh tools/stage_hardware.sh [MAP]        (MAP defaults to d1_trainstation_02)
+#   sh tools/stage_hardware.sh [MAP]        (MAP defaults to "menu": boot to the main
+#                                            menu; a map name boots that map)
 #
 # Output: $STAGE (default C:\Users\jscha\hl2u_sd_stage), mirroring the SD root:
 #   wiiu/apps/hl2u.wuhb
@@ -15,7 +16,7 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 STEAM=${STEAM:-"/c/Program Files (x86)/Steam/steamapps/common/Half-Life 2"}
 STAGE=${STAGE:-/c/Users/jscha/hl2u_sd_stage}
 CEMU_SD=${CEMU_SD:-"$APPDATA/Cemu/sdcard/wiiu/hl2u"}
-MAP=${1:-d1_trainstation_02}
+MAP=${1:-menu}
 WUHB="$REPO/build/engine_port/hl2u.wuhb"
 
 [ -f "$WUHB" ] || { echo "missing $WUHB (build first)"; exit 1; }
@@ -65,7 +66,18 @@ if [ -d "$CEMU_SD" ]; then
     done
 fi
 # No BOM, LF, one line.
-printf '%s engine\n' "$MAP" > "$DEST/hl2u_map.txt"
+if [ "$MAP" = menu ]; then
+    # A bare "engine" (no map word) boots Valve's start-up path to the main
+    # menu (engine_port/src/main.cpp, the HL2U_RunEngine call).
+    printf 'engine\n' > "$DEST/hl2u_map.txt"
+else
+    printf '%s engine\n' "$MAP" > "$DEST/hl2u_map.txt"
+fi
+# Every chapter selectable in New Game, for testing. valve.rc runs autoexec.cfg
+# after config.cfg; sv_unlockedchapters is archived, so the card's config.cfg
+# keeps it after the first exit. A new file, never one linked from Steam.
+rm -f "$DEST/cfg/autoexec.cfg"
+printf 'sv_unlockedchapters 15\n' > "$DEST/cfg/autoexec.cfg"
 
 echo "== done"
 SZ=$(du -sh --count-links "$STAGE" | cut -f1)
