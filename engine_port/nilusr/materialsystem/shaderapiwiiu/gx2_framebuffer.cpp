@@ -3,6 +3,8 @@
 //=============================================================================
 
 #include "gx2_framebuffer.h"
+#include "gx2_cpuflush.h"
+#include "gx2_gpudebug.h"
 #include "gx2_builtinshaders.h"
 #include "gx2_program.h"
 #include "gx2_texture.h"
@@ -175,8 +177,8 @@ namespace gx2
                 else
                 {
                     memset(m_pBackDepthOwnedImage, 0, db.surface.imageSize);
-                    GX2Invalidate(GX2_INVALIDATE_MODE_CPU, m_pBackDepthOwnedImage,
-                                  db.surface.imageSize);
+                    FlushCPUWrites(GX2_INVALIDATE_MODE_CPU, m_pBackDepthOwnedImage,
+                                   db.surface.imageSize);
                     db.surface.image = m_pBackDepthOwnedImage;
                     m_nBackDepthExtraBytes = db.surface.imageSize;
                 }
@@ -465,6 +467,8 @@ namespace gx2
         {
             GX2ClearColor(pColor, m_ClearColor[0], m_ClearColor[1],
                           m_ClearColor[2], m_ClearColor[3]);
+            GpuDebugAfterDraw("clear-color", (uint32_t)pColor->surface.format,
+                              pColor->surface.width);
         }
 
         if (bStencil && !DepthHasStencil())
@@ -484,6 +488,7 @@ namespace gx2
                 flags = (GX2ClearFlags)(flags | GX2_CLEAR_FLAGS_STENCIL);
             }
             GX2ClearDepthStencilEx(pDepth, m_flClearDepth, m_nClearStencil, flags);
+            GpuDebugAfterDraw("clear-depth", (uint32_t)flags, pDepth->surface.width);
         }
 
         if (bColor || bDepth || bStencil)
@@ -724,7 +729,7 @@ namespace gx2
             pVerts[i].m_Color[2] = color[2];
             pVerts[i].m_Color[3] = color[3];
         }
-        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pVerts, 4 * sizeof(ClearVertex_t));
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pVerts, 4 * sizeof(ClearVertex_t));
 
         GX2SetViewport((float)x, (float)y, (float)(r - x), (float)(b - y), 0.0f, 1.0f);
         GX2SetScissor((uint32_t)x, (uint32_t)y, (uint32_t)(r - x), (uint32_t)(b - y));
@@ -733,6 +738,7 @@ namespace gx2
         GX2SetAttribBuffer(0, 4 * sizeof(ClearVertex_t), sizeof(ClearVertex_t), pVerts);
         CountDraw(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4);
         GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4, 0, 1);
+        GpuDebugAfterDraw("clear-rect", GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4);
 
         ApplyViewportScissor();
     }
@@ -763,6 +769,7 @@ namespace gx2
         FlushColorForSampling(src);
         GX2CopySurface(&src, 0, 0, &dst, 0, 0);
         GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, dst.image, dst.imageSize);
+        GpuDebugAfterDraw("copy-surface", (uint32_t)src.format, src.width);
 
         // GX2CopySurface draws with its own state, like the clears.
         RestoreContextState();
@@ -804,7 +811,7 @@ namespace gx2
             pVerts[i].m_TexCoord[0] = uv[i][0];
             pVerts[i].m_TexCoord[1] = uv[i][1];
         }
-        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pVerts, 4 * sizeof(BlitVertex_t));
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pVerts, 4 * sizeof(BlitVertex_t));
 
         // A texture view of the source surface - the same GX2Surface, so the
         // tiling, swizzle and pitch are the ones it was rendered with.
@@ -852,6 +859,7 @@ namespace gx2
         GX2SetAttribBuffer(0, 4 * sizeof(BlitVertex_t), sizeof(BlitVertex_t), pVerts);
         CountDraw(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4);
         GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4, 0, 1);
+        GpuDebugAfterDraw("blit", GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4);
 
         // The destination is a texture the next draw may sample.
         FlushColorForSampling(pDst->surface);
@@ -886,6 +894,17 @@ namespace gx2
         if (!m_bInitialized || m_bInFrame)
         {
             return;
+        }
+
+        // The back buffer's D24S8 view borrows the TV depth buffer's MEM1.
+        // WHBGfx frees and reallocates MEM1 when ProcUI releases and
+        // re-acquires the foreground (HOME menu), so follow the image if it
+        // moved rather than keep rendering into memory WHBGfx gave away.
+        if (m_pBackDepth == &m_BackDepthStencil && !m_pBackDepthOwnedImage &&
+            m_pDepthBuffer && m_BackDepthStencil.surface.image != m_pDepthBuffer->surface.image)
+        {
+            m_BackDepthStencil.surface.image = m_pDepthBuffer->surface.image;
+            GX2InitDepthBufferRegs(&m_BackDepthStencil);
         }
 
         WHBGfxBeginRenderTV();

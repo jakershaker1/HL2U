@@ -858,6 +858,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderapiwiiu/gx2_shadowstate.cpp
             nilusr/materialsystem/shaderapiwiiu/gx2_sampler.cpp
             nilusr/materialsystem/shaderapiwiiu/gx2_debugdraw.cpp
+            nilusr/materialsystem/shaderapiwiiu/gx2_gpudebug.cpp
         )
         target_include_directories(nilusr_shaderapiwiiu PRIVATE
             "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"

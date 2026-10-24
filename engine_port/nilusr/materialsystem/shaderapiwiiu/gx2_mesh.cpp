@@ -3,6 +3,8 @@
 //=============================================================================
 
 #include "gx2_mesh.h"
+#include "gx2_cpuflush.h"
+#include "gx2_gpudebug.h"
 #include "gx2_internal.h"
 #include "gx2_trace.h"
 #include "gx2_stats.h"   // HL2U: debug overlay counters
@@ -65,7 +67,10 @@ namespace gx2
         m_pData = AllocAligned(nSize, GX2_VERTEX_BUFFER_ALIGNMENT);
         if (m_pData)
         {
+            // Written back now: a dirty zero line evicted later would land on
+            // top of vertices a lock wrote and flushed in the meantime.
             memset(m_pData, 0, nSize);
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, m_pData, (uint32_t)nSize);
         }
         else if (nSize != 0)    // an empty buffer is a static mesh before its first lock
         {
@@ -91,7 +96,8 @@ namespace gx2
         m_pData = AllocAligned(nSize, GX2_INDEX_BUFFER_ALIGNMENT);
         if (m_pData)
         {
-            memset(m_pData, 0, nSize);
+            memset(m_pData, 0, nSize);   // flushed for the same reason as above
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, m_pData, (uint32_t)nSize);
         }
         else if (nSize != 0)    // as above
         {
@@ -259,6 +265,7 @@ namespace gx2
                 return NULL;
             }
             memset(pData, 0, nBytes);
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pData, (uint32_t)nBytes);
 
             nPage = chain.m_nPages;
             nBump = 0;
@@ -627,9 +634,9 @@ namespace gx2
                                    ? nVertexCount : m_nLockedVertexCount;
             if (nFlush > 0)
             {
-                GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
-                              m_pLockVertices,
-                              (uint32_t)nFlush * GX2_VERTEX_STRIDE);
+                FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
+                               m_pLockVertices,
+                               (uint32_t)nFlush * GX2_VERTEX_STRIDE);
             }
 
             if (m_bIsDynamic)
@@ -728,9 +735,9 @@ namespace gx2
                                    ? nWrittenIndexCount : m_nLockedIndexCount;
             if (nFlush > 0)
             {
-                GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
-                              m_pLockIndices,
-                              (uint32_t)nFlush * sizeof(uint16_t));
+                FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
+                               m_pLockIndices,
+                               (uint32_t)nFlush * sizeof(uint16_t));
             }
 
             if (m_bIsDynamic)
@@ -972,6 +979,8 @@ namespace gx2
                          pIndices,
                          0,
                          1);
+        GpuDebugAfterDraw("mesh", (uint32_t)ToGX2Primitive(m_PrimitiveType),
+                          (uint32_t)m_nDrawIndexCount);
     }
 
     void CGX2Mesh::Draw(CPrimList* pLists, int nLists)

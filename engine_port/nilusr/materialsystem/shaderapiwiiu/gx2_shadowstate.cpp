@@ -407,7 +407,11 @@ namespace gx2
             GX2_FRONT_FACE_CW,
             FALSE,                          // cull front
             m_bCull ? TRUE : FALSE,         // cull back
-            TRUE,                           // use polygon mode
+            // HL2U: dual polygon mode only for point/line fill. It used to be
+            // on for every pass, solid fill included - not what GX2 titles
+            // do (they enable it for wireframe only) and a PA path Cemu
+            // ignores, so its cost or hazards on the console were never seen.
+            ToGX2PolyMode(m_PolyMode) != GX2_POLYGON_MODE_TRIANGLE ? TRUE : FALSE,
             ToGX2PolyMode(m_PolyMode),
             ToGX2PolyMode(m_PolyMode),
             bPolyOffset ? TRUE : FALSE,     // offset front-facing

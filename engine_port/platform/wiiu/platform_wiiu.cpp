@@ -97,6 +97,7 @@ void LogFileSyncLocked() {
 
 bool IsBreadcrumb(const char* pszMsg) {
     return strstr(pszMsg, "TRACEINIT") || strstr(pszMsg, "HL2U: net") ||
+           strstr(pszMsg, "HL2U: gpu") ||
            strstr(pszMsg, "WARNING") || strstr(pszMsg, "FATAL") ||
            strstr(pszMsg, "Sys_Error");
 }

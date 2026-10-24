@@ -28,6 +28,8 @@
 #include "vtf/vtf.h"                                  // IVTFTexture, for TexImageFromVTF
 #include "shaderapiwiiu_stubs.h"
 #include "gx2_builtinshaders.h"
+#include "gx2_cpuflush.h"
+#include "gx2_gpudebug.h"
 #include "gx2_format.h"
 #include "gx2_framebuffer.h"
 #include "gx2_internal.h"
@@ -694,7 +696,9 @@ public:
         {
             m_pFramebuffer->EndFrame();
         }
+        gx2::GpuDebugBeforeSwap();
         WHBGfxFinishRender();
+        gx2::GpuDebugAfterSwap();
         WHBGfxBeginRender();
     }
     virtual void SetHardwareGammaRamp(float fGamma, float fGammaTVRangeMin,
@@ -1090,6 +1094,10 @@ public:
             WHBLogPrintf("HL2U: [draw] first geometry submit");
         }
 
+        gx2::GpuDebugSetContext(m_pMaterial ? m_pMaterial->GetName() : NULL,
+                                pState->m_VertexShader.m_nNameHash,
+                                pState->m_VertexShader.m_nStaticIndex,
+                                m_nCurrentSnapshot);
         m_pRenderMesh->RenderPass();
     }
 
@@ -1824,8 +1832,8 @@ public:
         // The GPU does not see the CPU's cache, and the writes just made went
         // through it. Only the locked span is flushed - a lightmap update
         // touches one small rectangle of a large page every frame.
-        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, m_pLockedBase,
-                      (uint32_t)m_nLockedBytes);
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, m_pLockedBase,
+                            (uint32_t)m_nLockedBytes);
 
         m_LockedTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
         m_pLockedBase = NULL;

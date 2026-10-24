@@ -3,6 +3,7 @@
 //=============================================================================
 
 #include "gx2_texture.h"
+#include "gx2_cpuflush.h"
 #include "gx2_trace.h"
 #include "gx2_stats.h"   // HL2U: debug overlay counters
 #include <gx2/mem.h>
@@ -286,6 +287,12 @@ namespace gx2
             return result;
         }
         memset(pTexture->surface.image, 0, pTexture->surface.imageSize);
+        // Out of the CPU cache now. An upload flushes only the level it wrote,
+        // so without this a level never uploaded is sampled from whatever RAM
+        // held, and a dirty zero line evicted later can land on top of texels
+        // an upload already flushed.
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, pTexture->surface.image,
+                       pTexture->surface.imageSize);
         g_Stats.m_nTextureBytes += pTexture->surface.imageSize;   // HL2U: overlay
 
         // Mip chains live in their own allocation; GX2 sizes it for us.
@@ -302,6 +309,8 @@ namespace gx2
                 return result;
             }
             memset(pTexture->surface.mipmaps, 0, pTexture->surface.mipmapSize);
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, pTexture->surface.mipmaps,
+                           pTexture->surface.mipmapSize);
             g_Stats.m_nTextureBytes += pTexture->surface.mipmapSize;   // HL2U: overlay
         }
 
@@ -799,7 +808,7 @@ namespace gx2
         CopyLevelIntoSurface(pDst, face, pData, nDataSize);
 
         // The GPU does not see the CPU's cache.
-        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, pDst, nDstSize);
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, pDst, nDstSize);
     }
 
     //------------------------------------------------------------------------
@@ -863,8 +872,10 @@ namespace gx2
                    pSrc + y * nSrcStride, nRowBytes);
         }
 
-        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, pImage,
-                      pTexture->surface.imageSize);
+        // Only the rows written: a glyph is a few hundred bytes of a page.
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE,
+                       pImage + nY * nDstStride + nX * nBytesPerTexel,
+                       (nHeight - 1) * nDstStride + nRowBytes);
     }
 
     void CGX2TextureManager::SetComponentMap(uint32_t nID, uint32_t nCompMap)
@@ -976,7 +987,7 @@ namespace gx2
             }
             memset(surf.image, 0, surf.imageSize);
             g_Stats.m_nTextureBytes += surf.imageSize;   // HL2U: overlay
-            GX2Invalidate(GX2_INVALIDATE_MODE_CPU, surf.image, surf.imageSize);
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU, surf.image, surf.imageSize);
 
             pTexture->viewFirstMip = 0;
             pTexture->viewNumMips = 1;

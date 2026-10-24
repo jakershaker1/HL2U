@@ -3,6 +3,7 @@
 //=============================================================================
 
 #include "gx2_debugdraw.h"
+#include "gx2_cpuflush.h"
 #include "gx2_builtinshaders.h"
 #include "gx2_program.h"
 #include "gx2_sampler.h"
@@ -209,7 +210,7 @@ namespace gx2
 
         // The CPU wrote through its cache; the GPU reads RAM. Skipping this is
         // the classic "the draw call does nothing" bug on this hardware.
-        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, s_pVertices, nBufferSize);
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, s_pVertices, nBufferSize);
 
         s_bTexturedReady = InitTexturedQuad();
         if (!s_bTexturedReady)
@@ -310,12 +311,12 @@ namespace gx2
             const uint16_t indices[kTexturedIndexCount] = { 0, 1, 2, 0, 2, 3 };
             memcpy(s_pTexturedIndices, indices, sizeof(indices));
 
-            GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
-                          s_pTexturedVertices,
-                          kTexturedVertexStride * kTexturedVertexCount);
-            GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
-                          s_pTexturedIndices,
-                          sizeof(uint16_t) * kTexturedIndexCount);
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
+                           s_pTexturedVertices,
+                           kTexturedVertexStride * kTexturedVertexCount);
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
+                           s_pTexturedIndices,
+                           sizeof(uint16_t) * kTexturedIndexCount);
 
             //----------------------------------------------------------------
             // The checkerboard itself, written byte by byte as RGBA. That is
