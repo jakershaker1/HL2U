@@ -134,6 +134,17 @@ void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible )
 
     OSTime tStart = OSGetSystemTime();
 
+    // HL2U: the surface's "fullscreen" viewport is read here, before the RT
+    // is pushed. With no override set GetFullscreenViewportAndRenderTarget
+    // answers with the render context's current viewport, so reading it after
+    // the push saved the GamePad's 854x480 and the restore below made it the
+    // fullscreen viewport for good: every TV HUD element centred on it
+    // (crosshair, quickinfo, damage indicator, zoom, PushFullscreenViewport
+    // users) landed at 427,240 instead of 640,360.
+    int fx = 0, fy = 0, fw = 0, fh = 0;
+    ITexture *pFullscreenRT = NULL;
+    g_pMatSystemSurface->GetFullscreenViewportAndRenderTarget( fx, fy, fw, fh, &pFullscreenRT );
+
     CMatRenderContextPtr pRenderContext( materials );
     pRenderContext->PushRenderTargetAndViewport( s_pRT, 0, 0, kDRCWide, kDRCTall );
     pRenderContext->ClearColor4ub( 20, 20, 24, 255 );
@@ -163,9 +174,6 @@ void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible )
     vgui::ipanel()->GetPos( panel, x, y );
     vgui::ipanel()->GetSize( panel, w, h );
     const bool bWasVisible = vgui::ipanel()->IsVisible( panel );
-    int fx = 0, fy = 0, fw = 0, fh = 0;
-    ITexture *pFullscreenRT = NULL;
-    g_pMatSystemSurface->GetFullscreenViewportAndRenderTarget( fx, fy, fw, fh, &pFullscreenRT );
     g_pMatSystemSurface->SetFullscreenViewportAndRenderTarget( 0, 0, kDRCWide, kDRCTall, s_pRT );
     vgui::ipanel()->SetPos( panel, kDRCWide / 2 - w / 2, kDRCTopMargin );
     // CHud::Think hides the panel (SetVisible) while the selection is
