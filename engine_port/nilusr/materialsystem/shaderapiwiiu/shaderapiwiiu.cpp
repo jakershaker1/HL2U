@@ -48,6 +48,13 @@
 #include "mathlib/vmatrix.h"
 
 #include <gx2/draw.h>
+#include <coreinit/time.h>
+#include <gx2/clear.h>
+#include <gx2/surface.h>
+#include <gx2/texture.h>
+#include <gx2/sampler.h>
+#include <malloc.h>                                     // memalign (GPU self-test)
+#include "tier0/icommandline.h"                         // -hl2u_gputest
 #include <gx2/mem.h>                                    // GX2Invalidate
 #include <whb/gfx.h>                                    // WHBGfxFinishRender, for Present
 #include <gx2/registers.h>
@@ -729,6 +736,8 @@ public:
             m_pFramebuffer = NULL;
         }
 
+        gx2::g_pfnRestoreAfterGX2Op = NULL;
+        s_pHookFramebuffer = NULL;
         m_pFramebuffer = new gx2::CGX2Framebuffer();
         if (!m_pFramebuffer->Initialize())
         {
@@ -736,8 +745,23 @@ public:
             m_pFramebuffer = NULL;
             return false;
         }
+        s_pHookFramebuffer = m_pFramebuffer;
+        gx2::g_pfnRestoreAfterGX2Op = &RestoreAfterGX2Op;
 
+#if HL2U_GPU_DEBUG
+        RunGpuSelfTestOnce();
+#endif
         return true;
+    }
+
+    // gx2::g_pfnRestoreAfterGX2Op.
+    static gx2::CGX2Framebuffer* s_pHookFramebuffer;
+    static void RestoreAfterGX2Op()
+    {
+        if (s_pHookFramebuffer)
+        {
+            s_pHookFramebuffer->RestoreAfterInternalOp();
+        }
     }
 
     virtual void ChangeVideoMode(const ShaderDeviceInfo_t& info) override {}
@@ -3024,6 +3048,296 @@ public:
     }
 
 private:
+#if HL2U_GPU_DEBUG
+    //--------------------------------------------------------------------------
+    // "HL2U: gpu-selftest:" - one triangle per program family and texture
+    // layout into a 64x64 offscreen target, each waited for, so a single
+    // console run says which combinations the GPU cannot finish. Runs once,
+    // when the device is created, before the engine draws anything. On by
+    // default in diagnostic builds (HL2U_GPU_SELFTEST_DEFAULT); the words
+    // "gputest" / "nogputest" in hl2u_map.txt force it on / off.
+    //--------------------------------------------------------------------------
+    void RunGpuSelfTestOnce()
+    {
+        static bool s_bRan = false;
+        if (s_bRan)
+        {
+            return;
+        }
+        s_bRan = true;
+        const bool bForce = CommandLine()->FindParm("-hl2u_gputest") != 0;
+        const bool bOff = CommandLine()->FindParm("-hl2u_nogputest") != 0;
+        if (bOff || (!bForce && !HL2U_GPU_SELFTEST_DEFAULT))
+        {
+            return;
+        }
+
+        const uint32_t kSize = 64;
+        const uint32_t kStride = gx2::GX2_VERTEX_STRIDE;
+
+        // Target.
+        GX2ColorBuffer target;
+        memset(&target, 0, sizeof(target));
+        target.surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+        target.surface.width = kSize;
+        target.surface.height = kSize;
+        target.surface.depth = 1;
+        target.surface.mipLevels = 1;
+        target.surface.format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
+        target.surface.aa = GX2_AA_MODE1X;
+        target.surface.use = (GX2SurfaceUse)(GX2_SURFACE_USE_TEXTURE | GX2_SURFACE_USE_COLOR_BUFFER);
+        target.surface.tileMode = GX2_TILE_MODE_DEFAULT;
+        GX2CalcSurfaceSizeAndAlignment(&target.surface);
+        target.surface.image = memalign(target.surface.alignment, target.surface.imageSize);
+        target.viewNumSlices = 1;
+
+        // Vertices in the superset layout every cached program fetches from,
+        // and indices drawn the way CGX2Mesh draws them.
+        uint8_t* pVerts = (uint8_t*)memalign(GX2_VERTEX_BUFFER_ALIGNMENT, 3 * kStride);
+        uint16_t* pIndices = (uint16_t*)memalign(GX2_INDEX_BUFFER_ALIGNMENT, 64);
+        if (!target.surface.image || !pVerts || !pIndices)
+        {
+            WHBLogPrintf("HL2U: gpu-selftest: out of memory - skipped");
+            free(target.surface.image);
+            free(pVerts);
+            free(pIndices);
+            return;
+        }
+        memset(target.surface.image, 0, target.surface.imageSize);
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU, target.surface.image,
+                            target.surface.imageSize);
+        GX2InitColorBufferRegs(&target);
+
+        memset(pVerts, 0, 3 * kStride);
+        const float pos[3][3] = { { -1.0f, -1.0f, 0.5f }, { 3.0f, -1.0f, 0.5f }, { -1.0f, 3.0f, 0.5f } };
+        const float uv[3][2] = { { 0.0f, 1.0f }, { 2.0f, 1.0f }, { 0.0f, -1.0f } };
+        for (int i = 0; i < 3; ++i)
+        {
+            uint8_t* v = pVerts + i * kStride;
+            memcpy(v + gx2::VTX_OFFSET_POSITION, pos[i], sizeof(pos[i]));
+            const float n[3] = { 0.0f, 0.0f, 1.0f };
+            memcpy(v + gx2::VTX_OFFSET_NORMAL, n, sizeof(n));
+            memset(v + gx2::VTX_OFFSET_COLOR, 0xFF, 4);
+            for (int t = 0; t < 4; ++t)
+            {
+                memcpy(v + gx2::VTX_OFFSET_TEXCOORD + 8 * t, uv[i], sizeof(uv[i]));
+            }
+        }
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pVerts, 3 * kStride);
+        pIndices[0] = 0;
+        pIndices[1] = 1;
+        pIndices[2] = 2;
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pIndices, 64);
+
+        // Textures: RGBA8 and DXT1, linear and tiled. The tiled DXT1 goes
+        // through the texture manager, so it also exercises the staged
+        // upload every DXT texture now takes.
+        GX2Texture texLinRGBA, texTiledRGBA, texLinBC1;
+        MakeSelfTestTexture(texLinRGBA, kSize, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8,
+                            GX2_TILE_MODE_LINEAR_ALIGNED, 0xFF);
+        MakeSelfTestTexture(texTiledRGBA, kSize, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8,
+                            GX2_TILE_MODE_DEFAULT, 0xFF);
+        MakeSelfTestTexture(texLinBC1, kSize, GX2_SURFACE_FORMAT_UNORM_BC1,
+                            GX2_TILE_MODE_LINEAR_ALIGNED, 0x55);
+        gx2::TextureHandle hTiledBC1 = m_pTextureManager->AllocateTexture(
+            kSize, kSize, GX2_SURFACE_FORMAT_UNORM_BC1, 1, 0x00010203u, false);
+        if (hTiledBC1.IsValid())
+        {
+            const uint32_t nBytes = (kSize / 4) * (kSize / 4) * 8;
+            uint8_t* pBC = (uint8_t*)malloc(nBytes);
+            if (pBC)
+            {
+                memset(pBC, 0x55, nBytes);
+                m_pTextureManager->UploadTextureData(hTiledBC1.m_nID, pBC, nBytes);
+                free(pBC);
+            }
+        }
+        const GX2Texture* pTiledBC1 = hTiledBC1.IsValid() ? hTiledBC1.m_pTexture : NULL;
+
+        GX2Sampler sampler;
+        GX2InitSampler(&sampler, GX2_TEX_CLAMP_MODE_WRAP, GX2_TEX_XY_FILTER_MODE_LINEAR);
+
+        // Uniforms: every vertex register an identity row (so any matrix that
+        // starts on a multiple of 4 is the identity), every pixel register 1.
+        static float s_VS[256][4];
+        static float s_PS[256][4];
+        for (int i = 0; i < 256; ++i)
+        {
+            for (int c = 0; c < 4; ++c)
+            {
+                s_VS[i][c] = (c == (i & 3)) ? 1.0f : 0.0f;
+                s_PS[i][c] = 1.0f;
+            }
+        }
+
+        // The built-in programs, with attribute tables over the same layout.
+        const gx2::ProgramAttrib_t kPosCol[] =
+        {
+            { "aPosition", 0, gx2::VTX_OFFSET_POSITION, GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+            { "aColour", 0, gx2::VTX_OFFSET_COLOR, GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+              GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+              GX2_ENDIAN_SWAP_NONE },
+        };
+        const gx2::ProgramAttrib_t kPosUv[] =
+        {
+            { "aPosition", 0, gx2::VTX_OFFSET_POSITION, GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+            { "aTexCoord", 0, gx2::VTX_OFFSET_TEXCOORD, GX2_ATTRIB_FORMAT_FLOAT_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+        };
+        gx2::CGX2Program progPosCol, progTextured;
+        const bool bPosCol = gx2::LoadBuiltinProgram(progPosCol, gx2::BUILTIN_SHADER_POS_COL,
+                                                     kPosCol, 2);
+        const bool bTextured = gx2::LoadBuiltinProgram(progTextured, gx2::BUILTIN_SHADER_TEXTURED,
+                                                       kPosUv, 2);
+
+        const uint32_t hSprite = gx2::HashShaderName("wiiu_sprite_vs");
+        const uint32_t hTextured = gx2::HashShaderName("wiiu_textured_vs");
+        const uint32_t hVertexLit = gx2::HashShaderName("wiiu_vertexlit_vs");
+        const uint32_t hLightmapped = gx2::HashShaderName("wiiu_lightmapped_vs");
+
+        struct Test_t
+        {
+            const char* m_pszName;
+            const gx2::CGX2Program* m_pProgram;
+            const GX2Texture* m_pTexture;
+        };
+        const Test_t tests[] =
+        {
+            { "clear only", NULL, NULL },
+            { "debug_pos_col, no texture", bPosCol ? &progPosCol : NULL, NULL },
+            { "debug_textured, RGBA8 linear", bTextured ? &progTextured : NULL, &texLinRGBA },
+            { "debug_textured, RGBA8 tiled", bTextured ? &progTextured : NULL, &texTiledRGBA },
+            { "debug_textured, DXT1 tiled (staged upload)", bTextured ? &progTextured : NULL, pTiledBC1 },
+            { "sprite s0, RGBA8 linear", m_ProgramCache.Resolve(hSprite, 0, 0), &texLinRGBA },
+            { "sprite s1, RGBA8 linear", m_ProgramCache.Resolve(hSprite, 1, 0), &texLinRGBA },
+            { "sprite s1, DXT1 tiled", m_ProgramCache.Resolve(hSprite, 1, 0), pTiledBC1 },
+            { "textured_vs s0, RGBA8 linear", m_ProgramCache.Resolve(hTextured, 0, 0), &texLinRGBA },
+            { "lightmapped s0, RGBA8 linear", m_ProgramCache.Resolve(hLightmapped, 0, 0), &texLinRGBA },
+            { "vertexlit s0, RGBA8 linear", m_ProgramCache.Resolve(hVertexLit, 0, 0), &texLinRGBA },
+            // Last: the layout every DXT texture used to be drawn with.
+            { "debug_textured, DXT1 LINEAR (old layout)", bTextured ? &progTextured : NULL, &texLinBC1 },
+            { "sprite s1, DXT1 LINEAR (old layout)", m_ProgramCache.Resolve(hSprite, 1, 0), &texLinBC1 },
+        };
+        const int nTests = (int)(sizeof(tests) / sizeof(tests[0]));
+
+        WHBLogPrintf("HL2U: gpu-selftest: %d tests, %ux%u target", nTests, kSize, kSize);
+        GX2ContextState* pContext = WHBGfxGetTVContextState();
+        int nHung = 0;
+        for (int t = 0; t < nTests; ++t)
+        {
+            const Test_t& test = tests[t];
+            if (t > 0 && !test.m_pProgram)
+            {
+                WHBLogPrintf("HL2U: gpu-selftest: [%d] %s: no program - skipped", t,
+                             test.m_pszName);
+                continue;
+            }
+            GX2ClearColor(&target, 0.0f, 0.0f, 0.0f, 1.0f);
+            if (pContext)
+            {
+                GX2SetContextState(pContext);
+            }
+            GX2SetColorBuffer(&target, GX2_RENDER_TARGET_0);
+            GX2SetViewport(0.0f, 0.0f, (float)kSize, (float)kSize, 0.0f, 1.0f);
+            GX2SetScissor(0, 0, kSize, kSize);
+
+            if (test.m_pProgram)
+            {
+                GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);
+                GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x00, FALSE, TRUE);
+                GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, (GX2ChannelMask)0,
+                                         (GX2ChannelMask)0, (GX2ChannelMask)0,
+                                         (GX2ChannelMask)0, (GX2ChannelMask)0,
+                                         (GX2ChannelMask)0, (GX2ChannelMask)0);
+                GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+                GX2SetCullOnlyControl(GX2_FRONT_FACE_CW, FALSE, FALSE);
+                test.m_pProgram->Apply();
+                GX2SetVertexUniformReg(0, 256 * 4, &s_VS[0][0]);
+                GX2SetPixelUniformReg(0, 256 * 4, &s_PS[0][0]);
+                const GX2Texture* pTex = test.m_pTexture ? test.m_pTexture : &texLinRGBA;
+                for (uint32_t u = 0; u < 8; ++u)
+                {
+                    GX2SetPixelTexture(pTex, u);
+                    GX2SetPixelSampler(&sampler, u);
+                }
+                GX2SetAttribBuffer(0, 3 * kStride, kStride, pVerts);
+                GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, 3, GX2_INDEX_TYPE_U16,
+                                 pIndices, 0, 1);
+            }
+
+            const OSTime start = OSGetSystemTime();
+            if (gx2::GpuWaitRetired(500))
+            {
+                WHBLogPrintf("HL2U: gpu-selftest: [%d] %s: ok (%u us)", t, test.m_pszName,
+                             (unsigned)OSTicksToMicroseconds(OSGetSystemTime() - start));
+                continue;
+            }
+            ++nHung;
+            const bool bRecovered = gx2::GpuWaitRetired(8000);
+            WHBLogPrintf("HL2U: gpu-selftest: [%d] %s: HUNG (not retired in 500 ms; %s after %u ms)",
+                         t, test.m_pszName, bRecovered ? "recovered" : "STILL STUCK",
+                         (unsigned)OSTicksToMilliseconds(OSGetSystemTime() - start));
+            if (!bRecovered)
+            {
+                WHBLogPrintf("HL2U: gpu-selftest: the GPU did not recover - remaining tests skipped");
+                break;
+            }
+        }
+        WHBLogPrintf("HL2U: gpu-selftest: done, %d hung", nHung);
+
+        if (pContext)
+        {
+            GX2SetContextState(pContext);
+        }
+        if (m_pFramebuffer)
+        {
+            m_pFramebuffer->RestoreAfterInternalOp();
+        }
+        if (hTiledBC1.IsValid())
+        {
+            m_pTextureManager->FreeTexture(hTiledBC1);
+        }
+        free(texLinRGBA.surface.image);
+        free(texTiledRGBA.surface.image);
+        free(texLinBC1.surface.image);
+        free(target.surface.image);
+        free(pVerts);
+        free(pIndices);
+    }
+
+    static void MakeSelfTestTexture(GX2Texture& tex, uint32_t nSize, GX2SurfaceFormat format,
+                                    GX2TileMode tileMode, uint8_t nFill)
+    {
+        memset(&tex, 0, sizeof(tex));
+        tex.surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+        tex.surface.width = nSize;
+        tex.surface.height = nSize;
+        tex.surface.depth = 1;
+        tex.surface.mipLevels = 1;
+        tex.surface.format = format;
+        tex.surface.aa = GX2_AA_MODE1X;
+        tex.surface.use = GX2_SURFACE_USE_TEXTURE;
+        tex.surface.tileMode = tileMode;
+        GX2CalcSurfaceSizeAndAlignment(&tex.surface);
+        tex.surface.image = memalign(tex.surface.alignment, tex.surface.imageSize);
+        if (tex.surface.image)
+        {
+            memset(tex.surface.image, nFill, tex.surface.imageSize);
+            gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, tex.surface.image,
+                                tex.surface.imageSize);
+        }
+        tex.viewNumMips = 1;
+        tex.viewNumSlices = 1;
+        tex.compMap = 0x00010203u;
+        GX2InitTextureRegs(&tex);
+    }
+#endif  // HL2U_GPU_DEBUG
+
     //--------------------------------------------------------------------------
     // Uploads the constants dirtied since the last draw.
     //
@@ -3388,6 +3702,8 @@ private:
     VMatrix m_MatrixStack[NUM_MATRIX_MODES][MATRIX_STACK_DEPTH];
     int m_nMatrixStackDepth[NUM_MATRIX_MODES] = {};
 };
+
+gx2::CGX2Framebuffer* CWiiUShaderAPI::s_pHookFramebuffer = NULL;
 
 // Declared ahead of the device manager, which drives its SetMode().
 static CWiiUShaderAPI g_ShaderAPIWiiU;

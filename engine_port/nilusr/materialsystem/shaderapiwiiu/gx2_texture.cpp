@@ -6,6 +6,9 @@
 #include "gx2_cpuflush.h"
 #include "gx2_trace.h"
 #include "gx2_stats.h"   // HL2U: debug overlay counters
+#include "gx2_gpudebug.h"
+#include <gx2/event.h>
+#include <gx2/surface.h>
 #include <gx2/mem.h>
 #include <gx2/texture.h>
 #include <whb/log.h>
@@ -93,7 +96,19 @@ namespace gx2
             return pTexture->surface.tileMode == GX2_TILE_MODE_LINEAR_ALIGNED ||
                    pTexture->surface.tileMode == GX2_TILE_MODE_LINEAR_SPECIAL;
         }
+
+        // BC1..BC5, UNORM or sRGB.
+        bool IsBlockCompressed(uint32_t nFormat)
+        {
+            const uint32_t n = nFormat & 0xFFu;
+            return n >= 0x31u && n <= 0x35u;
+        }
     }
+
+    // Set by the shader API: puts the context state, render target, viewport
+    // and scissor back after a GX2 operation that replaces them
+    // (GX2CopySurface, used to tile compressed uploads).
+    void (*g_pfnRestoreAfterGX2Op)() = NULL;
 
     bool DepthFormatHasStencil(uint32_t nFormat)
     {
@@ -258,6 +273,20 @@ namespace gx2
         // docs/RENDERER.md section 7.1. Lightmap pages want to stay linear
         // even then, because they take partial sub-rect updates every frame.
         pTexture->surface.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
+        // HL2U: except block-compressed textures, which are TILED. Latte's
+        // texture unit does not take a linear BC surface (AMD's own drivers
+        // never create one: "compressed textures must always be tiled"), and
+        // on the console sampling one stalls the GPU - the first draw of the
+        // engine path, __background's 512x512 DXT1, never retired (hardware
+        // log, "HL2U: gpu: HUNG f0 d5 mesh ... mat=__background"). Cemu
+        // samples linear BC without complaint, which is how this survived.
+        // Uploads go through a linear staging surface and GX2CopySurface
+        // (UploadTiledLevel). Cubes are excluded: theirs are stored decoded
+        // to R8G8B8A8 above, which a linear surface handles.
+        if (IsBlockCompressed(format))
+        {
+            pTexture->surface.tileMode = GX2_TILE_MODE_DEFAULT;
+        }
         pTexture->surface.swizzle = 0;
         pTexture->viewNumMips = nMipLevels;
         pTexture->viewNumSlices = nSlices;
@@ -685,6 +714,11 @@ namespace gx2
         }
         if (!IsLinear(pTexture))
         {
+            if (!pHandle->IsRenderTarget() && IsBlockCompressed(pTexture->surface.format))
+            {
+                UploadTiledLevel(pTexture, nLevel, nFace, pData, nDataSize);
+                return;
+            }
             WHBLogPrintf("HL2U: upload into tiled texture %u (a render target) refused", nID);
             return;
         }
@@ -809,6 +843,78 @@ namespace gx2
 
         // The GPU does not see the CPU's cache.
         FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, pDst, nDstSize);
+    }
+
+    //------------------------------------------------------------------------
+    // One level of a tiled (block-compressed) texture: the data is copied
+    // into a linear staging surface of that level's size, and the GPU tiles
+    // it into place with GX2CopySurface. The staging memory is freed once the
+    // GPU has finished with it, so each upload waits for the GPU - uploads
+    // happen at load time, when it is idle.
+    //------------------------------------------------------------------------
+    void CGX2TextureManager::UploadTiledLevel(GX2Texture* pTexture, uint32_t nLevel,
+                                              uint32_t nSlice, const void* pData,
+                                              uint32_t nDataSize)
+    {
+        const uint32_t nSlices = pTexture->surface.depth > 0 ? pTexture->surface.depth : 1u;
+        if (nSlice >= nSlices)
+        {
+            return;
+        }
+
+        GX2Surface staging;
+        memset(&staging, 0, sizeof(staging));
+        staging.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+        staging.width = (pTexture->surface.width >> nLevel) ? (pTexture->surface.width >> nLevel) : 1u;
+        staging.height = (pTexture->surface.height >> nLevel) ? (pTexture->surface.height >> nLevel) : 1u;
+        staging.depth = 1;
+        staging.mipLevels = 1;
+        staging.format = pTexture->surface.format;
+        staging.aa = GX2_AA_MODE1X;
+        staging.use = GX2_SURFACE_USE_TEXTURE;
+        staging.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
+        GX2CalcSurfaceSizeAndAlignment(&staging);
+        if (staging.imageSize == 0)
+        {
+            return;
+        }
+        staging.image = memalign(staging.alignment, staging.imageSize);
+        if (!staging.image)
+        {
+            WHBLogPrintf("HL2U: no memory for a %u-byte upload staging surface - level %u dropped",
+                         staging.imageSize, nLevel);
+            return;
+        }
+        memset(staging.image, 0, staging.imageSize);
+        CopyLevelIntoSurface(static_cast<uint8_t*>(staging.image), staging, pData, nDataSize);
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, staging.image, staging.imageSize);
+
+        GX2CopySurface(&staging, 0, 0, &pTexture->surface, nLevel, nSlice);
+        GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, pTexture->surface.image,
+                      pTexture->surface.imageSize);
+        if (pTexture->surface.mipmaps)
+        {
+            GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, pTexture->surface.mipmaps,
+                          pTexture->surface.mipmapSize);
+        }
+        GpuDebugAfterDraw("tile-upload", (uint32_t)staging.format, staging.width);
+
+        // GX2CopySurface draws with its own state, as a clear does.
+        if (g_pfnRestoreAfterGX2Op)
+        {
+            g_pfnRestoreAfterGX2Op();
+        }
+
+        if (!GX2DrawDone())
+        {
+            static int s_nLogged = 0;
+            if (s_nLogged++ < 4)
+            {
+                WHBLogPrintf("HL2U: gpu: tiling upload of a %ux%u level did not retire",
+                             staging.width, staging.height);
+            }
+        }
+        free(staging.image);
     }
 
     //------------------------------------------------------------------------

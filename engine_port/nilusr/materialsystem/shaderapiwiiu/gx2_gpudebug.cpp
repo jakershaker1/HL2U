@@ -83,6 +83,12 @@ namespace gx2
         }
     }
 
+    bool GpuWaitRetired(uint32_t nTimeoutMs)
+    {
+        OSTime submitted, retired;
+        return WaitRetired(nTimeoutMs, &submitted, &retired);
+    }
+
     void GpuDebugSetContext(const char* pszMaterial, uint32_t nProgramHash,
                             int nStaticIndex, int nSnapshot)
     {

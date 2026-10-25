@@ -33,6 +33,13 @@
 #define HL2U_GPU_DEBUG 1
 #endif
 
+// The startup GPU self-test (shaderapiwiiu.cpp, RunGpuSelfTestOnce) runs
+// unless hl2u_map.txt says "nogputest"; with this 0 it runs only for
+// "gputest". It costs ~15 triangles and a wait for each.
+#ifndef HL2U_GPU_SELFTEST_DEFAULT
+#define HL2U_GPU_SELFTEST_DEFAULT 1
+#endif
+
 namespace gx2
 {
 #if HL2U_GPU_DEBUG
@@ -44,6 +51,10 @@ namespace gx2
     // After every GX2Draw*/GX2Clear*/GX2CopySurface the backend issues.
     // pszWhat is a string literal ("mesh", "clear", "blit", ...).
     void GpuDebugAfterDraw(const char* pszWhat, uint32_t nPrimMode, uint32_t nCount);
+
+    // Flushes and waits up to nTimeoutMs for the GPU to retire everything
+    // submitted. True when it did.
+    bool GpuWaitRetired(uint32_t nTimeoutMs);
 
     // Around WHBGfxFinishRender in Present.
     void GpuDebugBeforeSwap();

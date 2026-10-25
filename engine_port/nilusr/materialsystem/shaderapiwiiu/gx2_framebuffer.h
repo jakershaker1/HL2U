@@ -125,6 +125,14 @@ namespace gx2
         // back and the texture cache dropped for that range.
         static void FlushColorForSampling(const GX2Surface& surf);
 
+        // After a GX2 call that replaces the pipeline state (GX2CopySurface
+        // outside this class): context state, target, viewport, scissor.
+        void RestoreAfterInternalOp()
+        {
+            RestoreContextState();
+            ApplyTargetState();
+        }
+
         // Begin frame: prepares the TV surface and re-binds the target state.
         void BeginFrame();
 

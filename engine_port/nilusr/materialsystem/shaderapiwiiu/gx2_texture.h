@@ -68,6 +68,10 @@ namespace gx2
     //------------------------------------------------------------------------
     // GX2 texture manager.
     //------------------------------------------------------------------------
+    // Set by the shader API (gx2_texture.cpp uses it after GX2CopySurface):
+    // restores the context state and the bound target, viewport and scissor.
+    extern void (*g_pfnRestoreAfterGX2Op)();
+
     class CGX2TextureManager
     {
     public:
@@ -238,6 +242,10 @@ namespace gx2
 
         // First free slot, or -1.
         int FindFreeSlot() const;
+
+        // A level of a tiled block-compressed texture, via GX2CopySurface.
+        void UploadTiledLevel(GX2Texture* pTexture, uint32_t nLevel, uint32_t nSlice,
+                              const void* pData, uint32_t nDataSize);
 
         // Puts a built texture (and its target structs) into a slot.
         TextureHandle Register(int nSlot, GX2Texture* pTexture,

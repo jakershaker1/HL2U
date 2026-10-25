@@ -1954,6 +1954,13 @@ int main(int argc, char** argv) {
                 if (Q_stristr(pszFile, " debug")) {
                     CommandLine()->AppendParm("+hl2u_debug_overlay", "1");
                 }
+                // "gputest" / "nogputest": the startup GPU self-test
+                // (shaderapiwiiu.cpp, "HL2U: gpu-selftest:") on / off.
+                if (Q_stristr(pszFile, "nogputest")) {
+                    CommandLine()->AppendParm("-hl2u_nogputest", "");
+                } else if (Q_stristr(pszFile, "gputest")) {
+                    CommandLine()->AppendParm("-hl2u_gputest", "");
+                }
                 const int nRet = HL2U_RunEngine(Q_stristr(pszFile, "enginepark") != NULL,
                                                 Q_stristr(szMap, "engine") ? "" : szMap);
                 if (g_bBaseAppSystemsStarted) {
