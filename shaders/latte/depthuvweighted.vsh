@@ -56,7 +56,7 @@
 ; $SPI_VS_OUT_ID[0].SEMANTIC_2 = 2
 
 00 CALL_FS NO_BARRIER
-01 ALU:
+01 ALU: USES_WATERFALL
     0  x: MOV R12.x, R6.x
        y: MOV R12.y, R6.y
        z: ADD R12.z, 1.0f, -R6.x

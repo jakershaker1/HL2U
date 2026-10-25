@@ -112,14 +112,14 @@
     14 x: MULADD R16.x, R6.x, (0x40000000, 2.0f), (0xBF800000, -1.0f)
        y: MULADD R16.y, R6.y, (0x40000000, 2.0f), (0xBF800000, -1.0f)
     15 x: MUL R17.x, R16.x, R14.y
-       y: MUL R17.y, R14.y, R16.y
+       y: MUL R17.y, R14.y, R16.y VEC_021
     16 x: MULADD R17.x, R16.y, R14.x, R17.x
-       y: MULADD R17.y, -R14.x, R16.x, R17.y
+       y: MULADD R17.y, -R14.x, R16.x, R17.y VEC_102
     17 x: MUL R18.x, C56.x, R12.y
        y: MUL R18.y, C56.z, R12.y
        z: MUL R18.z, C56.w, R12.y
     18 x: MAX R18.x, R5.z, R18.x
-       w: ADD R18.w, R18.z, -R18.y
+       w: ADD R18.w, R18.z, -R18.y VEC_120
     19 x: ADD R19.x, R18.x, -R18.y
        y: MAX R19.y, R18.w, (0x358637BD, 0.000001f)
     20 x: MAX R19.x, R19.x, 0.0f
@@ -184,33 +184,33 @@
        w: DOT4 R24.w, R22.w, C54.w
     45 x: ADD R25.x, R3.x, -R3.z
        y: ADD R25.y, R3.y, -R3.w
-       z: ADD R25.z, R4.x, -R4.z
-       w: ADD R25.w, R4.y, -R4.w
+       z: ADD R25.z, R4.x, -R4.z VEC_120
+       w: ADD R25.w, R4.y, -R4.w VEC_120
     46 x: MULADD R26.x, R25.x, R6.x, R3.z
        y: MULADD R26.y, R25.y, R6.y, R3.w
-       z: MULADD R26.z, R25.z, R6.x, R4.z
-       w: MULADD R26.w, R25.w, R6.y, R4.w
+       z: MULADD R26.z, R25.z, R6.x, R4.z VEC_021
+       w: MULADD R26.w, R25.w, R6.y, R4.w VEC_021
     47 x: MOV R27.x, R5.x
-       y: MOV R27.y, R9.x
+       y: MOV R27.y, R9.x VEC_120
        z: MOV R27.z, 0.0f
        w: MOV R27.w, 0.0f
     48 x: ADD R29.x, C55.y, -C55.x
        y: ADD R29.y, C55.x, (0xBF800000, -1.0f)
     49 x: MULADD R29.x, R29.x, R9.x, C55.x
        y: MULADD R29.y, R29.y, R9.x, 1.0f
-       z: ADD R29.z, R6.x, (0xBF000000, -0.5f)
-       w: ADD R29.w, R6.y, (0xBF000000, -0.5f)
+       z: ADD R29.z, R6.x, (0xBF000000, -0.5f) VEC_201
+       w: ADD R29.w, R6.y, (0xBF000000, -0.5f) VEC_120
     50 x: MULADD R30.x, R29.z, R29.x, 0.5f
        y: MULADD R30.y, R29.w, R29.x, 0.5f
        z: MULADD R30.z, R29.z, R29.y, 0.5f
        w: MULADD R30.w, R29.w, R29.y, 0.5f
     51 x: ADD R31.x, R7.x, -R7.z
        y: ADD R31.y, R7.y, -R7.w
-       z: ADD R31.z, R8.x, -R8.z
-       w: ADD R31.w, R8.y, -R8.w
+       z: ADD R31.z, R8.x, -R8.z VEC_120
+       w: ADD R31.w, R8.y, -R8.w VEC_120
     52 x: MULADD R28.x, R31.x, R30.x, R7.z
        y: MULADD R28.y, R31.y, R30.y, R7.w
-       z: MULADD R28.z, R31.z, R30.z, R8.z
+    53 z: MULADD R28.z, R31.z, R30.z, R8.z
        w: MULADD R28.w, R31.w, R30.w, R8.w
 03 EXP_DONE: POS0, R24.xyzw
 04 EXP: PARAM0, R26.xyzw

@@ -104,14 +104,14 @@
     14 x: MULADD R16.x, R6.x, (0x40000000, 2.0f), (0xBF800000, -1.0f)
        y: MULADD R16.y, R6.y, (0x40000000, 2.0f), (0xBF800000, -1.0f)
     15 x: MUL R17.x, R16.x, R14.y
-       y: MUL R17.y, R14.y, R16.y
+       y: MUL R17.y, R14.y, R16.y VEC_021
     16 x: MULADD R17.x, R16.y, R14.x, R17.x
-       y: MULADD R17.y, -R14.x, R16.x, R17.y
+       y: MULADD R17.y, -R14.x, R16.x, R17.y VEC_102
     17 x: MUL R18.x, C56.x, R12.y
        y: MUL R18.y, C56.z, R12.y
        z: MUL R18.z, C56.w, R12.y
     18 x: MAX R18.x, R5.z, R18.x
-       w: ADD R18.w, R18.z, -R18.y
+       w: ADD R18.w, R18.z, -R18.y VEC_120
     19 x: ADD R19.x, R18.x, -R18.y
        y: MAX R19.y, R18.w, (0x358637BD, 0.000001f)
     20 x: MAX R19.x, R19.x, 0.0f
@@ -158,7 +158,7 @@
 02 ALU:
     45 x: MULADD R10.x, R26.x, R25.x, R10.x
        y: MULADD R10.y, R26.x, R25.y, R10.y
-       z: ADD R10.z, R10.z, R26.y
+       z: ADD R10.z, R10.z, R26.y VEC_102
     46 x: MAX R27.x, R22.x, (0x358637BD, 0.000001f)
     47 t: RECIP_IEEE R27.y, R27.x
     48 z: ADD R27.z, R12.y, -R22.x
@@ -192,17 +192,17 @@
        w: DOT4 R24.w, R10.w, C11.w
     61 x: ADD R25.x, R3.x, -R3.z
        y: ADD R25.y, R3.y, -R3.w
-       z: ADD R25.z, R4.x, -R4.z
-       w: ADD R25.w, R4.y, -R4.w
+       z: ADD R25.z, R4.x, -R4.z VEC_120
+       w: ADD R25.w, R4.y, -R4.w VEC_120
     62 x: MULADD R26.x, R25.x, R6.x, R3.z
        y: MULADD R26.y, R25.y, R6.y, R3.w
-       z: MULADD R26.z, R25.z, R6.x, R4.z
-       w: MULADD R26.w, R25.w, R6.y, R4.w
+       z: MULADD R26.z, R25.z, R6.x, R4.z VEC_021
+       w: MULADD R26.w, R25.w, R6.y, R4.w VEC_021
     63 x: ADD R25.x, R7.x, -R7.z
        y: ADD R25.y, R7.y, -R7.w
     64 z: MULADD R27.z, R25.x, R6.x, R7.z
        w: MULADD R27.w, R25.y, R6.y, R7.w
-       x: MOV R27.x, R5.x
+       x: MOV R27.x, R5.x VEC_201
        y: MOV R27.y, 0.0f
 03 EXP_DONE: POS0, R24.xyzw
 04 EXP: PARAM0, R26.xyzw

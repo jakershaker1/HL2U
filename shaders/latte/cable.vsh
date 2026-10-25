@@ -61,8 +61,8 @@
        w: DOT4 R5.w, R1.w, C7.w
     4  x: MOV R6.x, R2.x
        y: MOV R6.y, R2.y
-       z: MOV R6.z, R3.x
-       w: MOV R6.w, R3.y
+       z: MOV R6.z, R3.x VEC_120
+       w: MOV R6.w, R3.y VEC_120
 02 EXP_DONE: POS0, R5.xyzw
 03 EXP: PARAM0, R6.xyzw
 04 EXP_DONE: PARAM1, R4.xyzw NO_BARRIER

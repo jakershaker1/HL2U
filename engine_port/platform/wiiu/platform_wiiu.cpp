@@ -3,7 +3,6 @@
 #include <whb/gfx.h>
 #include <whb/log.h>
 #include <whb/log_cafe.h>
-#include <whb/log_udp.h>
 #include <whb/proc.h>
 
 #include <gx2/display.h>
@@ -20,6 +19,12 @@
 #include <coreinit/time.h>
 #include <whb/sdcard.h>
 #include <unistd.h>
+
+// HL2U: the UDP log sink is the port's own (UdpLogInit below), not WHBLogUdp.
+#include <errno.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 // HL2U: the ProcUI section (HOME menu, quit) below.
 #include <coreinit/core.h>
@@ -184,6 +189,117 @@ void CloseSdLog() {
     fflush(pFile);
     fclose(pFile);
     OSFastMutex_Unlock(&g_LogFileMutex);
+}
+
+//------------------------------------------------------------------------------
+// The UDP log sink: WHBLogUdp's broadcast to port 4405, made observable.
+//
+// On the console the UDP stream has stopped partway through start-up (in
+// S_Init, right after the AX device and the sound mixer came up) while the
+// game, and the SD log, carried on to the menu. WHBLogUdp ignores sendto's
+// result, so a socket that stops working goes silent with no trace. This is
+// the same broadcast with three differences:
+//   - sends are serialised by a mutex; the engine logs from several threads
+//     and WHBLog calls its sinks without a lock;
+//   - a failed sendto is written to the SD log with its errno and the socket
+//     number ("HL2U: log: UDP sendto ..."), the first few times;
+//   - the socket is then closed and opened again (at most once a second), so
+//     the stream resumes instead of staying dead.
+// Under Cemu every broadcast sendto fails (errno 109999), so a Cemu SD log
+// shows the first few of these notes; that is the emulator, not the port.
+//------------------------------------------------------------------------------
+int           g_nUdpSocket = -1;
+sockaddr_in   g_UdpAddr;
+OSFastMutex   g_UdpMutex;
+bool          g_bUdpUp = false;
+unsigned      g_nUdpFailures = 0;
+unsigned      g_nUdpReopens = 0;
+OSTime        g_UdpLastReopen = 0;
+
+bool UdpOpenLocked() {
+    const int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s < 0) {
+        return false;
+    }
+    int nOne = 1;
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, &nOne, sizeof(nOne));
+    g_nUdpSocket = s;
+    return true;
+}
+
+void UdpLogHandler(const char* pszMsg) {
+    if (!pszMsg) {
+        return;
+    }
+    OSFastMutex_Lock(&g_UdpMutex);
+    if (g_nUdpSocket < 0) {
+        // Dead since a failed send; try again at most once a second.
+        if (OSTicksToMilliseconds(OSGetTime() - g_UdpLastReopen) < 1000) {
+            OSFastMutex_Unlock(&g_UdpMutex);
+            return;
+        }
+        g_UdpLastReopen = OSGetTime();
+        if (!UdpOpenLocked()) {
+            OSFastMutex_Unlock(&g_UdpMutex);
+            return;
+        }
+        ++g_nUdpReopens;
+        if (g_nUdpReopens <= 8 || (g_nUdpReopens % 1000) == 0) {
+            char szNote[160];
+            snprintf(szNote, sizeof(szNote),
+                     "HL2U: log: UDP socket reopened as %d (reopen %u, %u failed sends so far)",
+                     g_nUdpSocket, g_nUdpReopens, g_nUdpFailures);
+            // Straight to the SD sink: WHBLogWrite would come back here.
+            SdLogHandler(szNote);
+        }
+    }
+    const int r = sendto(g_nUdpSocket, pszMsg, strlen(pszMsg), 0, (sockaddr*)&g_UdpAddr,
+                         sizeof(g_UdpAddr));
+    if (r < 0) {
+        const int nErr = errno;
+        ++g_nUdpFailures;
+        if (g_nUdpFailures <= 8 || (g_nUdpFailures % 1000) == 0) {
+            char szNote[160];
+            snprintf(szNote, sizeof(szNote),
+                     "HL2U: log: UDP sendto on socket %d failed (errno %d, %u failures) - "
+                     "closing it, will reopen",
+                     g_nUdpSocket, nErr, g_nUdpFailures);
+            SdLogHandler(szNote);
+        }
+        close(g_nUdpSocket);
+        g_nUdpSocket = -1;
+        g_UdpLastReopen = OSGetTime();
+    }
+    OSFastMutex_Unlock(&g_UdpMutex);
+}
+
+void UdpLogInit() {
+    OSFastMutex_Init(&g_UdpMutex, "hl2u_udplog");
+    memset(&g_UdpAddr, 0, sizeof(g_UdpAddr));
+    g_UdpAddr.sin_family = AF_INET;
+    g_UdpAddr.sin_port = htons(4405);
+    g_UdpAddr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    OSFastMutex_Lock(&g_UdpMutex);
+    const bool bOpen = UdpOpenLocked();
+    OSFastMutex_Unlock(&g_UdpMutex);
+    if (bOpen) {
+        g_bUdpUp = true;
+        WHBAddLogHandler(UdpLogHandler);
+    }
+}
+
+void UdpLogDeinit() {
+    if (!g_bUdpUp) {
+        return;
+    }
+    WHBRemoveLogHandler(UdpLogHandler);
+    OSFastMutex_Lock(&g_UdpMutex);
+    if (g_nUdpSocket >= 0) {
+        close(g_nUdpSocket);
+        g_nUdpSocket = -1;
+    }
+    OSFastMutex_Unlock(&g_UdpMutex);
+    g_bUdpUp = false;
 }
 
 } // namespace
@@ -512,7 +628,7 @@ extern "C" void HL2U_ExitToSystemMenu(const char* pszWhy) {
     WHBProcShutdown();
     HL2U_LogPrintf("HL2U: procui: quit (%s): ending the process\n", pszWhy);
     CloseSdLog();
-    WHBLogUdpDeinit();
+    UdpLogDeinit();
     WHBLogCafeDeinit();
 
     // _exit skips the C++ global destructors (Valve's statics, never shut
@@ -548,13 +664,14 @@ bool init() {
     //   Cafe  - OSReport; visible in Cemu's log window, invisible on hardware
     //           without a debugger.
     //   UDP   - broadcasts on port 4405; on real hardware this is the only way
-    //           to see any of this output. Watch it with devkitPro's
-    //           udplogserver (see docs/TESTING.md).
+    //           to see any of this output live. Watch it with devkitPro's
+    //           udplogserver (see docs/TESTING.md). The port's own sink
+    //           (UdpLogInit), which reports and recovers from failed sends.
     // HL2U: and a third, the SD card file (OpenSdLog above), which needs no
     // listener and survives a hang. Port text that used to call OSReport
     // directly goes through HL2U_LogWrite now, so all three see everything.
     WHBLogCafeInit();
-    WHBLogUdpInit();
+    UdpLogInit();
     WHBProcInit();
     OpenSdLog();
     RegisterProcCallbacks();   // HL2U: ProcUI section above
@@ -589,7 +706,7 @@ void shutdown() {
     WHBGfxShutdown();
     WHBProcShutdown();
     CloseSdLog();
-    WHBLogUdpDeinit();
+    UdpLogDeinit();
     WHBLogCafeDeinit();
 }
 

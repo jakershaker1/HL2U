@@ -71,7 +71,7 @@
 ; $SPI_VS_OUT_ID[1].SEMANTIC_0 = 4
 
 00 CALL_FS NO_BARRIER
-01 ALU:
+01 ALU: USES_WATERFALL
     0  x: MUL R10.x, R5.x, (0x437F0000, 255.0f)
     1  x: MOVA_FLOOR R10.x, R10.x
     2  x: DOT4 R31.x, R1.x, C64[AR.x].x
@@ -136,28 +136,28 @@
     18 x: MUL R37.x, R33.x, C52.x
        y: MUL R37.y, R33.y, C52.y
        z: MUL R37.z, R33.z, C52.z
-       w: ADD R35.w, R33.z, -C53.x
-    19 x: ADD R37.x, R37.x, C51.x
+    19 w: ADD R35.w, R33.z, -C53.x
+    20 x: ADD R37.x, R37.x, C51.x
        y: ADD R37.y, R37.y, C51.y
        z: ADD R37.z, R37.z, C51.z
-       w: MUL R35.w, R35.w, C53.y
-    20 x: ADD R38.x, 1.0f, -R33.x
+    21 w: MUL R35.w, R35.w, C53.y
+    22 x: ADD R38.x, 1.0f, -R33.x
        y: ADD R38.y, 1.0f, -R33.y
        z: ADD R38.z, 1.0f, -R35.w
        w: MOV R38.w, 0.0f
-    21 x: MOV R39.x, -R34.x
+    23 x: MOV R39.x, -R34.x
        y: ADD R39.y, C16.x, -R30.w
        z: MOV R33.w, 0.0f
        w: MOV R37.w, 1.0f
-    22 y: MUL R39.y, R39.y, C16.y
-    23 y: MAX R39.y, R39.y, 0.0f
-    24 y: MIN R39.y, R39.y, 1.0f
+    24 y: MUL R39.y, R39.y, C16.y
+    25 y: MAX R39.y, R39.y, 0.0f
+    26 y: MIN R39.y, R39.y, 1.0f
        z: MOV R39.z, 0.0f
        w: MOV R39.w, 0.0f
-    25 x: MOV R40.x, C47.x
+    27 x: MOV R40.x, C47.x
        y: MOV R40.y, C47.y
        z: MOV R40.z, C47.z
-       w: MUL R40.w, R35.w, C53.z
+    28 w: MUL R40.w, R35.w, C53.z
 02 EXP_DONE: POS0, R30.xyzw
 03 EXP: PARAM0, R37.xyzw
 04 EXP: PARAM1, R33.xyzw

@@ -64,10 +64,10 @@
     7  x: ADD R7.x, R6.x, -C2.x
        y: ADD R7.y, R6.y, -C2.y
        z: ADD R7.z, R6.z, -C2.z
-       w: ADD R8.w, C16.x, -R5.w
-    8  w: MUL R8.w, R8.w, C16.y
-    9  w: MAX R8.w, R8.w, 0.0f
-    10 w: MIN R7.w, R8.w, 1.0f
+    8  w: ADD R8.w, C16.x, -R5.w
+    9  w: MUL R8.w, R8.w, C16.y
+    10 w: MAX R8.w, R8.w, 0.0f
+    11 w: MIN R7.w, R8.w, 1.0f
 02 EXP_DONE: POS0, R5.xyzw
 03 EXP_DONE: PARAM0, R7.xyzw NO_BARRIER
 END_OF_PROGRAM

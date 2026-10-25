@@ -65,6 +65,6 @@
     11 x: MUL R16.x, R15.x, R14.y
        y: MUL R16.y, R15.y, R14.y
        z: MUL R16.z, R15.z, R14.y
-       w: MOV R16.w, R13.x
+       w: MOV R16.w, R13.x VEC_120
 02 EXP_DONE: PIX0, R16.xyzw
 END_OF_PROGRAM

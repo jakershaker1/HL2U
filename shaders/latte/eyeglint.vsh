@@ -49,8 +49,8 @@
 01 ALU:
     0  x: MOV R5.x, R2.x
        y: MOV R5.y, R2.y
-       z: MOV R5.z, R3.x
-       w: MOV R5.w, R3.y
+       z: MOV R5.z, R3.x VEC_120
+       w: MOV R5.w, R3.y VEC_120
     1  x: MOV R6.x, R4.x
        y: MOV R6.y, R4.y
        z: MOV R6.z, R4.z

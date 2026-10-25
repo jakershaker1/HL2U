@@ -129,28 +129,28 @@
     15 x: MUL R37.x, R33.x, C52.x
        y: MUL R37.y, R33.y, C52.y
        z: MUL R37.z, R33.z, C52.z
-       w: ADD R35.w, R33.z, -C53.x
-    16 x: ADD R37.x, R37.x, C51.x
+    16 w: ADD R35.w, R33.z, -C53.x
+    17 x: ADD R37.x, R37.x, C51.x
        y: ADD R37.y, R37.y, C51.y
        z: ADD R37.z, R37.z, C51.z
-       w: MUL R35.w, R35.w, C53.y
-    17 x: ADD R38.x, 1.0f, -R33.x
+    18 w: MUL R35.w, R35.w, C53.y
+    19 x: ADD R38.x, 1.0f, -R33.x
        y: ADD R38.y, 1.0f, -R33.y
        z: ADD R38.z, 1.0f, -R35.w
        w: MOV R38.w, 0.0f
-    18 x: MOV R39.x, -R34.x
+    20 x: MOV R39.x, -R34.x
        y: ADD R39.y, C16.x, -R30.w
        z: MOV R33.w, 0.0f
        w: MOV R37.w, 1.0f
-    19 y: MUL R39.y, R39.y, C16.y
-    20 y: MAX R39.y, R39.y, 0.0f
-    21 y: MIN R39.y, R39.y, 1.0f
+    21 y: MUL R39.y, R39.y, C16.y
+    22 y: MAX R39.y, R39.y, 0.0f
+    23 y: MIN R39.y, R39.y, 1.0f
        z: MOV R39.z, 0.0f
        w: MOV R39.w, 0.0f
-    22 x: MOV R40.x, C47.x
+    24 x: MOV R40.x, C47.x
        y: MOV R40.y, C47.y
        z: MOV R40.z, C47.z
-       w: MUL R40.w, R35.w, C53.z
+    25 w: MUL R40.w, R35.w, C53.z
 02 EXP_DONE: POS0, R30.xyzw
 03 EXP: PARAM0, R37.xyzw
 04 EXP: PARAM1, R33.xyzw

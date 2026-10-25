@@ -42,7 +42,7 @@
     0  x: KILLGT ____, 0.0f, R1.x
        y: KILLGT ____, 0.0f, R1.y
        z: KILLGT ____, 0.0f, R1.z
-       w: KILLGT ____, 0.0f, R3.x
+       w: KILLGT ____, 0.0f, R3.x VEC_021
     1  x: KILLGT ____, 0.0f, R2.x
        y: KILLGT ____, 0.0f, R2.y
        z: KILLGT ____, 0.0f, R2.z

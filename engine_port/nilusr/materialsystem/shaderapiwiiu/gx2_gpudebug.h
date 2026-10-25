@@ -35,7 +35,10 @@
 
 // The startup GPU self-test (shaderapiwiiu.cpp, RunGpuSelfTestOnce) runs
 // unless hl2u_map.txt says "nogputest"; with this 0 it runs only for
-// "gputest". It costs ~15 triangles and a wait for each.
+// "gputest". It costs ~45 triangles and a wait for each (the 22 hang cases,
+// then the 21 "gpu-readback:" colour checks), about 0.3 s and ~45 log lines.
+// On for the hardware run that validates the read-port fix; set this to 0
+// afterwards so normal runs are quiet and only "gputest" runs it.
 #ifndef HL2U_GPU_SELFTEST_DEFAULT
 #define HL2U_GPU_SELFTEST_DEFAULT 1
 #endif

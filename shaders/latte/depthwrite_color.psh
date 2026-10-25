@@ -43,6 +43,6 @@
     2  x: MUL R4.x, R1.w, R3.x
        y: MOV R4.y, 0.0f
        z: MOV R4.z, 0.0f
-       w: MOV R4.w, R2.w
+       w: MOV R4.w, R2.w VEC_120
 02 EXP_DONE: PIX0, R4.xyzw
 END_OF_PROGRAM

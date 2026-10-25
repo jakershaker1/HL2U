@@ -48,6 +48,8 @@
 #include "mathlib/vmatrix.h"
 
 #include <gx2/draw.h>
+#include <gx2/event.h>                                  // GX2DrawDone (gpu-readback)
+#include <coreinit/cache.h>                             // DCInvalidateRange (gpu-readback)
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
 #include <gx2/clear.h>
@@ -3314,6 +3316,7 @@ private:
         WHBLogPrintf("HL2U: gpu-selftest: %d tests, %ux%u target", nTests, kSize, kSize);
         GX2ContextState* pContext = WHBGfxGetTVContextState();
         int nHung = 0;
+        bool bStuck = false;
         for (int t = 0; t < nTests; ++t)
         {
             const Test_t& test = tests[t];
@@ -3424,11 +3427,16 @@ private:
             if (!bRecovered)
             {
                 WHBLogPrintf("HL2U: gpu-selftest: the GPU did not recover - remaining tests skipped");
+                bStuck = true;
                 break;
             }
         }
         WHBLogPrintf("HL2U: gpu-selftest: done, %d hung", nHung);
         free(pPage);
+        if (!bStuck)
+        {
+            RunGpuReadbackTests(target);
+        }
 
         if (pContext)
         {
@@ -3446,6 +3454,589 @@ private:
         free(texTiledRGBA.surface.image);
         free(texLinBC1.surface.image);
         free(target.surface.image);
+        free(pVerts);
+        free(pIndices);
+    }
+
+    //--------------------------------------------------------------------------
+    // "HL2U: gpu-readback:" - the model paths, checked by colour.
+    //
+    // Each case draws one full-target triangle into the 64x64 RGBA8 target,
+    // waits for it (a colour-buffer flush, then GX2DrawDone), invalidates the
+    // CPU's cache over the image and reads pixel (0,0) - offset 0 of the
+    // tiled surface - against the colour the inputs are built to give. Every
+    // case makes the whole target one colour, so one pixel is a fair sample.
+    //
+    // What the cases separate (the console showed props white and skinned
+    // bodies missing while the world was right; Cemu showed neither):
+    //   - the model programs: plain, rigid and weighted vertexlit and the bump
+    //     path (vertexlitbump*), against an ambient cube whose six faces
+    //     differ, so a constant read through the wrong read port lands on
+    //     the wrong colour;
+    //   - skinning: each vertex names a different bone of the 53-bone palette,
+    //     each bone a different rotation + translation that the vertex was
+    //     pre-transformed by the inverse of, every other bone zero. A wrong
+    //     bone for any vertex - a bad index, or AR not waterfalled across the
+    //     vertices of one vector - changes the colour or uncovers the pixel;
+    //   - cube sampling: an RGBA8 cube and a DXT1 cube (stored decoded), six
+    //     different faces, through the bump envmap program;
+    //   - the tiled DXT staging: DXT5 256x128 with nine levels, DXT1 64x256
+    //     and DXT3 128x64 with theirs, each level its own colour (and alpha),
+    //     sampled at chosen LODs by scaling the texture coordinates - down to
+    //     the 4x2, 2x1 and 1x1 levels.
+    //
+    // Expected values are computed from the inputs (see each group); the
+    // tolerance absorbs 565 expansion and rounding.
+    //--------------------------------------------------------------------------
+    static uint16_t Rb565(uint32_t r5, uint32_t g6, uint32_t b5)
+    {
+        return (uint16_t)((r5 << 11) | (g6 << 5) | b5);
+    }
+
+    static void RbExpand565(uint16_t c, uint8_t out[3])
+    {
+        const uint32_t r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+        out[0] = (uint8_t)((r << 3) | (r >> 2));
+        out[1] = (uint8_t)((g << 2) | (g >> 4));
+        out[2] = (uint8_t)((b << 3) | (b >> 2));
+    }
+
+    // One 4x4 block of a solid colour (and alpha), in the little-endian
+    // layout the material system uploads from a VTF.
+    static uint32_t RbBlock(uint32_t format, uint16_t c, uint8_t a, uint8_t* p)
+    {
+        uint32_t n = 0;
+        if (format == GX2_SURFACE_FORMAT_UNORM_BC2)
+        {
+            const uint8_t a4 = (uint8_t)(a >> 4);
+            for (int i = 0; i < 8; ++i)
+            {
+                p[n++] = (uint8_t)((a4 << 4) | a4);
+            }
+        }
+        else if (format == GX2_SURFACE_FORMAT_UNORM_BC3)
+        {
+            p[n++] = a;
+            p[n++] = a;
+            for (int i = 0; i < 6; ++i)
+            {
+                p[n++] = 0;
+            }
+        }
+        p[n++] = (uint8_t)(c & 0xFF);
+        p[n++] = (uint8_t)(c >> 8);
+        p[n++] = 0;
+        p[n++] = 0;
+        for (int i = 0; i < 4; ++i)
+        {
+            p[n++] = 0;  // every texel index 0: colour 0
+        }
+        return n;
+    }
+
+    // A block-compressed texture through the texture manager (so through the
+    // tiled staged upload), every level solid in pColours[l] / pAlphas[l].
+    gx2::TextureHandle RbMakeBC(uint32_t w, uint32_t h, uint32_t format, uint32_t nMips,
+                                const uint16_t* pColours, const uint8_t* pAlphas)
+    {
+        gx2::TextureHandle hTex = m_pTextureManager->AllocateTexture(w, h, format, nMips,
+                                                                     0x00010203u, false);
+        if (!hTex.IsValid())
+        {
+            return hTex;
+        }
+        const uint32_t nBlockBytes = (format == GX2_SURFACE_FORMAT_UNORM_BC1) ? 8u : 16u;
+        for (uint32_t l = 0; l < nMips; ++l)
+        {
+            const uint32_t lw = (w >> l) ? (w >> l) : 1u;
+            const uint32_t lh = (h >> l) ? (h >> l) : 1u;
+            const uint32_t nBlocks = ((lw + 3) / 4) * ((lh + 3) / 4);
+            uint8_t* pData = (uint8_t*)malloc(nBlocks * nBlockBytes);
+            if (!pData)
+            {
+                continue;
+            }
+            for (uint32_t b = 0; b < nBlocks; ++b)
+            {
+                RbBlock(format, pColours[l], pAlphas[l], pData + b * nBlockBytes);
+            }
+            m_pTextureManager->UploadTextureLevel(hTex.m_nID, l, pData, nBlocks * nBlockBytes, 0);
+            free(pData);
+        }
+        return hTex;
+    }
+
+    static void RbSolidRGBA(GX2Texture& tex, uint32_t nSize, uint8_t r, uint8_t g, uint8_t b,
+                            uint8_t a)
+    {
+        MakeSelfTestTexture(tex, nSize, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8,
+                            GX2_TILE_MODE_LINEAR_ALIGNED, 0);
+        uint8_t* p = (uint8_t*)tex.surface.image;
+        if (!p)
+        {
+            return;
+        }
+        for (uint32_t i = 0; i < tex.surface.imageSize / 4; ++i)
+        {
+            p[4 * i + 0] = r;
+            p[4 * i + 1] = g;
+            p[4 * i + 2] = b;
+            p[4 * i + 3] = a;
+        }
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, p, tex.surface.imageSize);
+    }
+
+    // Bones the vertices use: rigid, and two weighted 0.5 / 0.5 per vertex.
+    static int RbRigidBone(int i)
+    {
+        static const int k[3] = { 7, 30, 52 };
+        return k[i];
+    }
+
+    static int RbWeightedBone(int i, int j)
+    {
+        static const int k[3][2] = { { 3, 11 }, { 25, 40 }, { 47, 51 } };
+        return k[i][j];
+    }
+
+    static void RbBoneTranslation(int b, float t[3])
+    {
+        t[0] = (float)(b % 5) * 0.2f - 0.4f;
+        t[1] = (float)((b / 5) % 5) * 0.2f - 0.4f;
+        t[2] = 0.0f;
+    }
+
+    // s such that R_k s = v, where R_k v = (v[k], v[k+1], v[k+2]) (mod 3).
+    static void RbUnrotate(int k, const float v[3], float s[3])
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            s[(i + k) % 3] = v[i];
+        }
+    }
+
+    // The full-target triangle in the superset layout, for no skinning (0),
+    // one bone (1) or two weighted bones (2). Vertex i is stored rotated by
+    // the inverse of the cyclic axis permutation R_i and moved by the inverse
+    // of its bone translation(s), so the right bones put every vertex - and
+    // its normal (0,0,1) and tangent (1,0,0) - where the unskinned case has it.
+    static void RbWriteVerts(uint8_t* pVerts, int nSkin, float flUVScale)
+    {
+        const uint32_t kStride = gx2::GX2_VERTEX_STRIDE;
+        memset(pVerts, 0, 3 * kStride);
+        const float pos[3][3] = { { -1.0f, -1.0f, 0.5f }, { 3.0f, -1.0f, 0.5f }, { -1.0f, 3.0f, 0.5f } };
+        const float uv[3][2] = { { 0.0f, 1.0f }, { 2.0f, 1.0f }, { 0.0f, -1.0f } };
+        for (int i = 0; i < 3; ++i)
+        {
+            uint8_t* v = pVerts + i * kStride;
+            const int k = nSkin ? i : 0;
+            float p[3] = { pos[i][0], pos[i][1], pos[i][2] };
+            uint8_t bones[4] = { 0, 0, 0, 0 };
+            if (nSkin == 1)
+            {
+                float t[3];
+                RbBoneTranslation(RbRigidBone(i), t);
+                for (int c = 0; c < 3; ++c)
+                {
+                    p[c] -= t[c];
+                }
+                bones[0] = (uint8_t)RbRigidBone(i);
+            }
+            else if (nSkin == 2)
+            {
+                float t0[3], t1[3];
+                RbBoneTranslation(RbWeightedBone(i, 0), t0);
+                RbBoneTranslation(RbWeightedBone(i, 1), t1);
+                for (int c = 0; c < 3; ++c)
+                {
+                    p[c] -= 0.5f * (t0[c] + t1[c]);
+                }
+                bones[0] = (uint8_t)RbWeightedBone(i, 0);
+                bones[1] = (uint8_t)RbWeightedBone(i, 1);
+                bones[2] = 0;  // weight 1 - 0.5 - 0.5 = 0, and bone 0 is zero
+            }
+            const float n[3] = { 0.0f, 0.0f, 1.0f };
+            const float tan[3] = { 1.0f, 0.0f, 0.0f };
+            float sp[3], sn[3], st[4];
+            RbUnrotate(k, p, sp);
+            RbUnrotate(k, n, sn);
+            RbUnrotate(k, tan, st);
+            st[3] = 1.0f;
+            const float w[2] = { 0.5f, 0.5f };
+            const float tc[2] = { uv[i][0] * flUVScale, uv[i][1] * flUVScale };
+            memcpy(v + gx2::VTX_OFFSET_POSITION, sp, sizeof(sp));
+            memcpy(v + gx2::VTX_OFFSET_NORMAL, sn, sizeof(sn));
+            memset(v + gx2::VTX_OFFSET_COLOR, 0xFF, 4);
+            memcpy(v + gx2::VTX_OFFSET_TEXCOORD, tc, sizeof(tc));
+            memcpy(v + gx2::VTX_OFFSET_BONE_INDEX, bones, sizeof(bones));
+            memcpy(v + gx2::VTX_OFFSET_BONE_WEIGHT, w, sizeof(w));
+            memcpy(v + gx2::VTX_OFFSET_USER_DATA, st, sizeof(st));
+        }
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pVerts, 3 * kStride);
+    }
+
+    void RunGpuReadbackTests(GX2ColorBuffer& target)
+    {
+        const uint32_t kStride = gx2::GX2_VERTEX_STRIDE;
+        uint8_t* pVerts = (uint8_t*)memalign(GX2_VERTEX_BUFFER_ALIGNMENT, 3 * kStride);
+        uint16_t* pIndices = (uint16_t*)memalign(GX2_INDEX_BUFFER_ALIGNMENT, 64);
+        if (!pVerts || !pIndices || !target.surface.image)
+        {
+            free(pVerts);
+            free(pIndices);
+            WHBLogPrintf("HL2U: gpu-readback: out of memory - skipped");
+            return;
+        }
+        pIndices[0] = 0;
+        pIndices[1] = 1;
+        pIndices[2] = 2;
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pIndices, 64);
+
+        // ---- Vertex constants -------------------------------------------
+        // C2 eye (0, 0, 100). C4..C7 and C8..C11 identity (clip w = 1); C16
+        // fog (2, 1): factor saturate((2 - w) * 1) = 1, no fog. Ambient cube
+        // C21..C26 all different, +Z (C25) = (0.25, 0.5, 1.0). Light 0
+        // directional, colour (0.25, 0, 0) along -Z, so N.L = 1 for N = +Z;
+        // lights 1..3 black directional. C58..C60 identity rows. Bones: row 0
+        // at C64+b, row 1 at C117+b, row 2 at C170+b; the bones the vertices
+        // use are R_i + a translation, every other bone zero.
+        static float s_VS[256][4];
+        memset(s_VS, 0, sizeof(s_VS));
+        for (int r = 0; r < 4; ++r)
+        {
+            s_VS[4 + r][r] = 1.0f;
+            s_VS[8 + r][r] = 1.0f;
+        }
+        s_VS[2][2] = 100.0f;
+        s_VS[16][0] = 2.0f;
+        s_VS[16][1] = 1.0f;
+        const float cube[6][4] = { { 1.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f, 1.0f },
+                                   { 0.0f, 0.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 0.0f, 1.0f },
+                                   { 0.25f, 0.5f, 1.0f, 1.0f }, { 0.0f, 1.0f, 1.0f, 1.0f } };
+        memcpy(s_VS[21], cube, sizeof(cube));
+        for (int l = 0; l < 4; ++l)
+        {
+            const int base = 27 + 5 * l;
+            s_VS[base + 0][0] = (l == 0) ? 0.25f : 0.0f;  // colour; w = 1 directional
+            s_VS[base + 0][3] = 1.0f;
+            s_VS[base + 1][2] = -1.0f;                    // direction (0, 0, -1); w = 0 not spot
+            s_VS[base + 3][0] = 1.0f;                     // spot: exponent 1, 1/(..) = 1
+            s_VS[base + 3][3] = 1.0f;
+            s_VS[base + 4][0] = 1.0f;                     // attenuation (1, 0, 0)
+        }
+        for (int r = 0; r < 3; ++r)
+        {
+            s_VS[58 + r][r] = 1.0f;
+        }
+        for (int i = 0; i < 3; ++i)
+        {
+            const int bones[3] = { RbRigidBone(i), RbWeightedBone(i, 0), RbWeightedBone(i, 1) };
+            for (int j = 0; j < 3; ++j)
+            {
+                const int b = bones[j];
+                float t[3];
+                RbBoneTranslation(b, t);
+                const int rowBase[3] = { 64, 117, 170 };
+                for (int r = 0; r < 3; ++r)
+                {
+                    float* row = s_VS[rowBase[r] + b];
+                    row[0] = row[1] = row[2] = 0.0f;
+                    row[(r + i) % 3] = 1.0f;   // R_i: out[r] = in[(r + i) % 3]
+                    row[3] = t[r];
+                }
+            }
+        }
+
+        // ---- Pixel constants --------------------------------------------
+        // C0 fog colour 0; C1 envmap tint (1,1,1), contrast 0; C2.z 0 (no
+        // normal-map-alpha mask); C3 saturation (1,1,1); C5..C10 the ambient
+        // cube (+Z = C9 = (0.25, 0.5, 1.0)) for the lit set, zero for the
+        // envmap set; C13..C18 pixel lights black.
+        static float s_PSLit[256][4];
+        static float s_PSEnv[256][4];
+        memset(s_PSLit, 0, sizeof(s_PSLit));
+        for (int c = 0; c < 3; ++c)
+        {
+            s_PSLit[1][c] = 1.0f;
+            s_PSLit[3][c] = 1.0f;
+        }
+        memcpy(s_PSEnv, s_PSLit, sizeof(s_PSLit));
+        memcpy(s_PSLit[5], cube, sizeof(cube));
+
+        // ---- Textures ---------------------------------------------------
+        GX2Texture texWhite, texFlatNormal;
+        RbSolidRGBA(texWhite, 64, 0xFF, 0xFF, 0xFF, 0xFF);
+        RbSolidRGBA(texFlatNormal, 64, 0x80, 0x80, 0xFF, 0xFF);
+
+        // Six faces +X -X +Y -Y +Z -Z, RGBA8 and DXT1.
+        const uint8_t faceRGBA[6][4] = { { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 0, 0, 255, 255 },
+                                         { 255, 255, 0, 255 }, { 64, 128, 192, 255 }, { 255, 0, 255, 255 } };
+        const uint16_t face565[6] = { Rb565(31, 0, 0), Rb565(0, 63, 0), Rb565(0, 0, 31),
+                                      Rb565(31, 63, 0), Rb565(0, 63, 31), Rb565(31, 0, 31) };
+        gx2::TextureHandle hCubeRGBA = m_pTextureManager->AllocateTexture(
+            4, 4, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8, 1, 0x00010203u, true);
+        gx2::TextureHandle hCubeBC1 = m_pTextureManager->AllocateTexture(
+            4, 4, GX2_SURFACE_FORMAT_UNORM_BC1, 1, 0x00010203u, true);
+        for (uint32_t f = 0; f < 6; ++f)
+        {
+            uint8_t rgba[16 * 4];
+            for (int i = 0; i < 16; ++i)
+            {
+                memcpy(rgba + 4 * i, faceRGBA[f], 4);
+            }
+            if (hCubeRGBA.IsValid())
+            {
+                m_pTextureManager->UploadTextureLevel(hCubeRGBA.m_nID, 0, rgba, sizeof(rgba), f);
+            }
+            uint8_t block[8];
+            RbBlock(GX2_SURFACE_FORMAT_UNORM_BC1, face565[f], 0xFF, block);
+            if (hCubeBC1.IsValid())
+            {
+                m_pTextureManager->UploadTextureLevel(hCubeBC1.m_nID, 0, block, sizeof(block), f);
+            }
+        }
+
+        // Level colours: red green blue yellow cyan magenta white grey dark.
+        const uint16_t mip565[9] = { Rb565(31, 0, 0), Rb565(0, 63, 0), Rb565(0, 0, 31),
+                                     Rb565(31, 63, 0), Rb565(0, 63, 31), Rb565(31, 0, 31),
+                                     Rb565(31, 63, 31), Rb565(16, 32, 16), Rb565(8, 16, 8) };
+        const uint8_t mipA5[9] = { 255, 230, 200, 170, 140, 110, 80, 50, 20 };
+        const uint8_t mipA3[9] = { 0xF0, 0xD0, 0xB0, 0x90, 0x70, 0x50, 0x30, 0x10, 0x00 };
+        const uint8_t mipA1[9] = { 255, 255, 255, 255, 255, 255, 255, 255, 255 };
+        gx2::TextureHandle hDXT5 = RbMakeBC(256, 128, GX2_SURFACE_FORMAT_UNORM_BC3, 9, mip565, mipA5);
+        gx2::TextureHandle hDXT1 = RbMakeBC(64, 256, GX2_SURFACE_FORMAT_UNORM_BC1, 9, mip565, mipA1);
+        gx2::TextureHandle hDXT3 = RbMakeBC(128, 64, GX2_SURFACE_FORMAT_UNORM_BC2, 8, mip565, mipA3);
+
+        GX2Sampler sampler;
+        GX2InitSampler(&sampler, GX2_TEX_CLAMP_MODE_WRAP, GX2_TEX_XY_FILTER_MODE_POINT);
+        GX2InitSamplerZMFilter(&sampler, GX2_TEX_Z_FILTER_MODE_POINT, GX2_TEX_MIP_FILTER_MODE_POINT);
+        GX2InitSamplerLOD(&sampler, 0.0f, 16.0f, 0.0f);
+
+        // ---- Programs ---------------------------------------------------
+        const gx2::ProgramAttrib_t kPosUv[] =
+        {
+            { "aPosition", 0, gx2::VTX_OFFSET_POSITION, GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+            { "aTexCoord", 0, gx2::VTX_OFFSET_TEXCOORD, GX2_ATTRIB_FORMAT_FLOAT_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+        };
+        gx2::CGX2Program progTextured;
+        const bool bTextured = gx2::LoadBuiltinProgram(progTextured, gx2::BUILTIN_SHADER_TEXTURED,
+                                                       kPosUv, 2);
+        const gx2::CGX2Program* pTextured = bTextured ? &progTextured : NULL;
+        const uint32_t hVL = gx2::HashShaderName("wiiu_vertexlit_vs");
+
+        // Families, for naming what a miss looks like.
+        enum { FAM_NONE = 0, FAM_DXT5, FAM_DXT1, FAM_DXT3, FAM_CUBE_RGBA, FAM_CUBE_BC1 };
+        enum { PS_LIT = 0, PS_ENV };
+        struct Case_t
+        {
+            const char* m_pszName;
+            const gx2::CGX2Program* m_pProgram;
+            int m_nSkin;
+            float m_flUVScale;
+            const GX2Texture* m_pTex[4];   // units 0..3; NULL = white
+            int m_nPS;
+            uint8_t m_Expect[4];
+            int m_nFamily;
+        };
+        const GX2Texture* pCubeRGBA = hCubeRGBA.IsValid() ? hCubeRGBA.m_pTexture : NULL;
+        const GX2Texture* pCubeBC1 = hCubeBC1.IsValid() ? hCubeBC1.m_pTexture : NULL;
+        const GX2Texture* pDXT5 = hDXT5.IsValid() ? hDXT5.m_pTexture : NULL;
+        const GX2Texture* pDXT1 = hDXT1.IsValid() ? hDXT1.m_pTexture : NULL;
+        const GX2Texture* pDXT3 = hDXT3.IsValid() ? hDXT3.m_pTexture : NULL;
+
+        uint8_t m5[9][4], m1[9][4], m3[9][4];
+        for (int l = 0; l < 9; ++l)
+        {
+            RbExpand565(mip565[l], m5[l]);
+            memcpy(m1[l], m5[l], 3);
+            memcpy(m3[l], m5[l], 3);
+            m5[l][3] = mipA5[l];
+            m1[l][3] = 255;
+            m3[l][3] = (uint8_t)((mipA3[l] >> 4) * 17);
+        }
+        uint8_t cyan[3];
+        RbExpand565(face565[4], cyan);
+
+        // Model expectations. Plain: C25 + light 0 = (0.5, 0.5, 1.0), to the
+        // 1/2.2 power (0.730, 0.730, 1.0) -> (186, 186, 255), times the white
+        // base and vertex colour; alpha 255. Bump: the flat normal map leaves
+        // N = +Z; PS cube C9 (0.25, 0.5, 1.0) and black pixel lights ->
+        // (0.533, 0.730, 1.0) -> (136, 186, 255). Envmap: black PS cube, so
+        // base * diffuse = 0 and the result is the reflection of the eye at
+        // (0, 0, 100) about N = +Z: the +Z face.
+        //
+        // Texture LOD = log2(scale * max(w, h) / 64): the triangle's
+        // coordinates span 2 over 128 pixels at scale 1.
+#define RB_RGBA(a) { (a)[0], (a)[1], (a)[2], (a)[3] }
+        const Case_t cases[] =
+        {
+            { "vertexlit s0 (static prop)", m_ProgramCache.Resolve(hVL, 0, 0), 0, 1.0f,
+              { NULL, NULL, NULL, NULL }, PS_LIT, { 186, 186, 255, 255 }, FAM_NONE },
+            { "vertexlit skinned, 53-bone palette", m_ProgramCache.Resolve(hVL, 0, 1), 1, 1.0f,
+              { NULL, NULL, NULL, NULL }, PS_LIT, { 186, 186, 255, 255 }, FAM_NONE },
+            { "vertexlit weighted, 2 bones/vertex", m_ProgramCache.Resolve(hVL, 0, 2), 2, 1.0f,
+              { NULL, NULL, NULL, NULL }, PS_LIT, { 186, 186, 255, 255 }, FAM_NONE },
+            { "vertexlitbump s2 (tangent userdata)", m_ProgramCache.Resolve(hVL, 2, 0), 0, 1.0f,
+              { NULL, NULL, NULL, &texFlatNormal }, PS_LIT, { 136, 186, 255, 255 }, FAM_NONE },
+            { "vertexlitbump skinned", m_ProgramCache.Resolve(hVL, 2, 1), 1, 1.0f,
+              { NULL, NULL, NULL, &texFlatNormal }, PS_LIT, { 136, 186, 255, 255 }, FAM_NONE },
+            { "vertexlitbump weighted", m_ProgramCache.Resolve(hVL, 2, 2), 2, 1.0f,
+              { NULL, NULL, NULL, &texFlatNormal }, PS_LIT, { 136, 186, 255, 255 }, FAM_NONE },
+            { "bump envmap, RGBA8 cube (+Z face)", m_ProgramCache.Resolve(hVL, 3, 0), 0, 1.0f,
+              { NULL, pCubeRGBA, NULL, &texFlatNormal }, PS_ENV, { 64, 128, 192, 255 }, FAM_CUBE_RGBA },
+            { "bump envmap, DXT1 cube decoded (+Z face)", m_ProgramCache.Resolve(hVL, 3, 0), 0, 1.0f,
+              { NULL, pCubeBC1, NULL, &texFlatNormal }, PS_ENV, { cyan[0], cyan[1], cyan[2], 255 }, FAM_CUBE_BC1 },
+            { "bump envmap skinned, RGBA8 cube (+Z face)", m_ProgramCache.Resolve(hVL, 3, 1), 1, 1.0f,
+              { NULL, pCubeRGBA, NULL, &texFlatNormal }, PS_ENV, { 64, 128, 192, 255 }, FAM_CUBE_RGBA },
+            { "DXT5 256x128 tiled, LOD 0", pTextured, 0, 0.25f, { pDXT5 }, PS_LIT, RB_RGBA(m5[0]), FAM_DXT5 },
+            { "DXT5 256x128 tiled, LOD 2 (64x32)", pTextured, 0, 1.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[2]), FAM_DXT5 },
+            { "DXT5 256x128 tiled, LOD 4 (16x8)", pTextured, 0, 4.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[4]), FAM_DXT5 },
+            { "DXT5 256x128 tiled, LOD 6 (4x2)", pTextured, 0, 16.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[6]), FAM_DXT5 },
+            { "DXT5 256x128 tiled, LOD 7 (2x1)", pTextured, 0, 32.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[7]), FAM_DXT5 },
+            { "DXT5 256x128 tiled, LOD 8 (1x1)", pTextured, 0, 64.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[8]), FAM_DXT5 },
+            { "DXT1 64x256 tiled, LOD 0", pTextured, 0, 0.25f, { pDXT1 }, PS_LIT, RB_RGBA(m1[0]), FAM_DXT1 },
+            { "DXT1 64x256 tiled, LOD 3 (8x32)", pTextured, 0, 2.0f, { pDXT1 }, PS_LIT, RB_RGBA(m1[3]), FAM_DXT1 },
+            { "DXT1 64x256 tiled, LOD 6 (1x4)", pTextured, 0, 16.0f, { pDXT1 }, PS_LIT, RB_RGBA(m1[6]), FAM_DXT1 },
+            { "DXT3 128x64 tiled, LOD 0", pTextured, 0, 0.5f, { pDXT3 }, PS_LIT, RB_RGBA(m3[0]), FAM_DXT3 },
+            { "DXT3 128x64 tiled, LOD 5 (4x2)", pTextured, 0, 16.0f, { pDXT3 }, PS_LIT, RB_RGBA(m3[5]), FAM_DXT3 },
+            { "DXT3 128x64 tiled, LOD 7 (1x1)", pTextured, 0, 64.0f, { pDXT3 }, PS_LIT, RB_RGBA(m3[7]), FAM_DXT3 },
+        };
+#undef RB_RGBA
+        const int nCases = (int)(sizeof(cases) / sizeof(cases[0]));
+        const int kTolerance = 3;
+
+        WHBLogPrintf("HL2U: gpu-readback: %d cases, pixel (0,0) of a 64x64 RGBA8 target", nCases);
+        OSSleepTicks(OSMillisecondsToTicks(3));
+        GX2ContextState* pContext = WHBGfxGetTVContextState();
+        int nPass = 0, nRun = 0;
+        for (int c = 0; c < nCases; ++c)
+        {
+            const Case_t& tc = cases[c];
+            const bool bMissing = !tc.m_pProgram ||
+                (tc.m_nFamily == FAM_DXT5 && !pDXT5) || (tc.m_nFamily == FAM_DXT1 && !pDXT1) ||
+                (tc.m_nFamily == FAM_DXT3 && !pDXT3) ||
+                (tc.m_nFamily == FAM_CUBE_RGBA && !pCubeRGBA) ||
+                (tc.m_nFamily == FAM_CUBE_BC1 && !pCubeBC1);
+            if (bMissing)
+            {
+                WHBLogPrintf("HL2U: gpu-readback: [%d] %s: missing a resource - skipped", c,
+                             tc.m_pszName);
+                continue;
+            }
+            RbWriteVerts(pVerts, tc.m_nSkin, tc.m_flUVScale);
+
+            GX2ClearColor(&target, 0.0f, 0.0f, 0.0f, 1.0f);
+            if (pContext)
+            {
+                GX2SetContextState(pContext);
+            }
+            GX2SetColorBuffer(&target, GX2_RENDER_TARGET_0);
+            GX2SetViewport(0.0f, 0.0f, (float)target.surface.width, (float)target.surface.height,
+                           0.0f, 1.0f);
+            GX2SetScissor(0, 0, target.surface.width, target.surface.height);
+            GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);
+            GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x00, FALSE, TRUE);
+            GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, (GX2ChannelMask)0, (GX2ChannelMask)0,
+                                     (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0,
+                                     (GX2ChannelMask)0, (GX2ChannelMask)0);
+            GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+            GX2SetCullOnlyControl(GX2_FRONT_FACE_CW, FALSE, FALSE);
+            tc.m_pProgram->Apply();
+            GX2SetVertexUniformReg(0, 256 * 4, &s_VS[0][0]);
+            GX2SetPixelUniformReg(0, 256 * 4, tc.m_nPS == PS_ENV ? &s_PSEnv[0][0] : &s_PSLit[0][0]);
+            for (uint32_t u = 0; u < 8; ++u)
+            {
+                const GX2Texture* pTex = (u < 4 && tc.m_pTex[u]) ? tc.m_pTex[u] : &texWhite;
+                GX2SetPixelTexture(pTex, u);
+                GX2SetPixelSampler(&sampler, u);
+            }
+            GX2SetAttribBuffer(0, 3 * kStride, kStride, pVerts);
+            GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, 3, GX2_INDEX_TYPE_U16, pIndices, 0, 1);
+            GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER, target.surface.image,
+                          target.surface.imageSize);
+            ++nRun;
+            if (!gx2::GpuWaitRetired(500))
+            {
+                WHBLogPrintf("HL2U: gpu-readback: [%d] %s: did not retire - stopping", c,
+                             tc.m_pszName);
+                break;
+            }
+            GX2DrawDone();
+            DCInvalidateRange(target.surface.image, 256);
+            const uint8_t* px = (const uint8_t*)target.surface.image;
+            bool bPass = true;
+            for (int k = 0; k < 4; ++k)
+            {
+                const int d = (int)px[k] - (int)tc.m_Expect[k];
+                bPass = bPass && d <= kTolerance && d >= -kTolerance;
+            }
+
+            // On a miss, name what it looks like: another level of the same
+            // texture, another cube face, or the clear colour.
+            char szLike[48];
+            szLike[0] = 0;
+            if (!bPass)
+            {
+                const bool bLevels = tc.m_nFamily == FAM_DXT5 || tc.m_nFamily == FAM_DXT1 ||
+                                     tc.m_nFamily == FAM_DXT3;
+                const bool bFaces = tc.m_nFamily == FAM_CUBE_RGBA || tc.m_nFamily == FAM_CUBE_BC1;
+                const int nCand = bLevels ? 9 : (bFaces ? 6 : 0);
+                for (int l = 0; l < nCand && !szLike[0]; ++l)
+                {
+                    uint8_t cand[4];
+                    switch (tc.m_nFamily)
+                    {
+                    case FAM_DXT5: memcpy(cand, m5[l], 4); break;
+                    case FAM_DXT1: memcpy(cand, m1[l], 4); break;
+                    case FAM_DXT3: memcpy(cand, m3[l], 4); break;
+                    case FAM_CUBE_RGBA: memcpy(cand, faceRGBA[l], 4); break;
+                    default:
+                        RbExpand565(face565[l], cand);
+                        cand[3] = 255;
+                        break;
+                    }
+                    bool bSame = true;
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        const int d = (int)px[k] - (int)cand[k];
+                        bSame = bSame && d <= kTolerance && d >= -kTolerance;
+                    }
+                    if (bSame)
+                    {
+                        snprintf(szLike, sizeof(szLike), " (= %s %d)", bLevels ? "level" : "face", l);
+                    }
+                }
+                if (!szLike[0] && px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] == 255)
+                {
+                    snprintf(szLike, sizeof(szLike), " (= clear: pixel not drawn)");
+                }
+                // Not even the clear reached memory: the GPU's writes are not
+                // visible to the CPU at all. Cemu renders on the host and does
+                // not write targets back, so every case reads this there.
+                if (!szLike[0] && px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] == 0)
+                {
+                    snprintf(szLike, sizeof(szLike), " (= untouched memory: no write-back)");
+                }
+            }
+            nPass += bPass ? 1 : 0;
+            WHBLogPrintf("HL2U: gpu-readback: [%d] %s: got %u %u %u %u want %u %u %u %u %s%s", c,
+                         tc.m_pszName, px[0], px[1], px[2], px[3], tc.m_Expect[0], tc.m_Expect[1],
+                         tc.m_Expect[2], tc.m_Expect[3], bPass ? "PASS" : "FAIL", szLike);
+            OSSleepTicks(OSMillisecondsToTicks(3));
+        }
+        WHBLogPrintf("HL2U: gpu-readback: done, %d/%d pass", nPass, nRun);
+
+        if (hCubeRGBA.IsValid()) m_pTextureManager->FreeTexture(hCubeRGBA);
+        if (hCubeBC1.IsValid()) m_pTextureManager->FreeTexture(hCubeBC1);
+        if (hDXT5.IsValid()) m_pTextureManager->FreeTexture(hDXT5);
+        if (hDXT1.IsValid()) m_pTextureManager->FreeTexture(hDXT1);
+        if (hDXT3.IsValid()) m_pTextureManager->FreeTexture(hDXT3);
+        free(texWhite.surface.image);
+        free(texFlatNormal.surface.image);
         free(pVerts);
         free(pIndices);
     }

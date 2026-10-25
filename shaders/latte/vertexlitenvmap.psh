@@ -100,7 +100,7 @@
     6  x: ADD R10.x, R9.w, -R9.x
        y: ADD R10.y, R9.w, -R9.y
        z: ADD R10.z, R9.w, -R9.z
-       w: MULADD R10.w, R6.w, C2.y, C2.x
+       w: MULADD R10.w, R6.w, C2.y, C2.x VEC_120
     7  x: MULADD R9.x, R10.x, C2.z, R9.x
        y: MULADD R9.y, R10.y, C2.z, R9.y
        z: MULADD R9.z, R10.z, C2.z, R9.z

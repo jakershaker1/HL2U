@@ -358,5 +358,16 @@ def main():
     print('wrote 4 vertex and 3 pixel programs to', os.path.normpath(DIR))
 
 
+def legalise(names):
+    """Real hardware's ALU read-port rules, which Cemu does not enforce
+    (tools/latte_readport_check.py): bank swizzles, split groups, and
+    USES_WATERFALL on AR-indexed clauses."""
+    import sys as _sys
+    _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import latte_readport_check
+    latte_readport_check.fix_files([os.path.join(DIR, n) for n in names])
+
+
 if __name__ == '__main__':
     main()
+    legalise(['lmflashlight.vsh', 'lmflashlight.psh', 'lmflashlightwvt.psh', 'vlflashlight.psh'] + [n + '.vsh' for n in VL_VARIANTS])
