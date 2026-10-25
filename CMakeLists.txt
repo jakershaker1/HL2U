@@ -51,4 +51,28 @@ if(WIIU_BUILD)
                         -fno-isolate-erroneous-paths-attribute)
 endif()
 
+# HL2U: compile without strict aliasing, as upstream does.
+#
+# nillerusr's waf build passes -fno-strict-aliasing to every GCC/Clang target
+# (scripts/waifulib/compiler_optimizations.py, the 'gcc' row of the common
+# flags), and Valve's own PC builds were MSVC, which never assumes it. IVP and
+# Havana pun types everywhere: hk_Rigid_Body_Core::_get_spin() and
+# _get_linear_velocity() (ivp/havana/havok/hk_physics/physics.h:115-119)
+# return IVP_Core's IVP_U_Float_Point speeds as hk_Vector3&, hk_Matrix3 hands
+# out its rows as hk_Vector3 (hk_math/matrix3.inl:51-56), and IVP's own
+# vector classes cast between each other (ivu_linear.hxx). With -O2's
+# default -fstrict-aliasing GCC may reorder a load through one type past a
+# store through the other (which site miscompiles was not isolated). Every
+# prop_ragdoll (the d1_trainstation_03 mattresses, the dead citizen) then
+# spun at 2000-3600 deg/s and wandered hundreds of units, its ball-socket
+# joints pulled up to 17 units apart; with this flag the same ragdolls lie
+# where the map puts them, the mattresses' joints within 0.21 units.
+# -Wstrict-aliasing=2 over nilusr_ivp + nilusr_vphysics alone warns at about
+# 50 distinct header lines, included hundreds of times, and tier0/mathlib
+# (threadtools.h, vmatrix.h, vector4d.h) pun the same way, so this applies to
+# every target, like upstream.
+if(WIIU_BUILD)
+    add_compile_options(-fno-strict-aliasing)
+endif()
+
 add_subdirectory(engine_port)
