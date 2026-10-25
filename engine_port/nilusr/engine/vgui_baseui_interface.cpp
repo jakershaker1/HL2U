@@ -101,6 +101,11 @@
 #include "replay_internal.h"
 #endif
 
+#ifdef __WIIU__
+// HL2U: Frame.cpp - true when the key focus is in a dialog with an OK button
+bool HL2U_PadFrameWantsStart();
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -1578,6 +1583,16 @@ bool CEngineVGui::Key_Event( const InputEvent_t &event )
 		return true;
 #endif
 			   
+#ifdef __WIIU__
+	// HL2U: Start inside a dialog that has an OK button is that dialog's OK
+	// (Frame.cpp); it must not also toggle the game UI, which hid the whole
+	// menu and made the dialog throw its changes away (GameUIHidden closes it).
+	if ( bDown && code == KEY_XBUTTON_START && IsGameUIVisible() && HL2U_PadFrameWantsStart() )
+	{
+		return g_pMatSystemSurface && g_pMatSystemSurface->HandleInputEvent( event );
+	}
+#endif
+
 	// ESCAPE toggles game ui
 	if ( bDown && ( code == KEY_ESCAPE || code == KEY_XBUTTON_START || code == STEAMCONTROLLER_START) && !g_ClientDLL->HandleUiToggle() )
 	{

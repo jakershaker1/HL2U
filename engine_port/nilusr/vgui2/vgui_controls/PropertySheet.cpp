@@ -1378,81 +1378,10 @@ void PropertySheet::OnOpenContextMenu( KeyValues *params )
 }
 
 #ifdef __WIIU__
+#include <vgui_controls/Frame.h>
 #include <vgui_controls/Slider.h>
-#include <vgui_controls/ListPanel.h>
-#include <vgui_controls/SectionedListPanel.h>
-// HL2U: the controls a pad can land on in a PC property page, by position.
-// PC pages are tab-ordered only where the .res gives a tabPosition, and
-// sliders have none (a mouse drags them), so Tab never reaches them. A pad
-// has to be able to, so Up/Down pick the nearest control in that direction
-// on screen instead of walking the tab order.
-static void HL2U_CollectFocusable( Panel *pParent, CUtlVector< Panel * > &out )
-{
-	for ( int i = 0; i < pParent->GetChildCount(); i++ )
-	{
-		Panel *c = pParent->GetChild( i );
-		if ( !c || !c->IsVisible() || !c->IsEnabled() )
-			continue;
-		if ( dynamic_cast< Slider * >( c ) || dynamic_cast< ComboBox * >( c ) || dynamic_cast< ListPanel * >( c ) || dynamic_cast< SectionedListPanel * >( c ) )
-		{
-			out.AddToTail( c );
-			continue;
-		}
-		if ( dynamic_cast< Button * >( c ) )
-		{
-			out.AddToTail( c );
-			continue;
-		}
-		HL2U_CollectFocusable( c, out );
-	}
-}
-
-// dir: +1 down, -1 up. pFrom may be NULL (take the first/last in reading order).
-static bool HL2U_FocusByPosition( Panel *pPage, Panel *pFrom, int dir )
-{
-	CUtlVector< Panel * > list;
-	HL2U_CollectFocusable( pPage, list );
-	int fx = 0, fy = -100000 * dir;
-	if ( pFrom )
-	{
-		int x, y, w, h;
-		ipanel()->GetAbsPos( pFrom->GetVPanel(), x, y );
-		pFrom->GetSize( w, h );
-		fx = x + w / 2; fy = y + h / 2;
-	}
-	Panel *best = NULL;
-	int bestScore = 0x7fffffff;
-	for ( int i = 0; i < list.Count(); i++ )
-	{
-		Panel *c = list[i];
-		if ( c == pFrom )
-			continue;
-		int x, y, w, h;
-		ipanel()->GetAbsPos( c->GetVPanel(), x, y );
-		c->GetSize( w, h );
-		int cx = x + w / 2, cy = y + h / 2;
-		int dy = ( cy - fy ) * dir;
-		if ( dy < 3 )
-			continue;
-		int score = pFrom ? ( dy + 2 * abs( cx - fx ) ) : ( dy * 16 + cx ); // from nowhere: reading order
-		if ( score < bestScore ) { bestScore = score; best = c; }
-	}
-	if ( !best )
-		return false;
-	best->RequestFocus();
-	if ( SectionedListPanel *pSec = dynamic_cast< SectionedListPanel * >( best ) )
-	{
-		if ( pSec->GetSelectedItem() < 0 && pSec->GetItemCount() > 0 )
-			pSec->SetSelectedItem( pSec->GetItemIDFromRow( 0 ) );
-	}
-	// a list takes the pad with a row selected, so Up/Down/A have something to act on
-	if ( ListPanel *pList = dynamic_cast< ListPanel * >( best ) )
-	{
-		if ( pList->GetSelectedItemsCount() == 0 && pList->GetItemCount() > 0 )
-			pList->SetSingleSelectedItem( pList->GetItemIDFromRow( 0 ) );
-	}
-	return true;
-}
+// HL2U: HL2U_FocusByPosition (focus the nearest control up or down by screen
+// position) lives in Frame.cpp, shared with every pad-driven dialog.
 #endif
 
 //-----------------------------------------------------------------------------
@@ -1509,11 +1438,11 @@ void PropertySheet::OnKeyCodePressed(KeyCode code)
 			case KEY_XBUTTON_UP: case KEY_XSTICK1_UP: if ( !HL2U_FocusByPosition( pPage, pFocus, -1 ) ) pFocus->RequestFocusPrev(); break;
 			case KEY_XBUTTON_LEFT: case KEY_XSTICK1_LEFT:
 				// a slider: Left is down; a combo box: Up is the previous item
-				if ( ComboBox *pCombo = dynamic_cast< ComboBox * >( pFocus ) ) { int r = pCombo->GetActiveItem() - 1; if ( r >= 0 ) pCombo->ActivateItemByRow( r ); }
+				if ( HL2U_PadStep( pFocus, -1 ) ) {}
 				else PostMessage( pFocus, new KeyValues( "KeyCodeTyped", "code", (int)KEY_LEFT ) );
 				break;
 			default:
-				if ( ComboBox *pCombo = dynamic_cast< ComboBox * >( pFocus ) ) { int r = pCombo->GetActiveItem() + 1; if ( r < pCombo->GetItemCount() ) pCombo->ActivateItemByRow( r ); }
+				if ( HL2U_PadStep( pFocus, 1 ) ) {}
 				else PostMessage( pFocus, new KeyValues( "KeyCodeTyped", "code", (int)KEY_RIGHT ) );
 				break;
 			}

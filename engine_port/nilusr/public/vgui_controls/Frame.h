@@ -138,6 +138,10 @@ protected:
 	virtual void OnMousePressed(MouseCode code);
 	// Respond to Key typing
 	virtual void OnKeyCodeTyped(KeyCode code);
+#ifdef __WIIU__
+	// HL2U: pad navigation for every Frame (Frame.cpp)
+	virtual void OnKeyCodePressed(KeyCode code);
+#endif
 	virtual void OnKeyTyped(wchar_t unichar);
 	// Respond to Key releases
 	virtual void OnKeyCodeReleased(KeyCode code);
@@ -256,5 +260,17 @@ private:
 };
 
 } // namespace vgui
+
+#ifdef __WIIU__
+// HL2U: pad navigation helpers shared by Frame and PropertySheet (Frame.cpp).
+// Move the focus to the nearest focusable control below (dir +1) or above (-1)
+// pFrom inside pRoot; pFrom NULL starts from the first/last in reading order.
+bool HL2U_FocusByPosition( vgui::Panel *pRoot, vgui::Panel *pFrom, int dir );
+// True when the pad's Start belongs to the dialog that holds the key focus
+// (it presses that dialog's OK) instead of toggling the game UI.
+bool HL2U_PadFrameWantsStart();
+// Left (-1) / Right (+1) on a combo box or slider; false for any other control.
+bool HL2U_PadStep( vgui::Panel *pFocus, int dir );
+#endif
 
 #endif // VGUI_FRAME_H

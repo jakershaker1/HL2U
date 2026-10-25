@@ -443,6 +443,14 @@ void Button::OnSetFocus()
 //-----------------------------------------------------------------------------
 void Button::OnKillFocus()
 {
+#ifdef __WIIU__
+	// HL2U: a pad press that moves the focus (A on "Advanced..." opens a dialog,
+	// which takes it) is released somewhere else, so this button never saw the
+	// key up and kept BUTTON_KEY_DOWN. The next A or Start release that reached
+	// it after the dialog closed was then taken for its own click and reopened
+	// the dialog straight away.
+	_buttonFlags.ClearFlag( BUTTON_KEY_DOWN );
+#endif
 	InvalidateLayout(false);
 	BaseClass::OnKillFocus();
 }
