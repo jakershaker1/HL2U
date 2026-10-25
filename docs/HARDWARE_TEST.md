@@ -124,9 +124,10 @@ launching:
 /opt/devkitpro/tools/bin/udplogserver.exe
 ```
 
-There is **no log file on the SD card** today. If the console is not on the
-network, a crash leaves no record except what you saw on screen. Write down
-anything shown on the TV or GamePad, and photograph it.
+The SD card also gets the log: `sd:/wiiu/hl2u/hl2u_log.txt` (the previous
+run's is `hl2u_log_prev.txt`), pushed to the card every few lines and at once
+for breadcrumb, watchdog and crash lines. To drive and watch a running game
+from the PC, see section 9.
 
 ## 8. Known risks
 
@@ -135,3 +136,95 @@ anything shown on the TV or GamePad, and photograph it.
 - Cemu-only workarounds in [BUILD.md](BUILD.md) (`-fno-gcse` and friends, the
   `realloc` wrap) should be harmless on hardware, but are unproven there.
 - Real VPAD/KPAD input and the touch panel have not been run on hardware.
+
+## 9. Remote debug kit (a PC session drives the console)
+
+Everything here runs from a shell on the PC; nobody has to touch the console
+once HL2U is running. Console side: `engine_port/platform/wiiu/debugkit_wiiu.cpp`
+(remote console, watchdog, crash handler), `screenshot_wiiu.cpp` and
+`engine_port/src/engine/remote_debug.cpp` (the console commands). PC side:
+`tools/hw_*.py`, `tools/hw_run.sh`. The console's address comes from
+`HL2U_WIIU` (default 192.168.1.26). udplogserver must be running for
+`hw_run.sh` to show the log.
+
+| Tool | What it does |
+|------|--------------|
+| `sh tools/hw_run.sh [--map "d1_trainstation_02 engine"] [--tail S] [--until RE]` | Sends `build/engine_port/hl2u.wuhb` and follows the UDP log (builds nothing) |
+| `sh tools/hw_run.sh --restore-map` | Puts back the map line `--map` saved the first time |
+| `python tools/hw_cmd.py "sv_cheats 1" "noclip" [--wait S] [--until RE]` | Runs console commands, prints what the game logs |
+| `python tools/hw_cmd.py "!status"` | Heartbeat age, frame count, watchdog state, GPU timestamps |
+| `python tools/hw_shot.py [name] [--tv\|--drc] [--out DIR]` | TV and GamePad screenshots, streamed back mid-game, saved as .tga + .png |
+| `python tools/hw_shot.py name --ftp` | The game is not running: fetch `sd:/wiiu/hl2u/screenshots/name_*.tga` |
+| `python tools/hw_symbolize.py hl2u_log.txt [--elf ...]` | Hang/crash report addresses -> function, file:line |
+
+### 9.1 Getting a build onto the console (`hw_run.sh`)
+
+It picks the first way in that works:
+
+1. **rcon** - HL2U is already running (TCP 4406 answers). The bundle goes to
+   `sd:/wiiu/hl2u/hl2u_next.wuhb` over the remote console (`!put`), the map
+   line to `sd:/wiiu/hl2u/hl2u_map.txt` the same way, then `!launch` leaves
+   through Aroma's RPX loader (`RL_LaunchHomebrew`) into the new bundle.
+   `sd:/wiiu/apps/hl2u.wuhb`, the copy the HOME menu starts, is not changed:
+   the next launch from the menu runs the old build.
+2. **wiiload** - the console is at the menu (FTP answers) and
+   `wiiload.wps` is in Aroma's plugins. devkitPro's `wiiload` sends the
+   bundle; the plugin stores it as `sd:/wiiu/apps/wiiload1.tmp` (its own
+   temporary file) and starts it. Arguments are not passed to the app (the
+   plugin launches with the path only), so the map comes from
+   `hl2u_map.txt`: use `--map`, which writes it over FTP first. **Never test
+   port 4299 with a bare connect** (netcat, a socket probe): the plugin's
+   receive loop spins forever on a peer that closes without sending, and it
+   then accepts nothing until it is restarted by a reboot.
+3. **ftp** - the console is at the menu without Wiiload: the bundle
+   replaces `sd:/wiiu/apps/hl2u.wuhb` and someone has to start HL2U from the
+   menu. After that, every later run can go through (1).
+
+FTP (ftpiiu) only answers while the game is not running; the remote console
+only while it is.
+
+### 9.2 Remote console (TCP 4406)
+
+Lines sent to the port are console commands, appended to the engine's
+command buffer on the main thread (as if typed at the console); lines that
+arrive before the engine is up wait in a queue. Every log line goes back to
+every connected client, so a command's output arrives where it was sent.
+Peers outside 10/8, 172.16/12, 192.168/16, 169.254/16 and 127/8 are refused.
+The kit's own lines start with `!`: `!ping`, `!status`, `!shot`,
+`!put <bytes> <path>` (files under `wiiu/hl2u/` only), `!launch <path>`,
+`!quit` (the normal exit to the Wii U menu). Off: the word `norcon` in
+`hl2u_map.txt`, or `hl2u_rcon 0`.
+
+### 9.3 Screenshots
+
+`hl2u_screenshot [name] [tv|drc|both] [nosave] [nostream]` (or `!shot`)
+copies the TV and/or GamePad colour buffer after the frame (GX2CopySurface to
+a linear copy, GX2DrawDone, cache invalidate), writes
+`sd:/wiiu/hl2u/screenshots/<name>_tv.tga` / `_drc.tga` and streams them to
+the remote-console clients. Under Cemu the readback is impossible (render
+targets never reach emulated memory); the console says so in the log and
+`hw_shot.py` prints the reason.
+
+### 9.4 Watchdog and crash handler
+
+The main thread's heartbeat is every engine frame and every loading-screen
+update. No heartbeat for `hl2u_watchdog` seconds (default 10):
+`HL2U: watchdog: HANG` with the main thread's registers, its back chain (each
+frame's saved LR, with `OSGetSymbolName`), the last 24 log lines and the GPU's
+submitted/retired timestamps; a heartbeat afterwards logs `recovered` (a long
+level load can do this - the watchdog also logs the longest gap it has seen).
+Still none at `hl2u_watchdog_exit` seconds (default 30, 0 = never): the
+normal exit sequence runs from a thread on core 1 with the main thread
+suspended. DSI/ISI/program exceptions log the same report under
+`HL2U: crash:` and take the same way out. Turn them off with `nowatchdog` /
+`nocrashhandler` in `hl2u_map.txt`. Test them with `hl2u_debug_hang
+<seconds>|forever` and `hl2u_debug_crash [dsi|isi|program]`.
+
+Limits: if the GPU itself is hung the exit skips every GPU wait, but the OS
+may still be unable to take the foreground back, and then only a power-cycle
+helps. Under Cemu there are no exception callbacks (a crash becomes a hang the
+watchdog reports) and no system menu (the exit ends the process after 5 s).
+
+`tools/hw_symbolize.py` resolves the report with the build's `.elf`; it
+corrects for an image loaded away from its link address using the report's
+`HL2U: dbg: anchor` line. Use the `.elf` of the build that ran.

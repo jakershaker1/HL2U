@@ -72,6 +72,27 @@ void HL2U_LogFlush(void);
 // thread and the main thread's next HL2U_ProcessSystemMessages does the exit.
 void HL2U_ProcessSystemMessages(void);
 void HL2U_ExitToSystemMenu(const char* pszWhy) __attribute__((noreturn));
+
+// HL2U: the remote debug kit's ways out (platform_wiiu.cpp, "ProcUI").
+//
+// HL2U_EmergencyExit - the same exit as HL2U_ExitToSystemMenu, run on the
+// CALLING thread whatever it is, for when the main thread cannot run it (hung
+// or crashed). Call it from a thread on core 1 (ProcUI's core): the debug
+// kit's exit thread. bGpuHung skips every step that waits for the GPU
+// (GX2DrawDone, WHBGfxShutdown). Never returns.
+//
+// HL2U_RelaunchHomebrew - main thread only: leave through Aroma's RPX loader
+// (RL_LaunchHomebrew) with the bundle at pszSdPath, a path relative to the
+// SD root ("wiiu/hl2u/hl2u_next.wuhb"), instead of SYSLaunchMenu. Returns
+// 0, having done nothing, when the loader is not there (Cemu, no Aroma);
+// otherwise it does not return.
+//
+// HL2U_LogSetEmergency - from now on the log sinks take their locks with a
+// timeout and write without them if it runs out, so a thread that died
+// holding one cannot silence the hang/crash report.
+void HL2U_EmergencyExit(const char* pszWhy, int bGpuHung) __attribute__((noreturn));
+int HL2U_RelaunchHomebrew(const char* pszSdPath);
+void HL2U_LogSetEmergency(void);
 #ifdef __cplusplus
 }
 #endif
@@ -166,5 +187,63 @@ bool isFrameDumpPending();
 void beginFrame();
 void clearScreens(float r, float g, float b, float a);
 void endFrame();
+
+//------------------------------------------------------------------------------
+// HL2U: the remote debug kit (docs/HARDWARE_TEST.md section 9): what lets a
+// session on the PC drive and watch the console without anyone's hands.
+//
+// debugkit_wiiu.cpp
+//   - Remote console: a TCP listener on port 4406 (its own thread, core 2)
+//     that accepts private-LAN peers only. Each text line it receives is a
+//     console command, run on the MAIN thread by pumpRemoteCommands() (from
+//     HL2U_ProcessSystemMessages, i.e. every frame and every loading-screen
+//     pump) through the handler setRemoteCommandHandler() installed - the
+//     engine's command buffer (src/engine/remote_debug.cpp). Lines received
+//     before that are queued. Every log line goes back to every connected
+//     client, so a command's output arrives on the socket that sent it. Lines
+//     starting with '!' are the kit's own (see debugkit_wiiu.cpp): !ping,
+//     !status, !shot, !put (write a file under sd:/wiiu/hl2u/), !launch.
+//     The words "norcon" / "nowatchdog" / "nocrashhandler" in hl2u_map.txt
+//     turn the three parts off; the ConVar hl2u_rcon does at run time.
+//   - Watchdog: a thread on core 0 watching debugHeartbeat(). No heartbeat
+//     for hl2u_watchdog seconds (default 10) logs "HL2U: watchdog: HANG"
+//     with the main thread's registers and back chain, the last log lines
+//     and the GPU's timestamps; still none at hl2u_watchdog_exit seconds
+//     (default 30, 0 = never) leaves to the Wii U menu (HL2U_EmergencyExit).
+//   - Crash handler: DSI/ISI/program exceptions log the same report and take
+//     the same way out.
+// screenshot_wiiu.cpp
+//   - requestScreenshot(): after the frame (onFrameComplete, from Present)
+//     the TV and/or GamePad colour buffers are copied to linear memory, read
+//     back, and written as .tga to sd:/wiiu/hl2u/screenshots/ and/or sent to
+//     the remote-console clients (remoteSendBlob).
+//------------------------------------------------------------------------------
+void debugKitInit();
+void debugHeartbeat();
+void setRemoteCommandHandler(void (*pfnExecute)(const char* pszLine));
+void pumpRemoteCommands();
+void setRemoteConsoleEnabled(bool bEnabled);
+void setWatchdog(int nHangSeconds, int nExitSeconds);
+void watchdogPause(bool bPaused);
+
+// Queue pData (nBytes, from malloc) for every connected client, framed as
+// "\x01HL2U-BLOB <bytes> <name>\n" followed by the bytes. Takes ownership:
+// the kit frees it once sent. False (and freed) when nobody is connected.
+bool remoteSendBlob(const char* pszName, void* pData, uint32_t nBytes);
+int remoteClientCount();
+
+enum {
+    kScreenshotTV     = 1 << 0,
+    kScreenshotDRC    = 1 << 1,
+    kScreenshotSave   = 1 << 2,   // write sd:/wiiu/hl2u/screenshots/<name>_{tv,drc}.tga
+    kScreenshotStream = 1 << 3,   // send to the remote-console clients
+};
+// Any thread. pszName NULL or empty picks "shot<n>". False if one is pending.
+bool requestScreenshot(const char* pszName, unsigned nFlags);
+// The frame is complete and not yet swapped (Present; endFrame on the port's
+// own path). Main thread.
+void onFrameComplete();
+// The watchdog's frame counter (onFrameComplete calls it; !status reports it).
+void debugFrameTick();
 
 }

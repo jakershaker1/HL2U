@@ -34,6 +34,7 @@
 #include <proc_ui/procui.h>
 #include <sndcore2/core.h>
 #include <sysapp/launch.h>
+#include <coreinit/dynload.h>   // HL2U: RL_LaunchHomebrew (HL2U_RelaunchHomebrew)
 
 #include <malloc.h>
 #include <stdarg.h>
@@ -109,9 +110,36 @@ void LogFileSyncLocked() {
     g_LogLastSync = OSGetTime();
 }
 
+// HL2U: the debug kit's emergency mode (HL2U_LogSetEmergency). Once set, a
+// sink lock that is not free within 200 ms is skipped: the thread holding it
+// may be the one that hung or crashed, and the report matters more than a
+// torn line.
+volatile bool g_bLogEmergency = false;
+
+bool LockLog(OSFastMutex* pMutex) {
+    if (!g_bLogEmergency) {
+        OSFastMutex_Lock(pMutex);
+        return true;
+    }
+    for (int i = 0; i < 200; ++i) {
+        if (OSFastMutex_TryLock(pMutex)) {
+            return true;
+        }
+        OSSleepTicks(OSMillisecondsToTicks(1));
+    }
+    return false;
+}
+
+void UnlockLog(OSFastMutex* pMutex, bool bLocked) {
+    if (bLocked) {
+        OSFastMutex_Unlock(pMutex);
+    }
+}
+
 bool IsBreadcrumb(const char* pszMsg) {
     return strstr(pszMsg, "TRACEINIT") || strstr(pszMsg, "HL2U: net") ||
-           strstr(pszMsg, "HL2U: gpu") ||
+           strstr(pszMsg, "HL2U: gpu") || strstr(pszMsg, "HL2U: watchdog") ||
+           strstr(pszMsg, "HL2U: crash") || strstr(pszMsg, "HL2U: rcon") ||
            strstr(pszMsg, "WARNING") || strstr(pszMsg, "FATAL") ||
            strstr(pszMsg, "Sys_Error");
 }
@@ -133,7 +161,7 @@ void SdLogHandler(const char* pszMsg) {
     }
     szLine[o] = '\0';
 
-    OSFastMutex_Lock(&g_LogFileMutex);
+    const bool bLocked = LockLog(&g_LogFileMutex);
     if (g_pLogFile) {
         fputs(szLine, g_pLogFile);
         if (o == 0 || szLine[o - 1] != '\n') {
@@ -149,7 +177,7 @@ void SdLogHandler(const char* pszMsg) {
             g_nLogLinesSinceFlush = 0;
         }
     }
-    OSFastMutex_Unlock(&g_LogFileMutex);
+    UnlockLog(&g_LogFileMutex, bLocked);
 }
 
 void OpenSdLog() {
@@ -183,12 +211,12 @@ void CloseSdLog() {
         return;
     }
     WHBRemoveLogHandler(SdLogHandler);
-    OSFastMutex_Lock(&g_LogFileMutex);
+    const bool bLocked = LockLog(&g_LogFileMutex);
     FILE* pFile = g_pLogFile;
     g_pLogFile = NULL;
     fflush(pFile);
     fclose(pFile);
-    OSFastMutex_Unlock(&g_LogFileMutex);
+    UnlockLog(&g_LogFileMutex, bLocked);
 }
 
 //------------------------------------------------------------------------------
@@ -231,16 +259,16 @@ void UdpLogHandler(const char* pszMsg) {
     if (!pszMsg) {
         return;
     }
-    OSFastMutex_Lock(&g_UdpMutex);
+    const bool bLocked = LockLog(&g_UdpMutex);
     if (g_nUdpSocket < 0) {
         // Dead since a failed send; try again at most once a second.
         if (OSTicksToMilliseconds(OSGetTime() - g_UdpLastReopen) < 1000) {
-            OSFastMutex_Unlock(&g_UdpMutex);
+            UnlockLog(&g_UdpMutex, bLocked);
             return;
         }
         g_UdpLastReopen = OSGetTime();
         if (!UdpOpenLocked()) {
-            OSFastMutex_Unlock(&g_UdpMutex);
+            UnlockLog(&g_UdpMutex, bLocked);
             return;
         }
         ++g_nUdpReopens;
@@ -270,7 +298,7 @@ void UdpLogHandler(const char* pszMsg) {
         g_nUdpSocket = -1;
         g_UdpLastReopen = OSGetTime();
     }
-    OSFastMutex_Unlock(&g_UdpMutex);
+    UnlockLog(&g_UdpMutex, bLocked);
 }
 
 void UdpLogInit() {
@@ -293,12 +321,12 @@ void UdpLogDeinit() {
         return;
     }
     WHBRemoveLogHandler(UdpLogHandler);
-    OSFastMutex_Lock(&g_UdpMutex);
+    const bool bLocked = LockLog(&g_UdpMutex);
     if (g_nUdpSocket >= 0) {
         close(g_nUdpSocket);
         g_nUdpSocket = -1;
     }
-    OSFastMutex_Unlock(&g_UdpMutex);
+    UnlockLog(&g_UdpMutex, bLocked);
     g_bUdpUp = false;
 }
 
@@ -339,11 +367,15 @@ extern "C" void HL2U_LogFlush(void) {
     if (!g_pLogFile) {
         return;
     }
-    OSFastMutex_Lock(&g_LogFileMutex);
+    const bool bLocked = LockLog(&g_LogFileMutex);
     if (g_pLogFile) {
         LogFileSyncLocked();
     }
-    OSFastMutex_Unlock(&g_LogFileMutex);
+    UnlockLog(&g_LogFileMutex, bLocked);
+}
+
+extern "C" void HL2U_LogSetEmergency(void) {
+    g_bLogEmergency = true;
 }
 
 //------------------------------------------------------------------------------
@@ -417,6 +449,7 @@ bool IsHBLTitle(uint64_t nTitle) {
 
 uint32_t ProcReleaseCallback(void*) {
     g_ReleaseTime = OSGetTime();
+    wiiu::watchdogPause(true);   // HL2U: the pump blocks in the background
     HL2U_LogPrintf("HL2U: procui: release foreground (HOME menu or exit): pausing audio; "
                    "WHBGfx frees its MEM1/foreground buffers\n");
     if (g_pfnReleaseHook) {
@@ -435,6 +468,7 @@ uint32_t ProcAcquireCallback(void*) {
     if (g_pfnAcquireHook) {
         g_pfnAcquireHook();
     }
+    wiiu::watchdogPause(false);
     HL2U_LogFlush();
     return 0;
 }
@@ -514,9 +548,18 @@ bool PumpProcUI() {
     }
 }
 
-// Release the foreground the way the OS wants it gone, from the main thread.
+// HL2U: what asks the OS for the foreground: SYSLaunchMenu, or the RPX
+// loader's relaunch (HL2U_RelaunchHomebrew). Returns false if it could not.
+typedef bool (*LaunchFn)();
+bool LaunchMenu() {
+    SYSLaunchMenu();
+    return true;
+}
+
+// Release the foreground the way the OS wants it gone, from the main thread
+// (or the debug kit's exit thread on the main core, HL2U_EmergencyExit).
 // Ends with ProcUI shut down. WHBGfx is still to be shut down by the caller.
-void LeaveForeground(const char* pszWhy) {
+void LeaveForeground(const char* pszWhy, LaunchFn pfnLaunch = LaunchMenu) {
     if (g_bProcUIDone) {
         HL2U_LogPrintf("HL2U: procui: quit (%s): the OS already ended ProcUI\n", pszWhy);
         HL2U_LogFlush();
@@ -530,9 +573,12 @@ void LeaveForeground(const char* pszWhy) {
         EndProcUI("quit under the Homebrew Launcher");
         return;
     }
-    HL2U_LogPrintf("HL2U: procui: quit (%s): SYSLaunchMenu; pumping ProcUI until EXITING\n", pszWhy);
+    HL2U_LogPrintf("HL2U: procui: quit (%s): %s; pumping ProcUI until EXITING\n", pszWhy,
+                   pfnLaunch == LaunchMenu ? "SYSLaunchMenu" : "relaunch");
     HL2U_LogFlush();
-    SYSLaunchMenu();
+    if (!pfnLaunch()) {
+        SYSLaunchMenu();
+    }
     const OSTime start = OSGetTime();
     OSTime lastLog = start;
     while (PumpProcUI()) {
@@ -563,6 +609,8 @@ void LeaveForeground(const char* pszWhy) {
     HL2U_LogFlush();
 }
 
+void RunExit(const char* pszWhy, bool bGpuHung, LaunchFn pfnLaunch) __attribute__((noreturn));
+
 } // namespace
 
 extern "C" void HL2U_ExitToSystemMenu(const char* pszWhy) {
@@ -590,6 +638,15 @@ extern "C" void HL2U_ExitToSystemMenu(const char* pszWhy) {
         }
     }
 
+    RunExit(pszWhy, false, LaunchMenu);
+}
+
+namespace {
+
+// HL2U: the exit itself, on whatever thread calls it (the main thread, or
+// the debug kit's exit thread on the main core). bGpuHung: a hang report
+// found the GPU not retiring, so nothing here may wait for it.
+void RunExit(const char* pszWhy, bool bGpuHung, LaunchFn pfnLaunch) {
     if (g_bExitInProgress) {
         // Something failed inside the exit itself; just end the process.
         HL2U_LogPrintf("HL2U: procui: quit (%s) re-entered during the exit; _exit now\n", pszWhy);
@@ -597,12 +654,16 @@ extern "C" void HL2U_ExitToSystemMenu(const char* pszWhy) {
         _exit(1);
     }
     g_bExitInProgress = true;
+    wiiu::watchdogPause(true);
 
-    HL2U_LogPrintf("HL2U: procui: quit (%s): begin\n", pszWhy);
+    HL2U_LogPrintf("HL2U: procui: quit (%s): begin%s\n", pszWhy,
+                   bGpuHung ? " (GPU hung: no GPU waits)" : "");
     HL2U_LogFlush();
 
     // 1. Audio: the engine's device stops its voices, then AX goes down.
-    if (g_pfnQuitHook) {
+    // HL2U: not the engine's half in an emergency exit - it takes the sound
+    // system's locks, which the hung or crashed thread may hold.
+    if (g_pfnQuitHook && !g_bLogEmergency) {
         g_pfnQuitHook();
     }
     if (AXIsInit()) {
@@ -613,18 +674,21 @@ extern "C" void HL2U_ExitToSystemMenu(const char* pszWhy) {
 
     // 2. The GPU finishes what it has - unless the OS has already taken
     // the foreground (an exit from the HOME menu), and the GPU with it.
-    if (!g_bProcUIDone) {
+    if (!g_bProcUIDone && !bGpuHung) {
         GX2DrawDone();
         HL2U_LogPrintf("HL2U: procui: quit (%s): GPU idle\n", pszWhy);
         HL2U_LogFlush();
     }
 
     // 3. The foreground goes back to the OS (SYSLaunchMenu -> release -> exit).
-    LeaveForeground(pszWhy);
+    LeaveForeground(pszWhy, pfnLaunch);
 
-    // 4. Then, with nothing on screen of ours, the libraries.
-    WHBGfxShutdown();
-    HL2U_LogPrintf("HL2U: procui: quit (%s): WHBGfx shut down\n", pszWhy);
+    // 4. Then, with nothing on screen of ours, the libraries. GX2Shutdown
+    // waits for the GPU, so a hung one is left to the process exit.
+    if (!bGpuHung) {
+        WHBGfxShutdown();
+        HL2U_LogPrintf("HL2U: procui: quit (%s): WHBGfx shut down\n", pszWhy);
+    }
     WHBProcShutdown();
     HL2U_LogPrintf("HL2U: procui: quit (%s): ending the process\n", pszWhy);
     CloseSdLog();
@@ -637,10 +701,61 @@ extern "C" void HL2U_ExitToSystemMenu(const char* pszWhy) {
     _exit(0);
 }
 
+// HL2U: HL2U_RelaunchHomebrew's launcher: Aroma's RPX loader, looked up at
+// run time (the module is "homebrew_rpx_loader", librpxloader's
+// RPXLoader_LaunchHomebrew is a thin wrapper over its RL_LaunchHomebrew).
+typedef int (*RLLaunchHomebrewFn)(const char* pszBundlePath);
+RLLaunchHomebrewFn g_pfnRLLaunch = NULL;
+char g_szRelaunchPath[256] = { 0 };
+
+bool LaunchHomebrew() {
+    const int nStatus = g_pfnRLLaunch ? g_pfnRLLaunch(g_szRelaunchPath) : -1;
+    HL2U_LogPrintf("HL2U: procui: RL_LaunchHomebrew(%s) = %d%s\n", g_szRelaunchPath, nStatus,
+                   nStatus == 0 ? "" : " - falling back to SYSLaunchMenu");
+    HL2U_LogFlush();
+    return nStatus == 0;
+}
+
+} // namespace
+
+extern "C" void HL2U_EmergencyExit(const char* pszWhy, int bGpuHung) {
+    if (!pszWhy) {
+        pszWhy = "emergency";
+    }
+    HL2U_LogSetEmergency();
+    if (!g_pMainThread) {
+        _exit(1);
+    }
+    RunExit(pszWhy, bGpuHung != 0, LaunchMenu);
+}
+
+extern "C" int HL2U_RelaunchHomebrew(const char* pszSdPath) {
+    if (!pszSdPath || !pszSdPath[0] || !OnMainThread() || g_bExitInProgress) {
+        return 0;
+    }
+    OSDynLoad_Module hModule = NULL;
+    void* pfn = NULL;
+    if (OSDynLoad_Acquire("homebrew_rpx_loader", &hModule) != OS_DYNLOAD_OK ||
+        OSDynLoad_FindExport(hModule, OS_DYNLOAD_EXPORT_FUNC, "RL_LaunchHomebrew", &pfn) !=
+            OS_DYNLOAD_OK || !pfn) {
+        HL2U_LogPrintf("HL2U: procui: relaunch %s: Aroma's RPX loader (homebrew_rpx_loader / "
+                       "RL_LaunchHomebrew) is not there; not leaving\n", pszSdPath);
+        return 0;
+    }
+    g_pfnRLLaunch = (RLLaunchHomebrewFn)pfn;
+    strncpy(g_szRelaunchPath, pszSdPath, sizeof(g_szRelaunchPath) - 1);
+    RunExit("relaunch", false, LaunchHomebrew);
+    return 1;
+}
+
 extern "C" void HL2U_ProcessSystemMessages(void) {
     if (!OnMainThread() || g_bExitInProgress) {
         return;
     }
+    // HL2U: the debug kit - the watchdog's heartbeat, and the remote
+    // console's queued commands run here, on the main thread.
+    wiiu::debugHeartbeat();
+    wiiu::pumpRemoteCommands();
     if (g_pszExitPending) {
         HL2U_ExitToSystemMenu(g_pszExitPending);
     }
@@ -675,6 +790,7 @@ bool init() {
     WHBProcInit();
     OpenSdLog();
     RegisterProcCallbacks();   // HL2U: ProcUI section above
+    debugKitInit();            // HL2U: remote console, watchdog, crash handler
 
     if (!WHBGfxInit()) {
         WHBLogPrintf("HL2U: WHBGfxInit failed.");
@@ -718,6 +834,10 @@ bool isRunning() {
     // does nothing and looks broken, which is worse than not having it.
     // HL2U: through PumpProcUI, which remembers that ProcUI has ended rather
     // than pump a queue that WHBProcIsRunning has already shut down.
+    // HL2U: the port's own loop has no HL2U_ProcessSystemMessages; this is
+    // its once-a-frame main-thread point for the debug kit.
+    debugHeartbeat();
+    pumpRemoteCommands();
     return PumpProcUI() && !g_bExitRequested;
 }
 
@@ -1070,6 +1190,7 @@ void endFrame() {
         g_bFrameDumpPending = false;
     }
 
+    onFrameComplete();   // HL2U: debug kit screenshots (screenshot_wiiu.cpp)
     WHBGfxFinishRender();
 }
 

@@ -103,6 +103,10 @@ if(HL2U_USE_VENDORED_NILUSR)
             src/engine/gameui_host.cpp
             src/engine/drc_panel.cpp
             src/engine/debug_overlay.cpp
+            # The remote debug kit's engine half (docs/HARDWARE_TEST.md 9):
+            # the remote console's command handler, hl2u_screenshot and the
+            # watchdog ConVars. The rest is platform/wiiu/debugkit_wiiu.cpp.
+            src/engine/remote_debug.cpp
 
             # The port's two CAppSystemGroups (docs/ENGINE_BRINGUP.md section
             # 9.4 task 2): main() starts them instead of calling Connect/Init
@@ -426,6 +430,11 @@ if(HL2U_USE_VENDORED_NILUSR)
             # Minimal IInputSystem. vguimatsurface dereferences g_pInputSystem
             # unconditionally every frame; Source's real one is SDL-based.
             platform/wiiu/inputsystem_wiiu.cpp
+            # The remote debug kit (platform_wiiu.h; docs/HARDWARE_TEST.md
+            # section 9): remote console on TCP 4406, hang watchdog, crash
+            # handler, and TV/GamePad screenshots.
+            platform/wiiu/debugkit_wiiu.cpp
+            platform/wiiu/screenshot_wiiu.cpp
             # Valve's button/axis name tables, for the four name functions of
             # IInputSystem. The rest of nilusr/inputsystem is the SDL/Win32
             # input system this library replaces.

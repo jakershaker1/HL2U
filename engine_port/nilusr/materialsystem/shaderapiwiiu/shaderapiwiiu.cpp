@@ -57,6 +57,7 @@
 #include <gx2/texture.h>
 #include <gx2/sampler.h>
 #include <malloc.h>                                     // memalign (GPU self-test)
+namespace wiiu { void onFrameComplete(); }              // HL2U: debug kit (platform_wiiu.h)
 #if HL2U_GPU_DEBUG
 // gpu-readback probes (shaders/latte/dbg_*.?sh), loaded only by the self-test.
 #include "shaders/dbg_alu_gsh.h"
@@ -712,6 +713,7 @@ public:
         {
             m_pFramebuffer->EndFrame();
         }
+        wiiu::onFrameComplete();    // HL2U: debug kit screenshots (platform/wiiu/screenshot_wiiu.cpp)
         gx2::GpuDebugBeforeSwap();
         WHBGfxFinishRender();
         gx2::GpuDebugAfterSwap();
