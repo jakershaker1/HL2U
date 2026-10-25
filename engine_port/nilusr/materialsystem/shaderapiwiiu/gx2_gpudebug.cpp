@@ -135,6 +135,15 @@ namespace gx2
         s_nStaticIndex = -1;
         s_nSnapshot = -1;
 
+        // The first draws of the run say they were issued before the wait:
+        // if the CPU stops inside GX2 rather than the GPU stopping, the log
+        // shows which call never returned.
+        if (s_nFrame < 2 && s_nDrawsThisFrame <= 12)
+        {
+            WHBLogPrintf("HL2U: gpu: f%u d%u %s n=%u issued, waiting", s_nFrame,
+                         s_nDrawsThisFrame, pszWhat, nCount);
+        }
+
         OSTime submitted, retired;
         if (WaitRetired(kDrawTimeoutMs, &submitted, &retired))
         {

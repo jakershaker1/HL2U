@@ -130,12 +130,17 @@ namespace gx2
         //
         // WHBGfx builds its TV depth buffer FLOAT_R32 - no stencil bits - and
         // Source expects an 8-bit stencil on the back buffer (D3DFMT_D24S8 in
-        // shaderapidx9). A D24S8 surface of the same size is the same 32 bits
-        // per pixel in the same tiled layout, so it is laid over the TV depth
-        // buffer's memory, which nothing else uses once this exists: no extra
-        // allocation. GX2 computes both layouts; if they ever disagree (size,
-        // or the image is not aligned for the new one) the surface gets its
-        // own memory instead and the cost is logged.
+        // shaderapidx9), so the back buffer gets a D24S8 depth-stencil of its
+        // own, in its own memory.
+        //
+        // HL2U: it used to be laid over the TV depth buffer's MEM1 (same size,
+        // same tiled layout, no extra allocation). That memory stays bound as
+        // FLOAT_R32 in WHBGfx's TV context state, which every clear and copy
+        // restores, so the depth block saw one surface through two formats
+        // and two sets of DB registers; and WHBGfx frees and reallocates it
+        // across a ProcUI release. The first real draw on the console hung
+        // right after the first clear of that alias. 3.5 MiB of MEM2 buys a
+        // surface nothing else touches.
         //--------------------------------------------------------------------
         const GX2Surface& tvDepth = m_pDepthBuffer->surface;
         if (DepthFormatHasStencil((uint32_t)tvDepth.format))
@@ -158,15 +163,7 @@ namespace gx2
             db.surface.tileMode = GX2_TILE_MODE_DEFAULT;
             GX2CalcSurfaceSizeAndAlignment(&db.surface);
 
-            const bool bFits =
-                db.surface.imageSize <= tvDepth.imageSize &&
-                db.surface.alignment != 0 &&
-                ((uintptr_t)tvDepth.image % db.surface.alignment) == 0;
-            if (bFits)
-            {
-                db.surface.image = tvDepth.image;
-            }
-            else
+            const bool bFits = false;   // never alias the TV depth memory (above)
             {
                 m_pBackDepthOwnedImage = memalign(db.surface.alignment, db.surface.imageSize);
                 if (!m_pBackDepthOwnedImage)
@@ -894,17 +891,6 @@ namespace gx2
         if (!m_bInitialized || m_bInFrame)
         {
             return;
-        }
-
-        // The back buffer's D24S8 view borrows the TV depth buffer's MEM1.
-        // WHBGfx frees and reallocates MEM1 when ProcUI releases and
-        // re-acquires the foreground (HOME menu), so follow the image if it
-        // moved rather than keep rendering into memory WHBGfx gave away.
-        if (m_pBackDepth == &m_BackDepthStencil && !m_pBackDepthOwnedImage &&
-            m_pDepthBuffer && m_BackDepthStencil.surface.image != m_pDepthBuffer->surface.image)
-        {
-            m_BackDepthStencil.surface.image = m_pDepthBuffer->surface.image;
-            GX2InitDepthBufferRegs(&m_BackDepthStencil);
         }
 
         WHBGfxBeginRenderTV();

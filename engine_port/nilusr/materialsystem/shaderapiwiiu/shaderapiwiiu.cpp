@@ -48,6 +48,7 @@
 #include "mathlib/vmatrix.h"
 
 #include <gx2/draw.h>
+#include <coreinit/thread.h>
 #include <coreinit/time.h>
 #include <gx2/clear.h>
 #include <gx2/surface.h>
@@ -3200,30 +3201,115 @@ private:
         const uint32_t hVertexLit = gx2::HashShaderName("wiiu_vertexlit_vs");
         const uint32_t hLightmapped = gx2::HashShaderName("wiiu_lightmapped_vs");
 
+        // How each case draws. The first block isolates program and texture
+        // into a small offscreen target; the second walks towards the first
+        // real draw of the engine path (__background: the sprite program,
+        // a tiled DXT1, the 1280x720 TV colour buffer, the back buffer's
+        // depth-stencil, snapshot 0's registers, a dynamic-mesh page) one
+        // condition at a time.
+        enum { TARGET_SMALL = 0, TARGET_TV };
+        enum { DEPTH_CONTEXT = 0, DEPTH_OWN, DEPTH_ALIAS };
         struct Test_t
         {
             const char* m_pszName;
             const gx2::CGX2Program* m_pProgram;
             const GX2Texture* m_pTexture;
+            int m_nTarget;
+            int m_nDepth;              // what is bound as the depth buffer
+            bool m_bDepthTest;         // test + write, LESS
+            bool m_bAliasClearFirst;   // the old start-up sequence: clear the alias, restore context
+            bool m_bSnapshot0;         // snapshot 0's registers + the +0.5 viewport
+            bool m_bMeshPage;          // a quad from deep inside a 1 MiB page, like a dynamic mesh
         };
+        const gx2::CGX2Program* pSprite1 = m_ProgramCache.Resolve(hSprite, 1, 0);
         const Test_t tests[] =
         {
-            { "clear only", NULL, NULL },
-            { "debug_pos_col, no texture", bPosCol ? &progPosCol : NULL, NULL },
-            { "debug_textured, RGBA8 linear", bTextured ? &progTextured : NULL, &texLinRGBA },
-            { "debug_textured, RGBA8 tiled", bTextured ? &progTextured : NULL, &texTiledRGBA },
-            { "debug_textured, DXT1 tiled (staged upload)", bTextured ? &progTextured : NULL, pTiledBC1 },
-            { "sprite s0, RGBA8 linear", m_ProgramCache.Resolve(hSprite, 0, 0), &texLinRGBA },
-            { "sprite s1, RGBA8 linear", m_ProgramCache.Resolve(hSprite, 1, 0), &texLinRGBA },
-            { "sprite s1, DXT1 tiled", m_ProgramCache.Resolve(hSprite, 1, 0), pTiledBC1 },
-            { "textured_vs s0, RGBA8 linear", m_ProgramCache.Resolve(hTextured, 0, 0), &texLinRGBA },
-            { "lightmapped s0, RGBA8 linear", m_ProgramCache.Resolve(hLightmapped, 0, 0), &texLinRGBA },
-            { "vertexlit s0, RGBA8 linear", m_ProgramCache.Resolve(hVertexLit, 0, 0), &texLinRGBA },
-            // Last: the layout every DXT texture used to be drawn with.
-            { "debug_textured, DXT1 LINEAR (old layout)", bTextured ? &progTextured : NULL, &texLinBC1 },
-            { "sprite s1, DXT1 LINEAR (old layout)", m_ProgramCache.Resolve(hSprite, 1, 0), &texLinBC1 },
+            { "clear only", NULL, NULL, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "debug_pos_col, no texture", bPosCol ? &progPosCol : NULL, NULL, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "debug_textured, RGBA8 linear", bTextured ? &progTextured : NULL, &texLinRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "debug_textured, RGBA8 tiled", bTextured ? &progTextured : NULL, &texTiledRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "debug_textured, DXT1 tiled (staged upload)", bTextured ? &progTextured : NULL, pTiledBC1, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "sprite s0, RGBA8 linear", m_ProgramCache.Resolve(hSprite, 0, 0), &texLinRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "sprite s1, RGBA8 linear", pSprite1, &texLinRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "sprite s1, DXT1 tiled", pSprite1, pTiledBC1, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "textured_vs s0, RGBA8 linear", m_ProgramCache.Resolve(hTextured, 0, 0), &texLinRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "lightmapped s0, RGBA8 linear", m_ProgramCache.Resolve(hLightmapped, 0, 0), &texLinRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "vertexlit s0, RGBA8 linear", m_ProgramCache.Resolve(hVertexLit, 0, 0), &texLinRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "debug_textured, DXT1 LINEAR (old layout)", bTextured ? &progTextured : NULL, &texLinBC1, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "sprite s1, DXT1 LINEAR (old layout)", pSprite1, &texLinBC1, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            // Towards the real draw.
+            { "sprite s1 DXT1 -> TV colour, WHBGfx depth", pSprite1, pTiledBC1, TARGET_TV, DEPTH_CONTEXT, false, false, false, false },
+            { "  + own D24S8 bound, depth off", pSprite1, pTiledBC1, TARGET_TV, DEPTH_OWN, false, false, false, false },
+            { "  + own D24S8, depth test+write", pSprite1, pTiledBC1, TARGET_TV, DEPTH_OWN, true, false, false, false },
+            { "  + own D24S8, snapshot 0 state", pSprite1, pTiledBC1, TARGET_TV, DEPTH_OWN, false, false, true, false },
+            { "  + own D24S8, snapshot 0, mesh page", pSprite1, pTiledBC1, TARGET_TV, DEPTH_OWN, false, false, true, true },
+            { "  TV, snapshot 0, mesh page, WHBGfx depth", pSprite1, pTiledBC1, TARGET_TV, DEPTH_CONTEXT, false, false, true, true },
+            // The old layout last: the D24S8 laid over WHBGfx's TV depth memory.
+            { "OLD alias D24S8 bound, depth off", pSprite1, pTiledBC1, TARGET_TV, DEPTH_ALIAS, false, false, false, false },
+            { "OLD alias D24S8, depth test+write", pSprite1, pTiledBC1, TARGET_TV, DEPTH_ALIAS, true, false, false, false },
+            { "OLD start-up: clear alias, restore context, snapshot 0, mesh page", pSprite1, pTiledBC1, TARGET_TV, DEPTH_CONTEXT, false, true, true, true },
         };
         const int nTests = (int)(sizeof(tests) / sizeof(tests[0]));
+
+        // The old aliased depth-stencil, rebuilt the way gx2_framebuffer.cpp
+        // used to build it, for the last cases only.
+        GX2DepthBuffer alias;
+        memset(&alias, 0, sizeof(alias));
+        const GX2DepthBuffer* pTVDepth = WHBGfxGetTVDepthBuffer();
+        if (pTVDepth)
+        {
+            alias.surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+            alias.surface.width = pTVDepth->surface.width;
+            alias.surface.height = pTVDepth->surface.height;
+            alias.surface.depth = 1;
+            alias.surface.mipLevels = 1;
+            alias.surface.format = (GX2SurfaceFormat)gx2::GX2_DEPTH_FORMAT_UNORM_D24_S8;
+            alias.surface.aa = GX2_AA_MODE1X;
+            alias.surface.use = (GX2SurfaceUse)(GX2_SURFACE_USE_DEPTH_BUFFER | GX2_SURFACE_USE_TEXTURE);
+            alias.surface.tileMode = GX2_TILE_MODE_DEFAULT;
+            GX2CalcSurfaceSizeAndAlignment(&alias.surface);
+            alias.surface.image = pTVDepth->surface.image;
+            alias.viewNumSlices = 1;
+            alias.depthClear = 1.0f;
+            GX2InitDepthBufferRegs(&alias);
+        }
+        GX2ColorBuffer* pTVColour = WHBGfxGetTVColourBuffer();
+        GX2DepthBuffer* pOwnDepth = m_pFramebuffer ? m_pFramebuffer->BackBufferDepth() : NULL;
+
+        // Snapshot 0 of the start-up graphic: UnlitGeneric, $ignorez, $nocull.
+        gx2::ShadowState_t snap0;
+        {
+            gx2::CShadowStateBuilder b;
+            b.EnableDepthTest(false);
+            b.EnableDepthWrites(false);
+            b.EnableCulling(false);
+            b.SetVertexShader("wiiu_sprite_vs", 1);
+            b.EnableTexture(0, true);
+            b.Build(snap0);
+        }
+
+        // A dynamic mesh page: the quad sits 64 KiB in, as a later lock would.
+        const uint32_t kPageBytes = 1024 * 1024;
+        uint8_t* pPage = (uint8_t*)memalign(GX2_VERTEX_BUFFER_ALIGNMENT, kPageBytes);
+        uint8_t* pPageVerts = pPage ? pPage + 64 * 1024 : NULL;
+        uint16_t* pPageIndices = pPage ? (uint16_t*)(pPage + 512 * 1024 + 96) : NULL;
+        if (pPage)
+        {
+            memset(pPage, 0, kPageBytes);
+            const float qpos[4][3] = { { -1.0f, 1.0f, 0.5f }, { 1.0f, 1.0f, 0.5f },
+                                       { 1.0f, -1.0f, 0.5f }, { -1.0f, -1.0f, 0.5f } };
+            const float quv[4][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } };
+            for (int i = 0; i < 4; ++i)
+            {
+                uint8_t* v = pPageVerts + i * kStride;
+                memcpy(v + gx2::VTX_OFFSET_POSITION, qpos[i], sizeof(qpos[i]));
+                memset(v + gx2::VTX_OFFSET_COLOR, 0xFF, 4);
+                memcpy(v + gx2::VTX_OFFSET_TEXCOORD, quv[i], sizeof(quv[i]));
+            }
+            const uint16_t q[6] = { 0, 1, 2, 0, 2, 3 };
+            memcpy(pPageIndices, q, sizeof(q));
+            gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pPage, kPageBytes);
+        }
 
         WHBLogPrintf("HL2U: gpu-selftest: %d tests, %ux%u target", nTests, kSize, kSize);
         GX2ContextState* pContext = WHBGfxGetTVContextState();
@@ -3231,31 +3317,72 @@ private:
         for (int t = 0; t < nTests; ++t)
         {
             const Test_t& test = tests[t];
-            if (t > 0 && !test.m_pProgram)
+            const bool bTV = test.m_nTarget == TARGET_TV;
+            if ((t > 0 && !test.m_pProgram) || (bTV && !pTVColour) ||
+                (test.m_nDepth == DEPTH_OWN && !pOwnDepth) ||
+                ((test.m_nDepth == DEPTH_ALIAS || test.m_bAliasClearFirst) && !pTVDepth) ||
+                (test.m_bMeshPage && !pPage))
             {
-                WHBLogPrintf("HL2U: gpu-selftest: [%d] %s: no program - skipped", t,
+                WHBLogPrintf("HL2U: gpu-selftest: [%d] %s: missing a resource - skipped", t,
                              test.m_pszName);
                 continue;
             }
-            GX2ClearColor(&target, 0.0f, 0.0f, 0.0f, 1.0f);
+            // Said before anything is issued: if the CPU itself stops inside
+            // GX2, this is the last line.
+            WHBLogPrintf("HL2U: gpu-selftest: [%d] %s ...", t, test.m_pszName);
+
+            GX2ColorBuffer* pCB = bTV ? pTVColour : &target;
+            const uint32_t w = pCB->surface.width;
+            const uint32_t h = pCB->surface.height;
+            GX2ClearColor(pCB, 0.0f, 0.0f, 0.0f, 1.0f);
+            if (test.m_bAliasClearFirst)
+            {
+                GX2ClearDepthStencilEx(&alias, 1.0f, 0,
+                                       (GX2ClearFlags)(GX2_CLEAR_FLAGS_DEPTH | GX2_CLEAR_FLAGS_STENCIL));
+            }
             if (pContext)
             {
                 GX2SetContextState(pContext);
             }
-            GX2SetColorBuffer(&target, GX2_RENDER_TARGET_0);
-            GX2SetViewport(0.0f, 0.0f, (float)kSize, (float)kSize, 0.0f, 1.0f);
-            GX2SetScissor(0, 0, kSize, kSize);
+            GX2SetColorBuffer(pCB, GX2_RENDER_TARGET_0);
+            if (test.m_nDepth == DEPTH_OWN)
+            {
+                GX2ClearDepthStencilEx(pOwnDepth, 1.0f, 0,
+                                       (GX2ClearFlags)(GX2_CLEAR_FLAGS_DEPTH | GX2_CLEAR_FLAGS_STENCIL));
+                if (pContext)
+                {
+                    GX2SetContextState(pContext);
+                }
+                GX2SetColorBuffer(pCB, GX2_RENDER_TARGET_0);
+                GX2SetDepthBuffer(pOwnDepth);
+            }
+            else if (test.m_nDepth == DEPTH_ALIAS)
+            {
+                GX2SetDepthBuffer(&alias);
+            }
+            const float flOffset = test.m_bSnapshot0 ? 0.5f : 0.0f;
+            GX2SetViewport(flOffset, flOffset, (float)w, (float)h, 0.0f, 1.0f);
+            GX2SetScissor(0, 0, w, h);
 
             if (test.m_pProgram)
             {
-                GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);
-                GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x00, FALSE, TRUE);
-                GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, (GX2ChannelMask)0,
-                                         (GX2ChannelMask)0, (GX2ChannelMask)0,
-                                         (GX2ChannelMask)0, (GX2ChannelMask)0,
-                                         (GX2ChannelMask)0, (GX2ChannelMask)0);
-                GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
-                GX2SetCullOnlyControl(GX2_FRONT_FACE_CW, FALSE, FALSE);
+                if (test.m_bSnapshot0)
+                {
+                    snap0.Apply();
+                }
+                else
+                {
+                    GX2SetDepthOnlyControl(test.m_bDepthTest ? TRUE : FALSE,
+                                           test.m_bDepthTest ? TRUE : FALSE,
+                                           GX2_COMPARE_FUNC_LESS);
+                    GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x00, FALSE, TRUE);
+                    GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, (GX2ChannelMask)0,
+                                             (GX2ChannelMask)0, (GX2ChannelMask)0,
+                                             (GX2ChannelMask)0, (GX2ChannelMask)0,
+                                             (GX2ChannelMask)0, (GX2ChannelMask)0);
+                    GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+                    GX2SetCullOnlyControl(GX2_FRONT_FACE_CW, FALSE, FALSE);
+                }
                 test.m_pProgram->Apply();
                 GX2SetVertexUniformReg(0, 256 * 4, &s_VS[0][0]);
                 GX2SetPixelUniformReg(0, 256 * 4, &s_PS[0][0]);
@@ -3265,22 +3392,34 @@ private:
                     GX2SetPixelTexture(pTex, u);
                     GX2SetPixelSampler(&sampler, u);
                 }
-                GX2SetAttribBuffer(0, 3 * kStride, kStride, pVerts);
-                GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, 3, GX2_INDEX_TYPE_U16,
-                                 pIndices, 0, 1);
+                if (test.m_bMeshPage)
+                {
+                    GX2SetAttribBuffer(0, 4 * kStride, kStride, pPageVerts);
+                    GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, 6, GX2_INDEX_TYPE_U16,
+                                     pPageIndices, 0, 1);
+                }
+                else
+                {
+                    GX2SetAttribBuffer(0, 3 * kStride, kStride, pVerts);
+                    GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, 3, GX2_INDEX_TYPE_U16,
+                                     pIndices, 0, 1);
+                }
             }
 
             const OSTime start = OSGetSystemTime();
             if (gx2::GpuWaitRetired(500))
             {
-                WHBLogPrintf("HL2U: gpu-selftest: [%d] %s: ok (%u us)", t, test.m_pszName,
+                WHBLogPrintf("HL2U: gpu-selftest: [%d] ok (%u us)", t,
                              (unsigned)OSTicksToMicroseconds(OSGetSystemTime() - start));
+                // The UDP log is fire-and-forget broadcast; a burst of lines
+                // loses some. A pause between cases keeps every result.
+                OSSleepTicks(OSMillisecondsToTicks(3));
                 continue;
             }
             ++nHung;
             const bool bRecovered = gx2::GpuWaitRetired(8000);
-            WHBLogPrintf("HL2U: gpu-selftest: [%d] %s: HUNG (not retired in 500 ms; %s after %u ms)",
-                         t, test.m_pszName, bRecovered ? "recovered" : "STILL STUCK",
+            WHBLogPrintf("HL2U: gpu-selftest: [%d] HUNG (not retired in 500 ms; %s after %u ms)",
+                         t, bRecovered ? "recovered" : "STILL STUCK",
                          (unsigned)OSTicksToMilliseconds(OSGetSystemTime() - start));
             if (!bRecovered)
             {
@@ -3289,6 +3428,7 @@ private:
             }
         }
         WHBLogPrintf("HL2U: gpu-selftest: done, %d hung", nHung);
+        free(pPage);
 
         if (pContext)
         {
