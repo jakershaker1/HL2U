@@ -42,8 +42,8 @@
        w: DOT4 ____, 0.0f, 0.0f
     10 x: MAX R7.x, R7.x, (0x2B8CBCCC, 0.000000000001f)
     11 t: RECIPSQRT_IEEE R7.y, R7.x
-    12 x: MUL R7.z, C1.x, R7.y
-    13 x: MIN R7.z, R7.z, 1.0f
+    12 z: MUL R7.z, C1.x, R7.y
+    13 z: MIN R7.z, R7.z, 1.0f
     14 x: MUL R6.x, R6.x, R7.z
        y: MUL R6.y, R6.y, R7.z
     15 x: MUL R8.x, R6.x, (0x3DCCCCCD, 0.1f)

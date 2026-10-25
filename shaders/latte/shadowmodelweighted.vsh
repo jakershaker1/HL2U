@@ -150,7 +150,7 @@
        y: DOT4 ____, R2.y, R9.y
        z: DOT4 R32.z, R2.z, R9.z
        w: DOT4 ____, R2.w, R9.w
-    22 x: MOV R31.w, 1.0f
+    22 w: MOV R31.w, 1.0f
     23 x: DOT4 R30.x, R31.x, C8.x
        y: DOT4 ____, R31.y, C8.y
        z: DOT4 ____, R31.z, C8.z
@@ -167,8 +167,8 @@
        y: DOT4 ____, R31.y, C11.y
        z: DOT4 ____, R31.z, C11.z
        w: DOT4 R30.w, R31.w, C11.w
-    27 z: MOV R32.w, 0.0f
-       w: MOV R31.w, 0.0f
+    27 w: MOV R32.w, 0.0f
+       t: MOV R31.w, 0.0f
     28 x: DOT4 R33.x, R31.x, C48.x
        y: DOT4 ____, R31.y, C48.y
        z: DOT4 ____, R31.z, C48.z
@@ -199,8 +199,8 @@
        w: MOV R38.w, 0.0f
     37 x: MOV R39.x, -R34.x
        y: ADD R39.y, C16.x, -R30.w
-       z: MOV R33.w, 0.0f
-       w: MOV R37.w, 1.0f
+       w: MOV R33.w, 0.0f
+       t: MOV R37.w, 1.0f
     38 y: MUL R39.y, R39.y, C16.y
     39 y: MAX R39.y, R39.y, 0.0f
     40 y: MIN R39.y, R39.y, 1.0f

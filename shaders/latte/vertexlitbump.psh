@@ -92,9 +92,9 @@
        y: ADD R13.y, C14.y, -R4.y
        z: ADD R13.z, C14.z, -R4.z
        w: MOV R13.w, 0.0f
-    24 x: DOT4 R11.z, R13.x, R13.x
+    24 x: DOT4 ____, R13.z, R13.z
        y: DOT4 ____, R13.y, R13.y
-       z: DOT4 ____, R13.z, R13.z
+       z: DOT4 R11.z, R13.x, R13.x
        w: DOT4 ____, R13.w, R13.w
     25 t: RECIPSQRT_IEEE R11.w, R11.z
     26 x: MUL R13.x, R13.x, R11.w
@@ -115,9 +115,9 @@
        y: ADD R13.y, C16.y, -R4.y
        z: ADD R13.z, C16.z, -R4.z
        w: MOV R13.w, 0.0f
-    33 x: DOT4 R11.z, R13.x, R13.x
+    33 x: DOT4 ____, R13.z, R13.z
        y: DOT4 ____, R13.y, R13.y
-       z: DOT4 ____, R13.z, R13.z
+       z: DOT4 R11.z, R13.x, R13.x
        w: DOT4 ____, R13.w, R13.w
     34 t: RECIPSQRT_IEEE R11.w, R11.z
     35 x: MUL R13.x, R13.x, R11.w
@@ -138,9 +138,9 @@
        y: ADD R13.y, C18.y, -R4.y
        z: ADD R13.z, C18.z, -R4.z
        w: MOV R13.w, 0.0f
-    42 x: DOT4 R11.z, R13.x, R13.x
+    42 x: DOT4 ____, R13.z, R13.z
        y: DOT4 ____, R13.y, R13.y
-       z: DOT4 ____, R13.z, R13.z
+       z: DOT4 R11.z, R13.x, R13.x
        w: DOT4 ____, R13.w, R13.w
     43 t: RECIPSQRT_IEEE R11.w, R11.z
     44 x: MUL R13.x, R13.x, R11.w
@@ -161,9 +161,9 @@
        y: ADD R13.y, C17.w, -R4.y
     51 z: ADD R13.z, C18.w, -R4.z
        w: MOV R13.w, 0.0f
-    52 x: DOT4 R11.z, R13.x, R13.x
+    52 x: DOT4 ____, R13.z, R13.z
        y: DOT4 ____, R13.y, R13.y
-       z: DOT4 ____, R13.z, R13.z
+       z: DOT4 R11.z, R13.x, R13.x
        w: DOT4 ____, R13.w, R13.w
     53 t: RECIPSQRT_IEEE R11.w, R11.z
     54 x: MUL R13.x, R13.x, R11.w

@@ -189,15 +189,15 @@
        y: DOT4 ____, R1.y, R7.y
        z: DOT4 ____, R1.z, R7.z
        w: DOT4 ____, R1.w, R7.w
-    17 x: DOT4 R10.y, R1.x, R8.x
-       y: DOT4 ____, R1.y, R8.y
+    17 x: DOT4 ____, R1.y, R8.y
+       y: DOT4 R10.y, R1.x, R8.x
        z: DOT4 ____, R1.z, R8.z
        w: DOT4 ____, R1.w, R8.w
-    18 x: DOT4 R10.z, R1.x, R9.x
+    18 x: DOT4 ____, R1.z, R9.z
        y: DOT4 ____, R1.y, R9.y
-       z: DOT4 ____, R1.z, R9.z
+       z: DOT4 R10.z, R1.x, R9.x
        w: DOT4 ____, R1.w, R9.w
-    19 x: MOV R10.w, 1.0f
+    19 w: MOV R10.w, 1.0f
 03 ALU:
     20 x: ADD R30.x, R10.x, -C48.x
        y: ADD R30.y, R10.y, -C48.y
@@ -502,7 +502,7 @@
     165 x: ADD R21.x, C16.x, -R14.w
     166 x: MUL R21.x, R21.x, C16.y
     167 x: MAX R21.x, R21.x, 0.0f
-    168 x: MIN R3.z, R21.x, 1.0f
+    168 z: MIN R3.z, R21.x, 1.0f
 12 EXP_DONE: POS0, R14.xyzw
 13 EXP: PARAM0, R3.xyzw
 14 EXP: PARAM1, R19.xyzw

@@ -908,6 +908,11 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_latte_shader(watercheapfm g_WaterCheapFMShader watercheapfm watercheap)
         # WindowImposter: a cubemap along the eye-to-vertex direction.
         hl2u_add_latte_shader(windowimposter g_WindowImposterShader)
+        # gpu-readback probes (shaderapiwiiu.cpp RunGpuReadbackTests): DOT4
+        # slot placement, its old broken encoding as a control, cube faces.
+        hl2u_add_latte_shader(dbg_alu g_DbgAluShader debug_pos_col dbg_alu)
+        hl2u_add_latte_shader(dbg_badslot g_DbgBadSlotShader debug_pos_col dbg_badslot)
+        hl2u_add_latte_shader(dbg_cube g_DbgCubeShader dbg_cube debug_pos_col)
         # Detail-textured world surfaces: its own pixel half, but the vertex
         # half is identical to the plain lightmapped one, so it is shared.
         hl2u_add_latte_shader(lightmapped_detail g_LightmappedDetailShader

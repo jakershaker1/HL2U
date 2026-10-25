@@ -28,18 +28,18 @@
        y: DOT4 ____, R3.y, C24.y
        z: DOT4 ____, R3.z, C24.z
        w: DOT4 ____, R3.w, C24.w
-    2  x: DOT4 R4.y, R3.x, C25.x
-       y: DOT4 ____, R3.y, C25.y
+    2  x: DOT4 ____, R3.y, C25.y
+       y: DOT4 R4.y, R3.x, C25.x
        z: DOT4 ____, R3.z, C25.z
        w: DOT4 ____, R3.w, C25.w
-    3  x: DOT4 R4.z, R3.x, C26.x
+    3  x: DOT4 ____, R3.z, C26.z
        y: DOT4 ____, R3.y, C26.y
-       z: DOT4 ____, R3.z, C26.z
+       z: DOT4 R4.z, R3.x, C26.x
        w: DOT4 ____, R3.w, C26.w
-    4  x: DOT4 R4.w, R3.x, C27.x
+    4  x: DOT4 ____, R3.w, C27.w
        y: DOT4 ____, R3.y, C27.y
        z: DOT4 ____, R3.z, C27.z
-       w: DOT4 ____, R3.w, C27.w
+       w: DOT4 R4.w, R3.x, C27.x
     5  t: RECIP_IEEE R5.w, R4.w
     6  x: MUL R5.x, R4.x, R5.w
        y: MUL R5.y, R4.y, R5.w
@@ -72,8 +72,8 @@
     23 x: MAX R10.x, R10.x, 0.0f
     24 x: MIN R10.x, R10.x, 1.0f
     25 w: MOV R2.w, 0.0f
-    26 x: DOT4 R10.y, R8.x, R2.x
-       y: DOT4 ____, R8.y, R2.y
+    26 x: DOT4 ____, R8.y, R2.y
+       y: DOT4 R10.y, R8.x, R2.x
        z: DOT4 ____, R8.z, R2.z
        w: DOT4 ____, R8.w, R2.w
     27 y: ADD R10.y, R10.y, C28.w

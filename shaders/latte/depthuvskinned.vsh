@@ -67,7 +67,7 @@
        y: DOT4 ____, R1.y, C170[AR.x].y
        z: DOT4 R6.z, R1.z, C170[AR.x].z
        w: DOT4 ____, R1.w, C170[AR.x].w
-    5  x: MOV R6.w, 1.0f
+    5  w: MOV R6.w, 1.0f
     6  x: DOT4 R7.x, R6.x, C8.x
        y: DOT4 ____, R6.y, C8.y
        z: DOT4 ____, R6.z, C8.z

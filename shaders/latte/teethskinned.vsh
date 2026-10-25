@@ -96,26 +96,26 @@
        y: DOT4 ____, R1.y, C64[AR.x].y
        z: DOT4 ____, R1.z, C64[AR.x].z
        w: DOT4 ____, R1.w, C64[AR.x].w
-    3  x: DOT4 R6.y, R1.x, C117[AR.x].x
-       y: DOT4 ____, R1.y, C117[AR.x].y
+    3  x: DOT4 ____, R1.y, C117[AR.x].y
+       y: DOT4 R6.y, R1.x, C117[AR.x].x
        z: DOT4 ____, R1.z, C117[AR.x].z
        w: DOT4 ____, R1.w, C117[AR.x].w
-    4  x: DOT4 R6.z, R1.x, C170[AR.x].x
+    4  x: DOT4 ____, R1.z, C170[AR.x].z
        y: DOT4 ____, R1.y, C170[AR.x].y
-       z: DOT4 ____, R1.z, C170[AR.x].z
+       z: DOT4 R6.z, R1.x, C170[AR.x].x
        w: DOT4 ____, R1.w, C170[AR.x].w
-    5  x: MOV R6.w, 1.0f
+    5  w: MOV R6.w, 1.0f
     6  x: DOT4 R7.x, R2.x, C64[AR.x].x
        y: DOT4 ____, R2.y, C64[AR.x].y
        z: DOT4 ____, R2.z, C64[AR.x].z
        w: DOT4 ____, R2.w, C64[AR.x].w
-    7  x: DOT4 R7.y, R2.x, C117[AR.x].x
-       y: DOT4 ____, R2.y, C117[AR.x].y
+    7  x: DOT4 ____, R2.y, C117[AR.x].y
+       y: DOT4 R7.y, R2.x, C117[AR.x].x
        z: DOT4 ____, R2.z, C117[AR.x].z
        w: DOT4 ____, R2.w, C117[AR.x].w
-    8  x: DOT4 R7.z, R2.x, C170[AR.x].x
+    8  x: DOT4 ____, R2.z, C170[AR.x].z
        y: DOT4 ____, R2.y, C170[AR.x].y
-       z: DOT4 ____, R2.z, C170[AR.x].z
+       z: DOT4 R7.z, R2.x, C170[AR.x].x
        w: DOT4 ____, R2.w, C170[AR.x].w
     9  x: DOT4 R8.x, R6.x, C8.x
        y: DOT4 ____, R6.y, C8.y
@@ -388,7 +388,7 @@
     148 x: ADD R15.x, C16.x, -R8.w
     149 x: MUL R15.x, R15.x, C16.y
     150 x: MAX R15.x, R15.x, 0.0f
-    151 x: MIN R3.z, R15.x, 1.0f
+    151 z: MIN R3.z, R15.x, 1.0f
 10 EXP_DONE: POS0, R8.xyzw
 11 EXP: PARAM0, R3.xyzw
 12 EXP_DONE: PARAM1, R13.xyzw NO_BARRIER

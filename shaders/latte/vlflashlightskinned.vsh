@@ -49,26 +49,26 @@
        y: DOT4 ____, R1.y, R20.y
        z: DOT4 ____, R1.z, R20.z
        w: DOT4 ____, R1.w, R20.w
-    6  x: DOT4 R11.y, R1.x, R21.x
-       y: DOT4 ____, R1.y, R21.y
+    6  x: DOT4 ____, R1.y, R21.y
+       y: DOT4 R11.y, R1.x, R21.x
        z: DOT4 ____, R1.z, R21.z
        w: DOT4 ____, R1.w, R21.w
-    7  x: DOT4 R11.z, R1.x, R22.x
+    7  x: DOT4 ____, R1.z, R22.z
        y: DOT4 ____, R1.y, R22.y
-       z: DOT4 ____, R1.z, R22.z
+       z: DOT4 R11.z, R1.x, R22.x
        w: DOT4 ____, R1.w, R22.w
     8  w: MOV R11.w, 1.0f
     9  x: DOT4 R12.x, R2.x, R20.x
        y: DOT4 ____, R2.y, R20.y
        z: DOT4 ____, R2.z, R20.z
        w: DOT4 ____, R2.w, R20.w
-    10 x: DOT4 R12.y, R2.x, R21.x
-       y: DOT4 ____, R2.y, R21.y
+    10 x: DOT4 ____, R2.y, R21.y
+       y: DOT4 R12.y, R2.x, R21.x
        z: DOT4 ____, R2.z, R21.z
        w: DOT4 ____, R2.w, R21.w
-    11 x: DOT4 R12.z, R2.x, R22.x
+    11 x: DOT4 ____, R2.z, R22.z
        y: DOT4 ____, R2.y, R22.y
-       z: DOT4 ____, R2.z, R22.z
+       z: DOT4 R12.z, R2.x, R22.x
        w: DOT4 ____, R2.w, R22.w
     12 w: MOV R12.w, 0.0f
     13 x: DOT4 R16.x, R12.x, R12.x
@@ -83,8 +83,8 @@
        y: DOT4 ____, R3.y, C48.y
        z: DOT4 ____, R3.z, C48.z
        w: DOT4 ____, R3.w, C48.w
-    17 x: DOT4 R15.y, R3.x, C49.x
-       y: DOT4 ____, R3.y, C49.y
+    17 x: DOT4 ____, R3.y, C49.y
+       y: DOT4 R15.y, R3.x, C49.x
        z: DOT4 ____, R3.z, C49.z
        w: DOT4 ____, R3.w, C49.w
     18 w: MOV R15.w, 1.0f
@@ -108,7 +108,7 @@
     23 x: ADD R17.x, C16.x, -R10.w
     24 x: MUL R17.x, R17.x, C16.y
     25 x: MAX R17.x, R17.x, 0.0f
-    26 x: MIN R15.z, R17.x, 1.0f
+    26 z: MIN R15.z, R17.x, 1.0f
 04 EXP_DONE: POS0, R10.xyzw
 05 EXP: PARAM0, R15.xyzw
 06 EXP: PARAM1, R4.xyzw

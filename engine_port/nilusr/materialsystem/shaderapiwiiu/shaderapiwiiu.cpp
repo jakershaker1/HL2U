@@ -57,6 +57,12 @@
 #include <gx2/texture.h>
 #include <gx2/sampler.h>
 #include <malloc.h>                                     // memalign (GPU self-test)
+#if HL2U_GPU_DEBUG
+// gpu-readback probes (shaders/latte/dbg_*.?sh), loaded only by the self-test.
+#include "shaders/dbg_alu_gsh.h"
+#include "shaders/dbg_badslot_gsh.h"
+#include "shaders/dbg_cube_gsh.h"
+#endif
 #include "tier0/icommandline.h"                         // -hl2u_gputest
 #include <gx2/mem.h>                                    // GX2Invalidate
 #include <whb/gfx.h>                                    // WHBGfxFinishRender, for Present
@@ -3620,7 +3626,7 @@ private:
     // the inverse of the cyclic axis permutation R_i and moved by the inverse
     // of its bone translation(s), so the right bones put every vertex - and
     // its normal (0,0,1) and tangent (1,0,0) - where the unskinned case has it.
-    static void RbWriteVerts(uint8_t* pVerts, int nSkin, float flUVScale)
+    static void RbWriteVerts(uint8_t* pVerts, int nSkin, float flUVScale, const float* pDir)
     {
         const uint32_t kStride = gx2::GX2_VERTEX_STRIDE;
         memset(pVerts, 0, 3 * kStride);
@@ -3655,7 +3661,8 @@ private:
                 bones[1] = (uint8_t)RbWeightedBone(i, 1);
                 bones[2] = 0;  // weight 1 - 0.5 - 0.5 = 0, and bone 0 is zero
             }
-            const float n[3] = { 0.0f, 0.0f, 1.0f };
+            const float n[3] = { pDir ? pDir[0] : 0.0f, pDir ? pDir[1] : 0.0f,
+                                 pDir ? pDir[2] : 1.0f };
             const float tan[3] = { 1.0f, 0.0f, 0.0f };
             float sp[3], sn[3], st[4];
             RbUnrotate(k, p, sp);
@@ -3728,6 +3735,15 @@ private:
         {
             s_VS[58 + r][r] = 1.0f;
         }
+        // dbg_alu / dbg_badslot: (C100.C101, C100.C102, 1/C103.x, exp2(C103.y))
+        // = (0.5, 0.25, 0.25, 0.5).
+        s_VS[100][0] = 0.5f;
+        s_VS[100][1] = 0.25f;
+        s_VS[101][0] = 0.5f;
+        s_VS[101][1] = 1.0f;
+        s_VS[102][1] = 1.0f;
+        s_VS[103][0] = 4.0f;
+        s_VS[103][1] = -1.0f;
         for (int i = 0; i < 3; ++i)
         {
             const int bones[3] = { RbRigidBone(i), RbWeightedBone(i, 0), RbWeightedBone(i, 1) };
@@ -3807,10 +3823,22 @@ private:
         gx2::TextureHandle hDXT1 = RbMakeBC(64, 256, GX2_SURFACE_FORMAT_UNORM_BC1, 9, mip565, mipA1);
         gx2::TextureHandle hDXT3 = RbMakeBC(128, 64, GX2_SURFACE_FORMAT_UNORM_BC2, 8, mip565, mipA3);
 
+        // Point mips with GX2InitSampler's own LOD range. The first hardware
+        // run also called GX2InitSamplerLOD(0, 16, 0) here and every LOD > 0
+        // came back as level 0: 16.0 does not fit MAX_LOD's unsigned 4.6
+        // fixed point (max 15.98; 16.0 is 1024 and wraps to 0), so the
+        // sampler was clamped to level 0. That sampler stays as a control
+        // (SAMP_LOD16), beside the engine's own (gx2_sampler.cpp: no LOD
+        // call, linear mips).
         GX2Sampler sampler;
         GX2InitSampler(&sampler, GX2_TEX_CLAMP_MODE_WRAP, GX2_TEX_XY_FILTER_MODE_POINT);
         GX2InitSamplerZMFilter(&sampler, GX2_TEX_Z_FILTER_MODE_POINT, GX2_TEX_MIP_FILTER_MODE_POINT);
-        GX2InitSamplerLOD(&sampler, 0.0f, 16.0f, 0.0f);
+        GX2Sampler samplerLod16 = sampler;
+        GX2InitSamplerLOD(&samplerLod16, 0.0f, 16.0f, 0.0f);
+        GX2Sampler samplerEngine;
+        GX2InitSampler(&samplerEngine, GX2_TEX_CLAMP_MODE_WRAP, GX2_TEX_XY_FILTER_MODE_POINT);
+        GX2InitSamplerZMFilter(&samplerEngine, GX2_TEX_Z_FILTER_MODE_NONE,
+                               GX2_TEX_MIP_FILTER_MODE_LINEAR);
 
         // ---- Programs ---------------------------------------------------
         const gx2::ProgramAttrib_t kPosUv[] =
@@ -3828,9 +3856,33 @@ private:
         const gx2::CGX2Program* pTextured = bTextured ? &progTextured : NULL;
         const uint32_t hVL = gx2::HashShaderName("wiiu_vertexlit_vs");
 
+        // Probes: position straight to clip space, attribute 1 (the vertex
+        // "normal" slot, three floats) passed through as PARAM0.
+        const gx2::ProgramAttrib_t kPosDir[] =
+        {
+            { "aPosition", 0, gx2::VTX_OFFSET_POSITION, GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+            { "aColour", 0, gx2::VTX_OFFSET_NORMAL, GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+        };
+        gx2::CGX2Program progAlu, progBadSlot, progCube;
+        const gx2::CGX2Program* pAlu =
+            (g_DbgAluShaderSize && progAlu.Load(g_DbgAluShader, g_DbgAluShaderSize, kPosDir, 2))
+                ? &progAlu : NULL;
+        const gx2::CGX2Program* pBadSlot =
+            (g_DbgBadSlotShaderSize &&
+             progBadSlot.Load(g_DbgBadSlotShader, g_DbgBadSlotShaderSize, kPosDir, 2))
+                ? &progBadSlot : NULL;
+        const gx2::CGX2Program* pCube =
+            (g_DbgCubeShaderSize && progCube.Load(g_DbgCubeShader, g_DbgCubeShaderSize, kPosDir, 2))
+                ? &progCube : NULL;
+
         // Families, for naming what a miss looks like.
         enum { FAM_NONE = 0, FAM_DXT5, FAM_DXT1, FAM_DXT3, FAM_CUBE_RGBA, FAM_CUBE_BC1 };
         enum { PS_LIT = 0, PS_ENV };
+        enum { SAMP_POINT = 0, SAMP_LOD16, SAMP_ENGINE };
         struct Case_t
         {
             const char* m_pszName;
@@ -3841,6 +3893,8 @@ private:
             int m_nPS;
             uint8_t m_Expect[4];
             int m_nFamily;
+            int m_nSampler;
+            float m_Dir[3];                // the vertex normal; all 0 = (0, 0, 1)
         };
         const GX2Texture* pCubeRGBA = hCubeRGBA.IsValid() ? hCubeRGBA.m_pTexture : NULL;
         const GX2Texture* pCubeBC1 = hCubeBC1.IsValid() ? hCubeBC1.m_pTexture : NULL;
@@ -3904,6 +3958,23 @@ private:
             { "DXT3 128x64 tiled, LOD 0", pTextured, 0, 0.5f, { pDXT3 }, PS_LIT, RB_RGBA(m3[0]), FAM_DXT3 },
             { "DXT3 128x64 tiled, LOD 5 (4x2)", pTextured, 0, 16.0f, { pDXT3 }, PS_LIT, RB_RGBA(m3[5]), FAM_DXT3 },
             { "DXT3 128x64 tiled, LOD 7 (1x1)", pTextured, 0, 64.0f, { pDXT3 }, PS_LIT, RB_RGBA(m3[7]), FAM_DXT3 },
+            // Mips through the engine's sampler (linear mips, no LOD call),
+            // and the 16.0 clamp as a control: level 0 there means MAX_LOD
+            // wrapped, as suspected.
+            { "DXT5 LOD 4, engine sampler (linear mips)", pTextured, 0, 4.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[4]), FAM_DXT5, SAMP_ENGINE },
+            { "DXT1 LOD 6, engine sampler (linear mips)", pTextured, 0, 16.0f, { pDXT1 }, PS_LIT, RB_RGBA(m1[6]), FAM_DXT1, SAMP_ENGINE },
+            { "CONTROL DXT5 LOD 4, MAX_LOD 16.0 (level 0 = wraps)", pTextured, 0, 4.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[0]), FAM_DXT5, SAMP_LOD16 },
+            // The ALU slot rule on its own: DOT4 into .x and .y, RECIP, EXP.
+            { "dbg_alu: DOT4 in own slots, RECIP, EXP", pAlu, 0, 1.0f, { NULL }, PS_LIT, { 128, 64, 64, 128 }, FAM_NONE },
+            { "CONTROL dbg_badslot: old 'x: DOT4 R.y' encoding (FAIL = slot rule real)", pBadSlot, 0, 1.0f, { NULL }, PS_LIT, { 128, 64, 64, 128 }, FAM_NONE },
+            // The cube unit on its own: each axis direction, GX2 face order.
+            { "cube RGBA8 along +X (face 0)", pCube, 0, 1.0f, { pCubeRGBA }, PS_LIT, RB_RGBA(faceRGBA[0]), FAM_CUBE_RGBA, SAMP_POINT, { 1.0f, 0.0f, 0.0f } },
+            { "cube RGBA8 along -X (face 1)", pCube, 0, 1.0f, { pCubeRGBA }, PS_LIT, RB_RGBA(faceRGBA[1]), FAM_CUBE_RGBA, SAMP_POINT, { -1.0f, 0.0f, 0.0f } },
+            { "cube RGBA8 along +Y (face 2)", pCube, 0, 1.0f, { pCubeRGBA }, PS_LIT, RB_RGBA(faceRGBA[2]), FAM_CUBE_RGBA, SAMP_POINT, { 0.0f, 1.0f, 0.0f } },
+            { "cube RGBA8 along -Y (face 3)", pCube, 0, 1.0f, { pCubeRGBA }, PS_LIT, RB_RGBA(faceRGBA[3]), FAM_CUBE_RGBA, SAMP_POINT, { 0.0f, -1.0f, 0.0f } },
+            { "cube RGBA8 along +Z (face 4)", pCube, 0, 1.0f, { pCubeRGBA }, PS_LIT, RB_RGBA(faceRGBA[4]), FAM_CUBE_RGBA, SAMP_POINT, { 0.0f, 0.0f, 1.0f } },
+            { "cube RGBA8 along -Z (face 5)", pCube, 0, 1.0f, { pCubeRGBA }, PS_LIT, RB_RGBA(faceRGBA[5]), FAM_CUBE_RGBA, SAMP_POINT, { 0.0f, 0.0f, -1.0f } },
+            { "cube DXT1 decoded along -Y (face 3)", pCube, 0, 1.0f, { pCubeBC1 }, PS_LIT, { 255, 255, 0, 255 }, FAM_CUBE_BC1, SAMP_POINT, { 0.0f, -1.0f, 0.0f } },
         };
 #undef RB_RGBA
         const int nCases = (int)(sizeof(cases) / sizeof(cases[0]));
@@ -3927,7 +3998,8 @@ private:
                              tc.m_pszName);
                 continue;
             }
-            RbWriteVerts(pVerts, tc.m_nSkin, tc.m_flUVScale);
+            const bool bDir = tc.m_Dir[0] != 0.0f || tc.m_Dir[1] != 0.0f || tc.m_Dir[2] != 0.0f;
+            RbWriteVerts(pVerts, tc.m_nSkin, tc.m_flUVScale, bDir ? tc.m_Dir : NULL);
 
             GX2ClearColor(&target, 0.0f, 0.0f, 0.0f, 1.0f);
             if (pContext)
@@ -3952,7 +4024,8 @@ private:
             {
                 const GX2Texture* pTex = (u < 4 && tc.m_pTex[u]) ? tc.m_pTex[u] : &texWhite;
                 GX2SetPixelTexture(pTex, u);
-                GX2SetPixelSampler(&sampler, u);
+                GX2SetPixelSampler(tc.m_nSampler == SAMP_LOD16 ? &samplerLod16
+                                   : tc.m_nSampler == SAMP_ENGINE ? &samplerEngine : &sampler, u);
             }
             GX2SetAttribBuffer(0, 3 * kStride, kStride, pVerts);
             GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, 3, GX2_INDEX_TYPE_U16, pIndices, 0, 1);

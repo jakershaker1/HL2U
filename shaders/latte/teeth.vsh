@@ -111,13 +111,13 @@
        y: DOT4 ____, R2.y, C58.y
        z: DOT4 ____, R2.z, C58.z
        w: DOT4 ____, R2.w, C58.w
-    5  x: DOT4 R13.y, R2.x, C59.x
-       y: DOT4 ____, R2.y, C59.y
+    5  x: DOT4 ____, R2.y, C59.y
+       y: DOT4 R13.y, R2.x, C59.x
        z: DOT4 ____, R2.z, C59.z
        w: DOT4 ____, R2.w, C59.w
-    6  x: DOT4 R13.z, R2.x, C60.x
+    6  x: DOT4 ____, R2.z, C60.z
        y: DOT4 ____, R2.y, C60.y
-       z: DOT4 ____, R2.z, C60.z
+       z: DOT4 R13.z, R2.x, C60.x
        w: DOT4 ____, R2.w, C60.w
     7  x: MUL R6.x, R13.x, R13.x
        y: MUL R6.y, R13.y, R13.y
@@ -387,7 +387,7 @@
     146 x: ADD R11.x, C16.x, -R5.w
     147 x: MUL R11.x, R11.x, C16.y
     148 x: MAX R11.x, R11.x, 0.0f
-    149 x: MIN R3.z, R11.x, 1.0f
+    149 z: MIN R3.z, R11.x, 1.0f
 10 EXP_DONE: POS0, R5.xyzw
 11 EXP: PARAM0, R3.xyzw
 12 EXP_DONE: PARAM1, R10.xyzw NO_BARRIER

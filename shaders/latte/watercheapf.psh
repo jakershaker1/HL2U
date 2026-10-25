@@ -55,14 +55,14 @@
        y: MUL R11.y, R1.y, R10.y
        z: MUL R11.z, R1.z, R10.y
        w: MOV R11.w, 0.0f
-    10 x: DOT4 R10.z, R9.x, R11.x
+    10 x: DOT4 ____, R9.z, R11.z
        y: DOT4 ____, R9.y, R11.y
-       z: DOT4 ____, R9.z, R11.z
+       z: DOT4 R10.z, R9.x, R11.x
        w: DOT4 ____, R9.w, R11.w
-    11 x: DOT4 R10.w, R9.x, R9.x
+    11 x: DOT4 ____, R9.w, R9.w
        y: DOT4 ____, R9.y, R9.y
        z: DOT4 ____, R9.z, R9.z
-       w: DOT4 ____, R9.w, R9.w
+       w: DOT4 R10.w, R9.x, R9.x
     12 x: ADD R10.x, R10.z, R10.z
     13 x: MUL R12.x, R11.x, R10.w
        y: MUL R12.y, R11.y, R10.w

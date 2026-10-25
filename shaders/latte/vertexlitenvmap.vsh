@@ -149,13 +149,13 @@
        y: DOT4 ____, R2.y, C58.y
        z: DOT4 ____, R2.z, C58.z
        w: DOT4 ____, R2.w, C58.w
-    5  x: DOT4 R13.y, R2.x, C59.x
-       y: DOT4 ____, R2.y, C59.y
+    5  x: DOT4 ____, R2.y, C59.y
+       y: DOT4 R13.y, R2.x, C59.x
        z: DOT4 ____, R2.z, C59.z
        w: DOT4 ____, R2.w, C59.w
-    6  x: DOT4 R13.z, R2.x, C60.x
+    6  x: DOT4 ____, R2.z, C60.z
        y: DOT4 ____, R2.y, C60.y
-       z: DOT4 ____, R2.z, C60.z
+       z: DOT4 R13.z, R2.x, C60.x
        w: DOT4 ____, R2.w, C60.w
     7  x: MUL R6.x, R13.x, R13.x
        y: MUL R6.y, R13.y, R13.y
@@ -410,18 +410,18 @@
     140 x: ADD R11.x, C16.x, -R5.w
     141 x: MUL R11.x, R11.x, C16.y
     142 x: MAX R11.x, R11.x, 0.0f
-    143 x: MIN R3.z, R11.x, 1.0f
+    143 z: MIN R3.z, R11.x, 1.0f
     144 x: DOT4 R14.x, R1.x, C58.x
        y: DOT4 ____, R1.y, C58.y
        z: DOT4 ____, R1.z, C58.z
        w: DOT4 ____, R1.w, C58.w
-    145 x: DOT4 R14.y, R1.x, C59.x
-       y: DOT4 ____, R1.y, C59.y
+    145 x: DOT4 ____, R1.y, C59.y
+       y: DOT4 R14.y, R1.x, C59.x
        z: DOT4 ____, R1.z, C59.z
        w: DOT4 ____, R1.w, C59.w
-    146 x: DOT4 R14.z, R1.x, C60.x
+    146 x: DOT4 ____, R1.z, C60.z
        y: DOT4 ____, R1.y, C60.y
-       z: DOT4 ____, R1.z, C60.z
+       z: DOT4 R14.z, R1.x, C60.x
        w: DOT4 ____, R1.w, C60.w
     147 x: ADD R15.x, C2.x, -R14.x
        y: ADD R15.y, C2.y, -R14.y
@@ -436,11 +436,11 @@
        y: MUL R15.y, R15.y, R17.y
        z: MUL R15.z, R15.z, R17.y
        w: MOV R13.w, 0.0f
-    151 x: DOT4 R17.z, R13.x, R15.x
+    151 x: DOT4 ____, R13.z, R15.z
        y: DOT4 ____, R13.y, R15.y
-       z: DOT4 ____, R13.z, R15.z
+       z: DOT4 R17.z, R13.x, R15.x
        w: DOT4 ____, R13.w, R15.w
-    152 x: ADD R17.w, R17.z, R17.z
+    152 w: ADD R17.w, R17.z, R17.z
     153 x: MULADD R16.x, R13.x, R17.w, -R15.x
        y: MULADD R16.y, R13.y, R17.w, -R15.y
        z: MULADD R16.z, R13.z, R17.w, -R15.z

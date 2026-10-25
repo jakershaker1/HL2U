@@ -35,9 +35,9 @@
        z: DOT4 ____, R2.z, (0x3EAAAAAB, 0.33333333333333f)
        w: DOT4 ____, 0.0f, 0.0f
     4  x: ADD R5.x, (0x3E99999A, 0.3f), -R4.x
-    5  x: SETGE R5.y, R5.x, 0.0f
+    5  y: SETGE R5.y, R5.x, 0.0f
     6  x: ADD R6.x, 1.0f, -R3.x
-    7  x: MULADD R6.y, R5.y, R6.x, R3.x
+    7  y: MULADD R6.y, R5.y, R6.x, R3.x
     8  x: ADD R7.x, 1.0f, -R2.x
        y: ADD R7.y, 1.0f, -R2.y
        z: ADD R7.z, 1.0f, -R2.z

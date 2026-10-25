@@ -89,7 +89,7 @@
        y: DOT4 ____, R1.y, C60.y
        z: DOT4 R10.z, R1.z, C60.z
        w: DOT4 ____, R1.w, C60.w
-    3  x: MOV R10.w, 1.0f
+    3  w: MOV R10.w, 1.0f
     4  x: ADD R11.x, R10.x, -C2.x
        y: ADD R11.y, R10.y, -C2.y
        z: ADD R11.z, R10.z, -C2.z
@@ -127,8 +127,8 @@
     21 x: MUL R20.x, R19.x, R19.w
     22 y: MIN R20.y, R20.x, 1.0f
        z: ADD R20.z, 1.0f, -R20.x
-    23 y: ADD R20.y, 1.0f, -R20.y
-       x: CNDGE R18.x, R20.z, R18.x, 0.0f
+    23 x: CNDGE R18.x, R20.z, R18.x, 0.0f
+       y: ADD R20.y, 1.0f, -R20.y
     24 x: MUL R2.x, R2.x, R20.y
        y: MUL R2.y, R2.y, R20.y
        z: MUL R2.z, R2.z, R20.y
@@ -158,7 +158,7 @@
        y: DOT4 ____, R1.y, C50.y
        z: DOT4 R22.z, R1.z, C50.z
        w: DOT4 ____, R1.w, C50.w
-    38 x: MOV R22.w, 1.0f
+    38 w: MOV R22.w, 1.0f
     39 x: MUL R23.x, -R17.x, R14.w
        y: MOV R23.y, R17.y
        z: MUL R23.z, R17.x, R14.z

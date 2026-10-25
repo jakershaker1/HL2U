@@ -21,6 +21,10 @@ reserve_gpr) for the R700 family:
   - The trans slot may reference at most two constants (cfile, literal or
     inline), and its GPR operands may not be read in a cycle below that count.
 
+It also enforces the slot rule (fix_units): the hardware puts each vector
+instruction in the ALU slot its DST_CHAN names, so "x: DOT4 R13.y" is a Y
+instruction and its masked "y: DOT4 ____" neighbour lands in the trans unit.
+
 With --fix the tool searches every combination of bank swizzles for each
 offending group and writes the first legal one into the source as a
 BANK_SWIZZLE property; a group no swizzle can fix is reported (it has to be
@@ -256,16 +260,112 @@ def clause_fixups(lines):
     return out, changed, problems
 
 
+TRANS_ONLY = ("RECIP", "RECIPSQRT", "SQRT", "LOG", "EXP", "SIN", "COS",
+              "MULLO", "MULHI", "INT_TO_FLT", "UINT_TO_FLT", "FLT_TO_INT",
+              "FLT_TO_UINT")
+VECTOR_ONLY = ("DOT4", "CUBE", "MAX4", "MOVA")
+
+
+def fix_units(lines, log, path):
+    """Put every vector instruction in the slot its destination channel names.
+
+    The hardware has no slot field: it assigns a group's instructions to
+    ALU.X/Y/Z/W by DST_CHAN, in order, and sends one whose channel is
+    already taken (or a transcendental) to ALU.Trans. latte-assembler takes
+    DST_CHAN from the register's swizzle when there is one and from the unit
+    letter only for a masked "____" destination. So "x: DOT4 R13.y, ..." next
+    to "y: DOT4 ____, ..." is two Y instructions: the second lands in the
+    trans unit, which cannot do DOT4, and the dot product is garbage on the
+    console. Cemu goes by the letters and never notices. The fix gives each
+    written instruction its own channel's letter and the masked ones the
+    letters left over; a DOT4's lanes sum the same in any slot order.
+    Returns (lines, groups changed, problems)."""
+    out = list(lines)
+    changed = problems = 0
+    for slots in groups_of(lines):
+        vec = [sl for sl in slots if sl.unit != "t"]
+        trans = [sl for sl in slots if sl.unit == "t"]
+        texts = {}
+        chan_of = {}
+        for sl in slots:
+            m = GROUP_RE.match(lines[sl.lineno]) or SLOT_RE.match(lines[sl.lineno])
+            texts[sl.lineno] = m.groups()[-1]
+            _, ops, _ = split_operands(texts[sl.lineno])
+            d = re.match(r"R\d+(?:\[AL\])?\.([xyzw])", ops[0]) if ops else None
+            chan_of[sl.lineno] = d.group(1) if d else None
+        where = "%s:%d" % (path, slots[0].lineno + 1)
+        for sl in trans:
+            if sl.op.startswith(VECTOR_ONLY):
+                log("%s: %s in the trans slot" % (where, sl.op))
+                problems += 1
+        for sl in vec:
+            if sl.op.startswith(TRANS_ONLY):
+                log("%s: transcendental %s in a vector slot" % (where, sl.op))
+                problems += 1
+        assign = {}
+        ok = True
+        for sl in vec:
+            c = chan_of[sl.lineno]
+            if c is None:
+                continue
+            if c in assign:
+                # The hardware sends the second one to ALU.Trans; say so.
+                if not trans and not sl.op.startswith(VECTOR_ONLY):
+                    trans.append(sl)
+                    continue
+                log("%s: two vector instructions write channel %s" % (where, c))
+                problems += 1
+                ok = False
+                break
+            assign[c] = sl
+        if not ok:
+            continue
+        free = [c for c in "xyzw" if c not in assign]
+        for sl in vec:
+            if chan_of[sl.lineno] is not None or sl in trans:
+                continue
+            c = sl.unit if sl.unit in free else (free[0] if free else None)
+            if c is None:
+                log("%s: more than four vector instructions" % where)
+                problems += 1
+                ok = False
+                break
+            free.remove(c)
+            assign[c] = sl
+        if not ok:
+            continue
+        order = [(c, assign[c]) for c in "xyzw" if c in assign] + [("t", t) for t in trans]
+        if all(sl.unit == c for c, sl in order) and \
+                [sl.lineno for _, sl in order] == [sl.lineno for sl in slots]:
+            continue
+        changed += 1
+        num = GROUP_RE.match(lines[slots[0].lineno]).group(2)
+        new = []
+        for k, (c, sl) in enumerate(order):
+            if k == 0:
+                new.append("    %-2s %s: %s" % (num, c, texts[sl.lineno]))
+            else:
+                new.append("       %s: %s" % (c, texts[sl.lineno]))
+        for k, sl in enumerate(slots):
+            out[sl.lineno] = new[k]
+    return out, changed, problems
+
+
 def process(path, fix, log=print):
     """Check one file; with fix, rewrite it. Returns (conflicts, unfixed)."""
     with open(path, newline="") as f:
         lines = f.read().split("\n")
+    if any("latte_readport_check: skip" in l for l in lines):
+        return 0, 0   # a deliberate counter-example (dbg_badslot.vsh)
+    lines, nUnits, nUnitProblems = fix_units(lines, log, path)
+    if nUnits:
+        log("%s: %d group(s) with instructions in the wrong slot" % (path, nUnits))
     texts = {}
     for i, line in enumerate(lines):
         m = GROUP_RE.match(line) or SLOT_RE.match(line)
         if m:
             texts[i] = m.groups()[-1]
-    bad = unfixed = 0
+    bad, unfixed = nUnits, nUnitProblems
     replace = {}
     for slots in groups_of(lines):
         if check_group(slots, default_choice(slots)):
@@ -332,7 +432,7 @@ def process(path, fix, log=print):
     for p in problems:
         log("%s: %s" % (path, p))
         unfixed += 1
-    if fix and (replace or wf):
+    if fix and (replace or wf or nUnits):
         with open(path, "w", newline="") as f:
             f.write("\n".join(out))
     return bad, unfixed

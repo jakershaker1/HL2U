@@ -188,27 +188,27 @@
        y: DOT4 ____, R1.y, R7.y
        z: DOT4 ____, R1.z, R7.z
        w: DOT4 ____, R1.w, R7.w
-    17 x: DOT4 R10.y, R1.x, R8.x
-       y: DOT4 ____, R1.y, R8.y
+    17 x: DOT4 ____, R1.y, R8.y
+       y: DOT4 R10.y, R1.x, R8.x
        z: DOT4 ____, R1.z, R8.z
        w: DOT4 ____, R1.w, R8.w
-    18 x: DOT4 R10.z, R1.x, R9.x
+    18 x: DOT4 ____, R1.z, R9.z
        y: DOT4 ____, R1.y, R9.y
-       z: DOT4 ____, R1.z, R9.z
+       z: DOT4 R10.z, R1.x, R9.x
        w: DOT4 ____, R1.w, R9.w
-    19 x: MOV R10.w, 1.0f
+    19 w: MOV R10.w, 1.0f
 
     20 x: DOT4 R11.x, R2.x, R7.x
        y: DOT4 ____, R2.y, R7.y
        z: DOT4 ____, R2.z, R7.z
        w: DOT4 ____, R2.w, R7.w
-    21 x: DOT4 R11.y, R2.x, R8.x
-       y: DOT4 ____, R2.y, R8.y
+    21 x: DOT4 ____, R2.y, R8.y
+       y: DOT4 R11.y, R2.x, R8.x
        z: DOT4 ____, R2.z, R8.z
        w: DOT4 ____, R2.w, R8.w
-    22 x: DOT4 R11.z, R2.x, R9.x
+    22 x: DOT4 ____, R2.z, R9.z
        y: DOT4 ____, R2.y, R9.y
-       z: DOT4 ____, R2.z, R9.z
+       z: DOT4 R11.z, R2.x, R9.x
        w: DOT4 ____, R2.w, R9.w
 
     23 x: DOT4 R14.x, R10.x, C8.x
@@ -485,7 +485,7 @@
     162 x: ADD R21.x, C16.x, -R14.w
     163 x: MUL R21.x, R21.x, C16.y
     164 x: MAX R21.x, R21.x, 0.0f
-    165 x: MIN R3.z, R21.x, 1.0f
+    165 z: MIN R3.z, R21.x, 1.0f
 11 EXP_DONE: POS0, R14.xyzw
 12 EXP: PARAM0, R3.xyzw
 13 EXP_DONE: PARAM1, R19.xyzw NO_BARRIER

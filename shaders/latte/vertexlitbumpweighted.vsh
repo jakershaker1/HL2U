@@ -99,39 +99,39 @@
        y: DOT4 ____, R1.y, R20.y
        z: DOT4 ____, R1.z, R20.z
        w: DOT4 ____, R1.w, R20.w
-    18 x: DOT4 R11.y, R1.x, R21.x
-       y: DOT4 ____, R1.y, R21.y
+    18 x: DOT4 ____, R1.y, R21.y
+       y: DOT4 R11.y, R1.x, R21.x
        z: DOT4 ____, R1.z, R21.z
        w: DOT4 ____, R1.w, R21.w
-    19 x: DOT4 R11.z, R1.x, R22.x
+    19 x: DOT4 ____, R1.z, R22.z
        y: DOT4 ____, R1.y, R22.y
-       z: DOT4 ____, R1.z, R22.z
+       z: DOT4 R11.z, R1.x, R22.x
        w: DOT4 ____, R1.w, R22.w
     20 w: MOV R11.w, 1.0f
     21 x: DOT4 R12.x, R2.x, R20.x
        y: DOT4 ____, R2.y, R20.y
        z: DOT4 ____, R2.z, R20.z
        w: DOT4 ____, R2.w, R20.w
-    22 x: DOT4 R12.y, R2.x, R21.x
-       y: DOT4 ____, R2.y, R21.y
+    22 x: DOT4 ____, R2.y, R21.y
+       y: DOT4 R12.y, R2.x, R21.x
        z: DOT4 ____, R2.z, R21.z
        w: DOT4 ____, R2.w, R21.w
-    23 x: DOT4 R12.z, R2.x, R22.x
+    23 x: DOT4 ____, R2.z, R22.z
        y: DOT4 ____, R2.y, R22.y
-       z: DOT4 ____, R2.z, R22.z
+       z: DOT4 R12.z, R2.x, R22.x
        w: DOT4 ____, R2.w, R22.w
     24 w: MOV R12.w, 0.0f
     25 x: DOT4 R13.x, R26.x, R20.x
        y: DOT4 ____, R26.y, R20.y
        z: DOT4 ____, R26.z, R20.z
        w: DOT4 ____, R26.w, R20.w
-    26 x: DOT4 R13.y, R26.x, R21.x
-       y: DOT4 ____, R26.y, R21.y
+    26 x: DOT4 ____, R26.y, R21.y
+       y: DOT4 R13.y, R26.x, R21.x
        z: DOT4 ____, R26.z, R21.z
        w: DOT4 ____, R26.w, R21.w
-    27 x: DOT4 R13.z, R26.x, R22.x
+    27 x: DOT4 ____, R26.z, R22.z
        y: DOT4 ____, R26.y, R22.y
-       z: DOT4 ____, R26.z, R22.z
+       z: DOT4 R13.z, R26.x, R22.x
        w: DOT4 ____, R26.w, R22.w
     28 w: MOV R13.w, 0.0f
     29 x: DOT4 R16.x, R12.x, R12.x
@@ -142,9 +142,9 @@
     31 x: MUL R12.x, R12.x, R16.y
        y: MUL R12.y, R12.y, R16.y
        z: MUL R12.z, R12.z, R16.y
-    32 x: DOT4 R16.z, R13.x, R13.x
+    32 x: DOT4 ____, R13.z, R13.z
        y: DOT4 ____, R13.y, R13.y
-       z: DOT4 ____, R13.z, R13.z
+       z: DOT4 R16.z, R13.x, R13.x
        w: DOT4 ____, R13.w, R13.w
     33 t: RECIPSQRT_IEEE R16.w, R16.z
     34 x: MUL R13.x, R13.x, R16.w
@@ -171,7 +171,7 @@
     40 x: ADD R17.x, C16.x, -R10.w
     41 x: MUL R17.x, R17.x, C16.y
     42 x: MAX R17.x, R17.x, 0.0f
-    43 x: MIN R3.z, R17.x, 1.0f
+    43 z: MIN R3.z, R17.x, 1.0f
     44 x: ADD R14.x, C2.x, -R11.x
        y: ADD R14.y, C2.y, -R11.y
        z: ADD R14.z, C2.z, -R11.z

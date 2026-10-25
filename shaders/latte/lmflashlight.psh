@@ -62,8 +62,8 @@
        y: ADD R12.y, C11.y, -R4.y
        z: ADD R12.z, C11.z, -R4.z
        w: MOV R12.w, 0.0f
-    16 x: DOT4 R11.y, R12.x, R12.x
-       y: DOT4 ____, R12.y, R12.y
+    16 x: DOT4 ____, R12.y, R12.y
+       y: DOT4 R11.y, R12.x, R12.x
        z: DOT4 ____, R12.z, R12.z
        w: DOT4 ____, R12.w, R12.w
     17 t: RECIPSQRT_IEEE R11.z, R11.y

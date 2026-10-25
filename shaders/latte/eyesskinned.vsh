@@ -97,15 +97,15 @@
        y: DOT4 ____, R1.y, C64[AR.x].y
        z: DOT4 ____, R1.z, C64[AR.x].z
        w: DOT4 ____, R1.w, C64[AR.x].w
-    3  x: DOT4 R6.y, R1.x, C117[AR.x].x
-       y: DOT4 ____, R1.y, C117[AR.x].y
+    3  x: DOT4 ____, R1.y, C117[AR.x].y
+       y: DOT4 R6.y, R1.x, C117[AR.x].x
        z: DOT4 ____, R1.z, C117[AR.x].z
        w: DOT4 ____, R1.w, C117[AR.x].w
-    4  x: DOT4 R6.z, R1.x, C170[AR.x].x
+    4  x: DOT4 ____, R1.z, C170[AR.x].z
        y: DOT4 ____, R1.y, C170[AR.x].y
-       z: DOT4 ____, R1.z, C170[AR.x].z
+       z: DOT4 R6.z, R1.x, C170[AR.x].x
        w: DOT4 ____, R1.w, C170[AR.x].w
-    5  x: MOV R6.w, 1.0f
+    5  w: MOV R6.w, 1.0f
 02 ALU:
     6  x: ADD R30.x, R6.x, -C48.x
        y: ADD R30.y, R6.y, -C48.y
@@ -405,7 +405,7 @@
     151 x: ADD R15.x, C16.x, -R8.w
     152 x: MUL R15.x, R15.x, C16.y
     153 x: MAX R15.x, R15.x, 0.0f
-    154 x: MIN R3.z, R15.x, 1.0f
+    154 z: MIN R3.z, R15.x, 1.0f
 11 EXP_DONE: POS0, R8.xyzw
 12 EXP: PARAM0, R3.xyzw
 13 EXP: PARAM1, R13.xyzw

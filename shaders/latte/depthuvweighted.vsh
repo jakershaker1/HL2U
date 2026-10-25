@@ -118,7 +118,7 @@
        y: DOT4 ____, R1.y, R9.y
        z: DOT4 R10.z, R1.z, R9.z
        w: DOT4 ____, R1.w, R9.w
-    19 x: MOV R10.w, 1.0f
+    19 w: MOV R10.w, 1.0f
     20 x: DOT4 R14.x, R10.x, C8.x
        y: DOT4 ____, R10.y, C8.y
        z: DOT4 ____, R10.z, C8.z
