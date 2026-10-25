@@ -78,6 +78,13 @@ struct engineparms_t
 extern engineparms_t host_parms;
 int Hunk_Size();
 int Hunk_MallocSize();
+// HL2U: the engine's audio, save and config entry points, for the ProcUI
+// hooks below (engine/audio/snd_win.cpp, engine/host_saverestore.cpp,
+// engine/host.cpp).
+void S_BlockSound( void );
+void S_UnblockSound( void );
+void FinishAsyncSave();
+void Host_WriteConfiguration( const char *filename, bool bAllVars );
 
 namespace
 {
@@ -402,9 +409,37 @@ CON_COMMAND( hl2u_mem, "Log the largest free block and the total free memory: hl
     wiiu::reportMemory( args.ArgC() > 1 ? args[1] : "hl2u_mem" );
 }
 
+//-----------------------------------------------------------------------------
+// HL2U: the engine's half of the console's foreground cycle and exit
+// (platform_wiiu.cpp, "ProcUI").
+//
+// HOME: S_BlockSound/S_UnblockSound are what the PC's CGame::AppActivate
+// does when the window loses and regains focus - the audio device's
+// Pause/UnPause, which stops the two AX voices and its output clock, so the
+// mixer neither plays on under the HOME menu nor runs ahead when it closes.
+//
+// Quit: CEngine::SetQuitting( QUIT_TODESKTOP ) (sys_engine.cpp) comes here
+// instead of letting CEngineAPI::MainLoop return into the engine's teardown.
+// Two parts of that teardown are worth keeping, and both only write files:
+// a save still in flight (Host_Shutdown -> Host_Disconnect finishes it) and
+// config.cfg (Host_Shutdown's first step). Then the platform layer leaves.
+//-----------------------------------------------------------------------------
+extern "C" void HL2U_EngineQuitToSystemMenu( void )
+{
+    HL2U_LogPrintf( "HL2U: procui: quit: the engine is quitting to the desktop; "
+                    "finishing saves and config.cfg, skipping Valve's teardown\n" );
+    HL2U_LogFlush();
+    FinishAsyncSave();
+    if ( host_initialized )
+        Host_WriteConfiguration( NULL, false );
+    HL2U_LogPrintf( "HL2U: procui: quit: saves and config.cfg written\n" );
+    HL2U_ExitToSystemMenu( "quit" );
+}
+
 int HL2U_RunEngine( bool bParkAfterHostInit, const char *pszMap )
 {
     g_bParkAfterHostInit = bParkAfterHostInit;
+    wiiu::setForegroundHooks( S_BlockSound, S_UnblockSound, S_BlockSound );
     // The material system on one thread. With more than one core the engine
     // asks for MATERIAL_QUEUED_THREADED once a map is active, and the GX2
     // backend cannot serve that yet: a queued mesh builds its vertices in

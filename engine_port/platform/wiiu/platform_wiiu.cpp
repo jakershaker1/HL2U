@@ -21,6 +21,15 @@
 #include <whb/sdcard.h>
 #include <unistd.h>
 
+// HL2U: the ProcUI section (HOME menu, quit) below.
+#include <coreinit/core.h>
+#include <coreinit/systeminfo.h>
+#include <coreinit/thread.h>
+#include <coreinit/title.h>
+#include <proc_ui/procui.h>
+#include <sndcore2/core.h>
+#include <sysapp/launch.h>
+
 #include <malloc.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -221,7 +230,317 @@ extern "C" void HL2U_LogFlush(void) {
     OSFastMutex_Unlock(&g_LogFileMutex);
 }
 
+//------------------------------------------------------------------------------
+// HL2U: ProcUI - the HOME button menu, the foreground cycle, and leaving.
+//
+// The console runs one foreground app, and it talks to it through ProcUI's
+// message queue, which only moves when the app's main thread pumps it
+// (ProcUIProcessMessages; PumpProcUI below). On the engine path that is
+// CGame::DispatchAllStoredGameMessages, once a frame from CEngineAPI's
+// PumpMessages, and V_RenderVGuiOnly, once a loading-screen frame - before
+// those hooks nothing pumped it once CEngineAPI::Run had the frame loop, so
+// HOME was never even seen: the OS queues the request and waits for a pump.
+// A pump while the
+// app owns the foreground returns at once; one that receives "release" runs
+// the RELEASE callbacks (WHBGfx's frees the TV/DRC scan, colour and depth
+// buffers in MEM1 and the foreground bucket), acknowledges, and then BLOCKS
+// in the background - the HOME menu is up - until "acquire" (WHBGfx's
+// callback reallocates the same buffers into the same structs) or "exit".
+//
+// So the game pauses by not returning from the pump. What has to survive is
+// everything outside WHBGfx's MEM1/foreground buffers; this port allocates
+// all of its own GPU memory from MEM2 (malloc/memalign - textures, render
+// targets, shaders, the D24S8 back-buffer depth of gx2_framebuffer.cpp), so
+// none of it moves. The colour/depth images' contents are lost, which is
+// fine: every frame redraws them, and every frame starts with
+// WHBGfxBeginRenderTV's GX2SetContextState, which reloads all the shadowed
+// GPU registers. The pump runs between frames, never inside one.
+//
+// Leaving (HL2U_ExitToSystemMenu): an app may not just return from main or
+// _exit while it owns the foreground - it must ask the OS for the menu
+// (SYSLaunchMenu), keep pumping until the release/exit cycle has run, and
+// only then shut WHBGfx/ProcUI down and end the process. Doing it the other
+// way round (WHBGfxShutdown freeing scan buffers the display still reads, a
+// process exit with the foreground held) froze or crashed the console. The
+// engine's own teardown is skipped altogether, as Valve's Xbox 360 build did
+// in quit_x360 (host_cmd.cpp): nothing in it is needed to leave, and the
+// half of it that touches the GPU would run after the foreground is gone.
+//
+// Every step logs "HL2U: procui: ..." and pushes the SD log to the card, so
+// a crash on hardware shows how far it got.
+//------------------------------------------------------------------------------
+namespace {
+
+OSThread*     g_pMainThread = NULL;     // the thread that ran wiiu::init
+bool          g_bFromHBL = false;       // WHBProcInit's own test (below)
+bool          g_bProcUIDone = false;    // ProcUIShutdown has run
+bool          g_bHBLStop = false;       // HOME under HBL: exit
+volatile bool g_bExitInProgress = false;
+const char*   g_pszExitPending = NULL;  // an exit asked for off the main thread
+OSTime        g_ReleaseTime = 0;
+unsigned      g_nForegroundCycles = 0;
+
+void (*g_pfnReleaseHook)() = NULL;
+void (*g_pfnAcquireHook)() = NULL;
+void (*g_pfnQuitHook)() = NULL;
+
+bool OnMainThread() {
+    return g_pMainThread && OSGetCurrentThread() == g_pMainThread;
+}
+
+// The titles WHBProcInit treats as the Homebrew Launcher (the HBL channel and
+// the three Mii Maker regions it runs from). There WHBProc turns the HOME
+// menu off (OSEnableHomeButtonMenu(FALSE)), HOME means "exit", and leaving is
+// SYSRelaunchTitle (WHBProcShutdown) instead of SYSLaunchMenu.
+bool IsHBLTitle(uint64_t nTitle) {
+    return nTitle == 0x0005000013374842ull ||
+           nTitle == 0x000500101004A000ull ||
+           nTitle == 0x000500101004A100ull ||
+           nTitle == 0x000500101004A200ull;
+}
+
+uint32_t ProcReleaseCallback(void*) {
+    g_ReleaseTime = OSGetTime();
+    HL2U_LogPrintf("HL2U: procui: release foreground (HOME menu or exit): pausing audio; "
+                   "WHBGfx frees its MEM1/foreground buffers\n");
+    if (g_pfnReleaseHook) {
+        g_pfnReleaseHook();
+    }
+    HL2U_LogFlush();
+    return 0;
+}
+
+uint32_t ProcAcquireCallback(void*) {
+    ++g_nForegroundCycles;
+    HL2U_LogPrintf("HL2U: procui: acquire foreground (cycle %u, %u ms in the background): "
+                   "WHBGfx reallocates its buffers; resuming audio\n",
+                   g_nForegroundCycles,
+                   g_ReleaseTime ? (unsigned)OSTicksToMilliseconds(OSGetTime() - g_ReleaseTime) : 0u);
+    if (g_pfnAcquireHook) {
+        g_pfnAcquireHook();
+    }
+    HL2U_LogFlush();
+    return 0;
+}
+
+uint32_t ProcExitCallback(void*) {
+    HL2U_LogPrintf("HL2U: procui: exit message from the OS\n");
+    HL2U_LogFlush();
+    return 0;
+}
+
+uint32_t ProcHomeDeniedCallback(void*) {
+    HL2U_LogPrintf("HL2U: procui: HOME pressed while the HOME button menu is disabled%s\n",
+                   g_bFromHBL ? " (Homebrew Launcher: HOME means exit)" : "");
+    if (g_bFromHBL) {
+        // WHBProc's own callback does WHBProcStopRunning; PumpProcUI, which
+        // does not go through WHBProcIsRunning, reads this instead.
+        g_bHBLStop = true;
+    }
+    return 0;
+}
+
+void RegisterProcCallbacks() {
+    g_pMainThread = OSGetCurrentThread();
+    const uint64_t nTitle = OSGetTitleID();
+    g_bFromHBL = IsHBLTitle(nTitle);
+    // After WHBProcInit (ProcUIInitEx); WHBGfxInit adds its own release and
+    // acquire callbacks (priority 100) beside these. Their relative order is
+    // not load-bearing: the audio hooks touch no GPU memory.
+    ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE, ProcReleaseCallback, NULL, 200);
+    ProcUIRegisterCallback(PROCUI_CALLBACK_ACQUIRE, ProcAcquireCallback, NULL, 50);
+    ProcUIRegisterCallback(PROCUI_CALLBACK_EXIT, ProcExitCallback, NULL, 200);
+    ProcUIRegisterCallback(PROCUI_CALLBACK_HOME_BUTTON_DENIED, ProcHomeDeniedCallback, NULL, 200);
+    HL2U_LogPrintf("HL2U: procui: up; title %08x%08x%s, HOME button menu %s, main thread %p core %u\n",
+                   (unsigned)(nTitle >> 32), (unsigned)nTitle,
+                   g_bFromHBL ? " (Homebrew Launcher)" : "",
+                   OSIsHomeButtonMenuEnabled() ? "enabled" : "DISABLED",
+                   (void*)g_pMainThread, (unsigned)OSGetCoreId());
+}
+
+void EndProcUI(const char* pszWhy) {
+    g_bProcUIDone = true;
+    WHBProcStopRunning();
+    ProcUIShutdown();
+    HL2U_LogPrintf("HL2U: procui: %s; ProcUI shut down\n", pszWhy);
+    HL2U_LogFlush();
+}
+
+// One pump: WHBProcIsRunning's body, with one difference. WHBProcIsRunning
+// answers RELEASE_FOREGROUND with ProcUIDrawDoneRelease and returns, so the
+// caller draws one more frame - after WHBGfx's release callback has already
+// freed the TV/DRC buffers that frame renders into. Here the release is
+// acknowledged and the queue pumped again at once, which is where the app
+// sits in the background, so nothing draws between the two. Main thread only.
+// False once ProcUI has ended (exit), and from then on, without pumping.
+bool PumpProcUI() {
+    if (g_bProcUIDone) {
+        return false;
+    }
+    if (g_bHBLStop) {
+        EndProcUI("HOME under the Homebrew Launcher");
+        return false;
+    }
+    for (;;) {
+        const ProcUIStatus status = ProcUIProcessMessages(TRUE);
+        if (status == PROCUI_STATUS_EXITING) {
+            EndProcUI("EXITING");
+            return false;
+        }
+        if (status == PROCUI_STATUS_RELEASE_FOREGROUND) {
+            HL2U_LogPrintf("HL2U: procui: foreground released (ProcUIDrawDoneRelease); "
+                           "in the background until the OS gives it back\n");
+            HL2U_LogFlush();
+            ProcUIDrawDoneRelease();
+            continue;
+        }
+        return true;
+    }
+}
+
+// Release the foreground the way the OS wants it gone, from the main thread.
+// Ends with ProcUI shut down. WHBGfx is still to be shut down by the caller.
+void LeaveForeground(const char* pszWhy) {
+    if (g_bProcUIDone) {
+        HL2U_LogPrintf("HL2U: procui: quit (%s): the OS already ended ProcUI\n", pszWhy);
+        HL2U_LogFlush();
+        return;
+    }
+    if (g_bFromHBL) {
+        // WHBProc's HBL exit: stop, let WHBProcIsRunning shut ProcUI down,
+        // and WHBProcShutdown relaunches the launcher.
+        HL2U_LogPrintf("HL2U: procui: quit (%s): Homebrew Launcher - WHBProcStopRunning\n", pszWhy);
+        HL2U_LogFlush();
+        EndProcUI("quit under the Homebrew Launcher");
+        return;
+    }
+    HL2U_LogPrintf("HL2U: procui: quit (%s): SYSLaunchMenu; pumping ProcUI until EXITING\n", pszWhy);
+    HL2U_LogFlush();
+    SYSLaunchMenu();
+    const OSTime start = OSGetTime();
+    OSTime lastLog = start;
+    while (PumpProcUI()) {
+        OSSleepTicks(OSMillisecondsToTicks(5));
+        // The console releases the foreground well inside a second (the
+        // pump then blocks in the background until EXITING, so this loop
+        // stops counting). Cemu has no system menu - SYSLaunchMenu is an
+        // unimplemented import there and nothing ever arrives - so after a
+        // while, end ProcUI here and exit anyway.
+        if (OSTicksToMilliseconds(OSGetTime() - start) >= 5000) {
+            HL2U_LogPrintf("HL2U: procui: quit (%s): no foreground release 5 s after "
+                           "SYSLaunchMenu (an emulator without a system menu?); "
+                           "ending ProcUI in the foreground\n", pszWhy);
+            EndProcUI("no release");
+            break;
+        }
+        if (OSTicksToMilliseconds(OSGetTime() - lastLog) >= 1000) {
+            lastLog = OSGetTime();
+            HL2U_LogPrintf("HL2U: procui: quit (%s): still waiting for EXITING after %u ms "
+                           "(in foreground: %s)\n", pszWhy,
+                           (unsigned)OSTicksToMilliseconds(lastLog - start),
+                           ProcUIInForeground() ? "yes" : "no");
+            HL2U_LogFlush();
+        }
+    }
+    HL2U_LogPrintf("HL2U: procui: quit (%s): ProcUI exit cycle done after %u ms\n", pszWhy,
+                   (unsigned)OSTicksToMilliseconds(OSGetTime() - start));
+    HL2U_LogFlush();
+}
+
+} // namespace
+
+extern "C" void HL2U_ExitToSystemMenu(const char* pszWhy) {
+    if (!pszWhy) {
+        pszWhy = "exit";
+    }
+
+    if (!g_pMainThread) {
+        // Before wiiu::init: no ProcUI to leave through.
+        _exit(1);
+    }
+
+    if (!OnMainThread()) {
+        // ProcUI is the main thread's. Leave the request for its next pump
+        // and stop this thread here, where it can do no more harm.
+        HL2U_LogPrintf("HL2U: procui: quit (%s) asked on thread %p, not the main thread; "
+                       "parking it until the main thread's next pump exits\n",
+                       pszWhy, (void*)OSGetCurrentThread());
+        HL2U_LogFlush();
+        if (!g_pszExitPending) {
+            g_pszExitPending = pszWhy;
+        }
+        for (;;) {
+            OSSleepTicks(OSSecondsToTicks(1));
+        }
+    }
+
+    if (g_bExitInProgress) {
+        // Something failed inside the exit itself; just end the process.
+        HL2U_LogPrintf("HL2U: procui: quit (%s) re-entered during the exit; _exit now\n", pszWhy);
+        HL2U_LogFlush();
+        _exit(1);
+    }
+    g_bExitInProgress = true;
+
+    HL2U_LogPrintf("HL2U: procui: quit (%s): begin\n", pszWhy);
+    HL2U_LogFlush();
+
+    // 1. Audio: the engine's device stops its voices, then AX goes down.
+    if (g_pfnQuitHook) {
+        g_pfnQuitHook();
+    }
+    if (AXIsInit()) {
+        AXQuit();
+    }
+    HL2U_LogPrintf("HL2U: procui: quit (%s): audio stopped\n", pszWhy);
+    HL2U_LogFlush();
+
+    // 2. The GPU finishes what it has - unless the OS has already taken
+    // the foreground (an exit from the HOME menu), and the GPU with it.
+    if (!g_bProcUIDone) {
+        GX2DrawDone();
+        HL2U_LogPrintf("HL2U: procui: quit (%s): GPU idle\n", pszWhy);
+        HL2U_LogFlush();
+    }
+
+    // 3. The foreground goes back to the OS (SYSLaunchMenu -> release -> exit).
+    LeaveForeground(pszWhy);
+
+    // 4. Then, with nothing on screen of ours, the libraries.
+    WHBGfxShutdown();
+    HL2U_LogPrintf("HL2U: procui: quit (%s): WHBGfx shut down\n", pszWhy);
+    WHBProcShutdown();
+    HL2U_LogPrintf("HL2U: procui: quit (%s): ending the process\n", pszWhy);
+    CloseSdLog();
+    WHBLogUdpDeinit();
+    WHBLogCafeDeinit();
+
+    // _exit skips the C++ global destructors (Valve's statics, never shut
+    // down) and goes on to wut's own fini - sockets, devoptab, newlib - and
+    // coreinit's exit, which is what returning from main does after them.
+    _exit(0);
+}
+
+extern "C" void HL2U_ProcessSystemMessages(void) {
+    if (!OnMainThread() || g_bExitInProgress) {
+        return;
+    }
+    if (g_pszExitPending) {
+        HL2U_ExitToSystemMenu(g_pszExitPending);
+    }
+    if (!PumpProcUI()) {
+        // "Close software" from the HOME menu, or the power button.
+        HL2U_ExitToSystemMenu("OS exit");
+    }
+}
+
 namespace wiiu {
+
+void setForegroundHooks(void (*pfnRelease)(), void (*pfnAcquire)(), void (*pfnQuit)()) {
+    g_pfnReleaseHook = pfnRelease;
+    g_pfnAcquireHook = pfnAcquire;
+    g_pfnQuitHook = pfnQuit;
+}
 
 bool init() {
     // Two log sinks, because they cover different test environments and
@@ -238,6 +557,7 @@ bool init() {
     WHBLogUdpInit();
     WHBProcInit();
     OpenSdLog();
+    RegisterProcCallbacks();   // HL2U: ProcUI section above
 
     if (!WHBGfxInit()) {
         WHBLogPrintf("HL2U: WHBGfxInit failed.");
@@ -258,6 +578,14 @@ bool init() {
 
 void shutdown() {
     WHBLogPrintf("HL2U: WiiU platform layer shutting down.");
+    // HL2U: give the foreground back first (SYSLaunchMenu and the ProcUI
+    // exit cycle) unless the OS has already taken it; shutting WHBGfx down
+    // and returning from main while still in the foreground does not get
+    // the console back to its menu. The ProcUI section above.
+    if (OnMainThread()) {
+        g_bExitInProgress = true;
+        LeaveForeground("shutdown");
+    }
     WHBGfxShutdown();
     WHBProcShutdown();
     CloseSdLog();
@@ -271,7 +599,9 @@ bool isRunning() {
     // Two ways to stop: the OS asking (HOME menu, an eject) and the app
     // asking. gameui's Quit button is the second - without it that button
     // does nothing and looks broken, which is worse than not having it.
-    return WHBProcIsRunning() && !g_bExitRequested;
+    // HL2U: through PumpProcUI, which remembers that ProcUI has ended rather
+    // than pump a queue that WHBProcIsRunning has already shut down.
+    return PumpProcUI() && !g_bExitRequested;
 }
 
 //-----------------------------------------------------------------------------

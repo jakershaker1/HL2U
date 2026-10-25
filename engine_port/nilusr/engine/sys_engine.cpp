@@ -508,8 +508,25 @@ float CEngine::GetCurTime( void )
 //-----------------------------------------------------------------------------
 // Purpose: Flag that we are in the process of quiting
 //-----------------------------------------------------------------------------
+#if defined( __WIIU__ )
+// HL2U: engine_port/src/engine/engine_launcher.cpp.
+extern "C" void HL2U_EngineQuitToSystemMenu( void );
+#endif
+
 void CEngine::SetQuitting( int quittype )
 {
+#if defined( __WIIU__ )
+	// HL2U: a quit to the desktop is a quit to the Wii U menu, and it goes
+	// there from here, as quit_x360 (host_cmd.cpp) launched the 360's
+	// dashboard: the engine's teardown does not run. Leaving needs the
+	// ProcUI exit cycle with the GPU idle, and the teardown would free and
+	// touch GPU state around it; returning from main with the foreground
+	// held crashed the console. Does not return.
+	if ( quittype == QUIT_TODESKTOP )
+	{
+		HL2U_EngineQuitToSystemMenu();
+	}
+#endif
 	m_nQuitting = quittype;
 }
 

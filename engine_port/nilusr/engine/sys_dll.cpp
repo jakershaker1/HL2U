@@ -28,6 +28,8 @@
 // Sys_Error_Internal's __WIIU__ line.
 extern "C" void HL2U_LogPrintf( const char *pszFormat, ... );
 extern "C" void HL2U_LogFlush( void );
+// HL2U: and for its exit (engine_port/include/platform_wiiu.h).
+extern "C" void HL2U_ExitToSystemMenu( const char *pszWhy ) __attribute__(( noreturn ));
 #endif
 
 #if defined( USE_SDL )
@@ -422,6 +424,15 @@ void Sys_Error_Internal( bool bMinidump, const char *error, va_list argsList )
 	g_Log.Flush();
 
 	g_bInErrorExit = true;
+
+#if defined( __WIIU__ )
+	// HL2U: the console has no message box or minidump to show, and the
+	// _exit below, with the foreground still held, froze or crashed it.
+	// Leave the way the console expects instead - audio off, GPU idle,
+	// SYSLaunchMenu, the ProcUI exit cycle - and skip the rest, which on the
+	// PC shuts the video mode down. Does not return.
+	HL2U_ExitToSystemMenu( bMinidump ? "Sys_Error" : "Sys_Exit" );
+#endif
 
 #if !defined( SWDS )
 	if ( IsPC() && videomode )

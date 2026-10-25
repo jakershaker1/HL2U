@@ -54,6 +54,24 @@ extern "C" {
 void HL2U_LogWrite(const char* pszText);
 void HL2U_LogPrintf(const char* pszFormat, ...) __attribute__((format(printf, 1, 2)));
 void HL2U_LogFlush(void);
+
+// HL2U: the console's own message pump and exit (platform_wiiu.cpp, "ProcUI").
+// C linkage for the same reason as the log: vendored engine files declare
+// these themselves.
+//
+// HL2U_ProcessSystemMessages - pump ProcUI once. Main thread only (elsewhere
+// it does nothing). Inside it the HOME button menu runs: the call blocks
+// while the app is in the background and returns once it is back in the
+// foreground. If the OS has told the app to exit ("Close software", power),
+// it does not return: it runs HL2U_ExitToSystemMenu.
+//
+// HL2U_ExitToSystemMenu - leave the app the way the console expects, from
+// anywhere, without running anything's teardown: audio stopped, GPU idle,
+// SYSLaunchMenu, ProcUI pumped to EXITING, WHBGfx/ProcUI shut down, then the
+// process exit. Never returns. Off the main thread it parks the calling
+// thread and the main thread's next HL2U_ProcessSystemMessages does the exit.
+void HL2U_ProcessSystemMessages(void);
+void HL2U_ExitToSystemMenu(const char* pszWhy) __attribute__((noreturn));
 #ifdef __cplusplus
 }
 #endif
@@ -71,6 +89,14 @@ bool isRunning();
 // Ask to shut down at the end of this frame. This is what gameui's Quit
 // button reaches; there is no other way for the app to end itself.
 void requestExit();
+
+// HL2U: what the foreground cycle does to the layers above this one.
+// pfnRelease runs on the main thread when the app gives up the foreground
+// (HOME menu, and on the way out), pfnAcquire when it gets it back, and
+// pfnQuit once, first thing in HL2U_ExitToSystemMenu. The engine path sets
+// them to pause/resume/stop its audio device (src/engine/engine_launcher.cpp).
+// Any may be NULL.
+void setForegroundHooks(void (*pfnRelease)(), void (*pfnAcquire)(), void (*pfnQuit)());
 
 // Log what MEM1/MEM2/the foreground bucket have free, and the largest single
 // block each can still hand out at GX2 alignment. Call it around whatever you

@@ -149,6 +149,11 @@ void V_RenderVGuiOnly_NoSwap()
 	}
 }
 
+#if defined( __WIIU__ )
+// HL2U: engine_port/include/platform_wiiu.h.
+extern "C" void HL2U_ProcessSystemMessages( void );
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: Renders only vgui (for loading progress) including buffer swapping and vgui simulation
 //-----------------------------------------------------------------------------
@@ -169,6 +174,14 @@ void V_RenderVGuiOnly( void )
 	materials->EndFrame();
 
 	Shader_SwapBuffers();
+
+#if defined( __WIIU__ )
+	// HL2U: this is the loading screen's frame, and a level load runs no
+	// other: pump the console's messages here too, so HOME works during a
+	// load (engine_port/include/platform_wiiu.h). Between frames, as in
+	// CGame::DispatchAllStoredGameMessages.
+	HL2U_ProcessSystemMessages();
+#endif
 }
 
 void V_RenderSwapBuffers( void )

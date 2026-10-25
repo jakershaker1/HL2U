@@ -27,6 +27,8 @@
 #include "VGuiMatSurface/IMatSystemSurface.h"
 #include "tier3/tier3.h"
 #include "inputsystem/iinputsystem.h"
+// HL2U: engine_port/include/platform_wiiu.h.
+extern "C" void HL2U_ProcessSystemMessages( void );
 #endif
 
 // HL2U: PC gates this whole file behind SWDS, the dedicated-server build -
@@ -271,6 +273,13 @@ void CGame::SetActiveApp( bool active )
 void CGame::DispatchAllStoredGameMessages()
 {
 #if defined( __WIIU__ ) && !defined( SWDS )
+	// HL2U: the console's messages first, as the PC's window messages are
+	// (sys_mainwind.cpp: activate, close). This is ProcUI's pump: the HOME
+	// button menu runs inside it - the call returns once the app has the
+	// foreground back - and an exit from the OS leaves through it
+	// (engine_port/platform/wiiu/platform_wiiu.cpp, "ProcUI").
+	HL2U_ProcessSystemMessages();
+
 	if ( !g_pInputSystem )
 		return;
 
