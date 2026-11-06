@@ -483,7 +483,18 @@ bool bf_write::WriteBits(const void *pInData, int nBits)
 	}
 
 	// X360TBD: Can't write dwords in WriteBits because they'll get swapped
+	// HL2U: nor on any big-endian host - IsPC() is true on Wii U, and this
+	// path writes native dwords into a stream whose layout is little-endian
+	// (WriteUBitLong's StoreLittleDWord). Under Cemu the first large reliable
+	// message (the signon data, 423 bytes) came out with its varint length
+	// overwritten and the client dropped the connection with "unknown net
+	// message (25)" (docs/ENGINE_BRINGUP.md section 9.15). The 360's route -
+	// the byte loop below - is taken instead.
+#if defined( VALVE_BIG_ENDIAN )
+	if ( false )
+#else
 	if ( IsPC() && nBitsLeft >= 32 )
+#endif
 	{
 		uint32 iBitsRight = (m_iCurBit & 31);
         uint32 iBitsLeft = 32 - iBitsRight;
@@ -893,7 +904,13 @@ void bf_read::ReadBits(void *pOutData, int nBits)
 	}
 
 	// X360TBD: Can't read dwords in ReadBits because they'll get swapped
+	// HL2U: the read side of the same rule (WriteBits, above): a native store
+	// of ReadUBitLong( 32 ) byte-reverses every dword on a big-endian host.
+#if defined( VALVE_BIG_ENDIAN )
+	if ( false )
+#else
 	if ( IsPC() )
+#endif
 	{
 		// read dwords
 		while ( nBitsLeft >= 32 )

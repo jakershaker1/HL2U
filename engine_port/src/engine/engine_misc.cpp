@@ -114,8 +114,6 @@ private:
 };
 
 static CGameUIFuncsWiiU g_GameUIFuncs;
-EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CGameUIFuncsWiiU, IGameUIFuncs,
-                                   VENGINE_GAMEUIFUNCS_VERSION, g_GameUIFuncs );
 
 //-----------------------------------------------------------------------------
 // IXboxSystem. Required non-NULL, entirely inert. Every method comes from the
@@ -128,8 +126,6 @@ public:
 };
 
 static CXboxSystemWiiU g_XboxSystem;
-EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CXboxSystemWiiU, IXboxSystem,
-                                   XBOXSYSTEM_INTERFACE_VERSION, g_XboxSystem );
 //-----------------------------------------------------------------------------
 // IEngineSound, on the port's own mixer (src/audio/snd_wiiu.h).
 //
@@ -258,9 +254,6 @@ private:
 };
 
 static CEngineSoundWiiU g_EngineSound;
-EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CEngineSoundWiiU, IEngineSound,
-                                   IENGINESOUND_CLIENT_INTERFACE_VERSION,
-                                   g_EngineSound );
 
 //-----------------------------------------------------------------------------
 // IMatchmaking. Only required non-NULL on X360; supplied anyway so the session
@@ -273,8 +266,28 @@ public:
 };
 
 static CMatchmakingWiiU g_Matchmaking;
-EXPOSE_SINGLE_INTERFACE_GLOBALVAR( CMatchmakingWiiU, IMatchmaking,
-                                   VENGINE_MATCHMAKING_VERSION, g_Matchmaking );
+
+//-----------------------------------------------------------------------------
+// The four interfaces above, by version string.
+//
+// HL2U: not registered through InterfaceReg. nilusr_engine registers the
+// real one under the same version string, and the engine is the authority for
+// that string (docs/ENGINE_BRINGUP.md sections 3.4 and 9.13). gameui reaches
+// this object through FindPortInterface (engine_host.h), which the factory
+// StartGameUI hands it consults before the global one.
+//-----------------------------------------------------------------------------
+void *FindMiscInterface( const char *pszVersion )
+{
+    if ( !V_strcmp( pszVersion, VENGINE_GAMEUIFUNCS_VERSION ) )
+        return static_cast< IGameUIFuncs * >( &g_GameUIFuncs );
+    if ( !V_strcmp( pszVersion, XBOXSYSTEM_INTERFACE_VERSION ) )
+        return static_cast< IXboxSystem * >( &g_XboxSystem );
+    if ( !V_strcmp( pszVersion, IENGINESOUND_CLIENT_INTERFACE_VERSION ) )
+        return static_cast< IEngineSound * >( &g_EngineSound );
+    if ( !V_strcmp( pszVersion, VENGINE_MATCHMAKING_VERSION ) )
+        return static_cast< IMatchmaking * >( &g_Matchmaking );
+    return NULL;
+}
 
 //-----------------------------------------------------------------------------
 void SetGameUIFuncsResolution( int nWide, int nTall )

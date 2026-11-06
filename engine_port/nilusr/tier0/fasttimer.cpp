@@ -10,6 +10,12 @@
 #include <stdio.h>
 #include "tier0/fasttimer.h"
 
+#if defined( __WIIU__ )
+// HL2U: OSTimerClockSpeed, for CClockSpeedInit::Init below. Included the same
+// way tier0/cpu.cpp includes <coreinit/core.h> for OSGetCoreCount.
+#include <coreinit/time.h>
+#endif
+
 // g_dwClockSpeed is only exported for backwards compatibility.
 PLATFORM_INTERFACE unsigned long g_dwClockSpeed;
 
@@ -38,6 +44,20 @@ void CClockSpeedInit::Init()
 	{
 		g_ClockSpeed /= 64L;
 	}
+
+#if defined( __WIIU__ )
+	// HL2U: the same correction as the IsX360() line above, for the same
+	// reason. g_ClockSpeed must be the rate of the counter CCycleCount
+	// samples, not the CPU's. On PowerPC, Plat_Rdtsc() (platform.h) reads the
+	// time-base register with mftbu/mftb, and Espresso's TBR advances at the
+	// bus clock / 4 - about 62.16 MHz - while cpuinfo.m_Speed above is the
+	// 1.243125 GHz core clock that cpu_posix.cpp's CalculateCPUFreq() returns.
+	// Left uncorrected, every CFastTimer duration reads twenty times short.
+	// Ask Cafe OS for the timer's own rate rather than scaling the CPU one by
+	// a hardcoded ratio: OSTimerClockSpeed is OSGetSystemInfo()->busClockSpeed
+	// / 4, which is by definition the rate mftb ticks at.
+	g_ClockSpeed = OSTimerClockSpeed;
+#endif
 
 	// Avoid integer overflow when writing to g_dwClockSpeed
 	if ( g_ClockSpeed <= ULONG_MAX )

@@ -334,7 +334,17 @@ bool CLinuxFont::CreateFromMemory(const char *windowsFontName, void *data, int d
 			// Full bounding box ascent and descent:
 			//   ( a * b ) / 0x10000. y_scale is 16.16.
 			//$ ascender = FT_MulFix( m_face->bbox.yMax, m_face->size->metrics.y_scale );
+#ifdef __WIIU__
+			// HL2U: the font's own descender, not the bounding box's. DejaVu Sans'
+			// bbox reaches -0.46 em (stacked diacritics) while the real descender is
+			// -0.24 em, so the size search below (grow the em until ascent + descent
+			// fits the requested height) stopped at an em 20% smaller than the
+			// Windows font the .res files were laid out for: every label, button and
+			// menu entry came out small against its widget. See ENGINE_BRINGUP 9.28.
+			descender = m_face->size->metrics.descender;
+#else
 			descender = FT_MulFix( m_face->bbox.yMin, m_face->size->metrics.y_scale );
+#endif
 
 			// Metrics ascent and descent
 			ascender = m_face->size->metrics.ascender;
@@ -408,7 +418,21 @@ bool CLinuxFont::CreateFromMemory(const char *windowsFontName, void *data, int d
 }
 
 #include "tier1/convar.h"
+#if defined( __WIIU__ )
+// HL2U: one image, not two DLLs - engine/cl_main.cpp defines this same ConVar
+// (same name, default, flags and help) and is always linked. A second
+// definition here was weakened (engine_port/CMakeLists.txt,
+// hl2u_weaken_symbols), which picks one symbol but still runs BOTH static
+// constructors on the one object: the second ConCommandBase::CreateBase
+// re-linked it into the static ConVar list, and every ConVar constructed
+// after it (sv_cheats, host_thread_mode and ~240 more of the engine's) was
+// never registered - the server's DLLInit failed on FindVar( "sv_cheats" )
+// (docs/ENGINE_BRINGUP.md section 9.14). A declaration is what a ConVar owned
+// by another module is.
+extern ConVar cl_language;
+#else
 ConVar cl_language( "cl_language", "english", FCVAR_USERINFO, "Language (from HKCU\\Software\\Valve\\Steam\\Language)" );
+#endif
 
 #if !HAVE_FC
 char *TryFindFont(const char *winFontName, bool bBold, int italic)

@@ -101,10 +101,21 @@
 #include "replay_internal.h"
 #endif
 
+#ifdef __WIIU__
+// HL2U: Frame.cpp - true when the key focus is in a dialog with an OK button
+bool HL2U_PadFrameWantsStart();
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-#ifndef USE_SDL
+#if defined( __WIIU__ )
+	// HL2U: PC/non-SDL builds forward-declare the global Win32 window handle
+	// this file reads in Simulate() below (::IsIconic/::GetClientRect on it).
+	// There is no window and no HWND-shaped object on CafeOS, so nothing
+	// here needs one; Simulate()'s own __WIIU__ branch reads videomode
+	// instead of dereferencing a window handle.
+#elif !defined( USE_SDL )
 extern HWND *pmainwindow;
 #endif
 
@@ -1572,6 +1583,16 @@ bool CEngineVGui::Key_Event( const InputEvent_t &event )
 		return true;
 #endif
 			   
+#ifdef __WIIU__
+	// HL2U: Start inside a dialog that has an OK button is that dialog's OK
+	// (Frame.cpp); it must not also toggle the game UI, which hid the whole
+	// menu and made the dialog throw its changes away (GameUIHidden closes it).
+	if ( bDown && code == KEY_XBUTTON_START && IsGameUIVisible() && HL2U_PadFrameWantsStart() )
+	{
+		return g_pMatSystemSurface && g_pMatSystemSurface->HandleInputEvent( event );
+	}
+#endif
+
 	// ESCAPE toggles game ui
 	if ( bDown && ( code == KEY_ESCAPE || code == KEY_XBUTTON_START || code == STEAMCONTROLLER_START) && !g_ClientDLL->HandleUiToggle() )
 	{
@@ -1635,6 +1656,15 @@ void CEngineVGui::Simulate()
 		g_pLauncherMgr->RenderedSize( width, height, false );	// false = get
 		w = width;
 		h = height;
+#elif defined( __WIIU__ )
+		// HL2U: PC/SDL ask the OS window for its current client-area size,
+		// special-casing minimized (IsIconic) by falling back to the video
+		// mode. CafeOS has no window and cannot be minimized - GX2 always
+		// owns the whole TV surface - so this always uses the mode
+		// videomode already established from wiiu::getTVSize() (see
+		// CVideoMode_MaterialSystem::Init() in sys_getmodes.cpp).
+		w = videomode->GetModeWidth();
+		h = videomode->GetModeHeight();
 #else
 		if ( ::IsIconic( *pmainwindow ) )
 		{
@@ -1763,6 +1793,17 @@ void CEngineVGui::Paint( PaintMode_t mode )
 		vgui::ipanel()->SetParent( ingameToolsRoot, saveToolParent );
 
 		vgui::ipanel()->SetVisible( pVPanel, bSaveVisible );
+
+#if defined( __WIIU__ )
+		// HL2U: GamePad - paint the client's weapon-selection panel again,
+		// into the DRC's render target (engine_port/src/engine/drc_panel.cpp).
+		// With the game UI up the DRC mirrors the TV instead.
+		extern void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible );
+		HL2U_PaintDRCPanel( ingameRoot, IsGameUIVisible() );
+		// HL2U: the debug overlay's text (hl2u_debug_overlay), engine_port/src/engine/debug_overlay.cpp.
+		extern void HL2U_DebugOverlay();
+		HL2U_DebugOverlay();
+#endif
 	}
 
 	if ( mode & PAINT_CURSOR )

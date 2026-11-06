@@ -1,0 +1,58 @@
+# What vphysics/ (Valve's IPhysics/IPhysicsObject/IPhysicsEnvironment
+# adapter over IVP) is allowed to make visible to the rest of the image. One
+# mangled symbol name per line; # starts a comment, blank lines are ignored.
+#
+# This file is the module boundary, written down, using the same mechanism
+# docs/ENGINE_BRINGUP.md section 3.5 chose for game/client and game/server
+# (option B2): a partial link followed by
+# `objcopy --keep-global-symbols=<this file>`, which makes every global this
+# file does not name local to the module. See engine_port/CMakeLists.txt,
+# function hl2u_add_game_module - written for the two game modules, but
+# section 5.1.2 already predicted the mechanism generalises, and section 2.6
+# is where that prediction was measured and applied to this archive.
+#
+# THE MODULE EXPORTS NOTHING. That is not an accident and it is not a
+# starting point: it was measured, the same way the two game modules were.
+# Take every strong symbol nilusr_vphysics defines, intersect with every
+# undefined reference in the rest of build_full's archives, subtract
+# everything another archive also defines - the result is empty.
+#
+# Two candidates that test turns up before the subtraction:
+#
+#  - `physcollision` (vphysics/physics_collide.cpp's copy). Docs section
+#    2.5/3.2 already named this one: engine/cmodel_bsp.cpp's `physcollision`
+#    is a concrete IPhysicsCollision-shaped singleton the engine owns, not a
+#    copy of vphysics's own cached interface pointer of the same name - they
+#    are not the same object and must stay two, which localising is what
+#    lets happen without a link error.
+#  - `IVP_Controller_Raycast_Airboat_Vector_of_Cores_1`'s two constructor
+#    manglings (reported twice in the probe's fourteen). vphysics/physics_airboat.cpp
+#    and ivp/ivp_utility/ivu_vector.hxx both instantiate this container with
+#    no COMDAT folding between the two archives, so vphysics's copy simply
+#    goes private and ivp's - which is whole-archived and untouched by this
+#    file - is what everything else binds to.
+#
+# `physprops` also shows up in the archive's own defined-symbol list, but
+# not as an export: nothing outside nilusr_game_client/nilusr_game_server
+# (already localised separately, and not a source of duplicates once their
+# module objects export nothing) has an undefined reference to it, so it is
+# not a fourth candidate.
+#
+# The line below is NOT an export and defines nothing. binutils ignores
+# --keep-global-symbols completely when the parsed list is empty (objcopy.c
+# gates the localise on htab_elements(keepglobal_specific_htab) != 0), so a
+# file that is all comments would silently localise nothing at all and leave
+# the boundary unenforced with the build still reporting success - the two
+# game modules' exports files measured this both ways (31 externals in, 31
+# out with a comment-only file, 0 out with one name in it) and it is not
+# reverified per-archive here; the mechanism does not depend on which
+# archive it is pointed at. One name that nothing defines is the smallest
+# honest way to say "export nothing"; delete it only when a real export
+# replaces it.
+__hl2u_module_exports_nothing
+
+# To add a real export: put the mangled name on its own line, with a comment
+# above it naming the module that needs it and why nothing else can provide
+# it. docs/TESTING.md section 9's audit checks that
+# `powerpc-eabi-nm --extern-only <name>_module.o` prints nothing this file
+# does not list.

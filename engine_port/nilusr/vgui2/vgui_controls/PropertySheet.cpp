@@ -20,6 +20,7 @@
 #include <vgui_controls/Label.h>
 #include <vgui_controls/PropertySheet.h>
 #include <vgui_controls/ComboBox.h>
+#include <vgui_controls/Menu.h>
 #include <vgui_controls/Panel.h>
 #include <vgui_controls/ToolWindow.h>
 #include <vgui_controls/TextImage.h>
@@ -1376,6 +1377,13 @@ void PropertySheet::OnOpenContextMenu( KeyValues *params )
 	}
 }
 
+#ifdef __WIIU__
+#include <vgui_controls/Frame.h>
+#include <vgui_controls/Slider.h>
+// HL2U: HL2U_FocusByPosition (focus the nearest control up or down by screen
+// position) lives in Frame.cpp, shared with every pad-driven dialog.
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: Handle key presses, through tabs.
 //-----------------------------------------------------------------------------
@@ -1395,6 +1403,78 @@ void PropertySheet::OnKeyCodePressed(KeyCode code)
 			return;
 		}
 	}
+
+#ifdef __WIIU__
+	// HL2U: a pad can move inside a PC property page.
+	//
+	// The PC options dialog is built for a mouse and a keyboard: Tab walks
+	// the controls, Left/Right and Up/Down change a slider or a combo, and
+	// the PC build never navigates with the pad's own codes. The d-pad
+	// events here bubbled up from the focused control (Panel::
+	// OnKeyCodePressed hands on what no nav key claimed), so this sheet saw
+	// every Left/Right as "next tab" no matter where the focus was, and
+	// Up/Down went nowhere: tabs switched, nothing in a page could be
+	// reached. When the focus is inside the active page, translate here:
+	// Down/Up step the focus along the page's tab order, Left/Right are
+	// posted to the control as the arrow keys it already understands.
+	if ( IsKBNavigationEnabled() )
+	{
+		ButtonCode_t nPad = GetBaseButtonCode( code );
+		VPANEL vFocus = input()->GetFocus();
+		Panel *pFocus = vFocus ? ipanel()->GetPanel( vFocus, GetModuleName() ) : NULL;
+		Panel *pPage = GetActivePage();
+		const bool bInPage = pFocus && pPage && pFocus != pPage && ipanel()->HasParent( vFocus, pPage->GetVPanel() );
+
+		if ( bInPage && ( nPad == KEY_XBUTTON_UP || nPad == KEY_XBUTTON_DOWN || nPad == KEY_XBUTTON_LEFT || nPad == KEY_XBUTTON_RIGHT ||
+			nPad == KEY_XSTICK1_UP || nPad == KEY_XSTICK1_DOWN || nPad == KEY_XSTICK1_LEFT || nPad == KEY_XSTICK1_RIGHT ) )
+		{
+			// a popup menu (an open combo box) takes its own d-pad
+			if ( dynamic_cast< Menu * >( pFocus ) )
+				return;
+
+			switch ( nPad )
+			{
+			case KEY_XBUTTON_DOWN: case KEY_XSTICK1_DOWN: if ( !HL2U_FocusByPosition( pPage, pFocus, 1 ) ) pFocus->RequestFocusNext(); break;
+			case KEY_XBUTTON_UP: case KEY_XSTICK1_UP: if ( !HL2U_FocusByPosition( pPage, pFocus, -1 ) ) pFocus->RequestFocusPrev(); break;
+			case KEY_XBUTTON_LEFT: case KEY_XSTICK1_LEFT:
+				// a slider: Left is down; a combo box: Up is the previous item
+				if ( HL2U_PadStep( pFocus, -1 ) ) {}
+				else PostMessage( pFocus, new KeyValues( "KeyCodeTyped", "code", (int)KEY_LEFT ) );
+				break;
+			default:
+				if ( HL2U_PadStep( pFocus, 1 ) ) {}
+				else PostMessage( pFocus, new KeyValues( "KeyCodeTyped", "code", (int)KEY_RIGHT ) );
+				break;
+			}
+			return;
+		}
+
+		// X applies, Start accepts: the dialog's own buttons are outside the page
+		if ( ( nPad == KEY_XBUTTON_X || nPad == KEY_XBUTTON_START ) && GetParent() )
+		{
+			PostMessage( GetParent(), new KeyValues( "Command", "command", nPad == KEY_XBUTTON_X ? "Apply" : "OK" ) );
+			return;
+		}
+
+		// the shoulders switch tabs from anywhere, as on the 360
+		if ( nPad == KEY_XBUTTON_RIGHT_SHOULDER || nPad == KEY_XBUTTON_LEFT_SHOULDER )
+		{
+			ChangeActiveTab( _activeTabIndex + ( nPad == KEY_XBUTTON_RIGHT_SHOULDER ? 1 : -1 ) );
+			// land on the first control of the new page, by position (tab order skips sliders)
+			if ( GetActivePage() && !HL2U_FocusByPosition( GetActivePage(), NULL, 1 ) )
+				RequestFocus();
+			return;
+		}
+
+		// the tab strip (the sheet itself) has the focus: Down enters the page
+		if ( !bInPage && pPage && ( nPad == KEY_XBUTTON_DOWN || nPad == KEY_XSTICK1_DOWN ) )
+		{
+			if ( !HL2U_FocusByPosition( pPage, NULL, 1 ) )
+				pPage->RequestFocus( 1 );
+			return;
+		}
+	}
+#endif
 
 	if ( IsKBNavigationEnabled() )
 	{

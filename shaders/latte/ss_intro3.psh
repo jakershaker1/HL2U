@@ -1,0 +1,55 @@
+; ss_intro3.psh - IntroScreenSpaceEffect, MODE 3: the G-Man luminance blended with the scene by a ramp on that luminance.
+;
+; Valve's IntroScreenSpaceEffect_ps2x.fxc. The opening sequence (script_intro,
+; viewrender.cpp) renders the world twice - the player's view into the first
+; full-frame texture, the G-Man / vortigaunt camera into the second - and blends
+; passes of them with these modes, each drawn with SRC_ALPHA, ONE at a script
+; alpha. s0 is the first texture, s1 the second; alpha is C1.x ($alpha).
+; ENABLESRGB is off for the intro material, so no conversion is applied, as in
+; Valve's. Mode 9 (a commented-out overlay in Valve's source) and any other
+; value fall to mode 6.
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "s0"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+; $SAMPLER_VARS[1].name = "s1"
+; $SAMPLER_VARS[1].type = "Sampler2D"
+; $SAMPLER_VARS[1].location = 1
+
+00 TEX:
+    0  SAMPLE R1.xyzw, R0.xy0x, t0, s0
+    1  SAMPLE R2.xyzw, R0.xy0x, t1, s1
+01 ALU:
+    2  x: DOT4 R4.x, R2.x, (0x3EAAAAAB, 0.33333333333333f)
+       y: DOT4 ____, R2.y, (0x3EAAAAAB, 0.33333333333333f)
+       z: DOT4 ____, R2.z, (0x3EAAAAAB, 0.33333333333333f)
+       w: DOT4 ____, 0.0f, 0.0f
+    3  x: MUL R5.x, R4.x, (0x40200000, 2.5f)
+    4  y: ADD R5.y, R4.x, (0xBF333333, -0.7f)
+    5  y: MUL R5.y, R5.y, (0x40555555, 3.33333333333333f)
+    6  y: ADD R5.y, 1.0f, -R5.y
+    7  z: ADD R5.z, R4.x, (0xBF333333, -0.7f)
+    8  w: ADD R5.w, (0x3ECCCCCD, 0.4f), -R4.x
+    9  x: CNDGE R6.x, R5.z, R5.y, 1.0f
+    10 x: CNDGE R6.x, R5.w, R5.x, R6.x
+    11 x: MAX R6.x, R6.x, 0.0f
+    12 x: MIN R6.x, R6.x, 1.0f
+    13 y: ADD R6.y, 1.0f, -R6.x
+    14 x: MUL R7.x, R4.x, R6.y
+       y: MUL R7.y, R4.x, R6.y
+       z: MUL R7.z, R4.x, R6.y
+    15 x: MULADD R8.x, R1.x, R6.x, R7.x
+       y: MULADD R8.y, R1.y, R6.x, R7.y
+       z: MULADD R8.z, R1.z, R6.x, R7.z
+    16 x: MOV R20.x, R8.x
+       y: MOV R20.y, R8.y
+       z: MOV R20.z, R8.z
+       w: MOV R20.w, C1.x
+02 EXP_DONE: PIX0, R20.xyzw
+END_OF_PROGRAM

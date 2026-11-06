@@ -56,6 +56,10 @@
 #include "optimize.h"
 #include "networkstringtable.h"
 #include "tier1/callqueue.h"
+#if defined( __WIIU__ )
+// HL2U: the game lump and detail prop types, for the BSP byte swap below.
+#include "gamebspfile.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -159,6 +163,250 @@ BEGIN_BYTESWAP_DATADESC( dheader_t )
 	DEFINE_EMBEDDED_ARRAY( lumps, HEADER_LUMPS ),
 	DEFINE_FIELD( mapRevision, FIELD_INTEGER ),
 END_BYTESWAP_DATADESC()
+
+#if defined( __WIIU__ )
+//=============================================================================
+// HL2U: the PC's little-endian BSPs, read on a big-endian host.
+//
+// Valve's big-endian console never read a PC .bsp at run time: its maps were
+// converted offline to .360.bsp (bsplib's SwapBSPFile, CByteswap over the
+// datadescs in utils/common/bsplib.cpp), and the engine loaded those as they
+// were. This console reads the PC files, so the same swap happens here, at
+// the engine's own load points, one lump at a time as each is read:
+//
+//   - the header, in CMapLoadHelper::Init (and the other places that read
+//     one: Map_IsValid, CRC_MapFile, the map list), with the dheader_t /
+//     lump_t datadescs above;
+//   - every lump, at the end of the CMapLoadHelper constructor;
+//   - every game lump, in Mod_LoadGameLump.
+//
+// The datadescs for the lump structures are bsplib's, and the image's only
+// copy of them is engine_port/src/world/bsp_swap.cpp (a verbatim
+// transcription, kept because bsplib.h drags in the compile-tools world).
+// world::SwapBspLump applies them lump by lump, as SwapBSPFile does; the
+// lumps it does not cover are done here from bsplib's own code. When the
+// port's world module retires, bsp_swap.cpp has to move with this, not go.
+// (datacache/mdlcache.cpp calls world::SwapAnimBlock the same way.)
+//
+// A map is swapped exactly when its header reads byte-reversed - so a native
+// (pre-swapped) BSP would load untouched. docs/ENGINE_BRINGUP.md section 9.15.
+//=============================================================================
+namespace world
+{
+	enum SwapResult_t { SWAP_DONE = 0, SWAP_NOT_NEEDED, SWAP_UNSUPPORTED, SWAP_MALFORMED };
+	SwapResult_t SwapBspLump( int nLumpId, void *pData, int nSize, int nVersion );
+	int SwapGameLumpDirectory( void *pData, int nSize );
+	bool SwapStaticPropLump( void *pData, int nSize, int nVersion );
+	const char *BspLumpName( int nLumpId );
+}
+
+// gamebspfile.h declares these; bsplib.cpp:412-444 defines them, and
+// bsp_swap.cpp did not bring the detail prop ones over. Verbatim.
+BEGIN_BYTESWAP_DATADESC( DetailObjectDictLump_t )
+	DEFINE_ARRAY( m_Name, FIELD_CHARACTER, DETAIL_NAME_LENGTH ),
+END_BYTESWAP_DATADESC()
+
+BEGIN_BYTESWAP_DATADESC( DetailObjectLump_t )
+	DEFINE_FIELD( m_Origin, FIELD_VECTOR ),
+	DEFINE_FIELD( m_Angles, FIELD_VECTOR ),			// QAngle
+	DEFINE_FIELD( m_DetailModel, FIELD_SHORT ),
+	DEFINE_FIELD( m_Leaf, FIELD_SHORT ),
+	DEFINE_ARRAY( m_Lighting, FIELD_CHARACTER, 4 ),	// ColorRGBExp32
+	DEFINE_FIELD( m_LightStyles, FIELD_INTEGER ),
+	DEFINE_FIELD( m_LightStyleCount, FIELD_CHARACTER ),
+	DEFINE_FIELD( m_SwayAmount, FIELD_CHARACTER ),
+	DEFINE_FIELD( m_ShapeAngle, FIELD_CHARACTER ),
+	DEFINE_FIELD( m_ShapeSize, FIELD_CHARACTER ),
+	DEFINE_FIELD( m_Orientation, FIELD_CHARACTER ),
+	DEFINE_ARRAY( m_Padding2, FIELD_CHARACTER, 3 ),
+	DEFINE_FIELD( m_Type, FIELD_CHARACTER ),
+	DEFINE_ARRAY( m_Padding3, FIELD_CHARACTER, 3 ),
+	DEFINE_FIELD( m_flScale, FIELD_FLOAT ),
+END_BYTESWAP_DATADESC()
+
+BEGIN_BYTESWAP_DATADESC( DetailSpriteDictLump_t )
+	DEFINE_FIELD( m_UL, FIELD_VECTOR2D ),
+	DEFINE_FIELD( m_LR, FIELD_VECTOR2D ),
+	DEFINE_FIELD( m_TexUL, FIELD_VECTOR2D ),
+	DEFINE_FIELD( m_TexLR, FIELD_VECTOR2D ),
+END_BYTESWAP_DATADESC()
+
+BEGIN_BYTESWAP_DATADESC( DetailPropLightstylesLump_t )
+	DEFINE_ARRAY( m_Lighting, FIELD_CHARACTER, 4 ),	// ColorRGBExp32
+	DEFINE_FIELD( m_Style, FIELD_CHARACTER ),
+END_BYTESWAP_DATADESC()
+
+// True while the map being loaded is a byte-reversed (PC) one. Set by
+// CMapLoadHelper::Init from the header; read by the lump and game-lump loads
+// and, through HL2U_MapIsByteSwapped, by cmodel_bsp.cpp's VCollideLoad.
+static bool s_bHL2UMapByteSwapped = false;
+
+bool HL2U_MapIsByteSwapped()
+{
+	return s_bHL2UMapByteSwapped;
+}
+
+static CByteswap &HL2U_MapSwapper()
+{
+	static CByteswap s_Swap;
+	static bool s_bInit = false;
+	if ( !s_bInit )
+	{
+		s_Swap.ActivateByteSwapping( true );
+		s_bInit = true;
+	}
+	return s_Swap;
+}
+
+//-----------------------------------------------------------------------------
+// Swaps a header read straight from a .bsp if, and only if, it is
+// byte-reversed. Returns true when it swapped.
+//-----------------------------------------------------------------------------
+bool HL2U_SwapBspHeader( dheader_t *pHeader )
+{
+	if ( pHeader->ident != (int)DWordSwapC( (unsigned int)IDBSPHEADER ) )
+		return false;
+	HL2U_MapSwapper().SwapFieldsToTargetEndian( pHeader );
+	return true;
+}
+
+// A counted array: an int count, then count elements of T.
+template < typename T >
+static bool HL2U_SwapCountedArray( byte *&p, int &nRemaining )
+{
+	if ( nRemaining < (int)sizeof( int ) )
+		return false;
+	HL2U_MapSwapper().SwapBufferToTargetEndian( (int *)p );
+	const int nCount = *(int *)p;
+	p += sizeof( int );
+	nRemaining -= sizeof( int );
+	if ( nCount < 0 || nCount * (int)sizeof( T ) > nRemaining )
+		return false;
+	HL2U_MapSwapper().SwapFieldsToTargetEndian( (T *)p, (unsigned int)nCount );
+	p += nCount * sizeof( T );
+	nRemaining -= nCount * sizeof( T );
+	return true;
+}
+
+//-----------------------------------------------------------------------------
+// One lump, as read by CMapLoadHelper.
+//-----------------------------------------------------------------------------
+static void HL2U_SwapLump( int nLumpId, int nVersion, byte *pData, int nSize )
+{
+	if ( !pData || nSize <= 0 )
+		return;
+
+	bool bOk = true;
+	switch ( nLumpId )
+	{
+	case LUMP_GAME_LUMP:
+		// The directory only. The payloads are read separately, by
+		// Mod_LoadGameLump, and swapped there by type.
+		bOk = world::SwapGameLumpDirectory( pData, nSize ) >= 0;
+		break;
+
+	case LUMP_OCCLUSION:
+		// bsplib's LoadOcclusionLump/UnserializeOcclusionLumpV2: three counted
+		// arrays, read here by Mod_LoadOcclusion with CUtlBuffer::Get.
+		if ( nVersion == LUMP_OCCLUSION_VERSION )
+		{
+			byte *p = pData;
+			int nRemaining = nSize;
+			bOk = HL2U_SwapCountedArray< doccluderdata_t >( p, nRemaining ) &&
+				  HL2U_SwapCountedArray< doccluderpolydata_t >( p, nRemaining );
+			if ( bOk )
+			{
+				// The vertex indices: a counted int array.
+				HL2U_MapSwapper().SwapBufferToTargetEndian( (int *)p );
+				const int nCount = *(int *)p;
+				bOk = nCount >= 0 && (int)( ( nCount + 1 ) * sizeof( int ) ) <= nRemaining;
+				if ( bOk )
+					HL2U_MapSwapper().SwapBufferToTargetEndian( (int *)p + 1, (int *)p + 1, nCount );
+			}
+		}
+		else
+		{
+			bOk = false;
+		}
+		break;
+
+	case LUMP_PHYSDISP:
+		// bsplib's SwapPhysdispLump: an unsigned short count and that many
+		// unsigned short sizes; the per-displacement byte streams after them
+		// are endian-neutral.
+		{
+			unsigned short *pShorts = (unsigned short *)pData;
+			HL2U_MapSwapper().SwapBufferToTargetEndian( pShorts );
+			const int nCount = pShorts[0];
+			bOk = (int)( ( nCount + 1 ) * sizeof( unsigned short ) ) <= nSize;
+			if ( bOk )
+				HL2U_MapSwapper().SwapBufferToTargetEndian( pShorts + 1, pShorts + 1, nCount );
+		}
+		break;
+
+	case LUMP_PHYSCOLLIDESURFACE:
+		// The same dphysmodel_t chain as LUMP_PHYSCOLLIDE.
+		bOk = world::SwapBspLump( LUMP_PHYSCOLLIDE, pData, nSize, nVersion ) == world::SWAP_DONE;
+		break;
+
+	default:
+		{
+			const world::SwapResult_t result = world::SwapBspLump( nLumpId, pData, nSize, nVersion );
+			bOk = ( result == world::SWAP_DONE || result == world::SWAP_NOT_NEEDED );
+		}
+		break;
+	}
+
+	if ( !bOk )
+	{
+		Warning( "HL2U: BSP lump %d (%s, version %d, %d bytes) was not byte-swapped\n",
+			nLumpId, world::BspLumpName( nLumpId ), nVersion, nSize );
+	}
+}
+
+//-----------------------------------------------------------------------------
+// One game lump's payload, as Mod_LoadGameLump hands it out. bsplib's
+// CGameLump::SwapGameLump, foreign-to-native.
+//-----------------------------------------------------------------------------
+static void HL2U_SwapGameLump( int nId, int nVersion, byte *pData, int nSize )
+{
+	bool bOk = true;
+	byte *p = pData;
+	int nRemaining = nSize;
+	switch ( nId )
+	{
+	case GAMELUMP_STATIC_PROPS:
+		bOk = world::SwapStaticPropLump( pData, nSize, nVersion );
+		break;
+
+	case GAMELUMP_DETAIL_PROPS:
+		bOk = HL2U_SwapCountedArray< DetailObjectDictLump_t >( p, nRemaining );
+		if ( bOk && nVersion == 4 )
+		{
+			bOk = HL2U_SwapCountedArray< DetailSpriteDictLump_t >( p, nRemaining ) &&
+				  HL2U_SwapCountedArray< DetailObjectLump_t >( p, nRemaining );
+		}
+		break;
+
+	case GAMELUMP_DETAIL_PROP_LIGHTING:
+	case GAMELUMP_DETAIL_PROP_LIGHTING_HDR:
+		bOk = HL2U_SwapCountedArray< DetailPropLightstylesLump_t >( p, nRemaining );
+		break;
+
+	default:
+		bOk = false;
+		break;
+	}
+
+	if ( !bOk )
+	{
+		char szId[5] = { 0 };
+		const int nIdBE = BigLong( nId );
+		V_memcpy( szId, &nIdBE, 4 );
+		Warning( "HL2U: game lump '%s' (version %d, %d bytes) was not byte-swapped\n", szId, nVersion, nSize );
+	}
+}
+#endif // __WIIU__
 
 bool Model_LessFunc( FileNameHandle_t const &a, FileNameHandle_t const &b )
 {
@@ -454,6 +702,11 @@ void CMapLoadHelper::Init( model_t *pMapModel, const char *loadname )
 	}
 
 	g_pFileSystem->Read( &s_MapHeader, sizeof( dheader_t ), s_MapFileHandle );
+#if defined( __WIIU__ )
+	// HL2U: a PC map's header reads byte-reversed here; swap it, and every lump
+	// after it (see HL2U_SwapLump above).
+	s_bHL2UMapByteSwapped = HL2U_SwapBspHeader( &s_MapHeader );
+#endif
 	if ( s_MapHeader.ident != IDBSPHEADER )
 	{
 		g_pFileSystem->Close( s_MapFileHandle );
@@ -516,6 +769,13 @@ void CMapLoadHelper::Init( model_t *pMapModel, const char *loadname )
 			// Read the lump header
 			memset( &lumpHeader, 0, sizeof( lumpHeader ) );
 			g_pFileSystem->Read( &lumpHeader, sizeof( lumpfileheader_t ), lumpFile );
+#if defined( __WIIU__ )
+			// HL2U: five ints, written with the map's byte order.
+			if ( s_bHL2UMapByteSwapped )
+			{
+				HL2U_MapSwapper().SwapBufferToTargetEndian( (int *)&lumpHeader, (int *)&lumpHeader, sizeof( lumpHeader ) / sizeof( int ) );
+			}
+#endif
 
 			if ( lumpHeader.lumpID >= 0 && lumpHeader.lumpID < HEADER_LUMPS )
 			{
@@ -851,6 +1111,15 @@ CMapLoadHelper::CMapLoadHelper( int lumpToLoad )
 
 		m_pData = m_pUncompressedData;
 	}
+
+#if defined( __WIIU__ )
+	// HL2U: each helper reads its lump afresh from the file, so each copy is
+	// swapped exactly once, here, before anything reads it.
+	if ( s_bHL2UMapByteSwapped )
+	{
+		HL2U_SwapLump( m_nLumpID, m_nLumpVersion, m_pData, m_nLumpSize );
+	}
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -2730,7 +2999,26 @@ int Mod_GameLumpSize( int lumpId )
 //-----------------------------------------------------------------------------
 // Loads game lumps
 //-----------------------------------------------------------------------------
+#if defined( __WIIU__ )
+// HL2U: the original, renamed; Mod_LoadGameLump below swaps what it returns.
+static bool Mod_LoadGameLump_Raw( int lumpId, void *pOutBuffer, int size, int *pnVersion, int *pnSize );
+
 bool Mod_LoadGameLump( int lumpId, void *pOutBuffer, int size )
+{
+	int nVersion = 0, nSize = 0;
+	if ( !Mod_LoadGameLump_Raw( lumpId, pOutBuffer, size, &nVersion, &nSize ) )
+		return false;
+	if ( s_bHL2UMapByteSwapped )
+	{
+		HL2U_SwapGameLump( lumpId, nVersion, (byte *)pOutBuffer, nSize );
+	}
+	return true;
+}
+
+static bool Mod_LoadGameLump_Raw( int lumpId, void *pOutBuffer, int size, int *pnVersion, int *pnSize )
+#else
+bool Mod_LoadGameLump( int lumpId, void *pOutBuffer, int size )
+#endif
 {
 	int i;
 	for ( i = g_GameLumpDict.Size(); --i >= 0; )
@@ -2767,6 +3055,11 @@ bool Mod_LoadGameLump( int lumpId, void *pOutBuffer, int size )
 		// caller must supply a buffer that is large enough to hold the data
 		return false;
 	}
+#if defined( __WIIU__ )
+	// HL2U: what the swap in Mod_LoadGameLump needs to know.
+	*pnVersion = g_GameLumpDict[i].version;
+	*pnSize = outSize;
+#endif
 
 	if ( s_MapBuffer.Base() )
 	{
@@ -5469,6 +5762,10 @@ bool CModelLoader::Map_IsValid( char const *pMapFile, bool bQuiet /* = false */ 
 		memset( &header, 0, sizeof( header ) );
 		g_pFileSystem->Read( &header, sizeof( dheader_t ), mapfile );
 		g_pFileSystem->Close( mapfile );
+#if defined( __WIIU__ )
+		// HL2U: see HL2U_SwapBspHeader.
+		HL2U_SwapBspHeader( &header );
+#endif
 
 		if ( header.ident == IDBSPHEADER )
 		{

@@ -262,10 +262,18 @@ steam_no_good:
 
 	// Note that SteamGameServer_InitSafe() calls SteamAPI_SetBreakpadAppID() for you, which is what we don't want if we wish
 	// to report crashes under a different AppId. Reset it back to our crashing one now.
+	// HL2U: SteamAPI_SetBreakpadAppID() is declared in steam/steam_api.h only
+	// under #if defined(USE_BREAKPAD_HANDLER) || defined(STEAM_API_EXPORTS);
+	// this build defines neither (there is no Breakpad crash handler on Wii U),
+	// so the call site has to observe the same gate its declaration does. This
+	// code is unreachable at runtime anyway once SteamGameServer_InitSafe()
+	// returns false via the NO_STEAM stub, three lines above.
+#if !defined( __WIIU__ )
 	if ( sv.IsDedicated() )
 	{
 		SteamAPI_SetBreakpadAppID( GetSteamInfIDVersionInfo().ServerAppID );
 	}
+#endif
 
 	// Set some stuff that should NOT change while the server is
 	// running

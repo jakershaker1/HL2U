@@ -33,6 +33,18 @@
 // input system has no header, and one function does not justify inventing one.
 extern void HL2U_ReportInputPolls();
 
+// From src/engine/engine_launcher.cpp: Valve's engine start-up, selected by the
+// word "engine" in hl2u_map.txt. One function; same reasoning as above.
+extern int HL2U_RunEngine(bool bParkAfterHostInit, const char* pszMap);
+
+// The scripted pad for that path: "padscript <file>" in hl2u_map.txt
+// (platform/wiiu/inputsystem_wiiu.cpp, docs/TESTING.md section 4.1).
+extern bool HL2U_LoadPadScript(const char* pszName);
+
+// Timed console commands for that path: "cmdscript <file>" in hl2u_map.txt
+// (same file, same section of the docs).
+extern bool HL2U_LoadCmdScript(const char* pszName);
+
 #include "audio/snd_wiiu.h"
 #include "audio/snd_wiiu.h"
 #include "VGuiMatSurface/IMatSystemSurface.h"
@@ -57,6 +69,9 @@ extern void HL2U_ReportInputPolls();
 // Valve's gameui - the real Half-Life 2 main menu - and the slice of
 // "engine" it has to be hosted by. See engine_port/src/engine/engine_host.h.
 #include "engine/engine_host.h"
+#include "engine/appsystem_group.h"
+#include "physics/phys_smoke.h"
+#include "appframework/IAppSystemGroup.h"
 
 #include <whb/sdcard.h>
 
@@ -64,15 +79,10 @@ extern void HL2U_ReportInputPolls();
 #include <cstdint>
 #include <cstring>
 
-// Owned by materialsystem, whose header is not on this target's include path.
-// Declared rather than included so the one call below does not require opening
-// that directory up.
+// Owned by materialsystem (colorspace.cpp), whose header is not on this
+// target's include path. Read once, to log that ColorSpace::SetGamma has run:
+// CMaterialSystem::OverrideConfig's no-device branch builds it during ModInit.
 extern float g_LinearToVertex[4096];
-namespace ColorSpace
-{
-    void SetGamma(float screenGamma, float texGamma,
-                  float overbright, bool allowCheats, bool linearFrameBuffer);
-}
 
 namespace {
 
@@ -887,40 +897,23 @@ void DrawMaterialQuad(IMatRenderContext* pRC, IMaterial* pMaterial) {
 }
 
 //-----------------------------------------------------------------------------
-// Connects the cvar system.
+// The cvar system and the filesystem: the base app system group
+// (src/engine/appsystem_group.cpp), started here.
 //
-// Source's app framework does this for every system it owns; this port stands
-// systems up by hand, so it has to do it explicitly - and it has to happen
-// before anything registers a ConVar.
+// The group owns Connect and Init for both, and its PreInit mounts the search
+// paths - the three path IDs, the five VPKs and the platform/ tree. The SD
+// card has to be mounted first: PreInit builds every path from its mount
+// point, and there is nothing else on this console to mount instead.
 //
-// What Connect() provides that matters here is the ConVar *query* interface.
-// CCvar::RegisterConCommand consults it when it finds a second ConVar with a
-// name that is already taken, to decide whether the two may be linked as
-// child and parent. Upstream that case is normal: each DLL had its own cvar
-// list, and shaderlib's BaseShader.cpp and materialsystem's
-// cmaterialsystem.cpp both define mat_fullbright quite deliberately. In one
-// image they land in one list, so the linkage path runs for real - and with no
-// query installed it dereferences a null pointer.
+// The cvar system is in this group, and first in it, because it has to be
+// Connected before anything registers a ConVar - CBaseFileSystem::Init() is
+// the first thing that does, in bulk. appsystem_group.cpp's Create() has the
+// reason (the ConVar query interface).
 //
-// Connect() falls back to a built-in default query when the factory has none,
-// which is exactly what this port wants; there is no engine here to supply one.
-//
-// This was latent from the start. It only became reachable when the first
-// IShader was linked, because until then no duplicate ConVar name existed in
-// the image.
+// Returns the filesystem, or null if the card or the group did not come up.
 //-----------------------------------------------------------------------------
-void BringUpCvarSystem(CreateInterfaceFn factory) {
-    ICvar* pCVar = static_cast<ICvar*>(factory(CVAR_INTERFACE_VERSION, nullptr));
-    if (!pCVar) {
-        Warning("HL2U: CreateInterface(%s) returned null - ConVars will not work\n",
-                CVAR_INTERFACE_VERSION);
-        return;
-    }
-
-    pCVar->Connect(factory);
-    pCVar->Init();
-    Msg("HL2U: cvar system connected\n");
-}
+bool g_bBaseAppSystemsStarted = false;
+bool g_bAppSystemsStarted = false;
 
 IFileSystem* BringUpFileSystem() {
     if (!WHBMountSdCard()) {
@@ -931,115 +924,30 @@ IFileSystem* BringUpFileSystem() {
     const char* pszMount = WHBGetSdCardMountPath();
     Msg("HL2U: SD card mounted at %s\n", pszMount);
 
-    CreateInterfaceFn factory = Sys_GetFactoryThis();
-    IFileSystem* pFS = static_cast<IFileSystem*>(
-        factory(FILESYSTEM_INTERFACE_VERSION, nullptr));
-    if (!pFS) {
-        Warning("HL2U: CreateInterface(%s) returned null\n",
-                FILESYSTEM_INTERFACE_VERSION);
+    CAppSystemGroup* pBase = HL2U_BaseAppSystemGroup();
+    g_bBaseAppSystemsStarted = true;
+    pBase->Startup();
+    if (pBase->GetErrorStage() != CAppSystemGroup::NONE) {
+        // The group has already named the system and the stage.
+        Warning("HL2U: base app system group (cvar, filesystem) failed to start\n");
         return nullptr;
     }
+    Msg("HL2U: cvar system connected\n");
 
-    pFS->Connect(factory);
-    pFS->Init();
-
-    char szGameDir[512];
-    V_snprintf(szGameDir, sizeof(szGameDir), "%s/wiiu/hl2u", pszMount);
-    pFS->AddSearchPath(szGameDir, "GAME");
-    pFS->AddSearchPath(szGameDir, "MOD");
-    pFS->AddSearchPath(szGameDir, "EXECUTABLE_PATH");
-    Msg("HL2U: filesystem search path -> %s\n", szGameDir);
-
-    // Mount the VPKs.
-    //
-    // Loose files are already searched (the directory above), and they take
-    // priority because they were added first - which matches how a Source
-    // install behaves and means a file dropped on the SD card overrides the
-    // packed one.
-    //
-    // AddSearchPath recognises a .vpk path and routes it to AddVPKFile;
-    // CPackedStore then strips "_dir" and reopens the set, picking up the
-    // numbered parts alongside it. So the directory file is the right thing to
-    // name here, not the basename.
-    //
-    // The sound VPKs are mounted now that there is something to play them
-    // through (src/audio/snd_wiiu.h). They used to be left out on the grounds
-    // that they are the largest thing on the card - which is true of the
-    // ARCHIVES and irrelevant here, because mounting reads only the directory
-    // file and those are 113 KiB and 97 KiB, a sixth of hl2_misc's. The bulk
-    // is read one sound at a time, on demand.
-    //
-    // This is also the first time VPK reading runs at scale on this target.
-    // The directory is byte-swapped in place on load (see the endianness notes
-    // in README.md); if something is going to go wrong with that, it goes
-    // wrong here.
-    static const char* const kVPKNames[] =
-    {
-        "hl2_misc",             // resource/, materials/vgui, models, scripts
-        "hl2_textures",         // the bulk of the world and model textures
-        "hl2_pak",              // maps' embedded content
-        "hl2_sound_misc",       // UI, weapons, ambients, physics - and music
-        "hl2_sound_vo_english",  // speech
-    };
-
-    for (size_t i = 0; i < ARRAYSIZE(kVPKNames); ++i) {
-        char szVPK[512];
-        V_snprintf(szVPK, sizeof(szVPK), "%s/%s_dir.vpk", szGameDir, kVPKNames[i]);
-
-        // Checked rather than assumed: AddSearchPath on a missing VPK is
-        // silent, and a missing pack would otherwise show up much later as
-        // materials that will not resolve.
-        if (!pFS->FileExists(szVPK)) {
-            Warning("HL2U: VPK not found, skipping: %s\n", szVPK);
-            continue;
-        }
-
-        pFS->AddSearchPath(szVPK, "GAME", PATH_ADD_TO_TAIL);
-        Msg("HL2U: mounted %s_dir.vpk\n", kVPKNames[i]);
-    }
-
-    // The platform tree, searched under the same "GAME" path ID.
-    //
-    // A Source install is two trees, not one: the mod's own directory and the
-    // shared `platform` directory, both listed as game search paths by
-    // gameinfo.txt. That is easy to miss because everything visible in a game
-    // lives in the mod tree - until a resource file includes something from
-    // the other one.
-    //
-    // Which is exactly what the UI does. hl2/resource/SourceScheme.res is
-    // thirty bytes long and consists of a single `#base
-    // "SourceSchemeBase.res"` line, and the file it names lives in
-    // platform/resource/. Without this path the scheme still loads, and still
-    // reports success, because KeyValues treats a missing #base as a warning
-    // rather than a failure - it just comes back with no fonts, no colours and
-    // no borders in it.
-    {
-        char szPlatformDir[512];
-        V_snprintf(szPlatformDir, sizeof(szPlatformDir), "%s/platform", szGameDir);
-
-        if (pFS->IsDirectory(szPlatformDir)) {
-            pFS->AddSearchPath(szPlatformDir, "GAME", PATH_ADD_TO_TAIL);
-            Msg("HL2U: platform search path -> %s\n", szPlatformDir);
-
-            char szPlatformVPK[512];
-            V_snprintf(szPlatformVPK, sizeof(szPlatformVPK),
-                       "%s/platform_misc_dir.vpk", szPlatformDir);
-            if (pFS->FileExists(szPlatformVPK)) {
-                pFS->AddSearchPath(szPlatformVPK, "GAME", PATH_ADD_TO_TAIL);
-                Msg("HL2U: mounted platform_misc_dir.vpk\n");
-            }
-        } else {
-            Warning("HL2U: no platform/ directory at %s - the UI scheme will "
-                    "load empty (see the #base note above)\n", szPlatformDir);
-        }
+    IFileSystem* pFS = static_cast<IFileSystem*>(
+        HL2U_AppSystemFactory()(FILESYSTEM_INTERFACE_VERSION, nullptr));
+    if (!pFS) {
+        Warning("HL2U: %s did not resolve through the app system group\n",
+                FILESYSTEM_INTERFACE_VERSION);
+        return nullptr;
     }
 
     // Round-trip a file to confirm real reads and writes work.
     const char* pszProbe = "hl2u_fs_probe.txt";
     FileHandle_t hWrite = pFS->Open(pszProbe, "wb", "GAME");
     if (hWrite == FILESYSTEM_INVALID_HANDLE) {
-        Warning("HL2U: filesystem write open FAILED (is %s present?)\n",
-                szGameDir);
+        Warning("HL2U: filesystem write open FAILED (is %s/wiiu/hl2u present?)\n",
+                pszMount);
         return pFS;
     }
 
@@ -1161,33 +1069,26 @@ private:
     vgui::HFont m_hFont;
 };
 
-// Stand up the material system on the GX2 shader API.
+// Bring the material system's GX2 device up.
 //
-// shaderapiwiiu implements IShaderAPI/IShaderDevice with GX2 rendering for
-// Wii U. This brings up the material system with real rendering capabilities.
+// Connect and Init are not here: they are the main app system group's
+// (src/engine/appsystem_group.cpp), which selects "shaderapiwiiu" with
+// SetShaderAPI in its Create() and has run by the time this is called. That
+// name is not a file to load: Sys_LoadModule is static on this platform and
+// hands back this image's own factory, which already has shaderapiwiiu's
+// interfaces registered.
 //
-// The "shaderapiwiiu" name is not a file to load: Sys_LoadModule is
-// static on this platform and hands back this image's own factory, which
-// already has shaderapiwiiu's interfaces registered.
-//
-// Init() alone is not enough to get a usable device. It connects the
+// Init alone is not enough to get a usable device. It connects the
 // interfaces and runs ShaderSystem/TextureManager init, but never calls
 // IShaderAPI::SetMode — which is where the GX2 backend allocates its
-// framebuffer, texture and shader managers. Without the full
-// Init -> ModInit -> UpdateConfig -> SetMode sequence below, every GX2
-// resource stays null and the backend silently no-ops every draw.
+// framebuffer, texture and shader managers. Without the SetMode below,
+// every GX2 resource stays null and the backend silently no-ops every draw.
 IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
-    CreateInterfaceFn factory = Sys_GetFactoryThis();
     IMaterialSystem* pMaterials = static_cast<IMaterialSystem*>(
-        factory(MATERIAL_SYSTEM_INTERFACE_VERSION, nullptr));
+        HL2U_AppSystemFactory()(MATERIAL_SYSTEM_INTERFACE_VERSION, nullptr));
     if (!pMaterials) {
-        Warning("HL2U: CreateInterface(%s) returned null\n",
+        Warning("HL2U: %s did not resolve through the app system group\n",
                 MATERIAL_SYSTEM_INTERFACE_VERSION);
-        return nullptr;
-    }
-
-    if (!pMaterials->Init("shaderapiwiiu", nullptr, factory)) {
-        Warning("HL2U: IMaterialSystem::Init FAILED\n");
         return nullptr;
     }
     Msg("HL2U: materialsystem connected on shaderapiwiiu (GX2 backend)\n");
@@ -1198,38 +1099,80 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
     // second thread — which none of the GX2 layer is ready for yet.
     pMaterials->AllowThreading(false, -1);
 
-    // NOT calling ModInit()/UpdateConfig() here, deliberately.
+    // The engine's material-system startup, in the engine's order, as far as
+    // it reaches the material system. Three steps, three owners:
     //
-    // Both funnel into ReadConfigFromConVars() -> ReloadMaterials(), which
-    // uncaches and rebuilds every material and texture. That is a response to
-    // a config change *at runtime*; at first boot there is nothing to reload -
-    // no material has ever been loaded. Running it walks the texture manager's
-    // bookkeeping in a state upstream never sees (zero content mounted, so
-    // every standard texture is unreferenced the moment it is created), and it
-    // crashed six different ways in a row, each fix moving the fault a few
-    // instructions further along the same call chain.
+    //   1. CEngineAPI::OnStartup (engine/sys_dll2.cpp): materials->ModInit(),
+    //      then InitMaterialSystemConfig() (engine/matsys_interface.cpp).
+    //   2. CEngineAPI::ModInit -> videomode->CreateGameWindow ->
+    //      CVideoMode_MaterialSystem::SetMode (engine/sys_getmodes.cpp):
+    //      materials->SetMode with a copy of g_pMaterialSystemConfig.
+    //   3. Host_Init -> InitMaterialSystem -> UpdateMaterialSystemConfig:
+    //      materials->UpdateConfig(false).
     //
-    // SetMode() below is what actually brings the device up, and it does not
-    // need any of that. The MaterialSystem_Config_t constructor already
-    // supplies sane defaults, so build one directly rather than asking for the
-    // generated config. The m_bGeneratedConfig asserts this skips are all
-    // compiled out in release.
-    MaterialSystem_Config_t config;
+    // matsys_interface.cpp and sys_getmodes.cpp are not on this image's link
+    // line yet, so the material-system calls they make are spelled out below
+    // and nothing else is. This block is a placeholder for those files, to be
+    // deleted when task 9 (docs/ENGINE_BRINGUP.md section 9.4) reaches
+    // Host_Init.
+    //
+    // ModInit/UpdateConfig used to be skipped here: they "crashed six
+    // different ways in a row". The cause was the GX2 backend reporting
+    // IsUsingGraphics() == true before SetMode, which sent the first config
+    // update down the live-device path (reload every material, draw a
+    // triangle per texture) with no device. With the backend answering
+    // honestly, the first config update takes OverrideConfig's no-device
+    // branch, and SetMode's first-mode-set branch allocates the standard
+    // textures. docs/ENGINE_BRINGUP.md section 9.9 has the reconstruction.
 
-    // The TV surface is the single source of truth for size.
+    // 1a. ModInit: GenerateConfigFromConfigKeyValues + UpdateConfig(false) +
+    //     ShaderSystem()->ModInit().
+    pMaterials->ModInit();
+
+    // 1b. InitMaterialSystemConfig( false ). Its registry reads and writes
+    //     (ReadVideoConfigInt and friends) and the command-line overrides
+    //     have no meaning on this console and are left out; what reaches the
+    //     material system is the following.
+    const MaterialSystem_Config_t* pSystemConfig =
+        &pMaterials->GetCurrentConfigForVideoCard();
+    {
+        MaterialSystem_Config_t config = *pSystemConfig;
+
+        // OverrideMaterialSystemConfig: the mod decides flashlight support
+        // when mat_supportflashlight is still -1. hl2 is not in the list
+        // that disables it.
+        ConVarRef mat_supportflashlight("mat_supportflashlight");
+        if (mat_supportflashlight.GetInt() == -1) {
+            mat_supportflashlight.SetValue(true);
+        }
+        config.m_bSupportFlashlight = mat_supportflashlight.GetBool();
+        pMaterials->OverrideConfig(config, false);
+
+        // "Force the convars to update -- need this due to threading".
+        g_pCVar->ProcessQueuedMaterialThreadConVarSets();
+
+        // UpdateMaterialSystemConfig().
+        pMaterials->UpdateConfig(false);
+    }
+    Msg("HL2U: material system ModInit + config done (dxlevel %d, %s)\n",
+        pSystemConfig->dxSupportLevel,
+        g_LinearToVertex[1024] != 0.0f ? "colour space tables built"
+                                       : "colour space tables EMPTY");
+
+    // 2. The mode set. The TV surface is the single source of truth for size.
     //
     // CGX2Framebuffer does not allocate a backbuffer, it borrows WHBGfx's,
-    // whose size is whatever scan mode the console is in - 1080p under Cemu's
-    // default. Hardcoding 720p here did not make anything render at 720p; it
-    // just made the material system's idea of the screen disagree with the
-    // surface it was drawing into, while vgui laid out against the surface via
+    // whose size follows the scan mode WHBGfxInit() reads. Hardcoding 720p
+    // here once did not make anything render at 720p; it just made the
+    // material system's idea of the screen disagree with the surface it was
+    // drawing into, while vgui laid out against the surface via
     // GetScreenSize(). Two different answers to "how big is the screen" is a
     // bug waiting for the first piece of UI that has to be positioned.
     //
-    // Rendering at 720p for performance is a separate question and a real one
-    // (docs/RENDERER.md section 3.5), but it needs control over the TV scan
-    // mode - WHBGfxInit() takes no parameters and picks the system's. Until
-    // then, agreeing with the hardware beats disagreeing with it.
+    // The surface itself is 1280x720 now: the link wraps
+    // GX2GetSystemTVScanMode (HL2U_RENDER_HEIGHT, docs/RENDERER.md section
+    // 3.5), so WHBGfx allocates a 720p back buffer whatever mode the console
+    // is in. This code still asks rather than assumes.
     int nModeWidth = 1280, nModeHeight = 720;
     if (wiiu::getTVSize(nModeWidth, nModeHeight)) {
         Msg("HL2U: TV surface is %dx%d\n", nModeWidth, nModeHeight);
@@ -1238,6 +1181,12 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
                 nModeWidth, nModeHeight);
     }
 
+    // CVideoMode_MaterialSystem::SetMode starts from the generated config,
+    // not from a default-constructed one. That matters: SetMode writes the
+    // config it is given back into the mat_* convars, so a config that
+    // disagreed with g_config would make step 3's UpdateConfig see a change
+    // and take the live-device path after all.
+    MaterialSystem_Config_t config = *pSystemConfig;
     config.m_VideoMode.m_Width = nModeWidth;
     config.m_VideoMode.m_Height = nModeHeight;
     config.m_VideoMode.m_Format = IMAGE_FORMAT_RGBA8888;
@@ -1246,6 +1195,12 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
 
     // hwnd is meaningless on CafeOS; the GX2 backend ignores it and takes its
     // surfaces from WHBGfx.
+    //
+    // This is also where the standard textures (white, black, grey, flat
+    // normal, the fullbright lightmaps, the gamma tables) are created: it is
+    // the first mode set, so CMaterialSystem::SetMode restores the textures
+    // made before it and calls AllocateStandardTextures. The backend logs each
+    // one ("standard texture [...]").
     if (!pMaterials->SetMode(nullptr, config)) {
         Warning("HL2U: IMaterialSystem::SetMode FAILED - no GX2 device\n");
         return nullptr;
@@ -1253,48 +1208,32 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
     Msg("HL2U: GX2 device up at %dx%d\n",
         config.m_VideoMode.m_Width, config.m_VideoMode.m_Height);
 
-    // Build the colour-space tables.
-    //
-    // ColorSpace::LinearToLightmap converts every lightmap texel through
-    // g_LinearToVertex, and that table is filled by ColorSpace::SetGamma and
-    // nothing else. SetGamma is reached only from OverrideConfig, and only
-    // when it decides textures or lightmaps need redownloading - so the table
-    // stayed all zeros here and every lightmap texel converted to black.
-    // Uniformly black, with no error anywhere, which in a lit level reads as a
-    // lighting bug rather than a missing initialisation.
-    //
-    // Called directly rather than through OverrideConfig: the config path
-    // reaches this as a side effect of decisions about reloading, and a forced
-    // config update to get one table built is a large lever for a small job.
-    // Declared here rather than including materialsystem's private header,
-    // which is not on this target's include path.
-    {
-        ColorSpace::SetGamma(2.2f, 2.2f, OVERBRIGHT, false, false);
-        Msg("HL2U: colour space tables built (g_LinearToVertex[1024] = %f)\n",
-            g_LinearToVertex[1024]);
-    }
+    // 3. Host_Init's UpdateMaterialSystemConfig(). Expected to find nothing
+    //    to change: SetMode wrote g_config back into the convars.
+    const bool bLightmapsChanged = pMaterials->UpdateConfig(false);
+    Msg("HL2U: UpdateConfig after SetMode -> %s\n",
+        bLightmapsChanged ? "lightmaps need reloading" : "no change");
 
-    // Force the standard textures into existence.
-    //
-    // white, black, grey, flat-normal and the fullbright lightmap are created
-    // by CMaterialSystem::AllocateStandardTextures, which is private and is
-    // only reached from the device-restore and config-update paths - the same
-    // ModInit()/UpdateConfig() machinery this port deliberately skips, because
-    // both funnel into a full material reload that is unsafe with no content
-    // mounted.
-    //
-    // EndLightmapAllocation() calls it, and that is public. This is what the
-    // engine does at level load, so it is the intended route rather than a way
-    // round the encapsulation.
-    //
-    // Without it m_WhiteTextureHandle stays INVALID_SHADERAPI_TEXTURE_HANDLE,
-    // so BindStandardTexture(TEXTURE_WHITE) binds nothing at all - and a
-    // sampler with nothing bound does not read white, it reads whatever
-    // texture the previous draw left in that unit. Every VGUI fill then comes
-    // out modulated by a stray texel of some unrelated image.
-    pMaterials->BeginLightmapAllocation();
-    pMaterials->EndLightmapAllocation();
-    Msg("HL2U: standard textures allocated\n");
+    // Which named textures exist now. The first six are the texture
+    // manager's own. _rt_FullScreen is the material system's only render
+    // target, and it exists only with MATERIAL_INIT_ALLOCATE_FULLSCREEN_TEXTURE,
+    // which the engine's videomode asks for and this port does not. The
+    // _rt_* targets shaders sample (_rt_PowerOfTwoFB, _rt_FullFrameFB, ...)
+    // are the engine's InitWellKnownRenderTargets, run by Host_Init's
+    // InitMaterialSystem - so "no" is the expected answer for those here.
+    {
+        static const char* const s_ppTextures[] = {
+            "error", "white", "black", "grey", "greyalphazero", "normalize",
+            "_rt_FullScreen", "_rt_PowerOfTwoFB", "_rt_FullFrameFB",
+        };
+        char szLine[512];
+        int nLen = 0;
+        for (const char* pName : s_ppTextures) {
+            nLen += V_snprintf(szLine + nLen, sizeof(szLine) - nLen, " %s=%s",
+                               pName, pMaterials->IsTextureLoaded(pName) ? "yes" : "no");
+        }
+        Msg("HL2U: textures after mode set:%s\n", szLine);
+    }
 
     // Ask for a material that will not resolve, to confirm the material
     // dictionary and VMT lookup path run and fall back cleanly rather
@@ -1312,15 +1251,19 @@ IMaterialSystem* BringUpMaterialSystem(IFileSystem* pFileSystem) {
 //
 // This is the stack the main menu is built from: vgui2 owns panels and
 // schemes, vguimatsurface implements ISurface against the material system,
-// and vgui_controls supplies the widgets. Everything resolves through the
-// same static factory as the rest of the port.
+// and vgui_controls supplies the widgets. vgui_controls' own interface list
+// (VGui_InitInterfacesList, below) still resolves through the static factory.
 //
-// Ordering matters and is not obvious:
-//   - ConnectTier3Libraries() populates g_pVGuiPanel / g_pVGuiSurface / etc.
-//     CMatSystemSurface::Connect() hard-fails without g_pVGuiPanel, so tier3
-//     has to be connected before the surface is.
-//   - The surface needs an embedded (root) panel before it can lay anything
-//     out; vgui's own IVGui::Start() does not create one.
+// Connect and Init of vgui2 and vguimatsurface are the main app system
+// group's (src/engine/appsystem_group.cpp): the surface is before vgui2 in
+// its list, and the surface's own CTier3AppSystem::Connect runs
+// ConnectTier3Libraries with the group's factory - which is what populates
+// g_pVGuiPanel (CMatSystemSurface::Connect hard-fails without it) and, through
+// the group's QueryInterface fallback, g_pMatSystemSurface.
+//
+// What is left here is ordered too: the surface needs an embedded (root)
+// panel before it can lay anything out; vgui's own IVGui::Start() does not
+// create one.
 //
 // Returns the root panel, or 0 if the stack did not come up.
 //-----------------------------------------------------------------------------
@@ -1424,6 +1367,7 @@ const int kReportAfterFrames = 120;
 // catches whatever one-time work happened to land in it.
 //-----------------------------------------------------------------------------
 struct FrameProfile_t {
+    double m_flPlatformBegin = 0.0;
     double m_flClear   = 0.0;
     double m_flWorld   = 0.0;
     double m_flVGui    = 0.0;
@@ -1440,8 +1384,8 @@ struct FrameProfile_t {
         }
         const double k = 1000.0 / (double)m_nFrames;
         Msg("HL2U: frame [%s] over %d frames, ms/frame:\n", pszWhen, m_nFrames);
-        Msg("HL2U: frame   clear %.2f  world %.2f  vgui %.2f\n",
-            m_flClear * k, m_flWorld * k, m_flVGui * k);
+        Msg("HL2U: frame   platform %.2f  clear %.2f  world %.2f  vgui %.2f\n",
+            m_flPlatformBegin * k, m_flClear * k, m_flWorld * k, m_flVGui * k);
         Msg("HL2U: frame   matEndFrame %.2f  present %.2f  TOTAL %.2f\n",
             m_flMatEnd * k, m_flPresent * k, m_flTotal * k);
     }
@@ -1627,6 +1571,10 @@ void FinishMapLoad(IFileSystem* pFileSystem, IMaterialSystem* pMaterialSystem,
     if (g_szLookAtProp[0]) {
         world::PointCameraAtProp(g_szLookAtProp);
     }
+
+    // The vphysics smoke test, when hl2u_map.txt asks for it. Last, because
+    // it borrows prop_physics entities and moves the camera (docs/PHYSICS.md).
+    physics::SmokeTestMapLoaded(pFileSystem, world::LoadedMapName());
 }
 
 //-----------------------------------------------------------------------------
@@ -1666,6 +1614,7 @@ bool ChangeMap(IFileSystem* pFileSystem, IMaterialSystem* pMaterialSystem,
     // Models first: they hold no reference to the BSP, but the prop list they
     // were loaded for does, and unloading in the other order would leave the
     // model cache keyed to instances that no longer exist.
+    physics::SmokeTestShutdown();
     world::UnloadModels();
     world::UnloadBsp();
 
@@ -1803,41 +1752,14 @@ void RunEngineCommand(IFileSystem* pFileSystem, IMaterialSystem* pMaterialSystem
 vgui::VPANEL BringUpVGui(IFileSystem* pFileSystem) {
     CreateInterfaceFn factory = Sys_GetFactoryThis();
 
-    // One factory serves every subsystem in this image.
-    CreateInterfaceFn factories[1] = { factory };
-    ConnectTier3Libraries(factories, 1);
-
+    // Set by ConnectTier3Libraries during the group's Connect stage. vgui2's
+    // *internal* g_pSurface and g_pIPanel - separate from these, and needed
+    // by the first panel constructed (CVGui::PanelCreated) - are set by
+    // CVGui::Connect, also the group's.
     if (!g_pVGui || !g_pVGuiPanel || !g_pVGuiSurface || !g_pVGuiSchemeManager) {
         Warning("HL2U: VGUI interfaces missing (ivgui=%p panel=%p surface=%p scheme=%p)\n",
                 (void*)g_pVGui, (void*)g_pVGuiPanel,
                 (void*)g_pVGuiSurface, (void*)g_pVGuiSchemeManager);
-        return 0;
-    }
-
-    // CVGui::Connect() is what calls VGui_InternalLoadInterfaces(), which
-    // populates vgui2's *internal* g_pSurface and g_pIPanel. Those are
-    // separate from tier3's g_pVGuiSurface/g_pVGuiPanel, and nothing else
-    // sets them. Skip this and the first panel constructed dereferences a
-    // null g_pSurface in CVGui::PanelCreated().
-    //
-    // Only IVGui and ISurface are app systems here; the scheme manager,
-    // system and input implementations are plain interfaces with no
-    // Connect/Init of their own.
-    if (!g_pVGui->Connect(factory)) {
-        Warning("HL2U: IVGui::Connect FAILED\n");
-        return 0;
-    }
-    if (!g_pVGuiSurface->Connect(factory)) {
-        Warning("HL2U: ISurface::Connect FAILED\n");
-        return 0;
-    }
-
-    if (g_pVGui->Init() != INIT_OK) {
-        Warning("HL2U: IVGui::Init FAILED\n");
-        return 0;
-    }
-    if (g_pVGuiSurface->Init() != INIT_OK) {
-        Warning("HL2U: ISurface::Init FAILED\n");
         return 0;
     }
 
@@ -1880,16 +1802,14 @@ vgui::VPANEL BringUpVGui(IFileSystem* pFileSystem) {
     // is null (MatSystemSurface.cpp). In the engine it is VGui_PlaySound;
     // here it is the port mixer. Without this the menu is silent even
     // with a working sound device, and nothing anywhere says so.
-    // Through the surface, not the factory. vguimatsurface registers only
-    // VGUI_SURFACE_INTERFACE_VERSION with EXPOSE_SINGLE_INTERFACE_GLOBALVAR
-    // and answers for MatSystemSurface008 from its own QueryInterface
-    // override instead (MatSystemSurface.cpp), which is the route the
-    // engine takes too. Asking the factory returns NULL and reads as "the
-    // surface is missing" rather than "it is registered under one name".
-    IMatSystemSurface *pMatSurface = (IMatSystemSurface *)
-        g_pVGuiSurface->QueryInterface(MAT_SYSTEM_SURFACE_INTERFACE_VERSION);
-    if (pMatSurface) {
-        pMatSurface->InstallPlaySoundFunc(snd::VGuiPlaySound);
+    //
+    // tier3's g_pMatSystemSurface, the pointer the engine uses. The static
+    // factory cannot produce it - vguimatsurface registers only
+    // VGUI_SURFACE_INTERFACE_VERSION and answers MatSystemSurface008 from its
+    // own QueryInterface override - but the app system group's factory falls
+    // back to QueryInterface, and ConnectTier3Libraries was handed that one.
+    if (g_pMatSystemSurface) {
+        g_pMatSystemSurface->InstallPlaySoundFunc(snd::VGuiPlaySound);
         Msg("HL2U: vgui sound hook installed\n");
     } else {
         Warning("HL2U: %s did not resolve; the menu will be silent\n",
@@ -1983,12 +1903,74 @@ int main(int argc, char** argv) {
         Msg("HL2U: tier1 CUtlVector count=%d last=%d\n", vec.Count(), vec.Tail());
     }
 
-    // Before the filesystem: CBaseFileSystem::Init() calls ConVar_Register(),
-    // which is the first thing in the port to register ConVars in bulk.
-    BringUpCvarSystem(Sys_GetFactoryThis());
-
+    // The cvar system and the filesystem, as the base app system group - the
+    // cvar system first in it, because CBaseFileSystem::Init() calls
+    // ConVar_Register(), the first thing in the port to register ConVars in
+    // bulk.
     wiiu::reportMemory("before filesystem");
     IFileSystem* pFileSystem = BringUpFileSystem();
+
+    // The word "engine" in hl2u_map.txt selects Valve's start-up instead of
+    // everything below: CEngineAPI -> RunListenServer -> CModAppSystemGroup
+    // -> Sys_InitGame -> Host_Init (src/engine/engine_launcher.cpp,
+    // docs/ENGINE_BRINGUP.md section 9.14). Checked before snd::Init and the
+    // BSP load, which are the port's stand-ins for S_Init and the engine's
+    // model loader and must not run beside them. "enginepark" also holds the
+    // engine inside Sys_InitGame once Host_Init has returned.
+    if (pFileSystem) {
+        CUtlBuffer buf(0, 0, CUtlBuffer::TEXT_BUFFER);
+        if (pFileSystem->ReadFile("hl2u_map.txt", "GAME", buf)) {
+            buf.PutChar(0);
+            const char* pszFile = (const char*)buf.Base();
+            if (Q_stristr(pszFile, "engine")) {
+                Msg("HL2U: engine: hl2u_map.txt = '%s'\n", pszFile);
+                // The first word is the map, as on the port's path; the
+                // engine is handed it the way a PC launch line would,
+                // "+map <name>" (stuffcmds, run from valve.rc).
+                char szMap[64] = { 0 };
+                V_strncpy(szMap, pszFile + ((unsigned char)pszFile[0] == 0xEF ? 3 : 0), sizeof(szMap));
+                for (char* p = szMap; *p; ++p) {
+                    if ((unsigned char)*p <= ' ') { *p = 0; break; }
+                }
+                if (const char* pszScript = Q_stristr(pszFile, "padscript ")) {
+                    char szScript[64] = { 0 };
+                    V_strncpy(szScript, pszScript + 10, sizeof(szScript));
+                    for (char* p = szScript; *p; ++p) {
+                        if ((unsigned char)*p <= ' ') { *p = 0; break; }
+                    }
+                    HL2U_LoadPadScript(szScript);
+                }
+                if (const char* pszScript = Q_stristr(pszFile, "cmdscript ")) {
+                    char szScript[64] = { 0 };
+                    V_strncpy(szScript, pszScript + 10, sizeof(szScript));
+                    for (char* p = szScript; *p; ++p) {
+                        if ((unsigned char)*p <= ' ') { *p = 0; break; }
+                    }
+                    HL2U_LoadCmdScript(szScript);
+                }
+                // "debug": the on-screen debug overlay, compact. Before the
+                // engine starts so stuffcmds sets it with +map; a map name
+                // can't contain a space, so " debug" is only ever the word.
+                if (Q_stristr(pszFile, " debug")) {
+                    CommandLine()->AppendParm("+hl2u_debug_overlay", "1");
+                }
+                // "gputest" / "nogputest": the startup GPU self-test
+                // (shaderapiwiiu.cpp, "HL2U: gpu-selftest:") on / off.
+                if (Q_stristr(pszFile, "nogputest")) {
+                    CommandLine()->AppendParm("-hl2u_nogputest", "");
+                } else if (Q_stristr(pszFile, "gputest")) {
+                    CommandLine()->AppendParm("-hl2u_gputest", "");
+                }
+                const int nRet = HL2U_RunEngine(Q_stristr(pszFile, "enginepark") != NULL,
+                                                Q_stristr(szMap, "engine") ? "" : szMap);
+                if (g_bBaseAppSystemsStarted) {
+                    HL2U_BaseAppSystemGroup()->Shutdown();
+                }
+                wiiu::shutdown();
+                return nRet;
+            }
+        }
+    }
 
     // Sound, as soon as there is a filesystem for it to read from.
     //
@@ -2127,6 +2109,15 @@ int main(int argc, char** argv) {
                     }
                     Msg("HL2U: bsp: lookat '%s'\n", g_szLookAtProp);
                 }
+                // "physics" / "physicsall" / "physslow <n>": the vphysics
+                // smoke test (docs/PHYSICS.md).
+                if (Q_stristr(szFromFile, "physics")) {
+                    const char* pszSlow = Q_stristr(szFromFile, "physslow ");
+                    physics::SetSmokeTest(true,
+                        Q_stristr(szFromFile, "physicsall") != NULL,
+                        pszSlow ? atoi(pszSlow + 9) : 1);
+                    Msg("HL2U: bsp: physics smoke test ARMED\n");
+                }
                 if (Q_stristr(szFromFile, "uitest")) {
                     g_bUiSelfTest = true;
                     Msg("HL2U: bsp: menu self-test ARMED\n");
@@ -2134,7 +2125,9 @@ int main(int argc, char** argv) {
                 if (Q_stristr(szFromFile, "vguimessages")) {
                     // vgui's own message trace, which prints every message as
                     // it is dispatched. CVGui reads this parm in Init(), which
-                    // has not run yet - BringUpVGui is below.
+                    // has not run yet - the main app system group starts
+                    // below. (One reason it is a separate group from the
+                    // filesystem's: appsystem_group.cpp.)
                     CommandLine()->AppendParm("-vguimessages", "");
                     Msg("HL2U: bsp: vgui message trace ON\n");
                 }
@@ -2183,7 +2176,29 @@ int main(int argc, char** argv) {
         // Null unless the device actually came up, so the render loop below
         // falls back to the platform clear rather than driving a dead device.
         wiiu::reportMemory("before material system");
-        pMaterialSystem = BringUpMaterialSystem(pFileSystem);
+
+        // Connect and Init for input, materials, vguimatsurface and vgui2
+        // (and, in a -DHL2U_FULL_ENGINE=ON image, datacache, studiorender and
+        // vphysics): the main app system group, parented to the base group.
+        // What the material system needs after Init is BringUpMaterialSystem;
+        // what vgui needs after it is BringUpVGui.
+        CAppSystemGroup* pGroup = HL2U_AppSystemGroup();
+        g_bAppSystemsStarted = true;
+        pGroup->Startup();
+        const bool bGroupUp = pGroup->GetErrorStage() == CAppSystemGroup::NONE;
+        if (!bGroupUp) {
+            // The group has already named the system and the stage.
+            Warning("HL2U: main app system group failed to start\n");
+        }
+        Msg("HL2U: app system group %s: g_pMatSystemSurface=%p g_pInputSystem=%p "
+            "g_pDataCache=%p g_pMDLCache=%p g_pStudioRender=%p g_pPhysicsCollision=%p\n",
+            bGroupUp ? "up" : "FAILED", (void*)g_pMatSystemSurface,
+            (void*)g_pInputSystem, (void*)g_pDataCache, (void*)g_pMDLCache,
+            (void*)g_pStudioRender, (void*)g_pPhysicsCollision);
+
+        if (bGroupUp) {
+            pMaterialSystem = BringUpMaterialSystem(pFileSystem);
+        }
         wiiu::reportMemory("after material system (dynamic mesh allocated)");
         if (pMaterialSystem) {
             vguiRoot = BringUpVGui(pFileSystem);
@@ -2672,6 +2687,8 @@ int main(int argc, char** argv) {
 
         const double flFrameT0 = Plat_FloatTime();
         wiiu::beginFrame();
+        const double flAfterPlatformBegin = Plat_FloatTime();
+        g_FrameProfile.m_flPlatformBegin += flAfterPlatformBegin - flFrameT0;
 
         // Drive the frame through the material system when the device came
         // up, and fall back to the platform layer only when it did not.
@@ -2707,7 +2724,7 @@ int main(int argc, char** argv) {
                 pRC->ClearBuffers(true, true, false);
                 bRenderedViaMaterialSystem = true;
                 const double flAfterClear = Plat_FloatTime();
-                g_FrameProfile.m_flClear += flAfterClear - flFrameT0;
+                g_FrameProfile.m_flClear += flAfterClear - flAfterPlatformBegin;
 
                 // Fog, set per frame the way the engine does at the start of a
                 // view. Latte has no fixed-function fog, so this is state the
@@ -2791,6 +2808,10 @@ int main(int argc, char** argv) {
                     // 3D skybox pass below calls DrawWorld a second time and
                     // shares its dynamic vertex budget.
                     world::BeginWorldFrame();
+
+                    // Step the physics smoke test, if armed, before anything
+                    // reads the entity poses it drives.
+                    physics::SmokeTestFrame();
 
                     // Sky first: it writes no depth and tests none, so
                     // everything after it covers it. Drawing it last would put
@@ -2992,8 +3013,15 @@ int main(int argc, char** argv) {
 
     gx2::DebugDrawShutdown();
 
-    if (pFileSystem) {
-        pFileSystem->Shutdown();
+    // The app system groups, child before parent. Each Shutdown() runs its
+    // systems' Shutdown, then Disconnect, in reverse list order - and copes
+    // with a Startup() that stopped part-way (OnShutdown skips the stages
+    // that never ran).
+    if (g_bAppSystemsStarted) {
+        HL2U_AppSystemGroup()->Shutdown();
+    }
+    if (g_bBaseAppSystemsStarted) {
+        HL2U_BaseAppSystemGroup()->Shutdown();
     }
 
     snd::Shutdown();

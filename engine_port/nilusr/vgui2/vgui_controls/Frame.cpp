@@ -2149,6 +2149,339 @@ void Frame::LoadControlSettings( const char *dialogResourceName, const char *pat
 	}
 }
 
+#ifdef __WIIU__
+#include "tier1/utlvector.h"
+#include <vgui_controls/ComboBox.h>
+#include <vgui_controls/Slider.h>
+#include <vgui_controls/ListPanel.h>
+#include <vgui_controls/SectionedListPanel.h>
+#include <vgui_controls/MessageBox.h>
+#include "vgui/IVGui.h"
+
+static void HL2U_Post( Panel *pTarget, KeyValues *pMessage )
+{
+	ivgui()->PostMessage( pTarget->GetVPanel(), pMessage, NULL );
+}
+
+//-----------------------------------------------------------------------------
+// HL2U: pad navigation for every Frame.
+//
+// Valve's dialogs are built for a mouse and a keyboard. Tab walks the controls
+// that have a tabPosition in the .res, sliders have none, and the 360 path
+// (console style panels, vgui_nav_*) is not what these dialogs use. A pad has
+// to reach every control, so Up/Down pick the nearest control in that
+// direction on screen, Left/Right change a slider or combo (or step sideways
+// between buttons), Start presses the dialog's OK, B its Cancel and X its
+// Apply. PropertySheet does the same inside a tab page (and calls the helper
+// below); this covers the Frames that are not a property page, such as the
+// Video Advanced dialog, and the dialog buttons outside the page.
+//-----------------------------------------------------------------------------
+
+// The controls a pad can land on, by position.
+static void HL2U_CollectFocusable( Panel *pParent, CUtlVector< Panel * > &out )
+{
+	for ( int i = 0; i < pParent->GetChildCount(); i++ )
+	{
+		Panel *c = pParent->GetChild( i );
+		if ( !c || !c->IsVisible() || !c->IsEnabled() )
+			continue;
+		// the frame's own title bar buttons (close, minimise, system menu)
+		if ( !Q_strnicmp( c->GetName(), "frame_", 6 ) )
+			continue;
+		if ( dynamic_cast< Slider * >( c ) || dynamic_cast< ComboBox * >( c ) || dynamic_cast< ListPanel * >( c ) || dynamic_cast< SectionedListPanel * >( c ) )
+		{
+			out.AddToTail( c );
+			continue;
+		}
+		if ( dynamic_cast< Button * >( c ) )
+		{
+			out.AddToTail( c );
+			continue;
+		}
+		HL2U_CollectFocusable( c, out );
+	}
+}
+
+static void HL2U_TakeFocus( Panel *best )
+{
+	best->RequestFocus();
+	if ( SectionedListPanel *pSec = dynamic_cast< SectionedListPanel * >( best ) )
+	{
+		if ( pSec->GetSelectedItem() < 0 && pSec->GetItemCount() > 0 )
+			pSec->SetSelectedItem( pSec->GetItemIDFromRow( 0 ) );
+	}
+	// a list takes the pad with a row selected, so Up/Down/A have something to act on
+	if ( ListPanel *pList = dynamic_cast< ListPanel * >( best ) )
+	{
+		if ( pList->GetSelectedItemsCount() == 0 && pList->GetItemCount() > 0 )
+			pList->SetSingleSelectedItem( pList->GetItemIDFromRow( 0 ) );
+	}
+	Msg( "HL2U: padnav: focus -> %s\n", best->GetName() );
+}
+
+// dir: +1 down, -1 up. pFrom may be NULL (take the first/last in reading order).
+bool HL2U_FocusByPosition( Panel *pRoot, Panel *pFrom, int dir )
+{
+	CUtlVector< Panel * > list;
+	HL2U_CollectFocusable( pRoot, list );
+	int fx = 0, fy = -100000 * dir;
+	if ( pFrom )
+	{
+		int x, y, w, h;
+		ipanel()->GetAbsPos( pFrom->GetVPanel(), x, y );
+		pFrom->GetSize( w, h );
+		fx = x + w / 2; fy = y + h / 2;
+	}
+	Panel *best = NULL;
+	int bestScore = 0x7fffffff;
+	for ( int i = 0; i < list.Count(); i++ )
+	{
+		Panel *c = list[i];
+		if ( c == pFrom )
+			continue;
+		int x, y, w, h;
+		ipanel()->GetAbsPos( c->GetVPanel(), x, y );
+		c->GetSize( w, h );
+		int cx = x + w / 2, cy = y + h / 2;
+		int dy = ( cy - fy ) * dir;
+		if ( dy < 3 )
+			continue;
+		int score = pFrom ? ( dy + 2 * abs( cx - fx ) ) : ( dy * 16 + cx ); // from nowhere: reading order
+		if ( score < bestScore ) { bestScore = score; best = c; }
+	}
+	if ( !best )
+		return false;
+	HL2U_TakeFocus( best );
+	return true;
+}
+
+// dir: +1 next, -1 previous, in reading order (rows top to bottom, left to
+// right inside a row). A dialog laid out in two columns (Video Advanced) has
+// controls no Up/Down by position reaches, because another control sits
+// straight below; reading order reaches every one, and the OK/Cancel row last.
+static bool HL2U_FocusSequential( Panel *pRoot, Panel *pFrom, int dir )
+{
+	CUtlVector< Panel * > list;
+	HL2U_CollectFocusable( pRoot, list );
+	const int n = list.Count();
+	int *cx = (int *)stackalloc( ( n + 1 ) * sizeof( int ) );
+	int *cy = (int *)stackalloc( ( n + 1 ) * sizeof( int ) );
+	for ( int i = 0; i < n; i++ )
+	{
+		int x, y, w, h;
+		ipanel()->GetAbsPos( list[i]->GetVPanel(), x, y );
+		list[i]->GetSize( w, h );
+		cx[i] = x + w / 2; cy[i] = y + h / 2;
+	}
+	// insertion sort: a different row (more than half a control apart) by y, the same row by x
+	for ( int i = 1; i < n; i++ )
+	{
+		for ( int j = i; j > 0; j-- )
+		{
+			const bool bSwap = abs( cy[j] - cy[j-1] ) > 14 ? cy[j] < cy[j-1] : cx[j] < cx[j-1];
+			if ( !bSwap )
+				break;
+			Panel *t = list[j]; list[j] = list[j-1]; list[j-1] = t;
+			int v = cx[j]; cx[j] = cx[j-1]; cx[j-1] = v;
+			v = cy[j]; cy[j] = cy[j-1]; cy[j-1] = v;
+		}
+	}
+	int at = -1;
+	for ( int i = 0; i < n; i++ )
+	{
+		if ( list[i] == pFrom )
+			at = i;
+	}
+	const int to = at < 0 ? ( dir > 0 ? 0 : n - 1 ) : at + dir;
+	if ( to < 0 || to >= n )
+		return false;
+	HL2U_TakeFocus( list[to] );
+	return true;
+}
+
+// dir: +1 right, -1 left; only controls on the same row.
+static bool HL2U_FocusAcross( Panel *pRoot, Panel *pFrom, int dir )
+{
+	if ( !pFrom )
+		return false;
+	CUtlVector< Panel * > list;
+	HL2U_CollectFocusable( pRoot, list );
+	int x, y, w, h;
+	ipanel()->GetAbsPos( pFrom->GetVPanel(), x, y );
+	pFrom->GetSize( w, h );
+	const int fx = x + w / 2, fy = y + h / 2;
+	Panel *best = NULL;
+	int bestScore = 0x7fffffff;
+	for ( int i = 0; i < list.Count(); i++ )
+	{
+		Panel *c = list[i];
+		if ( c == pFrom )
+			continue;
+		int cw, ch;
+		ipanel()->GetAbsPos( c->GetVPanel(), x, y );
+		c->GetSize( cw, ch );
+		const int cx = x + cw / 2, cy = y + ch / 2;
+		const int dx = ( cx - fx ) * dir;
+		if ( dx < 3 || abs( cy - fy ) > ( h > ch ? h : ch ) / 2 )
+			continue;
+		if ( dx < bestScore ) { bestScore = dx; best = c; }
+	}
+	if ( !best )
+		return false;
+	HL2U_TakeFocus( best );
+	return true;
+}
+
+// A visible, enabled button of the frame that sends one of these commands.
+static Button *HL2U_FindCommandButton( Frame *pFrame, const char *a, const char *b = NULL )
+{
+	for ( int i = 0; i < pFrame->GetChildCount(); i++ )
+	{
+		Button *pButton = dynamic_cast< Button * >( pFrame->GetChild( i ) );
+		if ( !pButton || !pButton->IsVisible() || !pButton->IsEnabled() )
+			continue;
+		KeyValues *pCommand = pButton->GetCommand();
+		const char *psz = pCommand ? pCommand->GetString( "command", "" ) : "";
+		if ( !Q_stricmp( psz, a ) || ( b && !Q_stricmp( psz, b ) ) )
+			return pButton;
+	}
+	return NULL;
+}
+
+// The Frame that holds the key focus, or NULL (a confirm box is left alone:
+// there Start keeps resuming the game).
+static Frame *HL2U_FocusedFrame()
+{
+	VPANEL v = input()->GetFocus();
+	while ( v )
+	{
+		Panel *p = ipanel()->GetPanel( v, GetControlsModuleName() );
+		if ( Frame *pFrame = dynamic_cast< Frame * >( p ) )
+			return dynamic_cast< MessageBox * >( pFrame ) ? NULL : pFrame;
+		v = ipanel()->GetParent( v );
+	}
+	return NULL;
+}
+
+bool HL2U_PadFrameWantsStart()
+{
+	Frame *pFrame = HL2U_FocusedFrame();
+	return pFrame && HL2U_FindCommandButton( pFrame, "OK" );
+}
+
+// Left/Right on a combo box (previous/next item) or a slider (a twentieth of
+// its range). Shared with PropertySheet.
+bool HL2U_PadStep( Panel *pFocus, int dir )
+{
+	if ( ComboBox *pCombo = dynamic_cast< ComboBox * >( pFocus ) )
+	{
+		int r = pCombo->GetActiveItem() + dir;
+		if ( r >= 0 && r < pCombo->GetItemCount() )
+			pCombo->ActivateItemByRow( r );
+		Msg( "HL2U: padnav: %s %s -> item %d\n", dir > 0 ? "right" : "left", pFocus->GetName(), pCombo->GetActiveItem() );
+		return true;
+	}
+	if ( Slider *pSlider = dynamic_cast< Slider * >( pFocus ) )
+	{
+		int lo, hi;
+		pSlider->GetRange( lo, hi );
+		const int step = max( 1, ( hi - lo ) / 20 );
+		pSlider->SetValue( clamp( pSlider->GetValue() + dir * step, lo, hi ) );
+		Msg( "HL2U: padnav: %s %s -> %d\n", dir > 0 ? "right" : "left", pFocus->GetName(), pSlider->GetValue() );
+		return true;
+	}
+	return false;
+}
+
+// Returns true when the press was used. A Menu (an open combo box) takes its
+// own d-pad, A and B in OnKeyCodeTyped; its pressed half must not go on up to
+// the dialog, or B would cancel the dialog as well as close the drop-down.
+static bool HL2U_FramePad( Frame *pFrame, KeyCode code )
+{
+	const ButtonCode_t nPad = GetBaseButtonCode( code );
+	const bool bUp = nPad == KEY_XBUTTON_UP || nPad == KEY_XSTICK1_UP;
+	const bool bDown = nPad == KEY_XBUTTON_DOWN || nPad == KEY_XSTICK1_DOWN;
+	const bool bLeft = nPad == KEY_XBUTTON_LEFT || nPad == KEY_XSTICK1_LEFT;
+	const bool bRight = nPad == KEY_XBUTTON_RIGHT || nPad == KEY_XSTICK1_RIGHT;
+	const bool bPad = bUp || bDown || bLeft || bRight || nPad == KEY_XBUTTON_A || nPad == KEY_XBUTTON_B ||
+		nPad == KEY_XBUTTON_X || nPad == KEY_XBUTTON_START;
+	if ( !bPad || dynamic_cast< MessageBox * >( pFrame ) )
+		return false;
+
+	VPANEL vFocus = input()->GetFocus();
+	if ( !vFocus || ( vFocus != pFrame->GetVPanel() && !ipanel()->HasParent( vFocus, pFrame->GetVPanel() ) ) )
+		return false;
+	Panel *pFocus = ipanel()->GetPanel( vFocus, GetControlsModuleName() );
+	if ( !pFocus )
+		return false;
+	if ( pFocus == pFrame )
+		pFocus = NULL;	// nothing in the dialog has the focus yet
+
+	if ( dynamic_cast< Menu * >( pFocus ) )
+		return true;
+
+	if ( bUp || bDown )
+	{
+		HL2U_FocusSequential( pFrame, pFocus, bDown ? 1 : -1 );
+		return true;
+	}
+
+	if ( bLeft || bRight )
+	{
+		if ( HL2U_PadStep( pFocus, bRight ? 1 : -1 ) )
+			return true;
+		if ( !dynamic_cast< Button * >( pFocus ) )
+			return false;
+		HL2U_FocusAcross( pFrame, pFocus, bRight ? 1 : -1 );
+		return true;
+	}
+
+	if ( nPad == KEY_XBUTTON_START )
+	{
+		Button *pOK = HL2U_FindCommandButton( pFrame, "OK" );
+		if ( !pOK )
+			return false;
+		Msg( "HL2U: padnav: Start -> OK (%s) button %s cmd %s/%s\n", pFrame->GetName(), pOK->GetName(), pOK->GetCommand() ? pOK->GetCommand()->GetName() : "-", pOK->GetCommand() ? pOK->GetCommand()->GetString( "command", "" ) : "-" );
+		pOK->DoClick();
+		return true;
+	}
+
+	if ( nPad == KEY_XBUTTON_X )
+	{
+		Button *pApply = HL2U_FindCommandButton( pFrame, "Apply" );
+		if ( !pApply )
+			return false;
+		Msg( "HL2U: padnav: X -> Apply (%s)\n", pFrame->GetName() );
+		pApply->DoClick();
+		return true;
+	}
+
+	if ( nPad == KEY_XBUTTON_B )
+	{
+		Msg( "HL2U: padnav: B -> Cancel (%s)\n", pFrame->GetName() );
+		if ( Button *pCancel = HL2U_FindCommandButton( pFrame, "Cancel", "Close" ) )
+			pCancel->DoClick();
+		else
+			HL2U_Post( pFrame, new KeyValues( "CloseFrameButtonPressed" ) );
+		return true;
+	}
+
+	// A on a control that has no use for it must not fall through to the
+	// default button (EditablePanel presses OK on A).
+	if ( nPad == KEY_XBUTTON_A && ( !pFocus || dynamic_cast< Slider * >( pFocus ) ) )
+		return true;
+
+	return false;
+}
+
+void Frame::OnKeyCodePressed( KeyCode code )
+{
+	if ( HL2U_FramePad( this, code ) )
+		return;
+	BaseClass::OnKeyCodePressed( code );
+}
+#endif // __WIIU__
+
 //-----------------------------------------------------------------------------
 // Purpose: Checks for ctrl+shift+b hits to enter build mode
 //			Activates any hotkeys / default buttons

@@ -37,9 +37,29 @@ namespace gx2
         uint32_t m_nID;
         GX2Texture* m_pTexture;
 
-        TextureHandle() : m_nID(0), m_pTexture(NULL) {}
+        // Render targets only (docs/RENDERER.md section 8). A colour target
+        // is a GX2ColorBuffer and a GX2Texture over ONE surface: both structs
+        // carry a copy of the same GX2Surface - same image pointer, format,
+        // tile mode, swizzle and pitch - so what is drawn through the colour
+        // buffer is what the texture unit samples. A depth target keeps its
+        // surface in a GX2DepthBuffer; its GX2Texture exists to own the image
+        // and keep the handle valid, and is never sampled. m_pTexture's
+        // surface.image is the one owner of the memory in both cases.
+        GX2ColorBuffer* m_pColorBuffer;
+        GX2DepthBuffer* m_pDepthBuffer;
+
+        TextureHandle() : m_nID(0), m_pTexture(NULL), m_pColorBuffer(NULL), m_pDepthBuffer(NULL) {}
         bool IsValid() const { return m_nID != 0 && m_pTexture != NULL; }
+        bool IsRenderTarget() const { return m_pColorBuffer != NULL || m_pDepthBuffer != NULL; }
     };
+
+    // True for the depth formats that carry a stencil channel.
+    bool DepthFormatHasStencil(uint32_t nFormat);
+
+    // The depth(-stencil) format render targets use: 24-bit unorm depth with
+    // 8 bits of stencil, Valve's D3DFMT_D24S8. Numerically the same value as
+    // GX2_SURFACE_FORMAT_UNORM_R24_X8; with USE_DEPTH_BUFFER it is D24_S8.
+    static const uint32_t GX2_DEPTH_FORMAT_UNORM_D24_S8 = 0x011u;
 
     // Bytes of untiled source data one mip of this surface expects. Upload
     // paths must size their copy from this, never from width*height*4.
@@ -48,6 +68,10 @@ namespace gx2
     //------------------------------------------------------------------------
     // GX2 texture manager.
     //------------------------------------------------------------------------
+    // Set by the shader API (gx2_texture.cpp uses it after GX2CopySurface):
+    // restores the context state and the bound target, viewport and scissor.
+    extern void (*g_pfnRestoreAfterGX2Op)();
+
     class CGX2TextureManager
     {
     public:
@@ -69,6 +93,20 @@ namespace gx2
                                       uint32_t nMipLevels = 1,
                                       uint32_t nCompMap = 0x00010203u,
                                       bool bCubemap = false);
+
+        // Allocate a colour render target: a tiled surface (GX2_TILE_MODE_
+        // DEFAULT, resolved by GX2CalcSurfaceSizeAndAlignment) that is both a
+        // GX2ColorBuffer and a sampleable GX2Texture. Tiled, so the CPU
+        // upload paths refuse it - nothing uploads into a render target.
+        // pszName is for the log line only.
+        TextureHandle AllocateRenderTarget(uint32_t width, uint32_t height, uint32_t format,
+                                           uint32_t nCompMap, const char* pszName);
+
+        // Allocate a D24S8 depth-stencil target (Valve's CreateDepthTexture).
+        TextureHandle AllocateDepthTarget(uint32_t width, uint32_t height, const char* pszName);
+
+        // Bytes of image memory held by live render targets, colour and depth.
+        uint32_t RenderTargetBytes() const { return m_nRenderTargetBytes; }
 
         // Free a texture.
         void FreeTexture(TextureHandle& handle);
@@ -196,6 +234,24 @@ namespace gx2
 
         // Also parallel to m_Textures; -1 means never set.
         int m_SourceFormats[MAX_TEXTURES];
+
+        // HL2U (R21-P): parallel to m_Textures. A block-compressed cubemap is
+        // stored decoded to R8G8B8A8; this is the GX2 BC format its uploads
+        // arrive in, or 0. See AllocateTexture.
+        uint32_t m_DecodedCubeFormat[MAX_TEXTURES];
+
+        // First free slot, or -1.
+        int FindFreeSlot() const;
+
+        // A level of a tiled block-compressed texture, via GX2CopySurface.
+        void UploadTiledLevel(GX2Texture* pTexture, uint32_t nLevel, uint32_t nSlice,
+                              const void* pData, uint32_t nDataSize);
+
+        // Puts a built texture (and its target structs) into a slot.
+        TextureHandle Register(int nSlot, GX2Texture* pTexture,
+                               GX2ColorBuffer* pColorBuffer, GX2DepthBuffer* pDepthBuffer);
+
+        uint32_t m_nRenderTargetBytes;
     };
 
 }  // namespace gx2

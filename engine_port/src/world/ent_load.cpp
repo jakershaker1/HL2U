@@ -225,6 +225,7 @@ int ParseEntities()
         // at the end of the block - the classname can arrive after it.
         float flScale = 0.0f;
         int nUseAngles = 0;
+        int nFogBlend = 0;
 
         // Fog keys, collected as they are seen. An entity's keys arrive in no
         // particular order, so what they mean cannot be decided until the
@@ -349,6 +350,10 @@ int ParseEntities()
             {
                 nUseAngles = atoi( szValue );
             }
+            else if ( !Q_stricmp( szKey, "fogblend" ) )
+            {
+                nFogBlend = atoi( szValue );
+            }
             else if ( !Q_stricmp( szKey, "angles" ) )
             {
                 float pitch = 0.0f, yaw = 0.0f, roll = 0.0f;
@@ -422,11 +427,20 @@ int ParseEntities()
                 g_bSky3D = true;
             }
 
-            // Not implemented, and worth saying so rather than quietly
-            // drawing the sky at the wrong orientation.
-            if ( nUseAngles )
+            // use_angles does NOT orient the miniature. Source's sky pass
+            // keeps the main view's angles and changes only the origin
+            // (CSkyboxView::DrawInternal, game/client/viewrender.cpp), and
+            // CSkyCamera::Activate (game/server/SkyCamera.cpp) uses the
+            // entity's angles for one thing: the fog blend direction, which
+            // the client reads only when fogblend is set. The port has no fog
+            // blending, so what is missing is fogblend - fogcolor2 mixed in by
+            // view direction - and use_angles only matters through it.
+            if ( nFogBlend )
             {
-                Warning( "HL2U: ent: sky_camera use_angles=1 is ignored\n" );
+                Warning( "HL2U: ent: sky_camera fogblend=1 is ignored - no fog "
+                         "blending, fogcolor alone is used%s\n",
+                         nUseAngles ? " (use_angles would set its direction)"
+                                    : "" );
             }
             continue;
         }

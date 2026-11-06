@@ -375,6 +375,22 @@ void CAudioSourceWave::ConvertSamples( char *pData, int sampleCount )
 				pData++;
 			}
 		}
+		// HL2U: PC wave files hold 16-bit samples little-endian and the
+		// mixers read them as native shorts. The 360 never saw that (its
+		// waves were converted offline); the Wii U is big-endian and reads
+		// the PC files, so they are swapped here, the one point every PCM
+		// load path funnels through (resident data, the startup snippet
+		// and each streaming buffer). Each run of bytes arrives here once.
+#if defined( VALVE_BIG_ENDIAN )
+		else if ( m_bits == 16 )
+		{
+			short *pSamples = (short *)pData;
+			for ( int i = 0; i < sampleCount*m_channels; i++ )
+			{
+				pSamples[i] = (short)LittleWord( (unsigned short)pSamples[i] );
+			}
+		}
+#endif
 	}
 }
 
@@ -689,10 +705,11 @@ bool CAudioSourceWave::GetStartupData( void *dest, int destsize, int& bytesCopie
 				{
 					walk.ChunkRead( formatBuffer );
 					formatSize = walk.ChunkSize();
-					format = ((WAVEFORMATEX *)formatBuffer)->wFormatTag;
-					if( ((WAVEFORMATEX *)formatBuffer)->wBitsPerSample > 16)
+					// HL2U: the fmt chunk is little-endian
+					format = LittleWord( ((WAVEFORMATEX *)formatBuffer)->wFormatTag );
+					if( LittleWord( ((WAVEFORMATEX *)formatBuffer)->wBitsPerSample ) > 16)
 					{
-						Warning("Unsupported %d-bit wave file %s\n", (int)((WAVEFORMATEX *)formatBuffer)->wBitsPerSample, pName);
+						Warning("Unsupported %d-bit wave file %s\n", (int)LittleWord( ((WAVEFORMATEX *)formatBuffer)->wBitsPerSample ), pName);
 					}
 				}
 			}
@@ -1821,11 +1838,20 @@ CAudioSource *CreateWave( CSfxTable *pSfx, bool bStreaming )
 //-----------------------------------------------------------------------------
 // Purpose: Wrapper for CreateWave()
 //-----------------------------------------------------------------------------
+class IVAudio;
+extern IVAudio *vaudio;
+
 CAudioSource *Audio_CreateStreamedWave( CSfxTable *pSfx )
 {
 #if defined( MP3_SUPPORT )
 	if ( Audio_IsMP3( pSfx->GetFileName() ) )
 	{
+		// HL2U: vaudio_minimp3 (minimp3, thirdparty/minimp3) provides the decoder.
+		// Should it ever not load: an MP3 source with no decoder
+		// reports a 0 Hz rate and the mixer would spin on it every frame, so
+		// the sound simply fails to load, the way a missing file does.
+		if ( !vaudio )
+			return NULL;
 		return Audio_CreateMemoryMP3(pSfx); // TOSUCK: Dont work with streamed mp3, idk why
 	}
 #endif
@@ -1842,6 +1868,9 @@ CAudioSource *Audio_CreateMemoryWave( CSfxTable *pSfx )
 #if defined( MP3_SUPPORT )
 	if ( Audio_IsMP3( pSfx->GetFileName() ) )
 	{
+		// HL2U: see Audio_CreateStreamedWave
+		if ( !vaudio )
+			return NULL;
 		return Audio_CreateMemoryMP3( pSfx );
 	}
 #endif

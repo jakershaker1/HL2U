@@ -1,0 +1,52 @@
+; windowimposter.psh - WindowImposter's pixel half: the cubemap texel.
+;
+; Valve's windowimposter_ps2x.fxc:
+;
+;   color.xyz = ENV_MAP_SCALE * texCUBE( Envmap, eyeToVertVector )
+;   color.a   = 1
+;   color    *= vertexColor                       // cModulationColor
+;   return FinalOutput( color, fogFactor, ... )   // fog towards the fog colour
+;
+; ENV_MAP_SCALE is cLightScale.z, 1 without HDR, so it is dropped. The alpha is
+; 1 - NOT the cubemap's alpha - times the modulation alpha. The vertex colour
+; is the material's $color * $alpha, supplied as pixel constant C1
+; (wiiu_windowimposter.cpp; the backend rewrites C0 with the fog colour).
+; The CUBE / RECIP_IEEE face addressing is explained in vertexlitenvmap.psh.
+;
+; Interpolant: R0.xyz direction, R0.w fog factor (1 = unfogged), semantic 0.
+; Fog is lerp( fogColour, colour, factor ) as in lightmapped.psh, on rgb only.
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "sEnvMap"
+; $SAMPLER_VARS[0].type = "SamplerCube"
+; $SAMPLER_VARS[0].location = 0
+
+00 ALU:
+    0  x: CUBE R3.x, R0.z, R0.y
+       y: CUBE R3.y, R0.z, R0.x
+       z: CUBE R3.z, R0.x, R0.z
+       w: CUBE R3.w, R0.y, R0.z
+    1  t: RECIP_IEEE R4.x, |R3|.z
+    2  x: MULADD R5.x, R3.y, R4.x, (0x3FC00000, 1.5f)
+       y: MULADD R5.y, R3.x, R4.x, (0x3FC00000, 1.5f)
+       z: MOV R5.z, R3.w
+01 TEX:
+    3  SAMPLE R6.xyzw, R5.xyzx, t0, s0
+02 ALU:
+    4  x: MUL R6.x, R6.x, C1.x
+       y: MUL R6.y, R6.y, C1.y
+       z: MUL R6.z, R6.z, C1.z
+       w: MOV R6.w, C1.w
+    5  x: ADD R7.x, R6.x, -C0.x
+       y: ADD R7.y, R6.y, -C0.y
+       z: ADD R7.z, R6.z, -C0.z
+    6  x: MULADD R6.x, R7.x, R0.w, C0.x
+       y: MULADD R6.y, R7.y, R0.w, C0.y
+       z: MULADD R6.z, R7.z, R0.w, C0.z
+03 EXP_DONE: PIX0, R6.xyzw
+END_OF_PROGRAM

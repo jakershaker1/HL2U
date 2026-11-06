@@ -1,0 +1,39 @@
+; ss_lumcompare.psh - screenspace_general's luminance_compare_ps20.
+;
+; Valve's luminance_compare_ps2x.fxc: scale the texel, take its luminance
+; (0.2125, 0.7154, 0.0721) and output 1 where min <= luminance <= max, else 0.
+; It also writes depth 0 from the pixel shader (the HDR histogram's occlusion
+; query counts the pixels that pass); a pixel shader depth output is not done
+; here, so only the colour is. Only the HDR auto-exposure path draws it, which
+; this port does not run.
+;   C1 = (min, max, scale)
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "s0"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+
+00 TEX:
+    0  SAMPLE R1.xyzw, R0.xy0x, t0, s0
+01 ALU:
+    1  x: MUL R2.x, R1.x, C1.z
+       y: MUL R2.y, R1.y, C1.z
+       z: MUL R2.z, R1.z, C1.z
+    2  x: DOT4 R3.x, R2.x, (0x3E59999A, 0.2125f)
+       y: DOT4 ____, R2.y, (0x3F372474, 0.7154f)
+       z: DOT4 ____, R2.z, (0x3D93A92A, 0.0721f)
+       w: DOT4 ____, 0.0f, 0.0f
+    3  x: SETGE R4.x, R3.x, C1.x
+       y: SETGE R4.y, C1.y, R3.x
+    4  x: MUL R5.x, R4.x, R4.y
+    5  x: MOV R6.x, R5.x
+       y: MOV R6.y, R5.x
+       z: MOV R6.z, R5.x
+       w: MOV R6.w, R5.x
+02 EXP_DONE: PIX0, R6.xyzw
+END_OF_PROGRAM

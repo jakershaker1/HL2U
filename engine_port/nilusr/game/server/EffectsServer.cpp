@@ -81,7 +81,13 @@ private:
 // Client-server neutral effects interface accessor
 //-----------------------------------------------------------------------------
 static CEffectsServer s_EffectServer;
-EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CEffectsServer, IEffects, IEFFECTS_INTERFACE_VERSION, s_EffectServer);
+// HL2U: game/client/EffectsClient.cpp registers a different CEffectsServer
+// class under this same "IEffects001" string - on PC that's fine, each DLL
+// has its own InterfaceReg list, but this image has exactly one
+// (docs/ENGINE_BRINGUP.md SS3.4/SS3.6), so the two used to collide and
+// CreateInterface() picked whichever static initialiser ran first. Suffix
+// per module so each side's own g_pEffects stays reachable by name.
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CEffectsServer, IEffects, IEFFECTS_INTERFACE_VERSION "_server", s_EffectServer);
 IEffects *g_pEffects = &s_EffectServer;
 
 

@@ -29,6 +29,7 @@
 #include <gx2/enum.h>
 #include <gx2/registers.h>
 
+#include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialsystem.h"
 #include "shaderapi/ishadershadow.h"
 
@@ -76,15 +77,44 @@ namespace gx2
         ShaderKey_t m_VertexShader;
         ShaderKey_t m_PixelShader;
 
+        // The vertex layout the pass's shader declared through
+        // VertexShaderVertexFormat, VERTEX_FORMAT_VERTEX_SHADER included - the
+        // DX9 backend's ShadowShaderState_t::m_VertexUsage. What
+        // IShaderAPI::ComputeVertexUsage/ComputeVertexFormat aggregate over a
+        // material's passes. It does NOT size or lay out a CGX2Mesh: that is
+        // one fat vertex whatever the format says (gx2_mesh.h).
+        VertexFormat_t m_VertexUsage;
+
         // Bit per sampler that the pass enabled.
         uint32_t m_nSamplerEnableMask;
 
         // Queried through IShaderAPI::IsDepthWriteEnabled( snapshot ).
         uint32_t m_bDepthWrite;
 
+        // HL2U (R16-R): the depth half of m_DepthStencil in logical form.
+        // Stencil is dynamic state in Source (IShaderAPI::SetStencil*; the
+        // IShaderShadow stencil methods are no-ops in shaderapidx9 too), so
+        // when it is on the shader API rebuilds the register from these plus
+        // its own stencil state.
+        uint32_t m_bDepthTest;
+        uint32_t m_nDepthFunc;          // GX2CompareFunction
+
+        // HL2U (R18-V): queried through IShaderAPI::IsTranslucent and
+        // IsAlphaTested( snapshot ), which is where CMaterial learns that a
+        // material blends - see the note in shaderapiwiiu.cpp.
+        uint32_t m_bBlend;
+        uint32_t m_bAlphaTest;
+
         // Applies every register in this snapshot to the current context.
         void Apply() const;
     };
+
+    //------------------------------------------------------------------------
+    // CMeshMgr::ComputeVertexFormat, transcribed from shaderapidx9/meshdx8.cpp.
+    //------------------------------------------------------------------------
+    VertexFormat_t ComputeVertexFormat(unsigned int flags, int nTexCoordArraySize,
+                                       int* pTexCoordDimensions, int numBoneWeights,
+                                       int userDataSize);
 
     //------------------------------------------------------------------------
     // Scratch state that IShaderShadow writes into.
@@ -130,6 +160,8 @@ namespace gx2
 
         void SetVertexShader(const char* pszName, int nStaticIndex);
         void SetPixelShader(const char* pszName, int nStaticIndex);
+        void VertexShaderVertexFormat(unsigned int nFlags, int nTexCoordCount,
+                                      int* pTexCoordDimensions, int nUserDataSize);
 
         void EnableTexture(int nSampler, bool bEnable);
 
@@ -166,6 +198,7 @@ namespace gx2
 
         ShaderKey_t m_VertexShader;
         ShaderKey_t m_PixelShader;
+        VertexFormat_t m_VertexUsage;
         uint32_t m_nSamplerEnableMask;
 
         // Diagnostics only: the hash cannot be turned back into a name.

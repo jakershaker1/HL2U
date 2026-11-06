@@ -3,9 +3,10 @@
 #include <whb/gfx.h>
 #include <whb/log.h>
 #include <whb/log_cafe.h>
-#include <whb/log_udp.h>
 #include <whb/proc.h>
 
+#include <gx2/display.h>
+#include <gx2/enum.h>
 #include <gx2/event.h>
 #include <gx2/mem.h>
 #include <gx2/state.h>
@@ -14,8 +15,29 @@
 #include <coreinit/memheap.h>
 #include <coreinit/memexpheap.h>
 #include <coreinit/memfrmheap.h>
+#include <coreinit/fastmutex.h>
+#include <coreinit/time.h>
+#include <whb/sdcard.h>
+#include <unistd.h>
+
+// HL2U: the UDP log sink is the port's own (UdpLogInit below), not WHBLogUdp.
+#include <errno.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+// HL2U: the ProcUI section (HOME menu, quit) below.
+#include <coreinit/core.h>
+#include <coreinit/systeminfo.h>
+#include <coreinit/thread.h>
+#include <coreinit/title.h>
+#include <proc_ui/procui.h>
+#include <sndcore2/core.h>
+#include <sysapp/launch.h>
+#include <coreinit/dynload.h>   // HL2U: RL_LaunchHomebrew (HL2U_RelaunchHomebrew)
 
 #include <malloc.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,13 +48,730 @@
 // interfaces are wide (IShaderAPI alone is ~260 methods) and the backend fills
 // most of them from generated stub bases, so a missed override is a realistic
 // failure. Log before dying so the crash names itself.
+//------------------------------------------------------------------------------
+// The render-resolution switch (HL2U_RENDER_HEIGHT, platform_wiiu.h).
+//
+// The image is linked with -Wl,--wrap=GX2GetSystemTVScanMode
+// (engine_port/CMakeLists.txt), so every call to it - WHBGfxInit()'s is the
+// one that matters - lands here. WHBGfx turns the answer into a TV render
+// mode: 1080i/1080p -> 1920x1080, 480i/480p -> 854x480, anything else ->
+// 1280x720. Capping a 1080 answer at 720p therefore makes it build the whole
+// TV chain (scan buffer, colour buffer, depth buffer, GX2SetTVBuffer's render
+// mode, GX2SetTVScale) at 1280x720, and the console scales that to the real
+// output. The real mode is never changed; only what WHBGfx is told.
+//------------------------------------------------------------------------------
+extern "C" GX2TVScanMode __real_GX2GetSystemTVScanMode(void);
+
+extern "C" GX2TVScanMode __wrap_GX2GetSystemTVScanMode(void) {
+    const GX2TVScanMode real = __real_GX2GetSystemTVScanMode();
+#if HL2U_RENDER_HEIGHT < 1080
+    if (real == GX2_TV_SCAN_MODE_1080I || real == GX2_TV_SCAN_MODE_1080P) {
+        return GX2_TV_SCAN_MODE_720P;
+    }
+#endif
+    return real;
+}
+
 extern "C" void __cxa_pure_virtual() {
     WHBLogPrintf("HL2U: FATAL - pure virtual function called. A class was "
                  "instantiated with an unimplemented interface method.");
     abort();
 }
 
+//------------------------------------------------------------------------------
+// The SD card log (platform_wiiu.h, HL2U_LogWrite). A third WHBLog sink next
+// to Cafe and UDP, so everything WHBLogPrintf/WHBLogWrite carries - the spew
+// from main.cpp's HL2USpewOutput, the engine console display, HL2U_LogWrite -
+// lands in the file too.
+//
+// Cost: a fwrite into a 16 KiB stdio buffer per line. The buffer goes to the
+// card (fflush) every kLinesPerFlush lines, and is fsync'd - the step that
+// makes it survive a power-off, since FAT's file size is only rewritten then -
+// for breadcrumb lines, every kLinesPerSync lines, or after a second without
+// one. In steady-state play the engine logs a handful of lines a second, so
+// none of this shows up in a frame.
+//------------------------------------------------------------------------------
+namespace {
+
+FILE*        g_pLogFile = NULL;
+char         g_LogFileBuffer[16 * 1024];
+OSFastMutex  g_LogFileMutex;
+unsigned     g_nLogLinesSinceFlush = 0;
+unsigned     g_nLogLinesSinceSync = 0;
+OSTime       g_LogLastSync = 0;
+const unsigned kLinesPerFlush = 4;
+const unsigned kLinesPerSync = 32;
+
+void LogFileSyncLocked() {
+    fflush(g_pLogFile);
+    fsync(fileno(g_pLogFile));
+    g_nLogLinesSinceFlush = 0;
+    g_nLogLinesSinceSync = 0;
+    g_LogLastSync = OSGetTime();
+}
+
+// HL2U: the debug kit's emergency mode (HL2U_LogSetEmergency). Once set, a
+// sink lock that is not free within 200 ms is skipped: the thread holding it
+// may be the one that hung or crashed, and the report matters more than a
+// torn line.
+volatile bool g_bLogEmergency = false;
+
+bool LockLog(OSFastMutex* pMutex) {
+    if (!g_bLogEmergency) {
+        OSFastMutex_Lock(pMutex);
+        return true;
+    }
+    for (int i = 0; i < 200; ++i) {
+        if (OSFastMutex_TryLock(pMutex)) {
+            return true;
+        }
+        OSSleepTicks(OSMillisecondsToTicks(1));
+    }
+    return false;
+}
+
+void UnlockLog(OSFastMutex* pMutex, bool bLocked) {
+    if (bLocked) {
+        OSFastMutex_Unlock(pMutex);
+    }
+}
+
+bool IsBreadcrumb(const char* pszMsg) {
+    return strstr(pszMsg, "TRACEINIT") || strstr(pszMsg, "HL2U: net") ||
+           strstr(pszMsg, "HL2U: gpu") || strstr(pszMsg, "HL2U: watchdog") ||
+           strstr(pszMsg, "HL2U: crash") || strstr(pszMsg, "HL2U: rcon") ||
+           strstr(pszMsg, "WARNING") || strstr(pszMsg, "FATAL") ||
+           strstr(pszMsg, "Sys_Error");
+}
+
+void SdLogHandler(const char* pszMsg) {
+    if (!g_pLogFile || !pszMsg) {
+        return;
+    }
+
+    // Everything reaching a WHBLog sink has had '%' doubled for the Cafe sink,
+    // which reads its message as a format string; undo that here.
+    char szLine[2048];
+    size_t o = 0;
+    for (const char* p = pszMsg; *p && o + 1 < sizeof(szLine); ++p) {
+        szLine[o++] = *p;
+        if (p[0] == '%' && p[1] == '%') {
+            ++p;
+        }
+    }
+    szLine[o] = '\0';
+
+    const bool bLocked = LockLog(&g_LogFileMutex);
+    if (g_pLogFile) {
+        fputs(szLine, g_pLogFile);
+        if (o == 0 || szLine[o - 1] != '\n') {
+            fputc('\n', g_pLogFile);
+        }
+        ++g_nLogLinesSinceFlush;
+        ++g_nLogLinesSinceSync;
+        if (IsBreadcrumb(szLine) || g_nLogLinesSinceSync >= kLinesPerSync ||
+            OSTicksToMilliseconds(OSGetTime() - g_LogLastSync) >= 1000) {
+            LogFileSyncLocked();
+        } else if (g_nLogLinesSinceFlush >= kLinesPerFlush) {
+            fflush(g_pLogFile);
+            g_nLogLinesSinceFlush = 0;
+        }
+    }
+    UnlockLog(&g_LogFileMutex, bLocked);
+}
+
+void OpenSdLog() {
+    OSFastMutex_Init(&g_LogFileMutex, "hl2u_log");
+    // Idempotent (wut keeps the mount); main.cpp's BringUpFileSystem mounts
+    // again later and gets the same answer.
+    if (!WHBMountSdCard()) {
+        WHBLogPrintf("HL2U: log: SD card did not mount; no hl2u_log.txt this run.");
+        return;
+    }
+    const char* pszMount = WHBGetSdCardMountPath();
+    char szPath[256], szPrev[256];
+    snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/hl2u_log.txt", pszMount);
+    snprintf(szPrev, sizeof(szPrev), "%s/wiiu/hl2u/hl2u_log_prev.txt", pszMount);
+    remove(szPrev);
+    rename(szPath, szPrev);
+    FILE* pFile = fopen(szPath, "w");
+    if (!pFile) {
+        WHBLogPrintf("HL2U: log: could not open %s; no SD log this run.", szPath);
+        return;
+    }
+    setvbuf(pFile, g_LogFileBuffer, _IOFBF, sizeof(g_LogFileBuffer));
+    g_LogLastSync = OSGetTime();
+    g_pLogFile = pFile;
+    WHBAddLogHandler(SdLogHandler);
+    WHBLogPrintf("HL2U: log: writing %s", szPath);
+}
+
+void CloseSdLog() {
+    if (!g_pLogFile) {
+        return;
+    }
+    WHBRemoveLogHandler(SdLogHandler);
+    const bool bLocked = LockLog(&g_LogFileMutex);
+    FILE* pFile = g_pLogFile;
+    g_pLogFile = NULL;
+    fflush(pFile);
+    fclose(pFile);
+    UnlockLog(&g_LogFileMutex, bLocked);
+}
+
+//------------------------------------------------------------------------------
+// The UDP log sink: WHBLogUdp's broadcast to port 4405, made observable.
+//
+// On the console the UDP stream has stopped partway through start-up (in
+// S_Init, right after the AX device and the sound mixer came up) while the
+// game, and the SD log, carried on to the menu. WHBLogUdp ignores sendto's
+// result, so a socket that stops working goes silent with no trace. This is
+// the same broadcast with three differences:
+//   - sends are serialised by a mutex; the engine logs from several threads
+//     and WHBLog calls its sinks without a lock;
+//   - a failed sendto is written to the SD log with its errno and the socket
+//     number ("HL2U: log: UDP sendto ..."), the first few times;
+//   - the socket is then closed and opened again (at most once a second), so
+//     the stream resumes instead of staying dead.
+// Under Cemu every broadcast sendto fails (errno 109999), so a Cemu SD log
+// shows the first few of these notes; that is the emulator, not the port.
+//------------------------------------------------------------------------------
+int           g_nUdpSocket = -1;
+sockaddr_in   g_UdpAddr;
+OSFastMutex   g_UdpMutex;
+bool          g_bUdpUp = false;
+unsigned      g_nUdpFailures = 0;
+unsigned      g_nUdpReopens = 0;
+OSTime        g_UdpLastReopen = 0;
+
+bool UdpOpenLocked() {
+    const int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s < 0) {
+        return false;
+    }
+    int nOne = 1;
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, &nOne, sizeof(nOne));
+    g_nUdpSocket = s;
+    return true;
+}
+
+void UdpLogHandler(const char* pszMsg) {
+    if (!pszMsg) {
+        return;
+    }
+    const bool bLocked = LockLog(&g_UdpMutex);
+    if (g_nUdpSocket < 0) {
+        // Dead since a failed send; try again at most once a second.
+        if (OSTicksToMilliseconds(OSGetTime() - g_UdpLastReopen) < 1000) {
+            UnlockLog(&g_UdpMutex, bLocked);
+            return;
+        }
+        g_UdpLastReopen = OSGetTime();
+        if (!UdpOpenLocked()) {
+            UnlockLog(&g_UdpMutex, bLocked);
+            return;
+        }
+        ++g_nUdpReopens;
+        if (g_nUdpReopens <= 8 || (g_nUdpReopens % 1000) == 0) {
+            char szNote[160];
+            snprintf(szNote, sizeof(szNote),
+                     "HL2U: log: UDP socket reopened as %d (reopen %u, %u failed sends so far)",
+                     g_nUdpSocket, g_nUdpReopens, g_nUdpFailures);
+            // Straight to the SD sink: WHBLogWrite would come back here.
+            SdLogHandler(szNote);
+        }
+    }
+    const int r = sendto(g_nUdpSocket, pszMsg, strlen(pszMsg), 0, (sockaddr*)&g_UdpAddr,
+                         sizeof(g_UdpAddr));
+    if (r < 0) {
+        const int nErr = errno;
+        ++g_nUdpFailures;
+        if (g_nUdpFailures <= 8 || (g_nUdpFailures % 1000) == 0) {
+            char szNote[160];
+            snprintf(szNote, sizeof(szNote),
+                     "HL2U: log: UDP sendto on socket %d failed (errno %d, %u failures) - "
+                     "closing it, will reopen",
+                     g_nUdpSocket, nErr, g_nUdpFailures);
+            SdLogHandler(szNote);
+        }
+        close(g_nUdpSocket);
+        g_nUdpSocket = -1;
+        g_UdpLastReopen = OSGetTime();
+    }
+    UnlockLog(&g_UdpMutex, bLocked);
+}
+
+void UdpLogInit() {
+    OSFastMutex_Init(&g_UdpMutex, "hl2u_udplog");
+    memset(&g_UdpAddr, 0, sizeof(g_UdpAddr));
+    g_UdpAddr.sin_family = AF_INET;
+    g_UdpAddr.sin_port = htons(4405);
+    g_UdpAddr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    OSFastMutex_Lock(&g_UdpMutex);
+    const bool bOpen = UdpOpenLocked();
+    OSFastMutex_Unlock(&g_UdpMutex);
+    if (bOpen) {
+        g_bUdpUp = true;
+        WHBAddLogHandler(UdpLogHandler);
+    }
+}
+
+void UdpLogDeinit() {
+    if (!g_bUdpUp) {
+        return;
+    }
+    WHBRemoveLogHandler(UdpLogHandler);
+    const bool bLocked = LockLog(&g_UdpMutex);
+    if (g_nUdpSocket >= 0) {
+        close(g_nUdpSocket);
+        g_nUdpSocket = -1;
+    }
+    UnlockLog(&g_UdpMutex, bLocked);
+    g_bUdpUp = false;
+}
+
+} // namespace
+
+extern "C" void HL2U_LogWrite(const char* pszText) {
+    if (!pszText || !pszText[0]) {
+        return;
+    }
+    // Double every '%' (the Cafe sink formats its message) and end the line,
+    // which also keeps the Cafe sink on its formatting path: it only treats a
+    // message as a format string when it ends in '\n'.
+    char szEscaped[2048];
+    size_t o = 0;
+    for (const char* p = pszText; *p && o + 3 < sizeof(szEscaped); ++p) {
+        szEscaped[o++] = *p;
+        if (*p == '%') {
+            szEscaped[o++] = '%';
+        }
+    }
+    if (szEscaped[o - 1] != '\n') {
+        szEscaped[o++] = '\n';
+    }
+    szEscaped[o] = '\0';
+    WHBLogWrite(szEscaped);
+}
+
+extern "C" void HL2U_LogPrintf(const char* pszFormat, ...) {
+    char szText[1024];
+    va_list args;
+    va_start(args, pszFormat);
+    vsnprintf(szText, sizeof(szText), pszFormat, args);
+    va_end(args);
+    HL2U_LogWrite(szText);
+}
+
+extern "C" void HL2U_LogFlush(void) {
+    if (!g_pLogFile) {
+        return;
+    }
+    const bool bLocked = LockLog(&g_LogFileMutex);
+    if (g_pLogFile) {
+        LogFileSyncLocked();
+    }
+    UnlockLog(&g_LogFileMutex, bLocked);
+}
+
+extern "C" void HL2U_LogSetEmergency(void) {
+    g_bLogEmergency = true;
+}
+
+//------------------------------------------------------------------------------
+// HL2U: ProcUI - the HOME button menu, the foreground cycle, and leaving.
+//
+// The console runs one foreground app, and it talks to it through ProcUI's
+// message queue, which only moves when the app's main thread pumps it
+// (ProcUIProcessMessages; PumpProcUI below). On the engine path that is
+// CGame::DispatchAllStoredGameMessages, once a frame from CEngineAPI's
+// PumpMessages, and V_RenderVGuiOnly, once a loading-screen frame - before
+// those hooks nothing pumped it once CEngineAPI::Run had the frame loop, so
+// HOME was never even seen: the OS queues the request and waits for a pump.
+// A pump while the
+// app owns the foreground returns at once; one that receives "release" runs
+// the RELEASE callbacks (WHBGfx's frees the TV/DRC scan, colour and depth
+// buffers in MEM1 and the foreground bucket), acknowledges, and then BLOCKS
+// in the background - the HOME menu is up - until "acquire" (WHBGfx's
+// callback reallocates the same buffers into the same structs) or "exit".
+//
+// So the game pauses by not returning from the pump. What has to survive is
+// everything outside WHBGfx's MEM1/foreground buffers; this port allocates
+// all of its own GPU memory from MEM2 (malloc/memalign - textures, render
+// targets, shaders, the D24S8 back-buffer depth of gx2_framebuffer.cpp), so
+// none of it moves. The colour/depth images' contents are lost, which is
+// fine: every frame redraws them, and every frame starts with
+// WHBGfxBeginRenderTV's GX2SetContextState, which reloads all the shadowed
+// GPU registers. The pump runs between frames, never inside one.
+//
+// Leaving (HL2U_ExitToSystemMenu): an app may not just return from main or
+// _exit while it owns the foreground - it must ask the OS for the menu
+// (SYSLaunchMenu), keep pumping until the release/exit cycle has run, and
+// only then shut WHBGfx/ProcUI down and end the process. Doing it the other
+// way round (WHBGfxShutdown freeing scan buffers the display still reads, a
+// process exit with the foreground held) froze or crashed the console. The
+// engine's own teardown is skipped altogether, as Valve's Xbox 360 build did
+// in quit_x360 (host_cmd.cpp): nothing in it is needed to leave, and the
+// half of it that touches the GPU would run after the foreground is gone.
+//
+// Every step logs "HL2U: procui: ..." and pushes the SD log to the card, so
+// a crash on hardware shows how far it got.
+//------------------------------------------------------------------------------
+namespace {
+
+OSThread*     g_pMainThread = NULL;     // the thread that ran wiiu::init
+bool          g_bFromHBL = false;       // WHBProcInit's own test (below)
+bool          g_bProcUIDone = false;    // ProcUIShutdown has run
+bool          g_bHBLStop = false;       // HOME under HBL: exit
+volatile bool g_bExitInProgress = false;
+const char*   g_pszExitPending = NULL;  // an exit asked for off the main thread
+OSTime        g_ReleaseTime = 0;
+unsigned      g_nForegroundCycles = 0;
+
+void (*g_pfnReleaseHook)() = NULL;
+void (*g_pfnAcquireHook)() = NULL;
+void (*g_pfnQuitHook)() = NULL;
+
+bool OnMainThread() {
+    return g_pMainThread && OSGetCurrentThread() == g_pMainThread;
+}
+
+// The titles WHBProcInit treats as the Homebrew Launcher (the HBL channel and
+// the three Mii Maker regions it runs from). There WHBProc turns the HOME
+// menu off (OSEnableHomeButtonMenu(FALSE)), HOME means "exit", and leaving is
+// SYSRelaunchTitle (WHBProcShutdown) instead of SYSLaunchMenu.
+bool IsHBLTitle(uint64_t nTitle) {
+    return nTitle == 0x0005000013374842ull ||
+           nTitle == 0x000500101004A000ull ||
+           nTitle == 0x000500101004A100ull ||
+           nTitle == 0x000500101004A200ull;
+}
+
+uint32_t ProcReleaseCallback(void*) {
+    g_ReleaseTime = OSGetTime();
+    wiiu::watchdogPause(true);   // HL2U: the pump blocks in the background
+    HL2U_LogPrintf("HL2U: procui: release foreground (HOME menu or exit): pausing audio; "
+                   "WHBGfx frees its MEM1/foreground buffers\n");
+    if (g_pfnReleaseHook) {
+        g_pfnReleaseHook();
+    }
+    HL2U_LogFlush();
+    return 0;
+}
+
+uint32_t ProcAcquireCallback(void*) {
+    ++g_nForegroundCycles;
+    HL2U_LogPrintf("HL2U: procui: acquire foreground (cycle %u, %u ms in the background): "
+                   "WHBGfx reallocates its buffers; resuming audio\n",
+                   g_nForegroundCycles,
+                   g_ReleaseTime ? (unsigned)OSTicksToMilliseconds(OSGetTime() - g_ReleaseTime) : 0u);
+    if (g_pfnAcquireHook) {
+        g_pfnAcquireHook();
+    }
+    wiiu::watchdogPause(false);
+    HL2U_LogFlush();
+    return 0;
+}
+
+uint32_t ProcExitCallback(void*) {
+    HL2U_LogPrintf("HL2U: procui: exit message from the OS\n");
+    HL2U_LogFlush();
+    return 0;
+}
+
+uint32_t ProcHomeDeniedCallback(void*) {
+    HL2U_LogPrintf("HL2U: procui: HOME pressed while the HOME button menu is disabled%s\n",
+                   g_bFromHBL ? " (Homebrew Launcher: HOME means exit)" : "");
+    if (g_bFromHBL) {
+        // WHBProc's own callback does WHBProcStopRunning; PumpProcUI, which
+        // does not go through WHBProcIsRunning, reads this instead.
+        g_bHBLStop = true;
+    }
+    return 0;
+}
+
+void RegisterProcCallbacks() {
+    g_pMainThread = OSGetCurrentThread();
+    const uint64_t nTitle = OSGetTitleID();
+    g_bFromHBL = IsHBLTitle(nTitle);
+    // After WHBProcInit (ProcUIInitEx); WHBGfxInit adds its own release and
+    // acquire callbacks (priority 100) beside these. Their relative order is
+    // not load-bearing: the audio hooks touch no GPU memory.
+    ProcUIRegisterCallback(PROCUI_CALLBACK_RELEASE, ProcReleaseCallback, NULL, 200);
+    ProcUIRegisterCallback(PROCUI_CALLBACK_ACQUIRE, ProcAcquireCallback, NULL, 50);
+    ProcUIRegisterCallback(PROCUI_CALLBACK_EXIT, ProcExitCallback, NULL, 200);
+    ProcUIRegisterCallback(PROCUI_CALLBACK_HOME_BUTTON_DENIED, ProcHomeDeniedCallback, NULL, 200);
+    HL2U_LogPrintf("HL2U: procui: up; title %08x%08x%s, HOME button menu %s, main thread %p core %u\n",
+                   (unsigned)(nTitle >> 32), (unsigned)nTitle,
+                   g_bFromHBL ? " (Homebrew Launcher)" : "",
+                   OSIsHomeButtonMenuEnabled() ? "enabled" : "DISABLED",
+                   (void*)g_pMainThread, (unsigned)OSGetCoreId());
+}
+
+void EndProcUI(const char* pszWhy) {
+    g_bProcUIDone = true;
+    WHBProcStopRunning();
+    ProcUIShutdown();
+    HL2U_LogPrintf("HL2U: procui: %s; ProcUI shut down\n", pszWhy);
+    HL2U_LogFlush();
+}
+
+// One pump: WHBProcIsRunning's body, with one difference. WHBProcIsRunning
+// answers RELEASE_FOREGROUND with ProcUIDrawDoneRelease and returns, so the
+// caller draws one more frame - after WHBGfx's release callback has already
+// freed the TV/DRC buffers that frame renders into. Here the release is
+// acknowledged and the queue pumped again at once, which is where the app
+// sits in the background, so nothing draws between the two. Main thread only.
+// False once ProcUI has ended (exit), and from then on, without pumping.
+bool PumpProcUI() {
+    if (g_bProcUIDone) {
+        return false;
+    }
+    if (g_bHBLStop) {
+        EndProcUI("HOME under the Homebrew Launcher");
+        return false;
+    }
+    for (;;) {
+        const ProcUIStatus status = ProcUIProcessMessages(TRUE);
+        if (status == PROCUI_STATUS_EXITING) {
+            EndProcUI("EXITING");
+            return false;
+        }
+        if (status == PROCUI_STATUS_RELEASE_FOREGROUND) {
+            HL2U_LogPrintf("HL2U: procui: foreground released (ProcUIDrawDoneRelease); "
+                           "in the background until the OS gives it back\n");
+            HL2U_LogFlush();
+            ProcUIDrawDoneRelease();
+            continue;
+        }
+        return true;
+    }
+}
+
+// HL2U: what asks the OS for the foreground: SYSLaunchMenu, or the RPX
+// loader's relaunch (HL2U_RelaunchHomebrew). Returns false if it could not.
+typedef bool (*LaunchFn)();
+bool LaunchMenu() {
+    SYSLaunchMenu();
+    return true;
+}
+
+// Release the foreground the way the OS wants it gone, from the main thread
+// (or the debug kit's exit thread on the main core, HL2U_EmergencyExit).
+// Ends with ProcUI shut down. WHBGfx is still to be shut down by the caller.
+void LeaveForeground(const char* pszWhy, LaunchFn pfnLaunch = LaunchMenu) {
+    if (g_bProcUIDone) {
+        HL2U_LogPrintf("HL2U: procui: quit (%s): the OS already ended ProcUI\n", pszWhy);
+        HL2U_LogFlush();
+        return;
+    }
+    if (g_bFromHBL) {
+        // WHBProc's HBL exit: stop, let WHBProcIsRunning shut ProcUI down,
+        // and WHBProcShutdown relaunches the launcher.
+        HL2U_LogPrintf("HL2U: procui: quit (%s): Homebrew Launcher - WHBProcStopRunning\n", pszWhy);
+        HL2U_LogFlush();
+        EndProcUI("quit under the Homebrew Launcher");
+        return;
+    }
+    HL2U_LogPrintf("HL2U: procui: quit (%s): %s; pumping ProcUI until EXITING\n", pszWhy,
+                   pfnLaunch == LaunchMenu ? "SYSLaunchMenu" : "relaunch");
+    HL2U_LogFlush();
+    if (!pfnLaunch()) {
+        SYSLaunchMenu();
+    }
+    const OSTime start = OSGetTime();
+    OSTime lastLog = start;
+    while (PumpProcUI()) {
+        OSSleepTicks(OSMillisecondsToTicks(5));
+        // The console releases the foreground well inside a second (the
+        // pump then blocks in the background until EXITING, so this loop
+        // stops counting). Cemu has no system menu - SYSLaunchMenu is an
+        // unimplemented import there and nothing ever arrives - so after a
+        // while, end ProcUI here and exit anyway.
+        if (OSTicksToMilliseconds(OSGetTime() - start) >= 5000) {
+            HL2U_LogPrintf("HL2U: procui: quit (%s): no foreground release 5 s after "
+                           "SYSLaunchMenu (an emulator without a system menu?); "
+                           "ending ProcUI in the foreground\n", pszWhy);
+            EndProcUI("no release");
+            break;
+        }
+        if (OSTicksToMilliseconds(OSGetTime() - lastLog) >= 1000) {
+            lastLog = OSGetTime();
+            HL2U_LogPrintf("HL2U: procui: quit (%s): still waiting for EXITING after %u ms "
+                           "(in foreground: %s)\n", pszWhy,
+                           (unsigned)OSTicksToMilliseconds(lastLog - start),
+                           ProcUIInForeground() ? "yes" : "no");
+            HL2U_LogFlush();
+        }
+    }
+    HL2U_LogPrintf("HL2U: procui: quit (%s): ProcUI exit cycle done after %u ms\n", pszWhy,
+                   (unsigned)OSTicksToMilliseconds(OSGetTime() - start));
+    HL2U_LogFlush();
+}
+
+void RunExit(const char* pszWhy, bool bGpuHung, LaunchFn pfnLaunch) __attribute__((noreturn));
+
+} // namespace
+
+extern "C" void HL2U_ExitToSystemMenu(const char* pszWhy) {
+    if (!pszWhy) {
+        pszWhy = "exit";
+    }
+
+    if (!g_pMainThread) {
+        // Before wiiu::init: no ProcUI to leave through.
+        _exit(1);
+    }
+
+    if (!OnMainThread()) {
+        // ProcUI is the main thread's. Leave the request for its next pump
+        // and stop this thread here, where it can do no more harm.
+        HL2U_LogPrintf("HL2U: procui: quit (%s) asked on thread %p, not the main thread; "
+                       "parking it until the main thread's next pump exits\n",
+                       pszWhy, (void*)OSGetCurrentThread());
+        HL2U_LogFlush();
+        if (!g_pszExitPending) {
+            g_pszExitPending = pszWhy;
+        }
+        for (;;) {
+            OSSleepTicks(OSSecondsToTicks(1));
+        }
+    }
+
+    RunExit(pszWhy, false, LaunchMenu);
+}
+
+namespace {
+
+// HL2U: the exit itself, on whatever thread calls it (the main thread, or
+// the debug kit's exit thread on the main core). bGpuHung: a hang report
+// found the GPU not retiring, so nothing here may wait for it.
+void RunExit(const char* pszWhy, bool bGpuHung, LaunchFn pfnLaunch) {
+    if (g_bExitInProgress) {
+        // Something failed inside the exit itself; just end the process.
+        HL2U_LogPrintf("HL2U: procui: quit (%s) re-entered during the exit; _exit now\n", pszWhy);
+        HL2U_LogFlush();
+        _exit(1);
+    }
+    g_bExitInProgress = true;
+    wiiu::watchdogPause(true);
+
+    HL2U_LogPrintf("HL2U: procui: quit (%s): begin%s\n", pszWhy,
+                   bGpuHung ? " (GPU hung: no GPU waits)" : "");
+    HL2U_LogFlush();
+
+    // 1. Audio: the engine's device stops its voices, then AX goes down.
+    // HL2U: not the engine's half in an emergency exit - it takes the sound
+    // system's locks, which the hung or crashed thread may hold.
+    if (g_pfnQuitHook && !g_bLogEmergency) {
+        g_pfnQuitHook();
+    }
+    if (AXIsInit()) {
+        AXQuit();
+    }
+    HL2U_LogPrintf("HL2U: procui: quit (%s): audio stopped\n", pszWhy);
+    HL2U_LogFlush();
+
+    // 2. The GPU finishes what it has - unless the OS has already taken
+    // the foreground (an exit from the HOME menu), and the GPU with it.
+    if (!g_bProcUIDone && !bGpuHung) {
+        GX2DrawDone();
+        HL2U_LogPrintf("HL2U: procui: quit (%s): GPU idle\n", pszWhy);
+        HL2U_LogFlush();
+    }
+
+    // 3. The foreground goes back to the OS (SYSLaunchMenu -> release -> exit).
+    LeaveForeground(pszWhy, pfnLaunch);
+
+    // 4. Then, with nothing on screen of ours, the libraries. GX2Shutdown
+    // waits for the GPU, so a hung one is left to the process exit.
+    if (!bGpuHung) {
+        WHBGfxShutdown();
+        HL2U_LogPrintf("HL2U: procui: quit (%s): WHBGfx shut down\n", pszWhy);
+    }
+    WHBProcShutdown();
+    HL2U_LogPrintf("HL2U: procui: quit (%s): ending the process\n", pszWhy);
+    CloseSdLog();
+    UdpLogDeinit();
+    WHBLogCafeDeinit();
+
+    // _exit skips the C++ global destructors (Valve's statics, never shut
+    // down) and goes on to wut's own fini - sockets, devoptab, newlib - and
+    // coreinit's exit, which is what returning from main does after them.
+    _exit(0);
+}
+
+// HL2U: HL2U_RelaunchHomebrew's launcher: Aroma's RPX loader, looked up at
+// run time (the module is "homebrew_rpx_loader", librpxloader's
+// RPXLoader_LaunchHomebrew is a thin wrapper over its RL_LaunchHomebrew).
+typedef int (*RLLaunchHomebrewFn)(const char* pszBundlePath);
+RLLaunchHomebrewFn g_pfnRLLaunch = NULL;
+char g_szRelaunchPath[256] = { 0 };
+
+bool LaunchHomebrew() {
+    const int nStatus = g_pfnRLLaunch ? g_pfnRLLaunch(g_szRelaunchPath) : -1;
+    HL2U_LogPrintf("HL2U: procui: RL_LaunchHomebrew(%s) = %d%s\n", g_szRelaunchPath, nStatus,
+                   nStatus == 0 ? "" : " - falling back to SYSLaunchMenu");
+    HL2U_LogFlush();
+    return nStatus == 0;
+}
+
+} // namespace
+
+extern "C" void HL2U_EmergencyExit(const char* pszWhy, int bGpuHung) {
+    if (!pszWhy) {
+        pszWhy = "emergency";
+    }
+    HL2U_LogSetEmergency();
+    if (!g_pMainThread) {
+        _exit(1);
+    }
+    RunExit(pszWhy, bGpuHung != 0, LaunchMenu);
+}
+
+extern "C" int HL2U_RelaunchHomebrew(const char* pszSdPath) {
+    if (!pszSdPath || !pszSdPath[0] || !OnMainThread() || g_bExitInProgress) {
+        return 0;
+    }
+    OSDynLoad_Module hModule = NULL;
+    void* pfn = NULL;
+    if (OSDynLoad_Acquire("homebrew_rpx_loader", &hModule) != OS_DYNLOAD_OK ||
+        OSDynLoad_FindExport(hModule, OS_DYNLOAD_EXPORT_FUNC, "RL_LaunchHomebrew", &pfn) !=
+            OS_DYNLOAD_OK || !pfn) {
+        HL2U_LogPrintf("HL2U: procui: relaunch %s: Aroma's RPX loader (homebrew_rpx_loader / "
+                       "RL_LaunchHomebrew) is not there; not leaving\n", pszSdPath);
+        return 0;
+    }
+    g_pfnRLLaunch = (RLLaunchHomebrewFn)pfn;
+    strncpy(g_szRelaunchPath, pszSdPath, sizeof(g_szRelaunchPath) - 1);
+    RunExit("relaunch", false, LaunchHomebrew);
+    return 1;
+}
+
+extern "C" void HL2U_ProcessSystemMessages(void) {
+    if (!OnMainThread() || g_bExitInProgress) {
+        return;
+    }
+    // HL2U: the debug kit - the watchdog's heartbeat, and the remote
+    // console's queued commands run here, on the main thread.
+    wiiu::debugHeartbeat();
+    wiiu::pumpRemoteCommands();
+    if (g_pszExitPending) {
+        HL2U_ExitToSystemMenu(g_pszExitPending);
+    }
+    if (!PumpProcUI()) {
+        // "Close software" from the HOME menu, or the power button.
+        HL2U_ExitToSystemMenu("OS exit");
+    }
+}
+
 namespace wiiu {
+
+void setForegroundHooks(void (*pfnRelease)(), void (*pfnAcquire)(), void (*pfnQuit)()) {
+    g_pfnReleaseHook = pfnRelease;
+    g_pfnAcquireHook = pfnAcquire;
+    g_pfnQuitHook = pfnQuit;
+}
 
 bool init() {
     // Two log sinks, because they cover different test environments and
@@ -40,15 +779,30 @@ bool init() {
     //   Cafe  - OSReport; visible in Cemu's log window, invisible on hardware
     //           without a debugger.
     //   UDP   - broadcasts on port 4405; on real hardware this is the only way
-    //           to see any of this output. Watch it with devkitPro's
-    //           udplogserver (see docs/TESTING.md).
+    //           to see any of this output live. Watch it with devkitPro's
+    //           udplogserver (see docs/TESTING.md). The port's own sink
+    //           (UdpLogInit), which reports and recovers from failed sends.
+    // HL2U: and a third, the SD card file (OpenSdLog above), which needs no
+    // listener and survives a hang. Port text that used to call OSReport
+    // directly goes through HL2U_LogWrite now, so all three see everything.
     WHBLogCafeInit();
-    WHBLogUdpInit();
+    UdpLogInit();
     WHBProcInit();
+    OpenSdLog();
+    RegisterProcCallbacks();   // HL2U: ProcUI section above
+    debugKitInit();            // HL2U: remote console, watchdog, crash handler
 
     if (!WHBGfxInit()) {
         WHBLogPrintf("HL2U: WHBGfxInit failed.");
         return false;
+    }
+
+    {
+        int nWidth = 0, nHeight = 0;
+        getTVSize(nWidth, nHeight);
+        WHBLogPrintf("HL2U: back buffer %dx%d (HL2U_RENDER_HEIGHT %d; console TV scan mode %d)",
+                     nWidth, nHeight, (int)HL2U_RENDER_HEIGHT,
+                     (int)__real_GX2GetSystemTVScanMode());
     }
 
     WHBLogPrintf("HL2U: WiiU platform layer initialized (ProcUI + GX2 via WHBGfx).");
@@ -57,9 +811,18 @@ bool init() {
 
 void shutdown() {
     WHBLogPrintf("HL2U: WiiU platform layer shutting down.");
+    // HL2U: give the foreground back first (SYSLaunchMenu and the ProcUI
+    // exit cycle) unless the OS has already taken it; shutting WHBGfx down
+    // and returning from main while still in the foreground does not get
+    // the console back to its menu. The ProcUI section above.
+    if (OnMainThread()) {
+        g_bExitInProgress = true;
+        LeaveForeground("shutdown");
+    }
     WHBGfxShutdown();
     WHBProcShutdown();
-    WHBLogUdpDeinit();
+    CloseSdLog();
+    UdpLogDeinit();
     WHBLogCafeDeinit();
 }
 
@@ -69,7 +832,13 @@ bool isRunning() {
     // Two ways to stop: the OS asking (HOME menu, an eject) and the app
     // asking. gameui's Quit button is the second - without it that button
     // does nothing and looks broken, which is worse than not having it.
-    return WHBProcIsRunning() && !g_bExitRequested;
+    // HL2U: through PumpProcUI, which remembers that ProcUI has ended rather
+    // than pump a queue that WHBProcIsRunning has already shut down.
+    // HL2U: the port's own loop has no HL2U_ProcessSystemMessages; this is
+    // its once-a-frame main-thread point for the debug kit.
+    debugHeartbeat();
+    pumpRemoteCommands();
+    return PumpProcUI() && !g_bExitRequested;
 }
 
 //-----------------------------------------------------------------------------
@@ -81,6 +850,11 @@ bool isRunning() {
 // startup and hands memory out through its own allocator, so malloc/memalign
 // never touch them and the base heaps genuinely have nothing left. The numbers
 // are real and describe a pool nothing in this port allocates from.
+//
+// (getMemoryStats below reads the block wut hands to malloc, which does have
+// moving numbers, for the overlay. This probe stays for the log: it asks the
+// allocator itself for the largest block at GX2 alignment, which is the
+// question that matters for a vertex buffer.)
 //
 // So this asks the allocator the question directly, which is also the question
 // actually worth answering: not "how much is free" but "how large a block can
@@ -152,6 +926,97 @@ void reportMemory(const char* pszWhen) {
                  pszWhen ? pszWhen : "",
                  (unsigned int)(nLo / (1024u * 1024u)),
                  (unsigned int)(nTotal / (1024u * 1024u)));
+}
+
+namespace {
+    // One heap's data range and what it can still hand out. Expanded heaps
+    // report their free total and largest block; frame heaps their
+    // allocatable size (one number for both). Anything else reads zero.
+    void QueryHeap(MEMHeapHandle h, uint32_t& nTotal, uint32_t& nFree, uint32_t* pLargest) {
+        nTotal = nFree = 0;
+        if (pLargest) {
+            *pLargest = 0;
+        }
+        if (!h) {
+            return;
+        }
+        if (h->tag == MEM_EXPANDED_HEAP_TAG) {
+            nTotal = (uint32_t)((uintptr_t)h->dataEnd - (uintptr_t)h->dataStart);
+            nFree = MEMGetTotalFreeSizeForExpHeap(h);
+            if (pLargest) {
+                *pLargest = MEMGetAllocatableSizeForExpHeapEx(h, (int)kProbeAlign);
+            }
+        } else if (h->tag == MEM_FRAME_HEAP_TAG) {
+            nTotal = (uint32_t)((uintptr_t)h->dataEnd - (uintptr_t)h->dataStart);
+            nFree = MEMGetAllocatableSizeForFrmHeapEx(h, (int)kProbeAlign);
+            if (pLargest) {
+                *pLargest = nFree;
+            }
+        }
+    }
+
+    // MEM2 as malloc sees it.
+    //
+    // MEMGetBaseHeapHandle(MEM2) reads 0 free for the life of the process:
+    // wut's start-up (__init_wut_sbrk_heap) takes everything the base heap has
+    // as ONE block and malloc grows into it with sbrk. The base heap's free
+    // total is therefore a constant 0 and says nothing; the numbers that move
+    // are the block's own - how far the break has come, and what newlib holds
+    // free below it. The block is the largest one allocated from the base
+    // heap, found once by visiting them.
+    struct SbrkRegion_t {
+        uintptr_t m_nStart;
+        uint32_t m_nSize;
+    };
+
+    void VisitBlock(void* pBlock, MEMHeapHandle, void* pContext) {
+        SbrkRegion_t* r = (SbrkRegion_t*)pContext;
+        const uint32_t nSize = MEMGetSizeForMBlockExpHeap(pBlock);
+        if (nSize > r->m_nSize) {
+            r->m_nSize = nSize;
+            r->m_nStart = (uintptr_t)pBlock;
+        }
+    }
+
+    bool FindSbrkRegion(SbrkRegion_t& r) {
+        static SbrkRegion_t s_Region = { 0, 0 };
+        static bool s_bSearched = false;
+        if (!s_bSearched) {
+            s_bSearched = true;
+            MEMHeapHandle h = MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM2);
+            if (h && h->tag == MEM_EXPANDED_HEAP_TAG) {
+                MEMVisitAllocatedForExpHeap(h, VisitBlock, &s_Region);
+            }
+            WHBLogPrintf("HL2U: mem: sbrk region at %08x, %u MiB, break now %08x",
+                         (unsigned)s_Region.m_nStart,
+                         (unsigned)(s_Region.m_nSize >> 20),
+                         (unsigned)(uintptr_t)sbrk(0));
+        }
+        r = s_Region;
+        return r.m_nSize != 0;
+    }
+}
+
+void getMemoryStats(MemoryStats& out) {
+    memset(&out, 0, sizeof(out));
+    struct mallinfo mi = mallinfo();
+    SbrkRegion_t region;
+    if (FindSbrkRegion(region)) {
+        const uintptr_t nEnd = region.m_nStart + region.m_nSize;
+        const uintptr_t nBrk = (uintptr_t)sbrk(0);
+        const uint32_t nHeadroom = nEnd > nBrk ? (uint32_t)(nEnd - nBrk) : 0;
+        out.mMem2Total = region.m_nSize;
+        out.mMem2Free = nHeadroom + (uint32_t)mi.fordblks;
+        // The break can still grow by the headroom, and the free chunk at the
+        // top of the arena joins it.
+        out.mMem2Largest = nHeadroom + (uint32_t)mi.keepcost;
+    }
+    QueryHeap(MEMGetBaseHeapHandle(MEM_BASE_HEAP_MEM1), out.mMem1Total, out.mMem1Free, NULL);
+    QueryHeap(MEMGetBaseHeapHandle(MEM_BASE_HEAP_FG), out.mFGTotal, out.mFGFree, NULL);
+
+    out.mMallocUsed = (uint32_t)mi.uordblks;
+    out.mMallocFree = (uint32_t)mi.fordblks;
+    out.mMallocArena = (uint32_t)mi.arena;
 }
 
 void requestExit() {
@@ -325,6 +1190,7 @@ void endFrame() {
         g_bFrameDumpPending = false;
     }
 
+    onFrameComplete();   // HL2U: debug kit screenshots (screenshot_wiiu.cpp)
     WHBGfxFinishRender();
 }
 

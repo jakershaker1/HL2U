@@ -1,0 +1,124 @@
+; ss_downsample_nohdr.psh - Downsample_nohdr: a quarter-size copy shaped for bloom.
+;
+; Valve's Downsample_nohdr_ps2x.fxc (CSTRIKE 0): each of four taps, a 2x2 block
+; of the source at (.5,.5) (2.5,.5) (.5,2.5) (2.5,2.5) texels, is shaped by
+;
+;   lum   = dot( pixel.rgb, tint )
+;   pixel = pow( pixel.rgb, exponent ) * lum
+;
+; (r_bloomtint{r,g,b} = .3 .59 .11, exponent 2.2: bright pixels count for much
+; more than dim ones), and the four are averaged. The tap offsets, which Valve's
+; vertex shader adds to the texture coordinate, are added here.
+;   C1..C4 tap offsets (xy)   C5 (tint rgb, exponent)
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "s0"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+
+00 ALU:
+    0  x: ADD R2.x, R0.x, C1.x
+       y: ADD R2.y, R0.y, C1.y
+       z: ADD R2.z, R0.x, C2.x
+       w: ADD R2.w, R0.y, C2.y
+    1  x: ADD R3.x, R0.x, C3.x
+       y: ADD R3.y, R0.y, C3.y
+       z: ADD R3.z, R0.x, C4.x
+       w: ADD R3.w, R0.y, C4.y
+01 TEX:
+    2  SAMPLE R4.xyzw, R2.xy0x, t0, s0
+    3  SAMPLE R5.xyzw, R2.zw0x, t0, s0
+    4  SAMPLE R6.xyzw, R3.xy0x, t0, s0
+    5  SAMPLE R7.xyzw, R3.zw0x, t0, s0
+02 ALU:
+    6  x: DOT4 R10.x, R4.x, C5.x
+       y: DOT4 ____, R4.y, C5.y
+       z: DOT4 ____, R4.z, C5.z
+       w: DOT4 ____, 0.0f, 0.0f
+    7  t: LOG_CLAMPED R11.x, R4.x
+    8  x: MUL R11.x, R11.x, C5.w
+    9  t: EXP_IEEE R12.x, R11.x
+    10 t: LOG_CLAMPED R11.y, R4.y
+    11 y: MUL R11.y, R11.y, C5.w
+    12 t: EXP_IEEE R12.y, R11.y
+    13 t: LOG_CLAMPED R11.z, R4.z
+    14 z: MUL R11.z, R11.z, C5.w
+    15 t: EXP_IEEE R12.z, R11.z
+    16 x: MUL R12.x, R12.x, R10.x
+       y: MUL R12.y, R12.y, R10.x
+       z: MUL R12.z, R12.z, R10.x
+    17 x: MOV R13.x, R12.x
+       y: MOV R13.y, R12.y
+       z: MOV R13.z, R12.z
+       w: MOV R13.w, R4.w
+    18 x: DOT4 R10.x, R5.x, C5.x
+       y: DOT4 ____, R5.y, C5.y
+       z: DOT4 ____, R5.z, C5.z
+       w: DOT4 ____, 0.0f, 0.0f
+    19 t: LOG_CLAMPED R11.x, R5.x
+    20 x: MUL R11.x, R11.x, C5.w
+    21 t: EXP_IEEE R12.x, R11.x
+    22 t: LOG_CLAMPED R11.y, R5.y
+    23 y: MUL R11.y, R11.y, C5.w
+    24 t: EXP_IEEE R12.y, R11.y
+    25 t: LOG_CLAMPED R11.z, R5.z
+    26 z: MUL R11.z, R11.z, C5.w
+    27 t: EXP_IEEE R12.z, R11.z
+    28 x: MUL R12.x, R12.x, R10.x
+       y: MUL R12.y, R12.y, R10.x
+       z: MUL R12.z, R12.z, R10.x
+    29 x: ADD R13.x, R13.x, R12.x
+       y: ADD R13.y, R13.y, R12.y
+       z: ADD R13.z, R13.z, R12.z
+       w: ADD R13.w, R13.w, R5.w
+    30 x: DOT4 R10.x, R6.x, C5.x
+       y: DOT4 ____, R6.y, C5.y
+       z: DOT4 ____, R6.z, C5.z
+       w: DOT4 ____, 0.0f, 0.0f
+    31 t: LOG_CLAMPED R11.x, R6.x
+    32 x: MUL R11.x, R11.x, C5.w
+    33 t: EXP_IEEE R12.x, R11.x
+    34 t: LOG_CLAMPED R11.y, R6.y
+    35 y: MUL R11.y, R11.y, C5.w
+    36 t: EXP_IEEE R12.y, R11.y
+    37 t: LOG_CLAMPED R11.z, R6.z
+    38 z: MUL R11.z, R11.z, C5.w
+    39 t: EXP_IEEE R12.z, R11.z
+    40 x: MUL R12.x, R12.x, R10.x
+       y: MUL R12.y, R12.y, R10.x
+       z: MUL R12.z, R12.z, R10.x
+    41 x: ADD R13.x, R13.x, R12.x
+       y: ADD R13.y, R13.y, R12.y
+       z: ADD R13.z, R13.z, R12.z
+       w: ADD R13.w, R13.w, R6.w
+    42 x: DOT4 R10.x, R7.x, C5.x
+       y: DOT4 ____, R7.y, C5.y
+       z: DOT4 ____, R7.z, C5.z
+       w: DOT4 ____, 0.0f, 0.0f
+    43 t: LOG_CLAMPED R11.x, R7.x
+    44 x: MUL R11.x, R11.x, C5.w
+    45 t: EXP_IEEE R12.x, R11.x
+    46 t: LOG_CLAMPED R11.y, R7.y
+    47 y: MUL R11.y, R11.y, C5.w
+    48 t: EXP_IEEE R12.y, R11.y
+    49 t: LOG_CLAMPED R11.z, R7.z
+    50 z: MUL R11.z, R11.z, C5.w
+    51 t: EXP_IEEE R12.z, R11.z
+    52 x: MUL R12.x, R12.x, R10.x
+       y: MUL R12.y, R12.y, R10.x
+       z: MUL R12.z, R12.z, R10.x
+    53 x: ADD R13.x, R13.x, R12.x
+       y: ADD R13.y, R13.y, R12.y
+       z: ADD R13.z, R13.z, R12.z
+       w: ADD R13.w, R13.w, R7.w
+    54 x: MUL R14.x, R13.x, 0.25f
+       y: MUL R14.y, R13.y, 0.25f
+       z: MUL R14.z, R13.z, 0.25f
+       w: MUL R14.w, R13.w, 0.25f
+03 EXP_DONE: PIX0, R14.xyzw
+END_OF_PROGRAM

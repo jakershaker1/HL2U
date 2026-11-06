@@ -1,0 +1,42 @@
+# Symbols nilusr_materialsystem must NOT win over the engine's copy of the
+# same name if both are on the link line. One mangled name per line; #
+# starts a comment, blank lines are ignored. Consumed by
+# objcopy --weaken-symbols=<this file>. See engine_port/CMakeLists.txt,
+# function hl2u_weaken_symbols, and docs/ENGINE_BRINGUP.md section 2.6.
+#
+# This is NOT the same claim nilusr_datacache/studiorender/vphysics's
+# *_exports.txt files make ("this module exports nothing"), and it is
+# deliberately the opposite mechanism from theirs: weakening, not
+# localising. hl2u links nilusr_materialsystem directly, and so do half a
+# dozen other archives PUBLICly, so its exports cannot be hidden from
+# hl2u_linkprobe without also hiding them from hl2u - and hl2u's baseline
+# link has no engine or engine_bootstrap on it at all
+# (nilusr_engine_bootstrap stays "compile-only", never linked into hl2u -
+# see the comment where it is defined). The first version of this fix
+# localised these two names instead of weakening them and broke hl2u's own
+# link in build_full: gameui/BasePanel.cpp, NewGameDialog.cpp and
+# SaveGameDialog_Xbox.cpp all call COM_GetModDirectory(), and
+# materialsystem's copy was the only one hl2u's universe had - localising
+# deleted the only definition rather than choosing between two.
+#
+# Weakening keeps the definition present and usable for anything that still
+# needs it (hl2u's gameui, unaffected), while making it lose - silently,
+# the ordinary weak-symbol-overridden-by-a-strong-one rule, not a special
+# case - to any STRONG definition also on the line, which is exactly
+# nilusr_engine's copy once hl2u_linkprobe puts both there.
+#
+#  - `COM_GetModDirectory()` (materialsystem/shadersystem.cpp's copy).
+#    engine/common.cpp (compiled into nilusr_engine_bootstrap) owns this
+#    one; COM_-prefixed functions are the classic Source common/ utility
+#    namespace, squarely the engine's, and the two implementations are the
+#    same function upstream's materialsystem.dll only carries its own copy
+#    of because on PC it has no engine to ask - not two different things
+#    that happen to share a name.
+#  - `mat_debugalttab` used to be listed here too, and is not any more
+#    (docs/ENGINE_BRINGUP.md section 9.14). The old note said the two ConVar
+#    objects "still both construct and register" - they do not: weakened,
+#    there is ONE object and two constructors run on it, and the second
+#    re-linked it into the static ConVar list, orphaning every ConVar built
+#    after it (see nilusr_vgui_surfacelib_weaken.txt, cl_language, the same
+#    fault). cmaterialsystem.cpp now declares it extern on __WIIU__.
+_Z19COM_GetModDirectoryv

@@ -1,0 +1,67 @@
+// HL2U gameinfo.txt - describes the SD card layout the port actually uses.
+//
+// Install as sd:/wiiu/hl2u/gameinfo.txt (under Cemu:
+// %APPDATA%\Cemu\sdcard\wiiu\hl2u\gameinfo.txt). Do NOT use Steam's own
+// hl2/gameinfo.txt on the card: it expects <root>/hl2/hl2_pak.vpk with
+// <root>/platform beside hl2/, and this card keeps hl2's files directly in
+// wiiu/hl2u with platform/ inside it. A Source mod ships its own gameinfo.txt
+// for the same reason; every path below is |gameinfo_path|-relative, so the
+// layout is stated here and nowhere else. Valve's FileSystem_LoadSearchPaths
+// reads this file (engine_port/src/engine/appsystem_group.cpp, PreInit).
+//
+// See docs/ENGINE_BRINGUP.md section 9.12 for how this set was derived, what
+// each of the choices below was measured against, and the differences from the
+// hand-written list it replaced.
+
+"GameInfo"
+{
+	game 		"HALF-LIFE 2"
+	title 		"HALF-LIFE'"
+	type		singleplayer_only
+	supportsvr	1
+
+	FileSystem
+	{
+		SteamAppId				220		// kept from Steam's file; nothing on this console reads it
+
+		SearchPaths
+		{
+			// 1. Packed content first, as in Steam's gameinfo.txt, so a loose
+			//    file cannot shadow the packed copy. The card has nine names
+			//    that exist both ways; six are 0-byte models/weapons/*.mdl
+			//    placeholders that loose-first would serve instead of the real
+			//    model.
+			//    The five VPKs share no names, so their order among themselves
+			//    does not matter; it is the order the port always mounted them.
+			//    Path IDs are Steam's: only pak and the English speech are MOD.
+			//    "xxx.vpk" names xxx_dir.vpk and its numbered parts.
+			game				|gameinfo_path|hl2_misc.vpk
+			game				|gameinfo_path|hl2_textures.vpk
+			game+mod			|gameinfo_path|hl2_pak.vpk
+			game				|gameinfo_path|hl2_sound_misc.vpk
+			game+mod			|gameinfo_path|hl2_sound_vo_english.vpk
+
+			// 2. The loose game directory: this directory, which is also the
+			//    write target (config.cfg, saves, hl2u_fs_probe.txt).
+			mod+mod_write+default_write_path		|gameinfo_path|.
+			game+game_write		|gameinfo_path|.
+
+			// 3. The platform tree (resource/SourceSchemeBase.res, fonts, the
+			//    vgui panel .res files), under GAME and deliberately NOT under
+			//    PLATFORM, which Steam's file uses. Two measured reasons:
+			//      - the UI scheme is loaded under the GAME path ID
+			//        (vgui2/src/Scheme.cpp) and its #base include inherits it;
+			//        the hl2 SourceScheme.res on this card is a lone
+			//        `#base "SourceSchemeBase.res"` whose target lives here.
+			//      - with platform/ mounted as PLATFORM when gameui starts,
+			//        VGuiSystemModuleLoader finds steam/games/PlatformMenu.vdf
+			//        and tries to load the Steam server browser module; the
+			//        in-game menu then loses its items and the title logo and
+			//        a dim layer appear (d1_trainstation_01, measured).
+			//    It stays LAST: platform/resource/SourceScheme.res is a full
+			//    scheme, and ahead of hl2's stub it would replace it.
+			game				|gameinfo_path|platform/platform_misc.vpk
+			game				|gameinfo_path|platform
+		}
+	}
+}

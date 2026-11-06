@@ -11,10 +11,10 @@
 // Do not include bsplib.h to get them instead: that header drags in cmdlib,
 // scriplib, physdll and the rest of the compile-tools world.
 //
-// One duplicate-symbol hazard to know about: engine/modelloader.cpp defines
-// its own dheader_t and lump_t datadescs. It is not in any target linked into
-// hl2u today (nilusr_engine_bootstrap does not list it). If it ever is, one of
-// the two definitions has to go, and it should be this file's - keep the
+// Two of them are not here: engine/modelloader.cpp defines its own dheader_t
+// and lump_t datadescs, identical to bsplib.cpp's, and nilusr_engine is on
+// hl2u's link line (docs/ENGINE_BRINGUP.md section 9.13). The engine's are the
+// ones in the image; this file's copies were deleted, not renamed - keep the
 // vendored engine unpatched where there is a choice.
 //
 // The datadesc block ends at "From gamebspfile.h" in bsplib.cpp. The static
@@ -32,6 +32,7 @@
 #include "tier1/byteswap.h"
 #include "tier0/dbg.h"
 
+#include <stddef.h>
 #include <string.h>
 
 namespace
@@ -70,19 +71,8 @@ CByteswap &BspSwapper()
 
 // Data descriptions for byte swapping - only needed
 // for structures that are written to file for use by the game.
-BEGIN_BYTESWAP_DATADESC( dheader_t )
-	DEFINE_FIELD( ident, FIELD_INTEGER ),
-	DEFINE_FIELD( version, FIELD_INTEGER ),
-	DEFINE_EMBEDDED_ARRAY( lumps, HEADER_LUMPS ),
-	DEFINE_FIELD( mapRevision, FIELD_INTEGER ),
-END_BYTESWAP_DATADESC()
-
-BEGIN_BYTESWAP_DATADESC( lump_t )
-	DEFINE_FIELD( fileofs, FIELD_INTEGER ),
-	DEFINE_FIELD( filelen, FIELD_INTEGER ),
-	DEFINE_FIELD( version, FIELD_INTEGER ),
-	DEFINE_FIELD( uncompressedSize, FIELD_INTEGER ),
-END_BYTESWAP_DATADESC()
+// HL2U: dheader_t and lump_t (bsplib.cpp:39-52) deleted here; the image has
+// engine/modelloader.cpp's, field for field the same. See the file header.
 
 BEGIN_BYTESWAP_DATADESC( dflagslump_t )
 	DEFINE_FIELD( m_LevelFlags, FIELD_INTEGER ),
@@ -540,6 +530,162 @@ void SwapVisibility( void *pData, int nSize )
 }
 
 //-----------------------------------------------------------------------------
+// LUMP_PHYSCOLLIDE's collide headers.
+//
+// bsplib.cpp:1513-1552 describes these as swapcollideheader_t plus two derived
+// structs. They are flattened here into the shape common/studiobyteswap.cpp:
+// 433-453 already uses for the same bytes (its swapcompactsurfaceheader_t,
+// copied verbatim; the MOPP one is the same flattening of bsplib's), for a
+// compiler reason: a derived datadesc calls DataMapAccess, and inside this
+// anonymous namespace the friend that DECLARE_BYTESWAP_DATADESC declares makes
+// that call ambiguous. They are in the anonymous namespace at all because
+// studiobyteswap.cpp, which hl2u links, defines its swapcompactsurfaceheader_t
+// at global scope.
+//-----------------------------------------------------------------------------
+struct swapcompactsurfaceheader_t
+{
+	DECLARE_BYTESWAP_DATADESC();
+	int		size;
+	int		vphysicsID;
+	short	version;
+	short	modelType;
+	int		surfaceSize;
+	Vector	dragAxisAreas;
+	int		axisMapSize;
+};
+
+BEGIN_BYTESWAP_DATADESC( swapcompactsurfaceheader_t )
+	DEFINE_FIELD( size, FIELD_INTEGER ),
+	DEFINE_FIELD( vphysicsID, FIELD_INTEGER ),
+	DEFINE_FIELD( version, FIELD_SHORT ),
+	DEFINE_FIELD( modelType, FIELD_SHORT ),
+	DEFINE_FIELD( surfaceSize, FIELD_INTEGER ),
+	DEFINE_FIELD( dragAxisAreas, FIELD_VECTOR ),
+	DEFINE_FIELD( axisMapSize, FIELD_INTEGER ),
+END_BYTESWAP_DATADESC()
+
+struct swapmoppsurfaceheader_t
+{
+	DECLARE_BYTESWAP_DATADESC();
+	int		size;
+	int		vphysicsID;
+	short	version;
+	short	modelType;
+	int		moppSize;
+};
+
+BEGIN_BYTESWAP_DATADESC( swapmoppsurfaceheader_t )
+	DEFINE_FIELD( size, FIELD_INTEGER ),
+	DEFINE_FIELD( vphysicsID, FIELD_INTEGER ),
+	DEFINE_FIELD( version, FIELD_SHORT ),
+	DEFINE_FIELD( modelType, FIELD_SHORT ),
+	DEFINE_FIELD( moppSize, FIELD_INTEGER ),
+END_BYTESWAP_DATADESC()
+
+//-----------------------------------------------------------------------------
+// Swap one header in place, through a local copy: these headers sit at
+// whatever offset the previous solid's size left them, and a FIELD_VECTOR swap
+// through a misaligned pointer is not something to rely on.
+//-----------------------------------------------------------------------------
+template < typename T >
+void SwapHeaderInPlace( unsigned char *p )
+{
+    T hdr;
+    memcpy( &hdr, p, sizeof( hdr ) );
+    BspSwapper().SwapFieldsToTargetEndian< T >( &hdr );
+    memcpy( p, &hdr, sizeof( hdr ) );
+}
+
+//-----------------------------------------------------------------------------
+// LUMP_PHYSCOLLIDE: a run of dphysmodel_t, each followed by solidCount
+// collides (an int size, a collide header, then IVP's compact surface or MOPP
+// of that size) and keydataSize bytes of text. A dphysmodel_t with dataSize
+// -1 ends it.
+//
+// Only the headers are swapped here. The IVP data behind each one is left in
+// disk order for vphysics to swap itself, which it does when the consumer
+// passes swap=true to IPhysicsCollision::VCollideLoad - exactly how bsplib's
+// SwapPhyscollideLump loads a foreign-endian lump (its g_bSwapOnLoad path:
+// "src needs the native header data to load the vcollides", then
+// VCollideLoad( ..., true )). VCollideLoad reads each solid's size and header
+// as plain native ints, so after this the lump is what it expects.
+//
+// Returns false, having swapped a prefix, if any size runs off the lump.
+//-----------------------------------------------------------------------------
+bool SwapPhysCollide( void *pData, int nSize )
+{
+    unsigned char *p = (unsigned char *)pData;
+    unsigned char *pEnd = p + nSize;
+
+    for ( ;; )
+    {
+        if ( pEnd - p < (int)sizeof( dphysmodel_t ) )
+            return false;
+
+        SwapHeaderInPlace< dphysmodel_t >( p );
+        dphysmodel_t model;
+        memcpy( &model, p, sizeof( model ) );
+        p += sizeof( dphysmodel_t );
+
+        // The terminator: modelIndex -1, dataSize -1.
+        if ( model.dataSize <= 0 )
+            return true;
+
+        if ( model.solidCount < 0 || model.keydataSize < 0 ||
+             model.dataSize > pEnd - p ||
+             model.keydataSize > ( pEnd - p ) - model.dataSize )
+        {
+            Warning( "BSP: LUMP_PHYSCOLLIDE model %d claims %d+%d bytes for %d "
+                     "solids, %d left\n", model.modelIndex, model.dataSize,
+                     model.keydataSize, model.solidCount, (int)( pEnd - p ) );
+            return false;
+        }
+
+        unsigned char *pSolid = p;
+        unsigned char *pSolidsEnd = p + model.dataSize;
+        for ( int i = 0; i < model.solidCount; ++i )
+        {
+            if ( pSolidsEnd - pSolid < (int)sizeof( swapmoppsurfaceheader_t ) )
+                return false;
+
+            // modelType decides which header follows; read it in disk order.
+            short modelType;
+            memcpy( &modelType, pSolid + offsetof( swapmoppsurfaceheader_t, modelType ),
+                    sizeof( modelType ) );
+            BspSwapper().SwapBufferToTargetEndian< short >( &modelType );
+
+            if ( modelType == 0 )        // COLLIDE_POLY
+            {
+                if ( pSolidsEnd - pSolid < (int)sizeof( swapcompactsurfaceheader_t ) )
+                    return false;
+                SwapHeaderInPlace< swapcompactsurfaceheader_t >( pSolid );
+            }
+            else if ( modelType == 1 )   // COLLIDE_MOPP: vphysics loads it as NULL
+            {
+                if ( pSolidsEnd - pSolid < (int)sizeof( swapmoppsurfaceheader_t ) )
+                    return false;
+                SwapHeaderInPlace< swapmoppsurfaceheader_t >( pSolid );
+            }
+            else
+            {
+                Warning( "BSP: LUMP_PHYSCOLLIDE model %d solid %d has model type "
+                         "%d\n", model.modelIndex, i, modelType );
+                return false;
+            }
+
+            int nSolidSize;
+            memcpy( &nSolidSize, pSolid, sizeof( int ) );
+            if ( nSolidSize < 0 ||
+                 nSolidSize > ( pSolidsEnd - pSolid ) - (int)sizeof( int ) )
+                return false;
+            pSolid += sizeof( int ) + nSolidSize;
+        }
+
+        p += model.dataSize + model.keydataSize;
+    }
+}
+
+//-----------------------------------------------------------------------------
 // The lump table. One row per LUMP_*, in numeric order.
 //
 // The type of each lump is taken from SwapBSPFile (bsplib.cpp), which is the
@@ -603,7 +749,7 @@ const LumpSwapDesc_t s_Lumps[] =
     /* 26 */ LUMP_STRUCT( "LUMP_DISPINFO", ddispinfo_t ),
     /* 27 */ LUMP_STRUCT( "LUMP_ORIGINALFACES", dface_t ),
     /* 28 */ LUMP_TODO( "LUMP_PHYSDISP" ),                          // collision only
-    /* 29 */ LUMP_TODO( "LUMP_PHYSCOLLIDE" ),                       // collision only
+    /* 29 */ LUMP_BESPOKE( "LUMP_PHYSCOLLIDE" ),                    // SwapPhysCollide: headers only
     /* 30 */ LUMP_VECTOR( "LUMP_VERTNORMALS" ),
     /* 31 */ LUMP_SCALAR( "LUMP_VERTNORMALINDICES", unsigned short ),
     /* 32 */ LUMP_NOSWAP( "LUMP_DISP_LIGHTMAP_ALPHAS" ),            // bytes
@@ -841,6 +987,18 @@ SwapResult_t SwapBspLump( int nLumpId, void *pData, int nSize, int nVersion )
     if ( nLumpId == LUMP_VISIBILITY )
     {
         SwapVisibility( pData, nSize );
+        return SWAP_DONE;
+    }
+
+    // Collision models: headers only, see SwapPhysCollide. The IVP data is
+    // swapped by VCollideLoad( ..., swap = true ).
+    if ( nLumpId == LUMP_PHYSCOLLIDE )
+    {
+        if ( !SwapPhysCollide( pData, nSize ) )
+        {
+            Warning( "BSP: LUMP_PHYSCOLLIDE is malformed (%d bytes)\n", nSize );
+            return SWAP_MALFORMED;
+        }
         return SWAP_DONE;
     }
 

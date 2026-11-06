@@ -1,0 +1,25 @@
+; ss_bloomadd.psh - screenspace_general's bloomadd_ps20: the texel, alpha 1.
+;
+; Valve's bloomadd_ps2x.fxc: result = tex2D( s0, uv ); result.a = 1. The bloom
+; texture is added to the frame by the pass's additive blend (ONE, ONE), which
+; is the material's: dev/bloomadd.
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "s0"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+
+00 TEX:
+    0  SAMPLE R1.xyzw, R0.xy0x, t0, s0
+01 ALU:
+    1  x: MOV R2.x, R1.x
+       y: MOV R2.y, R1.y
+       z: MOV R2.z, R1.z
+       w: MOV R2.w, 1.0f
+02 EXP_DONE: PIX0, R2.xyzw
+END_OF_PROGRAM

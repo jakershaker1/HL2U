@@ -17,9 +17,11 @@
 // alongside the other two.
 //
 // All three are little-endian on every platform Valve shipped. That is handled
-// once, up front, by StudioByteSwap (see studio_glue.h) rather than field by
-// field on read - which is what lets Valve's own studio.cpp / bone_setup.cpp
-// read the same headers afterwards. docs/WORLD.md section 9.10.8.
+// once, up front, by StudioByteSwap rather than field by field on read - which
+// is what lets Valve's own studio.cpp / bone_setup.cpp read the same headers
+// afterwards. The .mdl and .vvd come through the engine's model cache
+// (g_pMDLCache), which does that swap on read; the .vtx is read and swapped by
+// the loader itself. docs/WORLD.md sections 9.10.8 and 9.19.
 //
 // See docs/WORLD.md section 8.5.
 //=============================================================================
@@ -31,6 +33,7 @@
 #include "mathlib/vector.h"
 #include "tier1/utlstring.h"
 #include "tier1/utlvector.h"
+#include "datacache/imdlcache.h"
 
 class IFileSystem;
 class IMaterial;
@@ -158,6 +161,11 @@ class CStudioModel
 {
 public:
     CUtlString                  m_Name;
+
+    // This model in the engine's model cache. One reference, taken by
+    // LoadModel's FindMDL and dropped by UnloadModels; the resident
+    // studiohdr_t the pose code reads is g_pMDLCache->GetStudioHdr( m_hMDL ).
+    MDLHandle_t                 m_hMDL = MDLHANDLE_INVALID;
     CUtlVector< ModelVertex_t > m_Vertices;
     CUtlVector< unsigned short >m_Indices;
     CUtlVector< ModelMesh_t >   m_Meshes;

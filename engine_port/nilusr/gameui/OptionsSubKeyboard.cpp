@@ -104,7 +104,12 @@ void COptionsSubKeyboard::CreateKeyBindingList()
 //-----------------------------------------------------------------------------
 void COptionsSubKeyboard::OnKeyCodeTyped(vgui::KeyCode code)
 {
+#ifdef __WIIU__
+	// HL2U: the pad's A is Enter here; the list swallows the pressed half, the typed half reaches this page
+	if (code == KEY_ENTER || code == KEY_XBUTTON_A)
+#else
 	if (code == KEY_ENTER)
+#endif
 	{
 		OnCommand("ChangeKey");
 	}

@@ -794,6 +794,83 @@ int ByteswapVTX( void *pDestBase, const void *pSrcBase, const int fileSize )
 }
 
 //----------------------------------------------------------------------
+// HL2U: Quaternion48 and Quaternion64 are bitfields, and a byteswap does not
+// convert a bitfield. Valve's WriteBuffer<short> x 3 and WriteBuffer<int64>
+// are right on the Xbox 360, whose compiler allocates fields from the low
+// bit on a big-endian machine as well. GCC for PowerPC allocates from the
+// high bit: after the plain swap Quaternion48's z is read from the word's
+// top fifteen bits (half its value) with wneg from z's low bit, and all four
+// fields of Quaternion64 are wrong. The .ani blocks have been repacked by
+// value since src/world/ani_swap.cpp was written; the animations a .mdl
+// carries inline (block 0) and the zero-frame data went through here
+// untouched - the single-frame sequences of props (suitcase, door01_left,
+// the helmets), and the reference pose of every model that includes its
+// animations from another file.
+//
+// These take the field values out of the little-endian words arithmetically
+// and store them through structs declared as Valve declares them, as
+// ani_swap.cpp does (the same forty lines; that file is in another library
+// and Valve's members are private). Used only when the source is being
+// swapped; a native source is copied as before.
+//----------------------------------------------------------------------
+#if defined( __WIIU__ )
+namespace
+{
+	struct HL2U_Quat64Bits_t
+	{
+		uint64 x:21;
+		uint64 y:21;
+		uint64 z:21;
+		uint64 wneg:1;
+	};
+
+	struct HL2U_Quat48Bits_t
+	{
+		unsigned short x:16;
+		unsigned short y:16;
+		unsigned short z:15;
+		unsigned short wneg:1;
+	};
+
+	inline void HL2U_WriteQuaternion48( byte **ppOut, byte **ppIn )
+	{
+		COMPILE_TIME_ASSERT( sizeof( HL2U_Quat48Bits_t ) == 6 );
+		const byte *p = *ppIn;
+		const unsigned short v2 = (unsigned short)( p[4] | ( p[5] << 8 ) );
+
+		HL2U_Quat48Bits_t out;
+		out.x = (unsigned short)( p[0] | ( p[1] << 8 ) );
+		out.y = (unsigned short)( p[2] | ( p[3] << 8 ) );
+		out.z = (unsigned short)( v2 & 0x7FFF );
+		out.wneg = (unsigned short)( v2 >> 15 );
+
+		Q_memcpy( *ppOut, &out, sizeof( out ) );
+		*ppOut += sizeof( out );
+		*ppIn += sizeof( out );
+	}
+
+	inline void HL2U_WriteQuaternion64( byte **ppOut, byte **ppIn )
+	{
+		COMPILE_TIME_ASSERT( sizeof( HL2U_Quat64Bits_t ) == 8 );
+		const byte *p = *ppIn;
+		uint64 v = 0;
+		for ( int i = 7; i >= 0; --i )
+			v = ( v << 8 ) | (uint64)p[i];
+
+		HL2U_Quat64Bits_t out;
+		out.x = (uint64)( v & 0x1FFFFFull );
+		out.y = (uint64)( ( v >> 21 ) & 0x1FFFFFull );
+		out.z = (uint64)( ( v >> 42 ) & 0x1FFFFFull );
+		out.wneg = (uint64)( ( v >> 63 ) & 1ull );
+
+		Q_memcpy( *ppOut, &out, sizeof( out ) );
+		*ppOut += sizeof( out );
+		*ppIn += sizeof( out );
+	}
+}
+#endif
+
+//----------------------------------------------------------------------
 // Swap animation data
 // Fixes alignment errors
 //----------------------------------------------------------------------
@@ -820,6 +897,12 @@ void ByteswapAnimData( mstudioanimdesc_t *pAnimDesc, int section, byte *&pDataSr
 				pDataDest = (byte*)pAnimationDest + offset;
 
 				// Write the quaternion (bit fields contained in 3 unsigned shorts)
+#if defined( __WIIU__ )
+				// HL2U: by value, not by byte - see HL2U_WriteQuaternion48.
+				if ( g_Swap.IsSwappingBytes() )
+					HL2U_WriteQuaternion48( &pDataDest, &pDataSrc );
+				else
+#endif
 				WriteBuffer<short>( &pDataDest, &pDataSrc, 3 );
 			}
 
@@ -830,6 +913,12 @@ void ByteswapAnimData( mstudioanimdesc_t *pAnimDesc, int section, byte *&pDataSr
 				pDataDest = (byte*)pAnimationDest + offset;
 
 				// Write the quaternion (bit fields contained in 1 64 bit int
+#if defined( __WIIU__ )
+				// HL2U: by value, not by byte - see HL2U_WriteQuaternion64.
+				if ( g_Swap.IsSwappingBytes() )
+					HL2U_WriteQuaternion64( &pDataDest, &pDataSrc );
+				else
+#endif
 				WriteBuffer<int64>( &pDataDest, &pDataSrc, 1 );
 			}
 
@@ -1392,9 +1481,24 @@ int ByteswapMDLFile( void *pDestBase, void *pSrcBase, const int fileSize )
 
 		// section data can point to both internal and external blocks
 		int numsections = 0;
-		if ( pAnimDesc->sectionframes != 0 )
+		// HL2U: SrcNative, not a raw read. pAnimDesc aliases pAnimDescSrc (see
+		// DECLARE_OBJECT_POINTERS), so these two fields are still in the SOURCE
+		// file's byte order. Valve's own pipeline runs little-endian over
+		// little-endian files, where source order is host order and the raw read
+		// is correct; this port swaps little-endian assets on a big-endian host,
+		// where it is not. On @idle_subtle - 280 frames, sectionframes 30 - the
+		// raw reads come out 402718720 and 503316480, so numsections computes as
+		// 2 instead of 11 and WriteObjects below copies only the first two
+		// section entries. Sections 2..10 are then left zeroed, pAnim() reads
+		// animblock 0 / animindex 0 for them, pAnimBlock returns the animdesc
+		// header itself, and its first byte is a bone index past numbones - so
+		// CalcAnimation writes nothing and every frame past 59 decodes as the
+		// bind pose. ByteswapAnimData already reads sectionframes this way at
+		// line 888. See docs/WORLD.md section 9.18.
+		const int nSectionFramesSrc = SrcNative( &pAnimDesc->sectionframes );
+		if ( nSectionFramesSrc != 0 )
 		{
-			numsections = pAnimDesc->numframes / pAnimDesc->sectionframes + 2;
+			numsections = SrcNative( &pAnimDesc->numframes ) / nSectionFramesSrc + 2;
 
 			SET_INDEX_POINTERS( pData, pAnimDesc, sectionindex )
 			DECLARE_OBJECT_POINTERS( pSection, pData, mstudioanimsections_t )
@@ -1411,11 +1515,24 @@ int ByteswapMDLFile( void *pDestBase, void *pSrcBase, const int fileSize )
 			}
 			else
 			{
+				// HL2U: the same fault as numsections above, one level down.
+				// pAnimDesc->pSection() adds a RAW sectionindex to a source
+				// pointer, and animindex is then read raw as well, so on a
+				// foreign-endian source both the section array and the offset
+				// into it are wrong. Reached only by an animation whose data is
+				// inline in the .mdl (animblock 0) AND sectioned; the human set
+				// this port loads keeps sectioned data in the .ani, so unlike
+				// the numsections bug this one is corrected by inspection and
+				// has not been exercised. See docs/WORLD.md section 9.18.
+				const mstudioanimsections_t *pSectionSrcArray =
+					(const mstudioanimsections_t *)( (byte *)pAnimDescSrc +
+						SrcNative( &pAnimDescSrc->sectionindex ) );
+
 				for ( int i = 0; i < numsections; ++i )
 				{
-					if ( pAnimDesc->pSection( i )->animblock == 0 )
+					if ( SrcNative( &pSectionSrcArray[i].animblock ) == 0 )
 					{
-						int index = pAnimDesc->pSection( i )->animindex;
+						int index = SrcNative( &pSectionSrcArray[i].animindex );
 
 						// Base address of the animation in the animblock
 						byte *pDataSrcAnim = (byte *)pAnimDescSrc + index;
@@ -1596,9 +1713,20 @@ int ByteswapMDLFile( void *pDestBase, void *pSrcBase, const int fileSize )
 	SET_OBJECT_POINTERS( pAnimDesc, pData, mstudioanimdesc_t )
 	ITERATE_BLOCK( pAnimDesc, pHdr->numlocalanim )
 	{
-		if ( pAnimDesc->pZeroFrameData( ) != NULL )
+		// HL2U: SrcNative for the three fields this block reads. pAnimDesc and
+		// pStudioBone alias the SOURCE file here (see SET_OBJECT_POINTERS), so
+		// on a foreign-endian source zeroframeindex, zeroframecount and the
+		// bone flags were all read byte-reversed: the offset pointed nowhere
+		// near the data, and whether a bone's frames were swapped at all
+		// depended on which of its reversed flag bits happened to be set. For
+		// the animation-only models that carry zero frames (flags 0x00600300)
+		// none were, so the data was left little-endian and the block did
+		// nothing; the same fault as numsections above.
+		const int nZeroFrameIndexSrc = SrcNative( &pAnimDesc->zeroframeindex );
+		const int nZeroFrameCountSrc = SrcNative( &pAnimDesc->zeroframecount );
+		if ( nZeroFrameIndexSrc != 0 )
 		{
-			int offset = pAnimDesc->pZeroFrameData( ) - (byte *)pAnimDesc;
+			int offset = nZeroFrameIndexSrc;
 
 			// Base address of the animation in the animblock
 			byte *pZeroFrameSrc = (byte *)pAnimDescSrc + offset;
@@ -1608,17 +1736,24 @@ int ByteswapMDLFile( void *pDestBase, void *pSrcBase, const int fileSize )
 			SET_OBJECT_POINTERS( pStudioBone, pData, mstudiobone_t )
 			ITERATE_BLOCK( pStudioBone, pHdr->numbones )
 			{
-				if ( pStudioBone->flags & BONE_HAS_SAVEFRAME_POS )
+				const int nBoneFlagsSrc = SrcNative( &pStudioBone->flags );
+				if ( nBoneFlagsSrc & BONE_HAS_SAVEFRAME_POS )
 				{
-					for ( int j = 0; j < pAnimDesc->zeroframecount; j++)
+					for ( int j = 0; j < nZeroFrameCountSrc; j++)
 					{
 						WriteBuffer<short>( &pZeroFrameDest, &pZeroFrameSrc, 3 );
 					}
 				}
-				if ( pStudioBone->flags & BONE_HAS_SAVEFRAME_ROT )
+				if ( nBoneFlagsSrc & BONE_HAS_SAVEFRAME_ROT )
 				{
-					for ( int j = 0; j < pAnimDesc->zeroframecount; j++)
+					for ( int j = 0; j < nZeroFrameCountSrc; j++)
 					{
+#if defined( __WIIU__ )
+						// HL2U: a Quaternion64 - see HL2U_WriteQuaternion64.
+						if ( g_Swap.IsSwappingBytes() )
+							HL2U_WriteQuaternion64( &pZeroFrameDest, &pZeroFrameSrc );
+						else
+#endif
 						WriteBuffer<int64>( &pZeroFrameDest, &pZeroFrameSrc, 1 );
 					}
 				}

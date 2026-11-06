@@ -1,0 +1,23 @@
+# Symbols nilusr_vgui_surfacelib must NOT win over the engine's copy of the
+# same name if both are on the link line. One mangled name per line; #
+# starts a comment, blank lines are ignored. Consumed by
+# objcopy --weaken-symbols=<this file>. See engine_port/CMakeLists.txt,
+# function hl2u_weaken_symbols, and docs/ENGINE_BRINGUP.md section 2.6
+# (nilusr_materialsystem_weaken.txt explains why this is weakening in place
+# rather than localising a separate module object: hl2u links
+# nilusr_vgui_surfacelib directly, and nilusr_vgui2/nilusr_vguimatsurface
+# both link it PUBLICly too, so hiding its exports from hl2u_linkprobe
+# without also hiding them from hl2u is not available the way it was for
+# nilusr_datacache/studiorender/vphysics above).
+#
+# `cl_language` used to be listed here, and is not any more
+# (docs/ENGINE_BRINGUP.md section 9.14). Weakening a ConVar chooses which
+# SYMBOL wins, but both objects' static constructors still run - on the one
+# winning object. The second ConCommandBase::CreateBase re-linked the
+# engine's cl_language into the static ConVar list, cutting off every ConVar
+# constructed after it: ~245 of the engine's (sv_cheats, host_thread_mode,
+# ...) were never registered, and the server DLL's DLLInit failed on
+# FindVar( "sv_cheats" ). linuxfont.cpp now declares it extern on __WIIU__;
+# the engine is on hl2u's line in every configuration since section 9.13.
+# Only names with no constructor - functions, constant-initialised pointers -
+# can be weakened safely.

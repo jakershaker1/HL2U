@@ -3,11 +3,13 @@
 //=============================================================================
 
 #include "gx2_debugdraw.h"
+#include "gx2_cpuflush.h"
 #include "gx2_builtinshaders.h"
 #include "gx2_program.h"
 #include "gx2_sampler.h"
 #include "gx2_texture.h"
 #include "gx2_trace.h"
+#include "gx2_stats.h"   // HL2U: debug overlay counters
 
 #include <gx2/draw.h>
 #include <gx2/mem.h>
@@ -208,7 +210,7 @@ namespace gx2
 
         // The CPU wrote through its cache; the GPU reads RAM. Skipping this is
         // the classic "the draw call does nothing" bug on this hardware.
-        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, s_pVertices, nBufferSize);
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, s_pVertices, nBufferSize);
 
         s_bTexturedReady = InitTexturedQuad();
         if (!s_bTexturedReady)
@@ -309,12 +311,12 @@ namespace gx2
             const uint16_t indices[kTexturedIndexCount] = { 0, 1, 2, 0, 2, 3 };
             memcpy(s_pTexturedIndices, indices, sizeof(indices));
 
-            GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
-                          s_pTexturedVertices,
-                          kTexturedVertexStride * kTexturedVertexCount);
-            GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
-                          s_pTexturedIndices,
-                          sizeof(uint16_t) * kTexturedIndexCount);
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
+                           s_pTexturedVertices,
+                           kTexturedVertexStride * kTexturedVertexCount);
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
+                           s_pTexturedIndices,
+                           sizeof(uint16_t) * kTexturedIndexCount);
 
             //----------------------------------------------------------------
             // The checkerboard itself, written byte by byte as RGBA. That is
@@ -410,6 +412,7 @@ namespace gx2
 
         GX2SetAttribBuffer(0, kTexturedVertexStride * kTexturedVertexCount,
                            kTexturedVertexStride, s_pTexturedVertices);
+        CountDraw(GX2_PRIMITIVE_MODE_TRIANGLES, kTexturedIndexCount);
         GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, kTexturedIndexCount,
                          GX2_INDEX_TYPE_U16, s_pTexturedIndices, 0, 1);
 
@@ -523,6 +526,7 @@ namespace gx2
 
         GX2SetAttribBuffer(0, kDebugVertexStride * kDebugVertexCount,
                            kDebugVertexStride, s_pVertices);
+        CountDraw(GX2_PRIMITIVE_MODE_TRIANGLES, kDebugVertexCount);
         GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLES, kDebugVertexCount, 0, 1);
 
         GX2_TRACE("HL2U: bring-up triangle submitted");

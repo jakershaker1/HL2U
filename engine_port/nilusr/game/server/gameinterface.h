@@ -222,7 +222,21 @@ public:
 	virtual void GetTaggedConVarList( KeyValues *pCvarTagList );
 
 };
-EXPOSE_SINGLE_INTERFACE( CServerGameTags, IServerGameTags, INTERFACEVERSION_SERVERGAMETAGS );
+// HL2U: EXPOSE_SINGLE_INTERFACE used to be called right here. It expands to
+// internal-linkage (static) declarations (public/tier1/interface.h), so
+// every .cpp that includes this header - eight of them in this build - was
+// compiling its own private singleton and its own static InterfaceReg, each
+// independently registering "ServerGameTags001". On PC that is eight
+// redundant-but-harmless registrations inside server.dll alone (each DLL
+// has its own InterfaceReg list, and CServerGameTags is stateless, so which
+// copy wins never mattered); here it collided with itself on the one
+// InterfaceReg::s_pInterfaceRegs this image has (docs/ENGINE_BRINGUP.md
+// SS3.4/SS3.6), which tools/interface_audit.py catches and this port's own
+// engine/sys_dll.cpp genuinely depends on resolving via CreateInterface.
+// The class declaration is harmless to repeat per TU (an ordinary type, no
+// storage); only the registration needed a single home - moved to
+// game/server/gameinterface.cpp, next to GetTaggedConVarList's definition,
+// which was always the file compiling exactly once.
 
 #endif // GAMEINTERFACE_H
 

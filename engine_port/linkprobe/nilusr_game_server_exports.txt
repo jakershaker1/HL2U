@@ -1,0 +1,48 @@
+# What the HL2 server module is allowed to make visible to the rest of the
+# image. One mangled symbol name per line; # starts a comment, blank lines are
+# ignored.
+#
+# This file is the module boundary, written down. docs/ENGINE_BRINGUP.md
+# section 3.5 chose option B2 - keep one static image, but give game/client
+# and game/server disjoint symbol tables the way two DLLs do on PC - and the
+# mechanism is a partial link followed by
+# `objcopy --keep-global-symbols=<this file>`, which makes every global this
+# file does not name local to the module. See engine_port/CMakeLists.txt,
+# function hl2u_add_game_module.
+#
+# THE MODULE EXPORTS NOTHING. That is not an accident and it is not a
+# starting point: it was measured. Take every symbol the client archive
+# defines, intersect with every undefined reference in the rest of the image,
+# subtract everything another module also defines - the result is empty.
+#
+# Section 3.5 only ever analysed the client archive's exports, because that
+# was the one every other module was reaching into. Localising for the first
+# time showed the server had a list of its own, all of it the same kind of
+# thing: public/ sources several .vpc projects list by $File because on PC
+# each project is its own DLL - collisionutils.cpp, dt_send.cpp (the exact
+# mirror of dt_recv.cpp on the client side; SendProp, SendTable and
+# g_StandardSendProxies, all wanted by the engine), registry.cpp,
+# dt_utlvector_common.cpp and interpolatortypes.cpp. Every one of them now
+# compiles exactly once, in nilusr_public_shared, and the list is empty.
+#
+# One symbol the measurement flags that must NOT be exported: `rand`, from
+# common/randoverride.cpp. mathlib and vstdlib reference it, but they mean
+# newlib's, and they get it once the module's override goes private - which
+# is what they get today, since hl2u does not link the game archives at all.
+#
+# The line below is NOT an export and defines nothing. binutils ignores
+# --keep-global-symbols completely when the parsed list is empty (objcopy.c
+# gates the localise on htab_elements(keepglobal_specific_htab) != 0), so a
+# file that is all comments would silently localise nothing at all and leave
+# the boundary unenforced with the build still reporting success. Verified
+# both ways on one object: 31 externals in, 31 out with a comment-only file,
+# 0 out with one name in it. One name that nothing defines is the smallest
+# honest way to say "export nothing"; delete it only when a real export
+# replaces it.
+__hl2u_module_exports_nothing
+
+# To add a real export: put the mangled name on its own line, with a comment
+# above it naming the module that needs it and why nothing else can provide
+# it. docs/TESTING.md section 9's audit checks that
+# `powerpc-eabi-nm --extern-only <name>_module.o` prints nothing this file
+# does not list.

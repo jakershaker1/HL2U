@@ -1,0 +1,161 @@
+; ss_motion3.psh - MotionBlur, QUALITY 3: 15 samples along the blur vector.
+;
+; Valve's motion_blur_ps2x.fxc. The blur vector is the sum of three terms -
+; the global vector from view motion (c1.xy, y flipped), a falling-speed term
+; that grows towards the screen edges (|uv*2-1|^2 * (uv*2-1) * -|c1.z|), and a
+; roll term perpendicular to the radius (c1.w) - clamped to a maximum length
+; (c0.x, a percentage of the screen). Then 15 evenly weighted samples from uv
+; along it. QUALITY 0, no motion, is a copy (ss_copy).
+;   C1.x max length   C2 = ( global.x, global.y, falling, roll )
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "s0"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+
+00 ALU:
+    0  x: MULADD R1.x, R0.x, (0x40000000, 2.0f), (0xBF800000, -1.0f)
+       y: MULADD R1.y, R0.y, (0x40000000, 2.0f), (0xBF800000, -1.0f)
+    1  x: MUL R2.x, R1.y, C2.w
+       y: MUL R2.y, -R1.x, C2.w
+    2  x: DOT4 R3.x, R1.x, R1.x
+       y: DOT4 ____, R1.y, R1.y
+       z: DOT4 ____, 0.0f, 0.0f
+       w: DOT4 ____, 0.0f, 0.0f
+    3  w: MOV R3.w, C2.z
+    4  z: MIN R3.z, R3.w, -R3.w
+    5  x: MUL R4.x, R3.x, R3.z
+    6  x: MUL R5.x, R1.x, R4.x
+       y: MUL R5.y, R1.y, R4.x
+    7  x: ADD R6.x, R5.x, R2.x
+       y: ADD R6.y, R5.y, R2.y
+    8  x: ADD R6.x, R6.x, C2.x
+       y: ADD R6.y, R6.y, -C2.y
+    9  x: DOT4 R7.x, R6.x, R6.x
+       y: DOT4 ____, R6.y, R6.y
+       z: DOT4 ____, 0.0f, 0.0f
+       w: DOT4 ____, 0.0f, 0.0f
+    10 x: MAX R7.x, R7.x, (0x2B8CBCCC, 0.000000000001f)
+    11 t: RECIPSQRT_IEEE R7.y, R7.x
+    12 z: MUL R7.z, C1.x, R7.y
+    13 z: MIN R7.z, R7.z, 1.0f
+    14 x: MUL R6.x, R6.x, R7.z
+       y: MUL R6.y, R6.y, R7.z
+    15 x: MUL R8.x, R6.x, (0x3D924925, 0.07142857142857f)
+       y: MUL R8.y, R6.y, (0x3D924925, 0.07142857142857f)
+    16 x: MULADD R10.x, R8.x, (0x3F800000, 1.0f), R0.x
+       y: MULADD R10.y, R8.y, (0x3F800000, 1.0f), R0.y
+    17 x: MULADD R11.x, R8.x, (0x40000000, 2.0f), R0.x
+       y: MULADD R11.y, R8.y, (0x40000000, 2.0f), R0.y
+    18 x: MULADD R12.x, R8.x, (0x40400000, 3.0f), R0.x
+       y: MULADD R12.y, R8.y, (0x40400000, 3.0f), R0.y
+    19 x: MULADD R13.x, R8.x, (0x40800000, 4.0f), R0.x
+       y: MULADD R13.y, R8.y, (0x40800000, 4.0f), R0.y
+    20 x: MULADD R14.x, R8.x, (0x40A00000, 5.0f), R0.x
+       y: MULADD R14.y, R8.y, (0x40A00000, 5.0f), R0.y
+    21 x: MULADD R15.x, R8.x, (0x40C00000, 6.0f), R0.x
+       y: MULADD R15.y, R8.y, (0x40C00000, 6.0f), R0.y
+    22 x: MULADD R16.x, R8.x, (0x40E00000, 7.0f), R0.x
+       y: MULADD R16.y, R8.y, (0x40E00000, 7.0f), R0.y
+    23 x: MULADD R17.x, R8.x, (0x41000000, 8.0f), R0.x
+       y: MULADD R17.y, R8.y, (0x41000000, 8.0f), R0.y
+    24 x: MULADD R18.x, R8.x, (0x41100000, 9.0f), R0.x
+       y: MULADD R18.y, R8.y, (0x41100000, 9.0f), R0.y
+    25 x: MULADD R19.x, R8.x, (0x41200000, 10.0f), R0.x
+       y: MULADD R19.y, R8.y, (0x41200000, 10.0f), R0.y
+    26 x: MULADD R20.x, R8.x, (0x41300000, 11.0f), R0.x
+       y: MULADD R20.y, R8.y, (0x41300000, 11.0f), R0.y
+    27 x: MULADD R21.x, R8.x, (0x41400000, 12.0f), R0.x
+       y: MULADD R21.y, R8.y, (0x41400000, 12.0f), R0.y
+    28 x: MULADD R22.x, R8.x, (0x41500000, 13.0f), R0.x
+       y: MULADD R22.y, R8.y, (0x41500000, 13.0f), R0.y
+    29 x: MULADD R23.x, R8.x, (0x41600000, 14.0f), R0.x
+       y: MULADD R23.y, R8.y, (0x41600000, 14.0f), R0.y
+01 TEX:
+    30 SAMPLE R30.xyzw, R0.xy0x, t0, s0
+    31 SAMPLE R31.xyzw, R10.xy0x, t0, s0
+    32 SAMPLE R32.xyzw, R11.xy0x, t0, s0
+    33 SAMPLE R33.xyzw, R12.xy0x, t0, s0
+    34 SAMPLE R34.xyzw, R13.xy0x, t0, s0
+    35 SAMPLE R35.xyzw, R14.xy0x, t0, s0
+    36 SAMPLE R36.xyzw, R15.xy0x, t0, s0
+    37 SAMPLE R37.xyzw, R16.xy0x, t0, s0
+    38 SAMPLE R38.xyzw, R17.xy0x, t0, s0
+    39 SAMPLE R39.xyzw, R18.xy0x, t0, s0
+    40 SAMPLE R40.xyzw, R19.xy0x, t0, s0
+    41 SAMPLE R41.xyzw, R20.xy0x, t0, s0
+    42 SAMPLE R42.xyzw, R21.xy0x, t0, s0
+    43 SAMPLE R43.xyzw, R22.xy0x, t0, s0
+    44 SAMPLE R44.xyzw, R23.xy0x, t0, s0
+02 ALU:
+    45 x: MOV R60.x, R30.x
+       y: MOV R60.y, R30.y
+       z: MOV R60.z, R30.z
+       w: MOV R60.w, R30.w
+    46 x: ADD R60.x, R60.x, R31.x
+       y: ADD R60.y, R60.y, R31.y
+       z: ADD R60.z, R60.z, R31.z
+       w: ADD R60.w, R60.w, R31.w
+    47 x: ADD R60.x, R60.x, R32.x
+       y: ADD R60.y, R60.y, R32.y
+       z: ADD R60.z, R60.z, R32.z
+       w: ADD R60.w, R60.w, R32.w
+    48 x: ADD R60.x, R60.x, R33.x
+       y: ADD R60.y, R60.y, R33.y
+       z: ADD R60.z, R60.z, R33.z
+       w: ADD R60.w, R60.w, R33.w
+    49 x: ADD R60.x, R60.x, R34.x
+       y: ADD R60.y, R60.y, R34.y
+       z: ADD R60.z, R60.z, R34.z
+       w: ADD R60.w, R60.w, R34.w
+    50 x: ADD R60.x, R60.x, R35.x
+       y: ADD R60.y, R60.y, R35.y
+       z: ADD R60.z, R60.z, R35.z
+       w: ADD R60.w, R60.w, R35.w
+    51 x: ADD R60.x, R60.x, R36.x
+       y: ADD R60.y, R60.y, R36.y
+       z: ADD R60.z, R60.z, R36.z
+       w: ADD R60.w, R60.w, R36.w
+    52 x: ADD R60.x, R60.x, R37.x
+       y: ADD R60.y, R60.y, R37.y
+       z: ADD R60.z, R60.z, R37.z
+       w: ADD R60.w, R60.w, R37.w
+    53 x: ADD R60.x, R60.x, R38.x
+       y: ADD R60.y, R60.y, R38.y
+       z: ADD R60.z, R60.z, R38.z
+       w: ADD R60.w, R60.w, R38.w
+    54 x: ADD R60.x, R60.x, R39.x
+       y: ADD R60.y, R60.y, R39.y
+       z: ADD R60.z, R60.z, R39.z
+       w: ADD R60.w, R60.w, R39.w
+    55 x: ADD R60.x, R60.x, R40.x
+       y: ADD R60.y, R60.y, R40.y
+       z: ADD R60.z, R60.z, R40.z
+       w: ADD R60.w, R60.w, R40.w
+    56 x: ADD R60.x, R60.x, R41.x
+       y: ADD R60.y, R60.y, R41.y
+       z: ADD R60.z, R60.z, R41.z
+       w: ADD R60.w, R60.w, R41.w
+    57 x: ADD R60.x, R60.x, R42.x
+       y: ADD R60.y, R60.y, R42.y
+       z: ADD R60.z, R60.z, R42.z
+       w: ADD R60.w, R60.w, R42.w
+    58 x: ADD R60.x, R60.x, R43.x
+       y: ADD R60.y, R60.y, R43.y
+       z: ADD R60.z, R60.z, R43.z
+       w: ADD R60.w, R60.w, R43.w
+    59 x: ADD R60.x, R60.x, R44.x
+       y: ADD R60.y, R60.y, R44.y
+       z: ADD R60.z, R60.z, R44.z
+       w: ADD R60.w, R60.w, R44.w
+    60 x: MUL R61.x, R60.x, (0x3D888889, 0.06666666666667f)
+       y: MUL R61.y, R60.y, (0x3D888889, 0.06666666666667f)
+       z: MUL R61.z, R60.z, (0x3D888889, 0.06666666666667f)
+       w: MOV R61.w, 1.0f
+03 EXP_DONE: PIX0, R61.xyzw
+END_OF_PROGRAM

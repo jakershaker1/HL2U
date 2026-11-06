@@ -174,6 +174,24 @@ void ClearIOStates( void )
 //-----------------------------------------------------------------------------
 const char *GetModDirFromPath( const char *pszPath )
 {
+#if defined( __WIIU__ )
+	// HL2U: the mod is "hl2". The card keeps hl2's files in wiiu/hl2u, so the
+	// last directory of the path is the port's name and not the game's, and
+	// the engine names things after this string: resource/<mod>_<language>.txt
+	// (EngineVGui loads it; with "hl2u" the file was not found and the
+	// chapter title drew as #HL2_Chapter1_Title), <mod>_config.cfg, the save
+	// path id (docs/ENGINE_BRINGUP.md section 9.18).
+	{
+		const char *pszLeaf = pszPath;
+		for ( const char *p = pszPath; *p; ++p )
+		{
+			if ( *p == '/' || *p == '\\' )
+				pszLeaf = p + 1;
+		}
+		if ( !Q_stricmp( pszLeaf, "hl2u" ) )
+			return "hl2";
+	}
+#endif
 	char *pszSlash = Q_strrchr( pszPath, '\\' );
 	if ( pszSlash )
 	{

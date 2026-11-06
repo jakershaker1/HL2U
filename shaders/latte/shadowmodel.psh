@@ -1,0 +1,63 @@
+; shadowmodel.psh - ShadowModel's pixel half: kill outside the shadow, else
+; the shadow colour.
+;
+; Valve's shadowmodel_ps20.fxc:
+;
+;   clip( i.T1 );   // texture-space position < 0: outside the shadow's box
+;   clip( i.T2 );   // > 1, or past the shadow's distance
+;   clip( i.T3 );   // facing away from the shadow (backface)
+;   return float4( lerp( float3(1,1,1), i.vColor.xyz, i.T0.a ), 1 );
+;
+; and then fixed-function fog towards white (Valve's FogToWhite). clip()
+; kills when any component is below zero: KILLGT 0, x. The shadow texture is
+; not sampled - Valve's PS never reads it - so the result is the modulation
+; colour (the shadow colour) wherever the shadow's box covers the model, which
+; the DST_COLOR / ZERO blend multiplies into the framebuffer. T0.w is 1 (see
+; shadowmodel.vsh). Arithmetic:
+;   c   = 1 - ( 1 - vColor ) * T0.w       ; the lerp
+;   out = 1 - ( 1 - c ) * fog             ; fog towards white, fog 1 = none
+; so out = 1 - ( 1 - vColor ) * T0.w * fog.
+;
+;   semantic 0  T0          -> R0     semantic 3  x T3, y fog -> R3
+;   semantic 1  T1          -> R1     semantic 4  vColor      -> R4
+;   semantic 2  T2          -> R2
+
+; $MODE = "UniformRegister"
+
+; $DB_SHADER_CONTROL.KILL_ENABLE = true
+
+; $NUM_SPI_PS_INPUT_CNTL = 5
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[1].SEMANTIC = 1
+; $SPI_PS_INPUT_CNTL[1].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[2].SEMANTIC = 2
+; $SPI_PS_INPUT_CNTL[2].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[3].SEMANTIC = 3
+; $SPI_PS_INPUT_CNTL[3].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[4].SEMANTIC = 4
+; $SPI_PS_INPUT_CNTL[4].DEFAULT_VAL = 1
+
+00 ALU:
+    0  x: KILLGT ____, 0.0f, R1.x
+       y: KILLGT ____, 0.0f, R1.y
+       z: KILLGT ____, 0.0f, R1.z
+       w: KILLGT ____, 0.0f, R3.x VEC_021
+    1  x: KILLGT ____, 0.0f, R2.x
+       y: KILLGT ____, 0.0f, R2.y
+       z: KILLGT ____, 0.0f, R2.z
+    2  x: ADD R5.x, 1.0f, -R4.x
+       y: ADD R5.y, 1.0f, -R4.y
+       z: ADD R5.z, 1.0f, -R4.z
+    3  x: MUL R5.x, R5.x, R0.w
+       y: MUL R5.y, R5.y, R0.w
+       z: MUL R5.z, R5.z, R0.w
+    4  x: MUL R5.x, R5.x, R3.y
+       y: MUL R5.y, R5.y, R3.y
+       z: MUL R5.z, R5.z, R3.y
+    5  x: ADD R6.x, 1.0f, -R5.x
+       y: ADD R6.y, 1.0f, -R5.y
+       z: ADD R6.z, 1.0f, -R5.z
+       w: MOV R6.w, 1.0f
+01 EXP_DONE: PIX0, R6.xyzw
+END_OF_PROGRAM

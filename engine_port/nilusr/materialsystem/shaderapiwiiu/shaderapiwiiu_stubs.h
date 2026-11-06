@@ -31,7 +31,7 @@
 #include "materialsystem/imaterialsystemhardwareconfig.h"
 #include "materialsystem/imesh.h"
 #include "shaderapi/ishaderapi.h"
-#include "shaderapi/ishaderdevice.h"
+#include "shaderapi/IShaderDevice.h"
 #include "shaderapi/ishaderdynamic.h"
 #include "shaderapi/ishadershadow.h"
 

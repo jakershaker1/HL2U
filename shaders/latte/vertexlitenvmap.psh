@@ -38,11 +38,30 @@
 ;
 ; Constants:
 ;   C0     fog colour
-;   C1.rgb envmap tint, C1.w unused
+;   C1.rgb envmap tint, C1.w $envmapcontrast
+;   C2     the mask selectors: factor = ( C2.x + C2.y * base.a ) *
+;          lerp( mask.rgb, mask.aaa, C2.z )
+;   C3.rgb $envmapsaturation
 ;
-; The reflection is added rather than blended, which is what an unmasked
-; $envmap does - Source masks it with $envmapmask or the base alpha, and
-; neither is handled here yet.
+; The reflection is added, scaled by Valve's specularFactor
+; (vertexlit_and_unlit_generic_ps2x.fxc): $envmapmask's colour, the normal
+; map's alpha under $normalmapalphaenvmapmask, and ( 1 - base alpha ) under
+; $basealphaenvmapmask. Unit 2 is the mask texture - white when the material
+; has none - and C2 picks the rest (wiiu_vertexlit.cpp), so one program covers
+; every combination. The base alpha is read before the vertex alpha is
+; multiplied in.
+;
+; HL2U: then, as Valve's pixel shaders do (vertexlit_and_unlit_generic_bump_ps2x.fxc
+; and _ps2x.fxc), the tinted reflection goes through $envmapcontrast and
+; $envmapsaturation before it is added:
+;
+;   spec = cube * factor * tint
+;   spec = lerp( spec, spec * spec, contrast )
+;   spec = lerp( dot( spec, (0.299, 0.587, 0.114) ), spec, saturation )
+;
+; These were missing. The train car's seats (traincar_seats001: $envmaptint .8,
+; $envmapcontrast 1) took the reflection unsquared - roughly twice as bright as
+; on PC in the mid-tones - which is the glossy white streaking over the vinyl.
 
 ; $MODE = "UniformRegister"
 
@@ -60,6 +79,9 @@
 ; $SAMPLER_VARS[1].name = "sEnvMap"
 ; $SAMPLER_VARS[1].type = "SamplerCube"
 ; $SAMPLER_VARS[1].location = 1
+; $SAMPLER_VARS[2].name = "sEnvMask"
+; $SAMPLER_VARS[2].type = "Sampler2D"
+; $SAMPLER_VARS[2].location = 2
 
 00 ALU:
     0  x: CUBE R3.x, R2.z, R2.y
@@ -73,18 +95,53 @@
 01 TEX:
     3  SAMPLE R6.xyzw, R0.xy0x, t0, s0
     4  SAMPLE R7.xyzw, R5.xyzx, t1, s1
+    5  SAMPLE R9.xyzw, R0.xy0x, t2, s2
 02 ALU:
-    5  x: MUL R6.x, R6.x, R1.x
+    6  x: ADD R10.x, R9.w, -R9.x
+       y: ADD R10.y, R9.w, -R9.y
+       z: ADD R10.z, R9.w, -R9.z
+       w: MULADD R10.w, R6.w, C2.y, C2.x VEC_120
+    7  x: MULADD R9.x, R10.x, C2.z, R9.x
+       y: MULADD R9.y, R10.y, C2.z, R9.y
+       z: MULADD R9.z, R10.z, C2.z, R9.z
+    8  x: MUL R9.x, R9.x, R10.w
+       y: MUL R9.y, R9.y, R10.w
+       z: MUL R9.z, R9.z, R10.w
+    9  x: MUL R7.x, R7.x, R9.x
+       y: MUL R7.y, R7.y, R9.y
+       z: MUL R7.z, R7.z, R9.z
+    10 x: MUL R6.x, R6.x, R1.x
        y: MUL R6.y, R6.y, R1.y
        z: MUL R6.z, R6.z, R1.z
        w: MUL R6.w, R6.w, R1.w
-    6  x: MULADD R6.x, R7.x, C1.x, R6.x
-       y: MULADD R6.y, R7.y, C1.y, R6.y
-       z: MULADD R6.z, R7.z, C1.z, R6.z
-    7  x: ADD R8.x, R6.x, -C0.x
+    11 x: MUL R7.x, R7.x, C1.x
+       y: MUL R7.y, R7.y, C1.y
+       z: MUL R7.z, R7.z, C1.z
+    12 x: MUL R11.x, R7.x, R7.x
+       y: MUL R11.y, R7.y, R7.y
+       z: MUL R11.z, R7.z, R7.z
+    13 x: ADD R11.x, R11.x, -R7.x
+       y: ADD R11.y, R11.y, -R7.y
+       z: ADD R11.z, R11.z, -R7.z
+    14 x: MULADD R7.x, R11.x, C1.w, R7.x
+       y: MULADD R7.y, R11.y, C1.w, R7.y
+       z: MULADD R7.z, R11.z, C1.w, R7.z
+    15 x: MUL R12.x, R7.x, (0x3E991687, 0.299f)
+    16 x: MULADD R12.x, R7.y, (0x3F1645A2, 0.587f), R12.x
+    17 x: MULADD R12.x, R7.z, (0x3DE978D5, 0.114f), R12.x
+    18 x: ADD R13.x, R7.x, -R12.x
+       y: ADD R13.y, R7.y, -R12.x
+       z: ADD R13.z, R7.z, -R12.x
+    19 x: MULADD R7.x, R13.x, C3.x, R12.x
+       y: MULADD R7.y, R13.y, C3.y, R12.x
+       z: MULADD R7.z, R13.z, C3.z, R12.x
+    20 x: ADD R6.x, R6.x, R7.x
+       y: ADD R6.y, R6.y, R7.y
+       z: ADD R6.z, R6.z, R7.z
+    21 x: ADD R8.x, R6.x, -C0.x
        y: ADD R8.y, R6.y, -C0.y
        z: ADD R8.z, R6.z, -C0.z
-    8  x: MULADD R6.x, R8.x, R0.z, C0.x
+    22 x: MULADD R6.x, R8.x, R0.z, C0.x
        y: MULADD R6.y, R8.y, R0.z, C0.y
        z: MULADD R6.z, R8.z, R0.z, C0.z
 03 EXP_DONE: PIX0, R6.xyzw

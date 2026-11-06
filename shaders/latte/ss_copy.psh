@@ -1,0 +1,21 @@
+; ss_copy.psh - the texel, unchanged.
+;
+; floattoscreen's pixel shaders (floattoscreen_ps20, floattoscreen_notonemap_ps20)
+; copy the full-frame texture to the screen, multiplied by a tone map scale; this
+; backend has no HDR, so the scale is 1 and the copy is exact. Also the
+; zero-motion case of the motion blur shader.
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 1
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "s0"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+
+00 TEX:
+    0  SAMPLE R1.xyzw, R0.xy0x, t0, s0
+01 EXP_DONE: PIX0, R1.xyzw
+END_OF_PROGRAM

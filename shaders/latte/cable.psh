@@ -1,0 +1,69 @@
+; cable.psh - Cable's pixel half: half-lambert from the normal map.
+;
+; Valve's cable_ps2x.fxc:
+;
+;   n      = (tex2D( NormalSampler, uv0 ).xyz - 0.5) * 2
+;   d      = dot( n, (0, 0, 1) ) * 0.5 + 0.5            // = the map's blue channel
+;   d      = d * d
+;   rgb    = d * ( texture.rgb * lightColor.rgb )
+;   alpha  = texture.a * lightColor.a
+;
+; The dot with (0,0,1) is just n.z, and n.z * 0.5 + 0.5 is the stored blue
+; channel unchanged, so the light term is blue squared.
+;
+; Valve does this in linear light - sRGB texture read, sRGB framebuffer write.
+; This port has neither, so the same result is built from gamma values:
+;
+;   encode( d * decode(tex) * light ) = tex * ( d * light ) ^ (1/2.2)
+;
+; which is what vertexlit.vsh does with its summed lighting. The vertex colour
+; is the engine's lighting at the rope node, a linear light colour, so it takes
+; the 1/2.2 power; the texture, already gamma, does not. Pow is exp2( log2(x) *
+; e ) through the transcendental slot, one channel at a time. No fog.
+;
+; Interpolants, packed by cable.vsh:
+;   semantic 0  (normal map uv, base texture uv)  -> R0
+;   semantic 1  vertex colour (light colour)      -> R1
+;
+;   R2 normal map texel     R3 base texel
+;   R4.x light term         R5 d * light, then its power
+;   R6 scratch
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 2
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[1].SEMANTIC = 1
+; $SPI_PS_INPUT_CNTL[1].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "sNormal"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+; $SAMPLER_VARS[1].name = "sBase"
+; $SAMPLER_VARS[1].type = "Sampler2D"
+; $SAMPLER_VARS[1].location = 1
+
+00 TEX:
+    0  SAMPLE R2.xyzw, R0.xy0x, t0, s0
+    1  SAMPLE R3.xyzw, R0.zw0x, t1, s1
+01 ALU:
+    2  x: MUL R4.x, R2.z, R2.z
+    3  x: MUL R5.x, R1.x, R4.x
+       y: MUL R5.y, R1.y, R4.x
+       z: MUL R5.z, R1.z, R4.x
+    4  t: LOG_CLAMPED R6.x, R5.x
+    5  x: MUL R6.x, R6.x, (0x3EE8BA2F, 0.45454545454545453f)
+    6  t: EXP_IEEE R5.x, R6.x
+    7  t: LOG_CLAMPED R6.y, R5.y
+    8  y: MUL R6.y, R6.y, (0x3EE8BA2F, 0.45454545454545453f)
+    9  t: EXP_IEEE R5.y, R6.y
+    10 t: LOG_CLAMPED R6.z, R5.z
+    11 z: MUL R6.z, R6.z, (0x3EE8BA2F, 0.45454545454545453f)
+    12 t: EXP_IEEE R5.z, R6.z
+    13 x: MUL R7.x, R3.x, R5.x
+       y: MUL R7.y, R3.y, R5.y
+       z: MUL R7.z, R3.z, R5.z
+       w: MUL R7.w, R3.w, R1.w
+02 EXP_DONE: PIX0, R7.xyzw
+END_OF_PROGRAM

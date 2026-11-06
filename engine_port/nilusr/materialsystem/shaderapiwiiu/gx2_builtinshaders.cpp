@@ -20,6 +20,91 @@
 #include "shaders/lightmapped_detail_gsh.h"
 #include "shaders/vertexlitenvmap_gsh.h"
 #include "shaders/debug_magenta_gsh.h"
+#include "shaders/shadow_gsh.h"
+#include "shaders/eyeglint_gsh.h"
+#include "shaders/shadowbuild_gsh.h"
+#include "shaders/shadowbuildskinned_gsh.h"
+#include "shaders/shadowbuildweighted_gsh.h"
+#include "shaders/shadowmodel_gsh.h"
+#include "shaders/shadowmodelskinned_gsh.h"
+#include "shaders/shadowmodelweighted_gsh.h"
+#include "shaders/depthwrite_gsh.h"
+#include "shaders/depthwriteskinned_gsh.h"
+#include "shaders/depthwriteweighted_gsh.h"
+#include "shaders/depthwritecolor_gsh.h"
+#include "shaders/depthwritecolorskinned_gsh.h"
+#include "shaders/depthwritecolorweighted_gsh.h"
+#include "shaders/debugluxel_gsh.h"
+#include "shaders/fillrate_gsh.h"
+#include "shaders/debugdepth_gsh.h"
+#include "shaders/sprite_gsh.h"
+#include "shaders/cable_gsh.h"
+#include "shaders/windowimposter_gsh.h"
+#include "shaders/particlesphere_gsh.h"
+#include "shaders/ss_bloomadd_gsh.h"
+#include "shaders/ss_copy_gsh.h"
+#include "shaders/ss_constant_gsh.h"
+#include "shaders/ss_lumcompare_gsh.h"
+#include "shaders/ss_downsample_nohdr_gsh.h"
+#include "shaders/ss_downsample_avg_gsh.h"
+#include "shaders/ss_blur_gsh.h"
+#include "shaders/ss_engine_post_gsh.h"
+#include "shaders/ss_floatcombine_gsh.h"
+#include "shaders/ss_motion1_gsh.h"
+#include "shaders/ss_motion2_gsh.h"
+#include "shaders/ss_motion3_gsh.h"
+#include "shaders/ss_intro0_gsh.h"
+#include "shaders/ss_intro1_gsh.h"
+#include "shaders/ss_intro2_gsh.h"
+#include "shaders/ss_intro3_gsh.h"
+#include "shaders/ss_intro4_gsh.h"
+#include "shaders/ss_intro5_gsh.h"
+#include "shaders/ss_intro6_gsh.h"
+#include "shaders/ss_intro7_gsh.h"
+#include "shaders/ss_intro8_gsh.h"
+#include "shaders/sc_anim_0_gsh.h"
+#include "shaders/sc_anim_1_gsh.h"
+#include "shaders/sc_anim_2_gsh.h"
+#include "shaders/sc_plain_0_gsh.h"
+#include "shaders/sc_plain_1_gsh.h"
+#include "shaders/sc_plain_2_gsh.h"
+#include "shaders/sc_animself_0_gsh.h"
+#include "shaders/sc_animself_1_gsh.h"
+#include "shaders/sc_animself_2_gsh.h"
+#include "shaders/sc_self_0_gsh.h"
+#include "shaders/sc_self_1_gsh.h"
+#include "shaders/sc_self_2_gsh.h"
+#include "shaders/sc_animadd2_0_gsh.h"
+#include "shaders/sc_animadd2_1_gsh.h"
+#include "shaders/sc_animadd2_2_gsh.h"
+#include "shaders/sc_dualanim_gsh.h"
+#include "shaders/sc_dualanimself_gsh.h"
+#include "shaders/eyes_gsh.h"
+#include "shaders/eyesskinned_gsh.h"
+#include "shaders/eyesweighted_gsh.h"
+#include "shaders/teeth_gsh.h"
+#include "shaders/teethskinned_gsh.h"
+#include "shaders/teethweighted_gsh.h"
+#include "shaders/eyerefract_gsh.h"
+#include "shaders/eyerefractskinned_gsh.h"
+#include "shaders/eyerefractweighted_gsh.h"
+// HL2U: VertexLitGeneric with $bumpmap.
+#include "shaders/vertexlitbump_gsh.h"
+#include "shaders/vertexlitbumpskinned_gsh.h"
+#include "shaders/vertexlitbumpweighted_gsh.h"
+#include "shaders/vertexlitbumpenvmap_gsh.h"
+#include "shaders/vertexlitbumpenvmapskinned_gsh.h"
+#include "shaders/vertexlitbumpenvmapweighted_gsh.h"
+// HL2U: the flashlight passes.
+#include "shaders/lmflashlight_gsh.h"
+#include "shaders/lmflashlightwvt_gsh.h"
+#include "shaders/vlflashlight_gsh.h"
+#include "shaders/vlflashlightskinned_gsh.h"
+#include "shaders/vlflashlightweighted_gsh.h"
+#include "shaders/watercheap_gsh.h"
+#include "shaders/watercheapf_gsh.h"
+#include "shaders/watercheapm_gsh.h"
+#include "shaders/watercheapfm_gsh.h"
 
 #include <whb/log.h>
 
@@ -53,6 +138,97 @@ namespace gx2
             { "vertexlitenvmap", g_VertexLitEnvMapShader,
               g_VertexLitEnvMapShaderSize },
             { "debug_magenta",   g_DebugMagentaShader,   g_DebugMagentaShaderSize   },
+            { "shadow",          g_ShadowShader,         g_ShadowShaderSize         },
+            { "eyeglint",        g_EyeGlintShader,       g_EyeGlintShaderSize       },
+            { "shadowbuild",     g_ShadowBuildShader,    g_ShadowBuildShaderSize    },
+            { "shadowbuildskinned", g_ShadowBuildSkinnedShader,
+              g_ShadowBuildSkinnedShaderSize },
+            { "shadowbuildweighted", g_ShadowBuildWeightedShader,
+              g_ShadowBuildWeightedShaderSize },
+            { "shadowmodel",     g_ShadowModelShader,    g_ShadowModelShaderSize    },
+            { "shadowmodelskinned", g_ShadowModelSkinnedShader,
+              g_ShadowModelSkinnedShaderSize },
+            { "shadowmodelweighted", g_ShadowModelWeightedShader,
+              g_ShadowModelWeightedShaderSize },
+            { "depthwrite",      g_DepthWriteShader,     g_DepthWriteShaderSize     },
+            { "depthwriteskinned", g_DepthWriteSkinnedShader,
+              g_DepthWriteSkinnedShaderSize },
+            { "depthwriteweighted", g_DepthWriteWeightedShader,
+              g_DepthWriteWeightedShaderSize },
+            { "depthwritecolor", g_DepthWriteColorShader, g_DepthWriteColorShaderSize },
+            { "depthwritecolorskinned", g_DepthWriteColorSkinnedShader,
+              g_DepthWriteColorSkinnedShaderSize },
+            { "depthwritecolorweighted", g_DepthWriteColorWeightedShader,
+              g_DepthWriteColorWeightedShaderSize },
+            { "debugluxel",      g_DebugLuxelShader,     g_DebugLuxelShaderSize     },
+            { "fillrate",        g_FillrateShader,       g_FillrateShaderSize       },
+            { "debugdepth",      g_DebugDepthShader,     g_DebugDepthShaderSize     },
+            { "sprite",          g_SpriteShader,         g_SpriteShaderSize         },
+            { "cable",           g_CableShader,          g_CableShaderSize          },
+            { "windowimposter",  g_WindowImposterShader, g_WindowImposterShaderSize },
+            { "particlesphere",  g_ParticleSphereShader, g_ParticleSphereShaderSize },
+            { "ss_bloomadd", g_SsBloomaddShader, g_SsBloomaddShaderSize },
+            { "ss_copy", g_SsCopyShader, g_SsCopyShaderSize },
+            { "ss_constant", g_SsConstantShader, g_SsConstantShaderSize },
+            { "ss_lumcompare", g_SsLumcompareShader, g_SsLumcompareShaderSize },
+            { "ss_downsample_nohdr", g_SsDownsampleNohdrShader, g_SsDownsampleNohdrShaderSize },
+            { "ss_downsample_avg", g_SsDownsampleAvgShader, g_SsDownsampleAvgShaderSize },
+            { "ss_blur", g_SsBlurShader, g_SsBlurShaderSize },
+            { "ss_engine_post", g_SsEnginePostShader, g_SsEnginePostShaderSize },
+            { "ss_floatcombine", g_SsFloatcombineShader, g_SsFloatcombineShaderSize },
+            { "ss_motion1", g_SsMotion1Shader, g_SsMotion1ShaderSize },
+            { "ss_motion2", g_SsMotion2Shader, g_SsMotion2ShaderSize },
+            { "ss_motion3", g_SsMotion3Shader, g_SsMotion3ShaderSize },
+            { "ss_intro0", g_SsIntro0Shader, g_SsIntro0ShaderSize },
+            { "ss_intro1", g_SsIntro1Shader, g_SsIntro1ShaderSize },
+            { "ss_intro2", g_SsIntro2Shader, g_SsIntro2ShaderSize },
+            { "ss_intro3", g_SsIntro3Shader, g_SsIntro3ShaderSize },
+            { "ss_intro4", g_SsIntro4Shader, g_SsIntro4ShaderSize },
+            { "ss_intro5", g_SsIntro5Shader, g_SsIntro5ShaderSize },
+            { "ss_intro6", g_SsIntro6Shader, g_SsIntro6ShaderSize },
+            { "ss_intro7", g_SsIntro7Shader, g_SsIntro7ShaderSize },
+            { "ss_intro8", g_SsIntro8Shader, g_SsIntro8ShaderSize },
+            { "sc_anim_0", g_SC_anim_0, g_SC_anim_0Size },
+            { "sc_anim_1", g_SC_anim_1, g_SC_anim_1Size },
+            { "sc_anim_2", g_SC_anim_2, g_SC_anim_2Size },
+            { "sc_plain_0", g_SC_plain_0, g_SC_plain_0Size },
+            { "sc_plain_1", g_SC_plain_1, g_SC_plain_1Size },
+            { "sc_plain_2", g_SC_plain_2, g_SC_plain_2Size },
+            { "sc_animself_0", g_SC_animself_0, g_SC_animself_0Size },
+            { "sc_animself_1", g_SC_animself_1, g_SC_animself_1Size },
+            { "sc_animself_2", g_SC_animself_2, g_SC_animself_2Size },
+            { "sc_self_0", g_SC_self_0, g_SC_self_0Size },
+            { "sc_self_1", g_SC_self_1, g_SC_self_1Size },
+            { "sc_self_2", g_SC_self_2, g_SC_self_2Size },
+            { "sc_animadd2_0", g_SC_animadd2_0, g_SC_animadd2_0Size },
+            { "sc_animadd2_1", g_SC_animadd2_1, g_SC_animadd2_1Size },
+            { "sc_animadd2_2", g_SC_animadd2_2, g_SC_animadd2_2Size },
+            { "sc_dualanim", g_SC_dualanim, g_SC_dualanimSize },
+            { "sc_dualanimself", g_SC_dualanimself, g_SC_dualanimselfSize },
+            { "eyes",            g_EyesShader,           g_EyesShaderSize           },
+            { "eyesskinned",     g_EyesSkinnedShader,    g_EyesSkinnedShaderSize    },
+            { "eyesweighted",    g_EyesWeightedShader,   g_EyesWeightedShaderSize   },
+            { "teeth",           g_TeethShader,          g_TeethShaderSize          },
+            { "teethskinned",    g_TeethSkinnedShader,   g_TeethSkinnedShaderSize   },
+            { "teethweighted",   g_TeethWeightedShader,  g_TeethWeightedShaderSize  },
+            { "eyerefract",      g_EyeRefractShader,     g_EyeRefractShaderSize     },
+            { "eyerefractskinned", g_EyeRefractSkinnedShader, g_EyeRefractSkinnedShaderSize },
+            { "eyerefractweighted", g_EyeRefractWeightedShader, g_EyeRefractWeightedShaderSize },
+            { "vertexlitbump", g_VertexLitBumpShader, g_VertexLitBumpShaderSize },
+            { "vertexlitbumpskinned", g_VertexLitBumpSkinnedShader, g_VertexLitBumpSkinnedShaderSize },
+            { "vertexlitbumpweighted", g_VertexLitBumpWeightedShader, g_VertexLitBumpWeightedShaderSize },
+            { "vertexlitbumpenvmap", g_VertexLitBumpEnvMapShader, g_VertexLitBumpEnvMapShaderSize },
+            { "vertexlitbumpenvmapskinned", g_VertexLitBumpEnvMapSkinnedShader, g_VertexLitBumpEnvMapSkinnedShaderSize },
+            { "vertexlitbumpenvmapweighted", g_VertexLitBumpEnvMapWeightedShader, g_VertexLitBumpEnvMapWeightedShaderSize },
+            { "lmflashlight", g_LmFlashlightShader, g_LmFlashlightShaderSize },
+            { "lmflashlightwvt", g_LmFlashlightWvtShader, g_LmFlashlightWvtShaderSize },
+            { "vlflashlight", g_VlFlashlightShader, g_VlFlashlightShaderSize },
+            { "vlflashlightskinned", g_VlFlashlightSkinnedShader, g_VlFlashlightSkinnedShaderSize },
+            { "vlflashlightweighted", g_VlFlashlightWeightedShader, g_VlFlashlightWeightedShaderSize },
+            { "watercheap", g_WaterCheapShader, g_WaterCheapShaderSize },
+            { "watercheapf", g_WaterCheapFShader, g_WaterCheapFShaderSize },
+            { "watercheapm", g_WaterCheapMShader, g_WaterCheapMShaderSize },
+            { "watercheapfm", g_WaterCheapFMShader, g_WaterCheapFMShaderSize },
         };
     }
 

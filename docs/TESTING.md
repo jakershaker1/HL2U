@@ -1,8 +1,14 @@
 # Testing HL2U
 
-How to build the port, verify what currently works, and triage a crash when it
-does not. Read [What success looks like](#5-what-success-looks-like) first —
-the port is early, and knowing what it is *not* yet supposed to do saves time.
+How to build the port, run it, verify what currently works, and triage a crash
+when it does not.
+
+**Two paths share one image.** The *engine path* (the word `engine` in
+`hl2u_map.txt`) runs Valve's real engine and is what the project is aimed at:
+see [4.0 Running the engine path](#40-running-the-engine-path) and
+[4.3 Cemu instances](#43-cemu-instances-for-parallel-testing). The *default
+path* (no `engine` word) is the port's own renderer; section 5 below was written
+for its earliest bring-up screen and is labelled as such.
 
 If you are chasing a crash, jump to [Triaging a crash](#6-triaging-a-crash);
 that workflow resolved every failure during bring-up.
@@ -36,7 +42,10 @@ cmake --build build -j8
 
 Or just `./tools/build_wiiu.sh`.
 
-**Expected:** 21 targets, no errors, ~1–2 min on 8 cores.
+**Expected:** no errors and the two final lines below. The "21 targets,
+~1-2 min on 8 cores" this section used to give was measured before the real
+engine was linked in (ENGINE_BRINGUP §9.13); no doc records a from-scratch time
+since, and a changed compiler flag needs a full rebuild (docs/BUILD.md).
 
 ```
 [100%] Built target hl2u
@@ -47,9 +56,9 @@ Artifacts in `build/engine_port/`:
 
 | File | Size | Use |
 |---|---|---|
-| `hl2u.rpx` | ~2.9 MB | Cemu, or `sd:/wiiu/apps/hl2u/` |
-| `hl2u.wuhb` | ~2.9 MB | Aroma / Wii U Menu bundle |
-| `hl2u.elf` | ~51 MB | symbols for debugging; not deployed |
+| `hl2u.rpx` | 21.1 MB (build listed 2026-10-13) | Cemu, or `sd:/wiiu/apps/hl2u/` |
+| `hl2u.wuhb` | 21.1 MB (same) | Aroma / Wii U Menu bundle |
+| `hl2u.elf` | 651 MB (same; with debug info) | symbols for debugging; not deployed |
 
 ### Build-level checks worth running
 
@@ -63,8 +72,11 @@ powerpc-eabi-nm -C build/engine_port/hl2u.elf | grep '_reg$' | sort
 powerpc-eabi-nm -C -u build/engine_port/hl2u.elf
 ```
 
-**36 registrations** is current and correct, and each version *string* must
-appear exactly once. Two registrations of one string means the winner depends
+**36 registrations** was the count when this was written (before the engine
+was linked; not re-counted since), and each version *string* must
+appear exactly once. `python tools/interface_audit.py build/engine_port/hl2u.elf`
+(section 9) is the check that matters; ENGINE_BRINGUP §9.13 and §9.8 record it
+passing (170/170 and 172/172 at the points named there). Two registrations of one string means the winner depends
 on static-initialiser order — that is a real bug, not a style issue.
 
 (It was 26 until the port started supplying the engine interfaces gameui is
@@ -95,15 +107,38 @@ sd:/wiiu/hl2u/            <- must exist and be writable
 sd:/wiiu/apps/hl2u/hl2u.rpx   (only for the .rpx deployment route)
 ```
 
-The directory can be empty. The port writes `hl2u_fs_probe.txt` into it and
-reads it back.
+With HL2 content on the card the directory also needs the port's
+`gameinfo.txt` (`assets/gameinfo/gameinfo.txt`; README, "Assets are expected at
+..."). `PreInit` builds every search path from it, so a card without one stops
+at the filesystem group with "gameinfo.txt is missing". The port writes
+`hl2u_fs_probe.txt` into the directory and reads it back.
 
-> No HL2 content is needed yet, and mounting it would not help — the renderer
-> cannot draw geometry. See [section 5](#5-what-success-looks-like).
+> The text above is the minimum for the bring-up screens of section 5. For
+> anything real, the card needs the full stock PC `hl2/` content plus
+> `platform/` (README, "Assets are expected at ...") and the port's
+> `gameinfo.txt`.
 
 ---
 
 ## 4. Run it
+
+### 4.0 Running the engine path
+
+1. Card contents as in section 3 and the README: stock PC `hl2/` content,
+   `platform/` copied to `sd:/wiiu/hl2u/platform/`, and
+   `assets/gameinfo/gameinfo.txt` as `sd:/wiiu/hl2u/gameinfo.txt`.
+2. `sd:/wiiu/hl2u/hl2u_map.txt` holds one line, e.g.
+   `d1_trainstation_01 engine` (section 4.1 for the words, and for which of
+   them the engine path reads).
+3. Run `hl2u.rpx` under Cemu (Option A below). Timing in the recorded runs:
+   about 50 s to the first map frame under the interpreter (CPU-mode table
+   below).
+4. Read the log: the engine path prints `HL2U: engine: ...` lines from
+   `src/engine/engine_launcher.cpp` (app system group, `SetStartupInfo`,
+   `+map`, ConVar count, `engine group Run() -> N`), then the engine's own
+   console output (routed to the log), then `HL2U: mem [...]` heap lines.
+   `host_initialized == true` and the map load are in ENGINE_BRINGUP §9.14 and
+   §9.15.
 
 ### Option A — Cemu
 
@@ -127,6 +162,115 @@ reads it back.
 Cemu emulates GX2 well enough for this stage, but it is an emulator — a clean
 Cemu run is evidence, not proof.
 
+#### Cemu's CPU modes, and which one the engine path needs
+
+The `engine` path (§4.1) only runs to the map under Cemu's **interpreter**.
+Both recompiler modes fail before the first map frame, in emulator faults
+that the interpreter does not have (docs/ENGINE_BRINGUP.md §9.15, §9.16).
+The default path is not affected in any run so far.
+
+| mode | how to select it | `d1_trainstation_01 engine`, Cemu 2.6 |
+|---|---|---|
+| interpreter | `Cemu.exe --force-interpreter -g hl2u.rpx` | 7 runs, all past the player's spawn; the 3 with the §9.16 fixes reach the map and keep running |
+| single-core recompiler | game profile, `cpuMode = 1` | 3 runs: 1 crash at the spawn, 2 hangs in the client's level init |
+| multi-core recompiler (the default) | game profile, `cpuMode = 3`, or no profile | 6 runs: 4 crashes at the spawn, 1 hang, 1 silent exit of Cemu |
+
+The interpreter is slow but usable: about 50 s to the first map frame, then
+7 to 27 frames a second.
+
+`--force-interpreter` is a command-line switch and needs nothing else. The
+two recompiler modes can only be chosen per title, and a bare `.rpx` has no
+title. The recipe:
+
+1. Give the image a title folder. Any title id that Cemu does not know
+   works; this one was used:
+
+   ```
+   title/code/hl2u.rpx
+   title/code/app.xml     <title_id type="hexBinary" length="8">0005000010F1E2D3</title_id>
+   title/code/cos.xml
+   title/meta/meta.xml    <title_id ...>0005000010F1E2D3</title_id>
+   ```
+
+2. Write the profile next to Cemu's own, named after the title id in lower
+   case:
+
+   ```
+   <cemu>/portable/gameProfiles/0005000010f1e2d3.ini     (portable install)
+
+   [CPU]
+   cpuMode = 3
+   ```
+
+   The value must be the **number**: 0 interpreter, 1 single-core
+   recompiler, 3 multi-core recompiler. Cemu's own profiles write names
+   there; a name in a hand-written profile was not picked up.
+
+3. Launch the title's `.rpx` (`-g title/code/hl2u.rpx`). Check the log,
+   every run: `CPU-Mode: 1 (gameprofile)` means the profile was read. A
+   bare `CPU-Mode: 3` is the default, and with `--force-interpreter` that
+   line still says 3; the line to look for then is `Recompiler disabled.
+   Command line --force-interpreter was passed`.
+
+When a fault only happens under a recompiler mode, it is an emulator fault
+until shown otherwise: rerun the same image with `--force-interpreter`
+before reading any code. Two have been found this way, the `realloc` one
+(ENGINE_BRINGUP §9.12, worked around in the port) and the saved-`cr0` one at
+the player's spawn (§9.15; pinned and avoided, see below).
+
+#### The recompiler's stale-`mfcr` fault, and `tools/cemu_cr_audit.py`
+
+The saved-`cr0` fault is pinned (docs/CEMU_RECOMPILER_CR_BUG.md): Cemu's
+recompiler loses a volatile CR field that is set in one basic block and read
+with `mfcr` in a later one. The build avoids the shape GCC makes most often
+with `-fno-gcse -fno-cse-follow-jumps` (root `CMakeLists.txt`). With those
+options the `engine` path ran under the default multi-core recompiler past
+the player's spawn and into the intro train car, 2 runs of 2 (170 s each,
+60 frames a second, no Cemu fault in the Windows event log). The table above
+was measured before them.
+
+`tools/cemu_cr_audit.py` lists what is left:
+
+```sh
+python tools/cemu_cr_audit.py build/engine_port/hl2u.elf --map hl2u.map
+```
+
+- It needs `powerpc-eabi-objdump` on the path, or `--objdump <path>`, or an
+  existing listing with `--disasm`. It takes about a minute on the full image.
+- `--map` is a GNU ld map (`-Wl,-Map=hl2u.map` on the `hl2u` link; the build
+  does not write one by default). With it, sites are split into code this
+  build compiles and prebuilt libraries (anything under devkitPro), and the
+  exit status is 1 only when a site is in code we compile. Without it any
+  site gives 1.
+- A `restore` site is an `mfcr rN` whose block does not set a volatile field
+  that a later `mtcrf` from `rN` restores. A `read` site is an `mfcr` whose
+  value is used as data in a block that sets no CR field (the usual source is
+  a comparator: `if (a < b) return -1; return a > b;`).
+- It over-reports. It does not check that every path after the `mfcr`
+  rewrites the field or leaves the function, which Cemu also needs to go
+  wrong.
+
+Measured at 43de7fd, the same tree built without and with the two options:
+
+| | without | with |
+|---|---:|---:|
+| `mfcr` in the image | 4,314 | 2,611 |
+| sites in code this build compiles | 599 | 36 |
+| sites in prebuilt libraries | 105 | 105 |
+| text + data + bss | 37,591,156 | 37,723,116 (+0.35%) |
+
+The 36 that remain are 11 `restore` sites and 25 `read` sites, in 16 objects;
+no single GCC option tried removes the `read` shape. The 105 prebuilt ones
+are in freetype (66), libstdc++'s exception and `dynamic_cast` support (14),
+libm's `pow` and `powf` (10), newlib (`strtod` 4, `fread`, `setjmp`, `__d2b`, `__gethex`: 8),
+libpng (4), zlib `inflate` (2) and brotli (1). None has been shown to
+misbehave; they are where to look first if a recompiler-only fault appears in
+text rendering, number parsing, `pow` or exception handling.
+
+Default-path cost (`d1_trainstation_01 freeze`, 3 runs each, the first
+119-frame report of each run): `world` 5.62, 5.40, 5.97 ms without and 5.59,
+5.11, 5.46 ms with. That is within the run-to-run spread.
+
 ### Option B — Real hardware (Aroma)
 
 1. Copy `hl2u.wuhb` to `sd:/wiiu/apps/`.
@@ -148,6 +292,16 @@ and nothing else. So a one-line file on the card does the job instead —
 **`sd:/wiiu/hl2u/hl2u_map.txt`** (under Cemu:
 `%APPDATA%\Cemu\sdcard\wiiu\hl2u\hl2u_map.txt`).
 
+**Which path reads which word.** The engine path (`engine` present) is entered
+from `main()` before the default path's flag parsing, and acts on only these
+words (found in `main.cpp`, `engine_launcher.cpp`, `appsystem_group.cpp` and
+`inputsystem_wiiu.cpp`): the map name, `engine`, `enginepark`, `padscript`,
+`cmdscript` and `vguimessages`. Every other word below (`freeze`, `lookat`,
+`nopvs`, `noskin`, the bone probes, `uitest`, ...) is read by the default path
+only. (`freeze` is parsed at `main.cpp` line 2087, after the engine path has
+already returned.) `enginepark` holds the engine inside `Sys_InitGame` once
+`Host_Init` has returned, for inspecting that point.
+
 The first token is a bare map name; the rest are flags, in any order:
 
 ```
@@ -168,7 +322,7 @@ background01 nopvs freeze
 | `nopvs` | PVS off. Separate from `nofrustum` on purpose — the 3D skybox makes "draw everything" a different picture from "draw the PVS" |
 | `boneprobe <units>` | Displace bone table slot 0 by this many units in z. The only test that can see a broken per-vertex bone index, because the bind pose makes a wrong slot land in the right place anyway. Part of the model moving means slots are reaching the shader; the whole model moving means they are not (WORLD.md §9.10.5). Slot 0 is the one slot a broken relative constant read still resolves, so prefer `slotprobe` |
 | `slotprobe <slot> <units>` | `boneprobe` on any slot, including slots past a batch's own bone table (the draw fills those with the instance matrix, so they are probeable too). Nothing moving means that slot is not reaching the shader — which is how WORLD.md §9.17's address-register limit shows itself. Two numbers, whitespace-separated |
-| `forceslot <slot>` | Write this slot into all three bone index bytes of every vertex, so the whole scene reads one slot. `flatbones` is this pinned at 0. With `nopose` every slot holds the same matrix, so a working read of *any* slot must reproduce the `noskin` picture exactly: the citizen vanishing means that slot reads zero. This is the flag that found WORLD.md §9.17, one bit per run. It also forces static props through the skinned path, so expect them to move |
+| `forceslot <slot>` | Write this slot into all three bone index bytes of every vertex, so the whole scene reads one slot. `flatbones` is this pinned at 0. With `nopose` every slot holds the same matrix, so a working read of *any* slot must reproduce the `noskin` picture exactly: the citizen vanishing means that slot reads zero. This is the flag that found WORLD.md §9.17, one bit per run. It was once noted here as forcing static props through the skinned path too - it does not: a prop with one bone fails `bSkinBatch` whatever its vertices carry, and `d1_trainstation_01` draws the same 31 of 298 props and 38,235 triangles with the flag and without it (WORLD.md §9.17.5) |
 | `noanim` | Freezes every idle at cycle 0, which is what every build before WORLD.md §9.15 produced. The reference half of the animation A/B: with it on, a frame should differ from the old behaviour only where a bone actually moves |
 | `nopose` | Idle posing off - every skeleton stays in the bind pose. With posing off, boneToModel * poseToBone is the identity, so every bone slot the skinned draw uploads receives the instance matrix. A `nopose` frame with skinning ON must be pixel-identical to a `noskin` frame—that is the defining test |
 | `dumppose` | Logs the decoded cycle-0 skeleton (model-space translation, local position, quaternion per bone) for the first posed model, for diffing against a host-side decode |
@@ -181,10 +335,113 @@ background01 nopvs freeze
 | `uitest` | Runs a scripted GamePad sequence into the menu (WORLD.md §8.6.5) - currently one D-pad down then A, which should open gameui's chapter picker. Proves the whole input path with no controller bound |
 | `lookat <substring>[,<dist>[,<aim>]]` | Park the camera in front of the first model whose path *or classname* contains the substring, and freeze it. `dist` scales the standoff (0.28 for a close-up) and `aim` picks the height to look at as a fraction of the model - 0.5 is the middle, 0.93 is a head. A third number turns the approach direction: characters need `-90` because their bind pose faces -y, not +x (WORLD.md §9.9.6). Packed with commas because the tokeniser splits on whitespace. A substring that matches nothing lists every model in the map. See WORLD.md §8.7.10 |
 | `uitest` (audio) | The scripted sequence is also the audio test: arming a menu item plays `UI/buttonrollover.wav` and activating it plays `UI/buttonclick.wav`, so `snd:` reporting `started` above zero proves the device, the mixer, the WAV decoder and the vgui sound hook in one run (WORLD.md §9.11.4) |
+| `padscript <file>` | **Engine path only.** Plays a scripted pad from a text file in the card's `wiiu/hl2u` directory (format below). The state replaces what the real pads reported, at the one place they are merged in `PollInputState`, so events, analog values, the stick-as-button codes and the client's bindings are the real path; only VPAD and KPAD themselves are left out. The log names each step as it starts (`HL2U: padscript: 102.00 s, step 10 of 29: ly=1`). |
+| `cmdscript <file>` | **Engine path only.** Issues console commands at set times from a text file in the card's `wiiu/hl2u` directory (format below) - the way to reach a place in a level without walking there. Each goes into the engine's command buffer through `IVEngineClient::ClientCmd_Unrestricted`, as if typed at the console. The log names each as it is issued (`HL2U: cmdscript: 7.01 s, line 3 of 5: setpos -4236 -1154 64`). Can be combined with `padscript`. |
 | `vguimessages` | Turns on vgui's own message trace. Loud, and the only practical way to find a message loop — it is what found the `vgui_nav_lock` hang |
 
-The port echoes each flag it recognised at startup, so a typo is visible in the
-log rather than silently doing nothing.
+The default path echoes each flag it recognised at startup, so a typo is
+visible in the log rather than silently doing nothing.
+
+**Writing the file from PowerShell.** Agents have written the map file wrongly
+three times without an error (project notes, 2026-10-01): a file named after the
+intended *content* appeared in the repo root while the real map file kept its old
+flags, and the run tested the wrong thing. Write it with
+`Set-Content -LiteralPath <file> -Value <line> -NoNewline -Encoding ascii`, read
+it back, and confirm the map and flags from the run's own first log line
+(`HL2U: engine: hl2u_map.txt = '...'`). PowerShell variables are
+case-insensitive (`$p` and `$P` are one variable), which caused stray files in
+the cwd twice during instance setup.
+
+#### `padscript` files
+
+One line per change of state: a time in seconds, then what the pad holds
+from then until the next line.
+
+```
+# d1_trainstation_01: out of the train car
+0      -
+102    ly=1            # left stick forward
+103.1  -
+103.5  rx=0.6          # turn right
+106.3  -
+107    ly=1 a          # forward, A held
+110    -
+```
+
+- Sticks: `lx ly rx ry`, -1 to 1, stick-style (`ly=1` is forward, `rx=1`
+  turns right).
+- Buttons, by the pad's own names: `a b x y l r zl zr start back ls rs up
+  down left right`.
+- `-` releases everything. `#` starts a comment. Times must not go
+  backwards; at most 512 lines.
+- Time zero is the first poll at which the engine says the local client is
+  in the game, so a script does not depend on how long the map took to
+  load. After that it is wall-clock time, so a run that drops frames walks
+  a different distance.
+- Map line: `d1_trainstation_01 engine padscript pad_train.txt`.
+- At 0.6 deflection the right stick turns about 32 degrees a second; a
+  full left stick walks 150 units a second.
+
+#### `cmdscript` files
+
+One line per command: a time in seconds, then the console command line,
+issued once when the time is reached.
+
+```
+# d1_trainstation_01: fly to a spot, then change level
+5      sv_cheats 1
+6      noclip
+7      setpos -4236 -1154 64
+8      setang 0 90 0
+20     changelevel d1_trainstation_02
+```
+
+- Time zero is the same as `padscript`'s: the first poll at which the local
+  client is in the game. The clock then runs on, in wall time, through any
+  later level change - a line timed after a `changelevel` is still counted
+  from the first map. A line that comes due while a level is loading waits
+  for the client to be in the game again.
+- Cheat-protected commands (`noclip`, `setpos`, `god`, `ent_fire`, ...) need
+  `sv_cheats 1` first, from the script itself: the engine refuses to set it
+  before a map is active, so it cannot go in a config file.
+- One command is issued per frame, in file order. `#` starts a comment, so
+  a command cannot contain one. Times must not go backwards; at most 256
+  lines of up to 199 characters.
+- Map line: `d1_trainstation_01 engine cmdscript cmd_goto.txt`.
+- Implemented beside `padscript` in `platform/wiiu/inputsystem_wiiu.cpp`
+  (`RunCmdScript`, called from `PollInputState`).
+
+#### Testing the GamePad touch screen in Cemu
+
+Touch (the weapon panel on the GamePad, `hl2u_drc_touch`) is read from VPAD,
+and Cemu delivers VPAD data, mouse touch included, only when emulated
+controller 0 is a **Wii U GamePad**. With a Wii U Pro Controller in that slot
+(KPAD input) VPAD reports nothing, so a click does nothing. Normal pad input
+does not need the GamePad profile: the port reads both VPAD and KPAD, and a
+Pro Controller profile drives movement and firing as before.
+
+To test touch: Cemu, Options, Input settings, controller 0 type = Wii U
+GamePad (any controller, or none), and the GamePad window open (Options, View,
+"Separate GamePad view", or `open_pad` in settings.xml). In the game, click in the GamePad window: each touch-down logs
+`HL2U: touch down raw X,Y -> DRC x,y` and then `HL2U: touch x,y -> use
+<weapon>`, `-> no box`, or `dropped (menu or not in game)`. The window's
+client area is 854x480, the DRC's pixels. Back up controller0.xml first and
+restore it afterwards.
+- `hl2u_mem [label]` is a console command of the port's
+  (`src/engine/engine_launcher.cpp`): it logs
+  `HL2U: mem [label] largest block N MiB, total in 8 MiB chunks N MiB`, the
+  same line start-up prints. Put one before and one after a level change.
+- The intro owns the view of `d1_trainstation_01` until about 68 s, so a
+  `setpos` before that moves the player and shows nothing. `getpos` logs
+  where the player is (eye height, 64 above the `setpos` z).
+- `noclip` is a toggle, and a noclipping player does not fire triggers:
+  turn it off before a `setpos` into a `trigger_changelevel`.
+  `setpos -3104 -150 -60` is inside the one at the end of
+  `d1_trainstation_01`.
+- `ent_fire <name> <input>` reaches the map's own logic, for example
+  `ent_fire gordon_cop_template ForceSpawn` to have Barney in the corridor
+  at (-3985, -522) without playing up to him.
+
 
 Two census lines print with the frame report and are the first thing to read
 when input or sound is suspect, because each one separates a class of fault
@@ -209,6 +466,23 @@ reaching vgui. A focus of `(none)` means key focus, not input. `snd:` with
 `started` at zero means nothing asked for a sound; `refused` counts the ones
 that were asked for and could not be loaded.
 
+The animation report has the same shape and one line of it is worth singling
+out, because every other number in it is a **running maximum over the whole
+run** and reads like a rate:
+
+```
+HL2U: anim:   clock 67.252, ...; pose changed on 348 decode(s), repeated on 9; fastest bone 32.286 units/frame
+HL2U: anim:   last decode: 0 bone(s) moved over 0.01 units, fastest 0.0000 units
+```
+
+The second line is the decode that just ran. `fastest bone ... units/frame`
+above it says only that some bone moved that far in some frame at some point -
+which, in WORLD.md §9.18, was one jump at the moment the idle gave up and
+snapped to the bind pose, on a skeleton that had then been motionless for a
+hundred frames. **`last decode` at zero with the cycle advancing is the tell
+that the animation has stopped**, and no other counter in the report
+distinguishes it from an idle that is merely subtle.
+
 ---
 
 ### 4.2 Looking at the screen
@@ -224,18 +498,139 @@ Two ways it lies, both with a cheap tell:
 
 - **Stale captures.** `Graphics.CopyFromScreen` on a Vulkan window sometimes
   returns the previous composite - one diff of two captures three seconds apart
-  came back with *zero* pixels different, including the FPS counter, which
-  changes every frame by construction. **Diff the FPS overlay as a liveness
-  control**: identical means the capture is stale and the rest says nothing.
-  It happens when capturing right after `ShowWindow`/`SetForegroundWindow`;
-  let the window settle and do not touch it between captures.
+  came back with *zero* pixels different, including the FPS counter. It happens
+  when capturing right after `ShowWindow`/`SetForegroundWindow`; let the window
+  settle and do not touch it between captures.
+
+  The FPS overlay was recommended here as the liveness control, on the reasoning
+  that it "changes every frame by construction". **It does not.** Cemu holds the
+  port at a locked 60 and the overlay then reads `FPS: 60.00` for capture after
+  capture - four captures across two runs read 60.00, 60.00, 60.00, 60.50. So a
+  *changed* overlay proves the capture is fresh, and an *identical* one proves
+  nothing either way. For a scene that is meant to be still - `freeze`, `nopose`
+  - there is no in-frame control at all, and the honest move is to take the
+  positive control from a run that has motion in it (a posed citizen) and rely
+  on the fact that each run relaunches Cemu, so a stale composite would have to
+  survive a process restart.
+
+- **The capture can be of the wrong window entirely.** `SetForegroundWindow` is
+  refused when the calling process does not own the foreground, and it returns
+  without complaint; `CopyFromScreen` then reads the screen rectangle where
+  Cemu's client area *would* be and hands back whatever is actually on top. One
+  run of this came back with a frame of an unrelated video player, which is only
+  obvious because it looks nothing like a game. A capture of some *other* 3D
+  window would not have been. So **check**: after fronting, compare
+  `GetForegroundWindow()` against the handle, and if it does not match, retry
+  with `AttachThreadInput` to the current foreground thread, which lifts the
+  restriction. Do not capture until it matches.
 - **Small things are invisible.** Magnify with nearest-neighbour before
   concluding anything - the `TRIGGER` text was three pixels tall in the full
   frame. For motion, amplify the motion: temporarily scaling the animation rate
-  by 20 turned "pixel-identical" into 30,000 changed pixels and settled in one
-  run what three log counters had not.
+  by 20 turned what looked like a pixel-identical capture into 30,000 changed
+  pixels and settled in one run what three log counters had not. That capture
+  at 1x was read as sub-pixel at the time; it was not — e07ba00 later measured
+  normal-rate `idle_subtle` directly, no amplification, and got 5,100-5,700
+  pixels changing over 3 s on the citizens (WORLD.md §9.16.3).
 
-## 5. What success looks like
+### 4.3 Cemu instances for parallel testing
+
+One Cemu is a bottleneck when several people (or agents) test at once, so there
+are four independent instances on this machine. Paths and layout were checked on
+disk on 2026-10-14; the pitfalls marked *reported* come from the instance
+set-up notes and were not re-measured here.
+
+| Instance | Folder | Version | Data |
+|---|---|---|---|
+| A | `C:\Users\jscha\Desktop\Cemu_2.6\Cemu.exe` | 2.6 | `%APPDATA%\Cemu` (the user's own; log `%APPDATA%\Cemu\log.txt`) |
+| B | `...\Desktop\Cemu_2.6_B\` | 2.6 portable | `portable\` beside the exe |
+| C | `...\Desktop\Cemu_2.6_C\` | 2.6 portable | `portable\` |
+| D | `...\Desktop\Cemu_2.5_D\` | 2.5 portable | `portable\` |
+
+Portable mode means a `portable\` folder next to `Cemu.exe` holds all user data:
+`portable\log.txt`, `portable\settings.xml`, `portable\shaderCache`,
+`portable\sdcard\wiiu\hl2u\hl2u_map.txt` (each instance has its own map
+file).
+
+- **Sharing the content.** The instance cards share A's bulk content so each costs
+  little disk (instance B: about 230 MB real, per the set-up notes). On disk now:
+  `maps`, `materials`, `models`, `resource`, `scripts`, `sound` are directory
+  junctions to A's folders, the large `*.vpk` files are NTFS hard links to A's,
+  and `cfg`, `save`, `platform`, `gameinfo.txt`, `hl2u_map.txt` and the script
+  files are real copies. A VPK that is replaced in A by delete-and-create
+  leaves the others pointing at the old file.
+- **Per-instance state.** Each has its own shader cache, which starts cold, so
+  compare timings within one instance only. Instance D (2.5) exists to ask
+  whether a fault is specific to 2.6 (the recompiler's defects were found in
+  both: docs/CEMU_RECOMPILER_CR_BUG.md).
+- **Kill by PID only.** All instances have the same window title and the same
+  process name. Launch with `Start-Process -PassThru`, keep the PID, and
+  screenshot and kill by that PID; never kill `Cemu` by name, which would take
+  down someone else's run (including the user's).
+- **Launch.** `Cemu.exe -g <path to hl2u.rpx>`, plus `--force-interpreter` when
+  the interpreter is wanted (4, CPU modes). For the recompiler modes use the
+  title-folder recipe in 4 so a game profile applies.
+- ***Reported:*** Cemu rewrites `settings.xml` on `-g` launches, so a hand edit
+  to an instance's settings (for example the OSReport log flag) can be
+  overwritten; check `<logflag>` after launching and restore a known copy of the
+  file if an A/B needs identical settings (ENGINE_BRINGUP §9.7 and §9.8
+  compared `settings.xml` by MD5 before and after).
+- ***Reported:*** `PrintWindow` blocks when the window it targets is hung, so a
+  screenshot helper must not wait on it without a timeout; a hung or crashed
+  Cemu is then recognised from the log and the process list instead.
+- **Silent crashes.** Some Cemu deaths leave no crash report in `log.txt`. They
+  show only in the Windows Application event log: Event 1000, exception
+  `0xc0000005`, faulting module with no name, which is the recompiler's
+  generated code (ENGINE_BRINGUP §9.16 and §9.26 record such cases).
+- **Cemu truncates `log.txt` on every launch**: copy it before relaunching.
+- **Disk.** A full build tree is about 20 GB (project notes, 2026-10-13, when C:
+  filled up); keep one build tree and delete scratch binaries.
+
+### 4.4 The A/B method: census plus screenshot
+
+How a change that must not alter behaviour is checked (ENGINE_BRINGUP §9.6 and
+§9.7 are the worked examples; the method below is what those sections did):
+
+1. Build the two binaries from the same sources, differing only in the change.
+2. Run each on the same map line (`background01 freeze` for the menu over a
+   world and `d1_trainstation_01 freeze` for a larger scene) in separate
+   instances or one after the other. Take two screenshots about 3 s apart and
+   copy the log immediately.
+3. **Census.** Compare the `HL2U:` lines up to the first frame report after
+   removing timestamps, Cemu's per-binary identity lines, pointer values and
+   decimals; counters that depend on timing (the `anim:` decode counts) are
+   expected to differ. Compare memory at the `HL2U: mem` checkpoints and the
+   frame report's totals.
+4. **Screenshot.** Diff the two PNGs pixel for pixel. Differences confined to the
+   animated citizens and the FPS digits are normal. A scene meant to be static
+   is not proven live by identical pixels (4.2).
+5. Use `--force-interpreter` to separate a code defect from a recompiler defect
+   (4).
+
+(`freeze` is a default-path word; the A/B examples in §9.6/§9.7 are default-path
+runs.) `tools/framedump_to_png.py`, `tools/map_shader_census.py` and
+`tools/vmt_shader_census.py` are host-side helpers for pictures and shader
+censuses.
+
+### 4.5 Tools that audit the image
+
+- `python tools/interface_audit.py build/engine_port/hl2u.elf` : interface
+  version strings registered twice (section 9).
+- `python tools/cemu_cr_audit.py build/engine_port/hl2u.elf --map hl2u.map` :
+  sites the Cemu recompiler can mis-run (4, "The recompiler's stale-`mfcr`
+  fault").
+- `python tools/gsh_dump.py <file.gsh>` : what an assembled shader contains
+  (docs/BUILD.md).
+
+## 5. What success looks like (default path, earliest bring-up screen)
+
+> **Scope.** This section describes the bring-up screens the default path draws
+> (clear colour, triangle, quad, vgui test panel; `main.cpp` still contains
+> them) and the log of that stage. It was written at M1-M2 and was not
+> re-walked in this documentation pass. For the engine path, success is: the
+> `HL2U: engine:` lines of 4.0, `host_initialized == true`, the map loading,
+> and the picture of the level (ENGINE_BRINGUP §9.15-§9.26 record what each
+> stage looked like and the frame rate: 60 frames a second in §9.18, §9.21 and
+> §9.26).
 
 **On screen:** the TV shows a solid colour that **animates smoothly**. That is
 the pass/fail signal, and it is a stronger one than it looks — the colour comes
@@ -400,11 +795,11 @@ had ever logged a literal `%`.
   poll to `CMatSystemSurface::RunFrame`. Harmless; the tidy fix is
   `SetAppDrivesInput(true)` since we drive the pump ourselves.
 
-**Known cosmetic mismatch:** `GX2Framebuffer initialized (1920x1080)` but
-`GX2 device up at 1280x720`. The TV surface WHBGfx hands us is 1080p while
-`main.cpp` hardcodes 720p in the config — which is also why the vgui root panel
-comes up 1920x1080. Reconcile before laying out any real UI, or it will be
-positioned against the wrong extents.
+**Resolved (was a "known cosmetic mismatch"):** the log lines above show the
+1080p/720p disagreement of the early days. Since 2f2e863 the back buffer is
+1280x720 on every console and everything sizes itself from it
+(`HL2U_RENDER_HEIGHT`, docs/RENDERER.md §3.5), so a current log's
+`GX2Framebuffer initialized` line is not expected to read 1920x1080.
 
 ---
 
@@ -485,6 +880,7 @@ three rounds of reasoning had got wrong.
 | `FATAL - pure virtual function called` | a generated stub base is out of sync with the vendored headers — regenerate: `python tools/gen_shaderapi_stubs/gen_shaderapi_stubs.py` |
 | Crash with **no output at all**, `LR = __do_global_ctors_aux` | a global constructor allocated before tier0's allocator existed — see below |
 | Black screen, logs otherwise clean | the TV render pass is not paired — check `CGX2Framebuffer::Begin/EndFrame` |
+| 60 s stall at boot, then `Thread failed to initialize` | a lost wakeup in Cemu's `OSFastMutex`/`OSFastCond`. Fixed. If it comes back, something is waiting on a pthread condition variable again. See below |
 
 ### Global constructor ordering (a real trap on this toolchain)
 
@@ -535,6 +931,104 @@ the accessor was converted to construct-on-first-use:
 If a new crash lands in `__do_global_ctors_aux`, this is the pattern: find the
 provider and make it a function-local static.
 
+### The 60 s start-up stall (`Thread failed to initialize`)
+
+Before the fix, some Cemu launches froze for exactly 60 s inside the
+filesystem's `Init`. That is `InitAsync` starting the `IOJob` pool. The log
+then showed `Thread failed to initialize` and the launch carried on. This used
+to be written off as "a Cemu flake, relaunch". It was not random. It was a
+lost wakeup, and a few launches hung permanently instead of stalling.
+
+**Mechanism.** `CThread::Start` (`public/tier0/threadtools.inl`) creates the
+thread. It then waits up to 60 s on a stack `CThreadEvent` that the new
+thread `Set()`s once `Init()` has run. On POSIX, tier0 builds that event from
+a pthread mutex and condition variable. devkitPPC's pthreads sit on wut's
+`__syscall_*` layer, so they become `OSFastMutex` and `OSFastCond`
+(`libwut.a:wut_thread.o`).
+
+Cemu's implementation (`coreinit_Synchronization.cpp`, the same in v2.6 and
+on main) has a race between those two:
+
+- `OSFastCond_Wait` releases the mutex while holding only the scheduler
+  lock. It sets `owner = nullptr` and wakes whoever is *already* queued on
+  the mutex.
+- A contended `OSFastMutex_Lock` fails its owner CAS under a separate
+  fast-mutex spinlock. Only after that does it take the scheduler lock and
+  queue itself, and then it sleeps without checking the owner again.
+
+If the release lands in that gap, the locker sleeps on a mutex nobody holds.
+It stays asleep until someone unlocks that mutex again.
+
+In `CThread::Start` the creator holds the event mutex from
+`pthread_mutex_lock` until it enters `pthread_cond_timedwait`, a window of a
+few µs. The new thread reaches `Set()` about 8 µs after it starts running. When
+the two overlap, the new thread sleeps in `pthread_mutex_lock` and the
+creator sleeps in the cond wait. Nothing wakes either one until the 60 s
+timeout. The creator then re-locks, gives up and unlocks, which finally
+wakes the child.
+
+A timeout on an infinite wait cannot recover this way. Those waits hang for
+good: 2 of 30 launches on the pre-fix image hung, in font loading and in BSP
+loading. That they are this same race is inferred, not traced.
+
+**Caught in the act** (temporary `OSGetTime` instrumentation, 2026-09-28):
+
+```
+HL2U-DBG: ThreadProc 'IOJob0' Set() of createComplete took 60000015us (core 0)
+HL2U-DBG: Start 'IOJob0' ok=0 waiterCore=1 ... wait=60000021us | entry=+27us(core 0) beforeSet=+35us
+```
+
+The thread ran 27 µs after `pthread_create` and was in `Set()` at 35 µs.
+`Set()`, which is lock, signal and unlock, took the full 60 s.
+
+**Fix.** On `__WIIU__`, `CThreadEvent` is now backed by coreinit's native
+`OSEvent` (`OSInitEvent`/`OSSignalEvent`/`OSResetEvent`/
+`OSWaitEventWithTimeout`). That is the Win32-style event the `_WIN32` path
+already uses, and Cemu does its whole check-and-sleep under the scheduler
+lock. See the `HL2U:` comments in `tier0/threadtools.cpp` and `threadtools.h`.
+
+tier0's events were the only condition-variable users in the port's own
+code, and `pthread_cond_timedwait` is no longer linked. Fast mutexes on their
+own are safe, because lock and unlock both take the same spinlock.
+
+**One exposure remains**, and it is understood. libsupc++'s `guard.o`
+(`__cxa_guard_acquire`/`__cxa_guard_release`, the code behind thread-safe
+function-local statics) still waits with `pthread_cond_wait`, so it can still
+reach `OSFastCond_Wait`. It only waits when two threads race to run the same
+static's first initialisation. Under Cemu, that race could deadlock both
+threads for good. No such hang has been seen. The fix, if one is ever
+needed, is platform-layer `__cxa_guard_*` definitions that do not use a
+condition variable.
+
+**Measured** on the same Cemu with `background01 freeze`. Both images were
+built from 21666a2, one without the fix and one with it, and the launches
+alternated between them:
+
+| Image | Launches | 60 s stalls | Permanent hangs |
+|---|---|---|---|
+| pre-fix | 30 | 10 | 2 |
+| fixed | 30 | 0 | 0 |
+
+A 30-launch run of the pre-fix image alone, partly during a build, stalled
+0 times. The rate depends on host timing, so count many launches before
+calling a change stall-neutral.
+
+An in-process stress test did 50 000 create-thread / wait / `Set()`
+handshakes per variant per launch, with a 200 ms timeout, over 3 launches:
+
+| Variant | Handshakes | Lost wakeups |
+|---|---|---|
+| verbatim copy of the old pthread event | 150 000 | 464 |
+| `OSEvent`-backed `CThreadEvent` | 150 000 | 0 |
+
+Every lost wakeup had `Set()` blocked for the full timeout.
+
+**If it comes back:** run `nm hl2u.elf | grep pthread_cond`. Today it should
+show only `pthread_cond_wait` and `pthread_cond_broadcast`, both pulled in by
+`guard.o`. Anything that adds another pthread or `std::condition_variable`
+wait brings the race back under Cemu. Real hardware runs Nintendo's own coreinit, which
+this was never tested on.
+
 ---
 
 ## 8. Shader toolchain (independent of the port)
@@ -583,3 +1077,165 @@ cmake --build build -j8
 powerpc-eabi-nm -C build/engine_port/hl2u.elf | grep '_reg$' | sort
 powerpc-eabi-nm -C -u build/engine_port/hl2u.elf
 ```
+
+### The game modules' symbol boundary
+
+Applies to any tree that builds the game modules (see docs/ENGINE_BRINGUP.md
+§3.5, §2.5 and §2.6). `hl2u` links the localised module objects in every
+configuration since §9.13, and the `build_full` paths below are from the
+`-DHL2U_FULL_ENGINE=ON` tree, which now only adds the link probe and the
+soundsystem. `game/client` and `game/server` are two different
+programs that share source text, and the only thing keeping their 1789
+identically spelled symbols apart is that each archive is partially linked
+and then localised against an exports file. `nilusr_datacache`,
+`nilusr_studiorender` and `nilusr_vphysics` (§2.6) are localised the exact
+same way, against their own exports files. Nothing about any of this is
+visible in a successful build: if the localisation silently stops working —
+an objcopy flag that no longer means what it did, an exports file that ends
+up with no parsable names in it (binutils ignores `--keep-global-symbols`
+outright when the list is empty), a target that gets linked as an archive
+again — the build still succeeds and the collisions come back as whichever
+definition the linker happened to see first.
+
+So check the boundary directly. For each of `nilusr_game_client`,
+`nilusr_game_server`, `nilusr_datacache`, `nilusr_studiorender` and
+`nilusr_vphysics`:
+
+```sh
+powerpc-eabi-nm --extern-only --defined-only build_full/engine_port/<name>_module.o \
+    | awk '$2 ~ /^[TDBR]$/'
+```
+
+**It must print nothing that `engine_port/linkprobe/<name>_exports.txt` does
+not list.** All five exports files are empty of real names today, so all
+five commands must print nothing at all.
+
+One more module object, `nilusr_datacache_hl2u_module.o`, is the one hl2u
+links (in every configuration since docs/ENGINE_BRINGUP.md §9.8; build it in
+`build/` too). It is `nilusr_datacache` localised against
+`nilusr_datacache_hl2u_exports.txt`, which lists five names on purpose - the
+`studiohdr_t`/`virtualgroup_t` methods nothing else in hl2u defines until
+`nilusr_engine` is linked. The same command must print exactly those five
+and nothing else.
+
+The `awk` filter is not optional, and dropping it produces a check that
+fails on every single run regardless of whether the boundary holds:
+measured directly, `nilusr_game_client_module.o` alone prints 8057 defined
+externals with no filter (4465 `W` + 3592 `V`, zero `T`/`D`/`B`/`R`), and
+`nilusr_datacache_module.o` prints 175 (102 `W` + 73 `V`) the same way.
+These are weak/COMDAT symbols — template instantiations, RTTI, vtables for
+classes with no out-of-line key function — and `objcopy
+--keep-global-symbols` does not touch them (docs/ENGINE_BRINGUP.md §2.6:
+localising them anyway is exactly what broke cross-module COMDAT folding
+the first time this was tried, so as of §2.6 it deliberately does not).
+Each module gets its own copy of each one, the same way it would as a
+separate DLL on PC, and route A's spike already measured the client
+archive's own count of these (~8019, in docs/ENGINE_BRINGUP.md §3.5) and
+called them un-exportable in that dynamic-module design too. A weak/COMDAT
+symbol showing up in the unfiltered listing is expected and is not a
+boundary leak; the type column (`nm`'s second field: `T`/`D`/`B`/`R` are
+strong and externally binding, `W`/`V` are weak and yield to a strong
+definition elsewhere without ever causing a link error) is what actually
+distinguishes a real export from routine vague linkage, and the pass
+criterion above is stated in exactly those terms.
+
+A **strong** name appearing here is not necessarily a bug, but it is always
+a change of boundary: add it to the exports file with a comment saying which
+module needs it and why nothing else can provide it, or find the shared
+`public/` source that should have been compiled once instead — that is what
+every export measured so far has turned out to be.
+
+### Interface version-string collisions
+
+See docs/ENGINE_BRINGUP.md §3.4. `EXPOSE_SINGLE_INTERFACE_GLOBALVAR` and
+`EXPOSE_INTERFACE` each create a file-local static `InterfaceReg` whose
+constructor registers a `(version string, factory)` pair on one process-wide
+list (there is only one `tier1/interface.cpp` in this image, so only one
+`InterfaceReg::s_pInterfaceRegs` — see README.md's porting notes). If two
+translation units register the *same* version string, `CreateInterface`
+silently returns whichever constructor ran first, decided by static-init
+order rather than by which module actually asked. This is the one failure in
+this section that a passing build cannot rule out: the `InterfaceReg`
+objects are file-local statics, so there are no duplicate *symbols*, and the
+`powerpc-eabi-nm ... | grep '_reg$'` check two commands up the file — which
+lists registration symbols — does not catch it either, because those symbol
+names are unique per translation unit even when the *string arguments* they
+register collide. The build links, the binary runs, and an interface
+silently resolves to the wrong implementation.
+
+```sh
+python tools/interface_audit.py build/engine_port/hl2u.elf
+python tools/interface_audit.py build_full/engine_port/hl2u.elf  # if it exists
+```
+
+**A pass prints `interface_audit: PASS` and exits 0.** A failure prints
+`interface_audit: FAIL` and, for each colliding version string, both
+registrants — the file (or archive member) and the enclosing function or
+section — and exits 1.
+
+On a `-DHL2U_FULL_ENGINE=ON` tree, also check the archives that get
+`--whole-archive`d onto `hl2u`'s link line before they are actually linked,
+since a whole-archived library contributes every member regardless of
+whether anything references it by symbol:
+
+```sh
+python tools/interface_audit.py build_full/engine_port/lib{hl2u_platform,nilusr_soundemitter,nilusr_filesystem,nilusr_materialsystem,nilusr_shaderapiwiiu,nilusr_shaderwiiu,nilusr_vstdlib,nilusr_vgui2,nilusr_vguimatsurface,nilusr_gameui,nilusr_engine}.a
+```
+
+This does not by itself prove `hl2u.elf` is clean: a version string can
+collide between one of these archives and an object that is not itself
+whole-archived (the port's own `src/engine/*.o`, or `nilusr_engine_bootstrap`
+— see docs/ENGINE_BRINGUP.md §3.4's table), and such a collision will not
+show up until that combination is actually on `hl2u`'s link line. Running the
+tool against `hl2u.elf` once that link line exists is what closes the gap;
+until then, list the specific objects on both sides of a suspected collision
+(as docs/ENGINE_BRINGUP.md §3.4 does) as extra arguments.
+
+Also check `nilusr_game_client`/`nilusr_game_server` directly once
+`hl2u_linkprobe` (or anything else) links them. They are not on the
+`--whole-archive` list above — §2.6/§3.5 turned each into a partial-linked,
+localised `_module.o` instead of a raw archive — but that only hides their
+symbols from the *linker*, not their string registrations from each other:
+
+```sh
+python tools/interface_audit.py build_full/engine_port/nilusr_game_client_module.o \
+                                 build_full/engine_port/nilusr_game_server_module.o
+```
+
+docs/ENGINE_BRINGUP.md §3.6 worked this exact case: `game/shared` files
+compiled once per module (`GAME_DLL`/`CLIENT_DLL`), or a client file and a
+server file that happen to share a version string by design, register the
+same string twice with no module boundary to separate them, the same way
+§3.1's 1789 *symbols* did before B2 — except `InterfaceReg`'s registration
+list has no B2, because it is a runtime list operation, not a link-time
+symbol, and localising a module's symbols does nothing to what its static
+constructors push onto the one shared `s_pInterfaceRegs`. The fix that
+landed for `GameMovement001` (`hl_gamemovement.cpp`) and `IEffects001`
+(`EffectsServer.cpp`/`EffectsClient.cpp`) suffixes the registered string
+per module — `"_client"`/`"_server"`, gated the same way the rest of
+`game/shared` already gates on `CLIENT_DLL` — rather than touching
+`EXPOSE_SINGLE_INTERFACE_GLOBALVAR` itself, which stays plain for every
+interface a real module boundary looks up by its canonical name. The next
+collision of this exact shape gets the same four-line treatment at its own
+registration site; see §3.6 for the options that were rejected and why.
+
+**`ServerGameTags001` used to be a standing exception here; it no longer
+is.** `game/server/gameinterface.h` called `EXPOSE_SINGLE_INTERFACE` at file
+scope in a *header* rather than in `gameinterface.cpp`, so every one of the
+eight `game/server` translation units that includes it compiled its own
+copy — real, verified two independent ways in §3.6 (the linked EXEC scan and
+the unlinked-archive REL scan agreed on all eight object files), and already
+true per-DLL on PC, not something the single-image build introduced. A
+`FAIL` that is always `FAIL` for a known reason has no teeth — it trains
+whoever runs this check to skim past the output, which is how the next real
+collision gets missed — so it was fixed rather than left standing: the
+`EXPOSE_SINGLE_INTERFACE(...)` line moved to `gameinterface.cpp`, next to
+`CServerGameTags::GetTaggedConVarList`, leaving the class declaration (which
+nothing outside those two files ever referenced) in the header. Both example
+commands above — `hl2u_linkprobe.elf` and the two `_module.o` files together
+— now print `interface_audit: PASS`. If either fails again, that is a new
+collision, not this one recurring; see docs/ENGINE_BRINGUP.md §3.6 for the
+full before/after and why the fix was safe to make (nothing else in the
+vendored tree names `CServerGameTags`, and the engine's own lookup —
+`engine/sys_dll.cpp:1201` — only ever used the abstract interface and the
+version string, never the concrete class).

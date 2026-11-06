@@ -32,6 +32,17 @@ namespace gx2
         //     ARGB rather than the BGRA every PC build assumes, so the colour
         //     stream takes no swap and a .yzwx component select instead.
         //--------------------------------------------------------------------
+        // Position only: the shader derives everything from it.
+        const ProgramAttrib_t kAttribsPos[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
         const ProgramAttrib_t kAttribsPosCol[] =
         {
             {
@@ -131,7 +142,7 @@ namespace gx2
                 GX2_ENDIAN_SWAP_8_IN_32,
             },
             {
-                "aLightmapCoord", 0, VTX_OFFSET_TEXCOORD + 8,
+                "aLightmapCoord", 0, VTX_OFFSET_TEXCOORD1,
                 GX2_ATTRIB_FORMAT_FLOAT_32_32,
                 GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
                 GX2_ENDIAN_SWAP_8_IN_32,
@@ -262,6 +273,321 @@ namespace gx2
             },
         };
 
+        // HL2U: the three model tables above plus the tangent, for the
+        // bump-mapped VertexLitGeneric programs (vertexlitbump*.vsh), whose
+        // tangent location follows the bone attributes.
+        const ProgramAttrib_t kAttribsPosNrmUvColTan[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                // HL2U: tangent S and the binormal sign, the 4D user data
+                // studiorender writes for a bumped material
+                // (VERTEX_USERDATA_SIZE( 4 )). Floats, so the swap applies.
+                "aTangent", 0, VTX_OFFSET_USER_DATA,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
+        const ProgramAttrib_t kAttribsPosNrmUvColBoneTan[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                // Bytes, so no endian swap and a straight component order.
+                "aBoneIndex", 0, VTX_OFFSET_BONE_INDEX,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                // HL2U: tangent S and the binormal sign, the 4D user data
+                // studiorender writes for a bumped material
+                // (VERTEX_USERDATA_SIZE( 4 )). Floats, so the swap applies.
+                "aTangent", 0, VTX_OFFSET_USER_DATA,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
+        const ProgramAttrib_t kAttribsPosNrmUvColBoneWeightTan[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                // Bytes, so no endian swap and a straight component order.
+                "aBoneIndex", 0, VTX_OFFSET_BONE_INDEX,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                // Floats, so the swap applies. The unused components read 0
+                // and 1 rather than whatever the vertex happens to hold.
+                "aBoneWeight", 0, VTX_OFFSET_BONE_WEIGHT,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                // HL2U: tangent S and the binormal sign, the 4D user data
+                // studiorender writes for a bumped material
+                // (VERTEX_USERDATA_SIZE( 4 )). Floats, so the swap applies.
+                "aTangent", 0, VTX_OFFSET_USER_DATA,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
+        // HL2U: cheap Water (watercheap.vsh): position, normal, the normal
+        // map's texcoord and the brush tangents S and T, which the engine
+        // writes for a material with MATERIAL_VAR2_NEEDS_TANGENT_SPACES
+        // (matsys_interface.cpp). Floats, so the swap applies; w reads 0 so
+        // the vertex half can dot them against the model rows as vectors.
+        const ProgramAttrib_t kAttribsPosNrmUvTanST[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTangentS", 0, VTX_OFFSET_TANGENT_S,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTangentT", 0, VTX_OFFSET_TANGENT_T,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
+        // EyeGlint: clip-space position and three texture coordinate sets,
+        // the last a float3 (the glint colour). Slot 2 is 12 bytes wide, which
+        // is why the superset vertex pads its texcoord block (gx2_mesh.h).
+        const ProgramAttrib_t kAttribsEyeGlint[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord0", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord1", 0, VTX_OFFSET_TEXCOORD1,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord2", 0, VTX_OFFSET_TEXCOORD2,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
+        // SpriteCard's particle vertex: position, colour, and texcoord slots
+        // 0..3 (plus 4 for $addbasetexture2). Slot 3 is the corner id, two
+        // floats; the rest are four. The slots overlay other fields of the
+        // superset vertex (gx2_mesh.h).
+        const ProgramAttrib_t kAttribsSpriteCard[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                "aTC0", 0, VTX_OFFSET_TEXCOORD0,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC1", 0, VTX_OFFSET_TEXCOORD1,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC2", 0, VTX_OFFSET_TEXCOORD2,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC3", 0, VTX_OFFSET_TEXCOORD3,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC4", 0, VTX_OFFSET_TEXCOORD4,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
+        // The dual-sequence card: slots 5, 6 and 7 instead of 4.
+        const ProgramAttrib_t kAttribsSpriteCardDual[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                "aTC0", 0, VTX_OFFSET_TEXCOORD0,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC1", 0, VTX_OFFSET_TEXCOORD1,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC2", 0, VTX_OFFSET_TEXCOORD2,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC3", 0, VTX_OFFSET_TEXCOORD3,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC5", 0, VTX_OFFSET_TEXCOORD5,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC6", 0, VTX_OFFSET_TEXCOORD6,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC7", 0, VTX_OFFSET_TEXCOORD7,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
         //--------------------------------------------------------------------
         // The registry.
         //
@@ -316,6 +642,51 @@ namespace gx2
             // the eye, both of which it already had.
             { "wiiu_vertexlit_vs", 1, 0, BUILTIN_SHADER_VERTEXLIT_ENVMAP,
               kAttribsPosNrmUvCol, 4 },
+            // HL2U: static 2 is $bumpmap, static 3 $bumpmap with $envmap
+            // (Valve's bump path, CUBEMAP 0 / 1), in each skinning combo.
+            // Above the kAnyStaticIndex rows, which would otherwise answer.
+            { "wiiu_vertexlit_vs", 2, 0, BUILTIN_SHADER_VERTEXLIT_BUMP,
+              kAttribsPosNrmUvColTan, 5 },
+            { "wiiu_vertexlit_vs", 2, 1, BUILTIN_SHADER_VERTEXLIT_BUMP_SKINNED,
+              kAttribsPosNrmUvColBoneTan, 6 },
+            { "wiiu_vertexlit_vs", 2, 2, BUILTIN_SHADER_VERTEXLIT_BUMP_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeightTan, 7 },
+            { "wiiu_vertexlit_vs", 2, 3, BUILTIN_SHADER_VERTEXLIT_BUMP_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeightTan, 7 },
+            { "wiiu_vertexlit_vs", 3, 0, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP,
+              kAttribsPosNrmUvColTan, 5 },
+            { "wiiu_vertexlit_vs", 3, 1, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_SKINNED,
+              kAttribsPosNrmUvColBoneTan, 6 },
+            { "wiiu_vertexlit_vs", 3, 2, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeightTan, 7 },
+            { "wiiu_vertexlit_vs", 3, 3, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeightTan, 7 },
+            // HL2U: static 4 is the flashlight pass (Valve's FLASHLIGHT combo),
+            // in each skinning combo.
+            { "wiiu_vertexlit_vs", 4, 0, BUILTIN_SHADER_VL_FLASHLIGHT,
+              kAttribsPosNrmUvCol, 4 },
+            { "wiiu_vertexlit_vs", 4, 1, BUILTIN_SHADER_VL_FLASHLIGHT_SKINNED,
+              kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_vertexlit_vs", 4, 2, BUILTIN_SHADER_VL_FLASHLIGHT_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_vertexlit_vs", 4, 3, BUILTIN_SHADER_VL_FLASHLIGHT_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeight, 6 },
+            // HL2U: the world flashlight pass (lightmappedgeneric_flashlight_vs20);
+            // static 1 is WORLDVERTEXTRANSITION. Position, normal, base UV
+            // and the colour (whose alpha is the WVT blend).
+            { "wiiu_lmflashlight_vs", 0, kAnyDynamicIndex, BUILTIN_SHADER_LM_FLASHLIGHT,
+              kAttribsPosNrmUvCol, 4 },
+            { "wiiu_lmflashlight_vs", 1, kAnyDynamicIndex, BUILTIN_SHADER_LM_FLASHLIGHT_WVT,
+              kAttribsPosNrmUvCol, 4 },
+            // HL2U: cheap Water; static index FRESNEL + 2 * MULTITEXTURE.
+            { "wiiu_watercheap_vs", 0, kAnyDynamicIndex, BUILTIN_SHADER_WATERCHEAP,
+              kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_watercheap_vs", 1, kAnyDynamicIndex, BUILTIN_SHADER_WATERCHEAP_FRESNEL,
+              kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_watercheap_vs", 2, kAnyDynamicIndex, BUILTIN_SHADER_WATERCHEAP_MULTITEXTURE,
+              kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_watercheap_vs", 3, kAnyDynamicIndex,
+              BUILTIN_SHADER_WATERCHEAP_FRESNEL_MULTITEXTURE, kAttribsPosNrmUvTanST, 5 },
             { "wiiu_vertexlit_vs", kAnyStaticIndex, 1,
               BUILTIN_SHADER_VERTEXLIT_SKINNED, kAttribsPosNrmUvColBone, 5 },
             // Two and three bones share one program: the weighted shader
@@ -325,6 +696,204 @@ namespace gx2
               BUILTIN_SHADER_VERTEXLIT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
             { "wiiu_vertexlit_vs", kAnyStaticIndex, 3,
               BUILTIN_SHADER_VERTEXLIT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+
+            // ---- HL2U (R20-E): Eyes and Teeth, by skinning combo (dynamic
+            // 0 unskinned, 1 rigid, 2 and 3 weighted), as the model shader.
+            { "wiiu_eyes_vs", kAnyStaticIndex, 0,
+              BUILTIN_SHADER_EYES, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_eyes_vs", kAnyStaticIndex, 1,
+              BUILTIN_SHADER_EYES_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_eyes_vs", kAnyStaticIndex, 2,
+              BUILTIN_SHADER_EYES_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_eyes_vs", kAnyStaticIndex, 3,
+              BUILTIN_SHADER_EYES_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_teeth_vs", kAnyStaticIndex, 0,
+              BUILTIN_SHADER_TEETH, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_teeth_vs", kAnyStaticIndex, 1,
+              BUILTIN_SHADER_TEETH_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_teeth_vs", kAnyStaticIndex, 2,
+              BUILTIN_SHADER_TEETH_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_teeth_vs", kAnyStaticIndex, 3,
+              BUILTIN_SHADER_TEETH_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_eyerefract_vs", kAnyStaticIndex, 0,
+              BUILTIN_SHADER_EYEREFRACT, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_eyerefract_vs", kAnyStaticIndex, 1,
+              BUILTIN_SHADER_EYEREFRACT_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_eyerefract_vs", kAnyStaticIndex, 2,
+              BUILTIN_SHADER_EYEREFRACT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_eyerefract_vs", kAnyStaticIndex, 3,
+              BUILTIN_SHADER_EYEREFRACT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+
+            // ---- HL2U (R15-S): the engine's own materials' shaders ----------
+
+            // Clip-space position + colour, no transform: what
+            // BufferClearObeyStencil's full-screen quad is drawn with.
+            { "wiiu_clipspace_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_POS_COL, kAttribsPosCol, 2 },
+
+            // The blob shadow, and the procedural eye glint.
+            { "wiiu_shadow_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_SHADOW, kAttribsPosUvCol, 3 },
+            { "wiiu_eyeglint_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_EYEGLINT, kAttribsEyeGlint, 4 },
+
+            // ShadowBuild, by skinning combo like the model shader: dynamic 0
+            // unskinned, 1 rigid, 2 and 3 weighted (three bones is the
+            // two-bone case with a derived third weight of zero).
+            { "wiiu_shadowbuild_vs", kAnyStaticIndex, 0,
+              BUILTIN_SHADER_SHADOWBUILD, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_shadowbuild_vs", kAnyStaticIndex, 1,
+              BUILTIN_SHADER_SHADOWBUILD_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_shadowbuild_vs", kAnyStaticIndex, 2,
+              BUILTIN_SHADER_SHADOWBUILD_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_shadowbuild_vs", kAnyStaticIndex, 3,
+              BUILTIN_SHADER_SHADOWBUILD_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+
+            // HL2U: ShadowModel, the same skinning combos and attribute tables.
+            { "wiiu_shadowmodel_vs", kAnyStaticIndex, 0,
+              BUILTIN_SHADER_SHADOWMODEL, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_shadowmodel_vs", kAnyStaticIndex, 1,
+              BUILTIN_SHADER_SHADOWMODEL_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_shadowmodel_vs", kAnyStaticIndex, 2,
+              BUILTIN_SHADER_SHADOWMODEL_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_shadowmodel_vs", kAnyStaticIndex, 3,
+              BUILTIN_SHADER_SHADOWMODEL_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+
+            // DepthWrite. Static 0 is the plain depth pass, static 1 is
+            // $color_depth (depth written as colour); each in the same four
+            // skinning combos.
+            { "wiiu_depthwrite_vs", 0, 0,
+              BUILTIN_SHADER_DEPTHWRITE, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_depthwrite_vs", 0, 1,
+              BUILTIN_SHADER_DEPTHWRITE_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_depthwrite_vs", 0, 2,
+              BUILTIN_SHADER_DEPTHWRITE_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_depthwrite_vs", 0, 3,
+              BUILTIN_SHADER_DEPTHWRITE_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_depthwrite_vs", 1, 0,
+              BUILTIN_SHADER_DEPTHWRITE_COLOR, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_depthwrite_vs", 1, 1,
+              BUILTIN_SHADER_DEPTHWRITE_COLOR_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_depthwrite_vs", 1, 2,
+              BUILTIN_SHADER_DEPTHWRITE_COLOR_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_depthwrite_vs", 1, 3,
+              BUILTIN_SHADER_DEPTHWRITE_COLOR_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+
+            // The diagnostic overlays (DebugLuxels, Fillrate, DebugDepth).
+            { "wiiu_debugluxel_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_DEBUGLUXEL, kAttribsPosUv2Col, 4 },
+            { "wiiu_fillrate_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_FILLRATE, kAttribsPosCol, 2 },
+            { "wiiu_debugdepth_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_DEBUGDEPTH, kAttribsPosCol, 2 },
+
+            // Sprite: static 0 reads the vertex colour, static 1 substitutes
+            // white (the same two attribute tables as wiiu_textured_vs).
+            { "wiiu_sprite_vs", 0, kAnyDynamicIndex,
+              BUILTIN_SHADER_SPRITE, kAttribsPosUvCol, 3 },
+            { "wiiu_sprite_vs", 1, kAnyDynamicIndex,
+              BUILTIN_SHADER_SPRITE, kAttribsPosUvWhite, 3 },
+
+            // Cable: position, two texcoord sets, colour - the lightmapped
+            // surface's table.
+            { "wiiu_cable_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_CABLE, kAttribsPosUv2Col, 4 },
+
+            // WindowImposter: position only.
+            { "wiiu_windowimposter_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_WINDOWIMPOSTER, kAttribsPos, 1 },
+
+            // ParticleSphere: position, bump texcoord, ambient colour.
+            { "wiiu_particlesphere_vs", kAnyStaticIndex, kAnyDynamicIndex,
+              BUILTIN_SHADER_PARTICLESPHERE, kAttribsPosUvCol, 3 },
+
+            // The screen-space effects. The static index of wiiu_ssfx_vs picks
+            // the pixel program (the order is SSFXProgram_t in
+            // wiiu_screenspace.cpp); the intro effect's mode is the dynamic
+            // index of its own name.
+            { "wiiu_ssfx_vs", 0, kAnyDynamicIndex,
+              BUILTIN_SHADER_SS_BLOOMADD, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 1, kAnyDynamicIndex,
+              BUILTIN_SHADER_SS_COPY, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 2, kAnyDynamicIndex,
+              BUILTIN_SHADER_SS_CONSTANT, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 3, kAnyDynamicIndex,
+              BUILTIN_SHADER_SS_LUMCOMPARE, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 4, kAnyDynamicIndex,
+              BUILTIN_SHADER_SS_DOWNSAMPLE_NOHDR, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 5, kAnyDynamicIndex,
+              BUILTIN_SHADER_SS_DOWNSAMPLE_AVG, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 6, kAnyDynamicIndex,
+              BUILTIN_SHADER_SS_BLUR, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 7, kAnyDynamicIndex,
+              BUILTIN_SHADER_SS_ENGINE_POST, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 8, kAnyDynamicIndex,
+              BUILTIN_SHADER_SS_FLOATCOMBINE, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 9, kAnyDynamicIndex,
+              BUILTIN_SHADER_SS_MOTION1, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 10, kAnyDynamicIndex,
+              BUILTIN_SHADER_SS_MOTION2, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 11, kAnyDynamicIndex,
+              BUILTIN_SHADER_SS_MOTION3, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_intro_vs", kAnyStaticIndex, 0,
+              BUILTIN_SHADER_SS_INTRO0, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_intro_vs", kAnyStaticIndex, 1,
+              BUILTIN_SHADER_SS_INTRO1, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_intro_vs", kAnyStaticIndex, 2,
+              BUILTIN_SHADER_SS_INTRO2, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_intro_vs", kAnyStaticIndex, 3,
+              BUILTIN_SHADER_SS_INTRO3, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_intro_vs", kAnyStaticIndex, 4,
+              BUILTIN_SHADER_SS_INTRO4, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_intro_vs", kAnyStaticIndex, 5,
+              BUILTIN_SHADER_SS_INTRO5, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_intro_vs", kAnyStaticIndex, 6,
+              BUILTIN_SHADER_SS_INTRO6, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_intro_vs", kAnyStaticIndex, 7,
+              BUILTIN_SHADER_SS_INTRO7, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_intro_vs", kAnyStaticIndex, 8,
+              BUILTIN_SHADER_SS_INTRO8, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_intro_vs", kAnyStaticIndex, 9,
+              BUILTIN_SHADER_SS_INTRO6, kAttribsPosUvCol, 3 },
+
+            // SpriteCard. Static index = the pixel variant (0 anim, 1 plain,
+            // 2 anim+self, 3 self, 4 anim+add2, 5 dual+anim, 6 dual+anim+self),
+            // dynamic index = the orientation (0 camera-facing, 1 about z,
+            // 2 flat); the dual-sequence variants have the one orientation.
+            { "wiiu_spritecard_vs", 0, 0,
+              BUILTIN_SHADER_SC_ANIM_0, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 0, 1,
+              BUILTIN_SHADER_SC_ANIM_1, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 0, 2,
+              BUILTIN_SHADER_SC_ANIM_2, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 1, 0,
+              BUILTIN_SHADER_SC_PLAIN_0, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 1, 1,
+              BUILTIN_SHADER_SC_PLAIN_1, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 1, 2,
+              BUILTIN_SHADER_SC_PLAIN_2, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 2, 0,
+              BUILTIN_SHADER_SC_ANIMSELF_0, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 2, 1,
+              BUILTIN_SHADER_SC_ANIMSELF_1, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 2, 2,
+              BUILTIN_SHADER_SC_ANIMSELF_2, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 3, 0,
+              BUILTIN_SHADER_SC_SELF_0, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 3, 1,
+              BUILTIN_SHADER_SC_SELF_1, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 3, 2,
+              BUILTIN_SHADER_SC_SELF_2, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 4, 0,
+              BUILTIN_SHADER_SC_ANIMADD2_0, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 4, 1,
+              BUILTIN_SHADER_SC_ANIMADD2_1, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 4, 2,
+              BUILTIN_SHADER_SC_ANIMADD2_2, kAttribsSpriteCard, 7 },
+            { "wiiu_spritecard_vs", 5, kAnyDynamicIndex,
+              BUILTIN_SHADER_SC_DUALANIM, kAttribsSpriteCardDual, 9 },
+            { "wiiu_spritecard_vs", 6, kAnyDynamicIndex,
+              BUILTIN_SHADER_SC_DUALANIMSELF, kAttribsSpriteCardDual, 9 },
         };
 
         const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));

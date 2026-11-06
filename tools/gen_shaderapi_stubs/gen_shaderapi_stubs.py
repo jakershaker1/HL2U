@@ -60,7 +60,7 @@ INTERFACE_HEADERS = [
     'materialsystem/imaterialsystemhardwareconfig.h',
     'materialsystem/imesh.h',
     'shaderapi/ishaderapi.h',
-    'shaderapi/ishaderdevice.h',
+    'shaderapi/IShaderDevice.h',
     'shaderapi/ishaderdynamic.h',
     'shaderapi/ishadershadow.h',
 ]

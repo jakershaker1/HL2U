@@ -15,10 +15,20 @@
 #include "fmtstr.h"
 #include "master.h"
 
+#if defined( __WIIU__ )
+// HL2U: the port's log (engine_port/include/platform_wiiu.h): OSReport, UDP and
+// the SD card log, bypassing the engine's spew. Breadcrumbs for the socket
+// bring-up, which is where the first hardware run stopped. A line that starts
+// "HL2U: net" is also fsync'd to the SD log at once.
+#include <fcntl.h>
+extern "C" void HL2U_LogPrintf( const char *pszFormat, ... );
+#define HL2U_NET_LOG( ... ) HL2U_LogPrintf( __VA_ARGS__ )
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
-#define NET_COMPRESSION_STACKBUF_SIZE 4096 
+#define NET_COMPRESSION_STACKBUF_SIZE 4096
 
 static ConVar net_showudp_wire( "net_showudp_wire", "0", 0, "Show incoming packet information" );
 
@@ -485,16 +495,22 @@ int NET_OpenSocket ( const char *net_interface, int& port, int protocol )
 		VCR_NONPLAYBACKFN( socket (PF_INET, SOCK_DGRAM, protocol), newsocket, "socket()" );
 	}
 
+#if defined( __WIIU__ )
+	HL2U_NET_LOG( "HL2U: net: NET_OpenSocket(%s, port %d, protocol %d) socket() -> %d (errno %d)\n",
+		( net_interface && net_interface[0] ) ? net_interface : "<any>", port, protocol, newsocket,
+		newsocket == -1 ? errno : 0 );
+#endif
+
 	if ( newsocket == -1 )
 	{
-		NET_GetLastError(); 
+		NET_GetLastError();
 		if ( net_error != WSAEAFNOSUPPORT )
 			Msg ("WARNING: NET_OpenSockett: socket failed: %s", NET_ErrorString(net_error));
 
 		return 0;
 	}
 
-	
+
 	opt =  1; // make it non-blocking
 	int ret;
 	VCR_NONPLAYBACKFN( ioctlsocket (newsocket, FIONBIO, (unsigned long*)&opt), ret, "ioctlsocket" );
@@ -503,7 +519,28 @@ int NET_OpenSocket ( const char *net_interface, int& port, int protocol )
 		NET_GetLastError();
 		Msg ("WARNING: NET_OpenSocket: ioctl FIONBIO: %s\n", NET_ErrorString(net_error) );
 	}
-	
+
+#if defined( __WIIU__ )
+	// HL2U: everything below NET_GetPacket assumes recvfrom returns at once
+	// when nothing is queued; a blocking socket would park the main thread in
+	// it forever. wut's ioctl(FIONBIO) goes through fcntl(F_SETFL, O_NONBLOCK);
+	// read the flag back, and if it did not take, set nsysnet's own
+	// non-blocking option directly.
+	{
+		const int nFlags = fcntl( newsocket, F_GETFL, 0 );
+		bool bNonBlocking = nFlags != -1 && ( nFlags & O_NONBLOCK );
+		if ( !bNonBlocking )
+		{
+			int nbio = 1;
+			const int nbioRet = setsockopt( newsocket, SOL_SOCKET, SO_NBIO, (char *)&nbio, sizeof( nbio ) );
+			HL2U_NET_LOG( "HL2U: net: FIONBIO did not stick (ioctl %d, F_GETFL 0x%x); setsockopt SO_NBIO -> %d (errno %d)\n",
+				ret, nFlags, nbioRet, nbioRet == -1 ? errno : 0 );
+			bNonBlocking = nbioRet == 0;
+		}
+		HL2U_NET_LOG( "HL2U: net: socket %d non-blocking: %s\n", newsocket, bNonBlocking ? "yes" : "NO" );
+	}
+#endif
+
 	if ( protocol == IPPROTO_TCP )
 	{
 		if ( !IsX360() ) // SO_KEEPALIVE unsupported on the 360
@@ -582,22 +619,41 @@ int NET_OpenSocket ( const char *net_interface, int& port, int protocol )
 		bFirst = false;
 	}
 
+#if defined( __WIIU__ )
+	HL2U_NET_LOG( "HL2U: net: socket %d default SO_RCVBUF %u bytes, asking for %d\n",
+		newsocket, opt, net_udp_rcvbuf.GetInt() );
+#endif
+
 	opt = net_udp_rcvbuf.GetInt(); // set UDP receive buffer size
 	VCR_NONPLAYBACKFN( setsockopt(newsocket, SOL_SOCKET, SO_RCVBUF, (char *)&opt, sizeof(opt)), ret, "setsockopt" );
 	if (ret == -1)
 	{
-		NET_GetLastError();		
+		NET_GetLastError();
 		Msg ("WARNING: NET_OpenSocket: setsockopt SO_RCVBUF: %s\n", NET_ErrorString(net_error));
+#if defined( __WIIU__ )
+		// HL2U: the console's nsysnet refuses net_udp_rcvbuf's 128 KiB with
+		// EINVAL (Cemu accepts it). Returning here failed both of NET_Init's
+		// attempts at the client socket, and OpenSocketInternal's Sys_Exit
+		// then froze the console - the first hardware hang. The buffer size is
+		// a tuning knob, not a requirement: keep the stack's default.
+		HL2U_NET_LOG( "HL2U: net: socket %d keeps its default SO_RCVBUF (non-fatal on Wii U)\n", newsocket );
+#else
 		return 0;
+#endif
 	}
 
 	opt = net_udp_rcvbuf.GetInt(); // set UDP send buffer size
 	VCR_NONPLAYBACKFN( setsockopt(newsocket, SOL_SOCKET, SO_SNDBUF, (char *)&opt, sizeof(opt)), ret, "setsockopt" );
 	if (ret == -1)
 	{
-		NET_GetLastError();		
+		NET_GetLastError();
 		Msg ("WARNING: NET_OpenSocket: setsockopt SO_SNDBUF: %s\n", NET_ErrorString(net_error));
+#if defined( __WIIU__ )
+		// HL2U: as SO_RCVBUF above.
+		HL2U_NET_LOG( "HL2U: net: socket %d keeps its default SO_SNDBUF (non-fatal on Wii U)\n", newsocket );
+#else
 		return 0;
+#endif
 	}
 
 
@@ -693,7 +749,11 @@ int NET_OpenSocket ( const char *net_interface, int& port, int protocol )
 			Warning( "WARNING: Port %i was unavailable - bound to port %i instead\n", port - port_offset, port );
 		}
 	}
-	
+
+#if defined( __WIIU__ )
+	HL2U_NET_LOG( "HL2U: net: NET_OpenSocket -> socket %d bound (port %d, offset %d)\n", newsocket, port, port_offset );
+#endif
+
 	return newsocket;
 }
 
@@ -1412,10 +1472,27 @@ bool NET_ReceiveDatagram ( const int sock, netpacket_t * packet )
 	int				net_socket = net_sockets[packet->source].hUDP;
 
 	int ret = 0;
+#if defined( __WIIU__ )
+	// HL2U: the first recvfrom on each socket, before and after, so a blocking
+	// socket shows up as an "about to" with no "returned".
+	static bool s_bLoggedRecv[MAX_SOCKETS];
+	const bool bLogRecv = packet->source >= 0 && packet->source < MAX_SOCKETS && !s_bLoggedRecv[packet->source];
+	if ( bLogRecv )
+	{
+		HL2U_NET_LOG( "HL2U: net: first recvfrom on socket %d (source %d) ...\n", net_socket, packet->source );
+	}
+#endif
 	{
 		VPROF_BUDGET( "recvfrom", VPROF_BUDGETGROUP_OTHER_NETWORKING );
 		ret = VCRHook_recvfrom(net_socket, (char *)packet->data, NET_MAX_MESSAGE, 0, (struct sockaddr *)&from, (int *)&fromlen );
 	}
+#if defined( __WIIU__ )
+	if ( bLogRecv )
+	{
+		s_bLoggedRecv[packet->source] = true;
+		HL2U_NET_LOG( "HL2U: net: first recvfrom on socket %d returned %d (errno %d)\n", net_socket, ret, ret < 0 ? errno : 0 );
+	}
+#endif
 	if ( ret >= NET_MIN_MESSAGE )
 	{
 		packet->wiresize = ret;
@@ -2580,6 +2657,10 @@ void NET_FlushAllSockets( void )
 		if ( net_sockets[i].hUDP )
 		{
 			int bytes = 1;
+#if defined( __WIIU__ )
+			// HL2U: this loop ends only on a non-blocking socket's EWOULDBLOCK.
+			HL2U_NET_LOG( "HL2U: net: NET_FlushAllSockets draining socket %d\n", net_sockets[i].hUDP );
+#endif
 
 			// loop until no packets are pending anymore
 			while ( bytes > 0  )
@@ -2788,7 +2869,14 @@ void NET_GetLocalAddress (void)
 			buff[sizeof(buff)-1] = 0;			// Ensure that it doesn't overrun the buffer
 		}
 
+#if defined( __WIIU__ )
+		// HL2U: NET_StringToAdr resolves a name with gethostbyname (DNS).
+		HL2U_NET_LOG( "HL2U: net: NET_GetLocalAddress resolving '%s' ...\n", buff );
+#endif
 		NET_StringToAdr (buff, &net_local_adr);
+#if defined( __WIIU__ )
+		HL2U_NET_LOG( "HL2U: net: NET_GetLocalAddress -> %s\n", net_local_adr.ToString( true ) );
+#endif
 
 		int ipaddr = ( net_local_adr.ip[0] << 24 ) + 
 					 ( net_local_adr.ip[1] << 16 ) + 
@@ -3197,11 +3285,18 @@ void NET_SetMutiplayer(bool multiplayer)
 //-----------------------------------------------------------------------------
 void NET_Init( bool bIsDedicated )
 {
+#if defined( __WIIU__ )
+	HL2U_NET_LOG( "HL2U: net: NET_Init starting the queued packet thread ...\n" );
+#endif
 
 	if ( CommandLine()->FindParm( "-NoQueuedPacketThread" ) )
 		Warning( "Found -NoQueuedPacketThread, so no queued packet thread will be created.\n" );
 	else
 		g_pQueuedPackedSender->Setup();
+
+#if defined( __WIIU__ )
+	HL2U_NET_LOG( "HL2U: net: NET_Init queued packet thread up\n" );
+#endif
 
 
 	if (CommandLine()->FindParm("-nodns"))
@@ -3302,7 +3397,20 @@ void NET_Init( bool bIsDedicated )
 	const int nProtocol = X360SecureNetwork() ? IPPROTO_VDP : IPPROTO_UDP;
 
 	// open client socket for masterserver
+#if defined( __WIIU__ )
+	// HL2U: not fatal on Wii U. This socket only talks to the master server;
+	// single player runs on the loopback buffers below. Valve's flags make a
+	// failure Sys_Exit, which on the console is a frozen screen - a Wii U with
+	// no network set up must still play the game.
+	HL2U_NET_LOG( "HL2U: net: NET_Init opening the client socket ...\n" );
+	const bool bClientSocket = OpenSocketInternal( NS_CLIENT, clientport.GetInt(), PORT_SERVER, "client", nProtocol, true,
+		OSOCKET_FLAG_USE_IPNAME );
+	HL2U_NET_LOG( "HL2U: net: NET_Init client socket %s (handle %d, port %d)\n",
+		bClientSocket ? "open" : "NOT open, continuing without it",
+		net_sockets[NS_CLIENT].hUDP, net_sockets[NS_CLIENT].nPort );
+#else
 	OpenSocketInternal( NS_CLIENT, clientport.GetInt(), PORT_SERVER, "client", nProtocol, true );
+#endif
 
 	if ( bIsDedicated )
 	{
@@ -3314,6 +3422,9 @@ void NET_Init( bool bIsDedicated )
 		// set SP mode
 		NET_ConfigLoopbackBuffers( true );
 	}
+#if defined( __WIIU__ )
+	HL2U_NET_LOG( "HL2U: net: NET_Init done\n" );
+#endif
 }
 
 /*

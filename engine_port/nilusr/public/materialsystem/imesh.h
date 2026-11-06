@@ -555,6 +555,10 @@ public:
 	// in the software vertex skinner.
 	void FastVertex( const ModelVertexDX7_t &vertex );
 	void FastVertexSSE( const ModelVertexDX7_t &vertex );
+#if defined( __WIIU__ )
+	// HL2U: see the definition.
+	void HL2U_FastVertexFields( const ModelVertexDX7_t &vertex, const Vector4D *pUserData );
+#endif
 
 	// store 4 dx7 vertices fast. for special sse dx7 pipeline
 	void Fast4VerticesSSE( 
@@ -1147,12 +1151,60 @@ inline void CVertexBuilder::FastAdvanceNVertices( int n )
 
 // #ifndef COMPILER_MSVC64
 // Implement for 64-bit Windows if needed.
+#if defined( __WIIU__ )
+//-----------------------------------------------------------------------------
+// HL2U: the FastVertex family copies a whole ModelVertexDX7_t/DX8_t over the
+// vertex, which is only right when the buffer's layout IS that struct
+// (position, bone weights, bone indices, normal, colour, texcoord[, userdata],
+// packed) - true of D3D's software-skinning formats, not of the GX2 backend's
+// one fixed layout (shaderapiwiiu/gx2_mesh.h). Copied whole, studiorender's
+// software-skinned vertices (every flexed face, eyeball and mouth) got their
+// bone weights where the normal lives, the normal in the colour and the
+// tangent in the texture coordinate. So on this platform each field goes to
+// wherever the locked VertexDesc_t says that field is.
+//-----------------------------------------------------------------------------
+inline void CVertexBuilder::HL2U_FastVertexFields( const ModelVertexDX7_t &vertex, const Vector4D *pUserData )
+{
+	Assert( m_CompressionType == VERTEX_COMPRESSION_NONE );
+	Assert( m_nCurrentVertex < m_nMaxVertexCount );
+
+	unsigned char *pDst = (unsigned char *)m_pCurrPosition;
+	const unsigned char *pBase = (const unsigned char *)m_pPosition;
+
+	memcpy( pDst, &vertex.m_vecPosition, sizeof( Vector ) );
+	if ( m_VertexSize_BoneWeight )
+		memcpy( pDst + ( (const unsigned char *)m_pBoneWeight - pBase ), &vertex.m_flBoneWeights, sizeof( Vector2D ) );
+	if ( m_VertexSize_BoneMatrixIndex )
+		memcpy( pDst + ( (const unsigned char *)m_pBoneMatrixIndex - pBase ), &vertex.m_nBoneIndices, sizeof( unsigned int ) );
+	if ( m_VertexSize_Normal )
+		memcpy( pDst + ( (const unsigned char *)m_pNormal - pBase ), &vertex.m_vecNormal, sizeof( Vector ) );
+	if ( m_VertexSize_Color )
+		memcpy( pDst + ( (const unsigned char *)m_pColor - pBase ), &vertex.m_nColor, sizeof( unsigned int ) );
+	if ( m_VertexSize_TexCoord[0] )
+		memcpy( pDst + ( (const unsigned char *)m_pTexCoord[0] - pBase ), &vertex.m_vecTexCoord, sizeof( Vector2D ) );
+	if ( pUserData && m_VertexSize_UserData )
+		memcpy( pDst + ( (const unsigned char *)m_pUserData - pBase ), pUserData, sizeof( Vector4D ) );
+
+	IncrementFloatPointer( m_pCurrPosition, m_VertexSize_Position );
+}
+#endif // __WIIU__
+
 //-----------------------------------------------------------------------------
 // Fast Vertex! No need to call advance vertex, and no random access allowed
 //-----------------------------------------------------------------------------
 inline void CVertexBuilder::FastVertex( const ModelVertexDX7_t &vertex )
 {
-#if defined(__arm__) || defined(__aarch64__) || defined(PLATFORM_WINDOWS_PC64)
+#if defined( __WIIU__ )
+	HL2U_FastVertexFields( vertex, NULL );	// HL2U
+	return;
+#endif
+// HL2U: Espresso joins the ARM branch here. The #else path below is x86 MMX
+// inline asm; -fsyntax-only accepts it but the assembler does not
+// ("unrecognized opcode: movntq"). FastVertexSSE's own GNUC path is
+// _mm_load_ps/_mm_stream_ps, which devkitPPC's xmmintrin.h shim implements
+// for PowerPC - the same route upstream's ARM port took.
+// (devkitPPC predefines __PPC__/_ARCH_PPC, not __powerpc__.)
+#if defined(__arm__) || defined(__aarch64__) || defined(__PPC__) || defined(PLATFORM_WINDOWS_PC64)
 	FastVertexSSE( vertex );
 #else
 	Assert( m_CompressionType == VERTEX_COMPRESSION_NONE ); // FIXME: support compressed verts if needed
@@ -1217,6 +1269,10 @@ inline void CVertexBuilder::FastVertex( const ModelVertexDX7_t &vertex )
 
 inline void CVertexBuilder::FastVertexSSE( const ModelVertexDX7_t &vertex )
 {
+#if defined( __WIIU__ )
+	HL2U_FastVertexFields( vertex, NULL );	// HL2U
+	return;
+#endif
 	Assert( m_CompressionType == VERTEX_COMPRESSION_NONE ); // FIXME: support compressed verts if needed
 	Assert( m_nCurrentVertex < m_nMaxVertexCount );
 
@@ -1264,6 +1320,14 @@ inline void CVertexBuilder::Fast4VerticesSSE(
 	ModelVertexDX7_t const *vtx_c,
 	ModelVertexDX7_t const *vtx_d)
 {
+#if defined( __WIIU__ )
+	// HL2U
+	HL2U_FastVertexFields( *vtx_a, NULL );
+	HL2U_FastVertexFields( *vtx_b, NULL );
+	HL2U_FastVertexFields( *vtx_c, NULL );
+	HL2U_FastVertexFields( *vtx_d, NULL );
+	return;
+#endif
 	Assert( m_CompressionType == VERTEX_COMPRESSION_NONE ); // FIXME: support compressed verts if needed
 	Assert( m_nCurrentVertex < m_nMaxVertexCount-3 );
 
@@ -1309,7 +1373,8 @@ inline void CVertexBuilder::Fast4VerticesSSE(
 			movntps [edi + 80+96], xmm5
 
 	}
-#elif defined(__arm__) || defined(PLATFORM_WINDOWS_PC64)
+// HL2U: see the note on FastVertex above - same x86-asm-vs-assembler issue.
+#elif defined(__arm__) || defined(__PPC__) || defined(PLATFORM_WINDOWS_PC64)
 	const void *pReadA = &vtx_a;
 	const void *pReadB = &vtx_b;
 	const void *pReadC = &vtx_c;
@@ -1354,7 +1419,17 @@ inline void CVertexBuilder::Fast4VerticesSSE(
 
 inline void CVertexBuilder::FastVertex( const ModelVertexDX8_t &vertex )
 {
-#if defined(__arm__) || defined(__aarch64__) || defined(PLATFORM_WINDOWS_PC64)
+#if defined( __WIIU__ )
+	HL2U_FastVertexFields( vertex, &vertex.m_vecUserData );	// HL2U
+	return;
+#endif
+// HL2U: Espresso joins the ARM branch here. The #else path below is x86 MMX
+// inline asm; -fsyntax-only accepts it but the assembler does not
+// ("unrecognized opcode: movntq"). FastVertexSSE's own GNUC path is
+// _mm_load_ps/_mm_stream_ps, which devkitPPC's xmmintrin.h shim implements
+// for PowerPC - the same route upstream's ARM port took.
+// (devkitPPC predefines __PPC__/_ARCH_PPC, not __powerpc__.)
+#if defined(__arm__) || defined(__aarch64__) || defined(__PPC__) || defined(PLATFORM_WINDOWS_PC64)
 	FastVertexSSE( vertex );
 #else
 	Assert( m_CompressionType == VERTEX_COMPRESSION_NONE ); // FIXME: support compressed verts if needed
@@ -1427,6 +1502,10 @@ inline void CVertexBuilder::FastVertex( const ModelVertexDX8_t &vertex )
 
 inline void CVertexBuilder::FastVertexSSE( const ModelVertexDX8_t &vertex )
 {
+#if defined( __WIIU__ )
+	HL2U_FastVertexFields( vertex, &vertex.m_vecUserData );	// HL2U
+	return;
+#endif
 	Assert( m_CompressionType == VERTEX_COMPRESSION_NONE ); // FIXME: support compressed verts if needed
 	Assert( m_nCurrentVertex < m_nMaxVertexCount );
 

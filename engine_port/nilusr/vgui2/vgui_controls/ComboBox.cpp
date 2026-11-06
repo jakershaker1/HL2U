@@ -866,6 +866,34 @@ void ComboBox::OnKeyCodePressed(KeyCode code)
 }
 #endif
 
+#ifdef __WIIU__
+//-----------------------------------------------------------------------------
+// HL2U: the pad's A opens the drop-down, as it does on the 360 (above). PC
+// ComboBox only knows Enter / Alt+arrow, so A did nothing. Once the menu is
+// open it holds the key focus and takes the d-pad, A and B itself in
+// Menu::OnKeyCodeTyped; the pressed half of that same A bubbles up here from
+// the menu, and must not toggle the menu shut before the typed half has chosen
+// the item, so it is swallowed while the menu is open.
+//-----------------------------------------------------------------------------
+void ComboBox::OnKeyCodePressed(KeyCode code)
+{
+	// While the menu is open, every pad press that bubbles up from it ends here:
+	// the menu answers in OnKeyCodeTyped (d-pad moves, A chooses, B closes the
+	// menu). Letting B go on up would also cancel the dialog the combo is in
+	// (COptionsDialog turns B into Cancel).
+	if ( m_pDropDown->IsVisible() && IsJoystickCode( GetBaseButtonCode( code ) ) )
+		return;
+
+	if ( GetBaseButtonCode( code ) == KEY_XBUTTON_A )
+	{
+		DoClick();
+		return;
+	}
+
+	BaseClass::OnKeyCodePressed( code );
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: Handles up/down arrows
 //-----------------------------------------------------------------------------

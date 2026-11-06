@@ -17,7 +17,12 @@
 #define LZMA_SDK_VERSION_MAJOR MY_VER_MAJOR
 #define LZMA_SDK_VERSION_MINOR MY_VER_MINOR
 
-#if !defined( _X360 )
+// HL2U: the id is the four bytes 'L','Z','M','A' in the file, compared as a
+// native int, so its value depends on byte order and not on the console.
+// With the little-endian value on this machine no LZMA block was recognised:
+// CSceneFileCache handed every compiled scene to the choreo loader still
+// compressed (docs/ENGINE_BRINGUP.md section 9.17).
+#if !defined( _X360 ) && !defined( __WIIU__ )
 #define LZMA_ID				(('A'<<24)|('M'<<16)|('Z'<<8)|('L'))
 #else
 #define LZMA_ID				(('L'<<24)|('Z'<<16)|('M'<<8)|('A'))

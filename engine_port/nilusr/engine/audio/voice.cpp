@@ -654,6 +654,16 @@ bool Voice_Init( const char *pCodecName, int nSampleRate )
 	g_pVoiceRecord = CreateVoiceRecord_DSound( Voice_SamplesPerSec() );
 #elif defined( USE_SDL )
 	g_pVoiceRecord = CreateVoiceRecord_SDL( Voice_SamplesPerSec() );
+// HL2U: no Wii U IVoiceRecord backend (no microphone capture path in
+// engine_port/src/audio/snd_wiiu.cpp - it is a playback-only mixer, see its
+// header comment). Without this branch the platform falls through to the
+// POSIX default below, which calls CreateVoiceRecord_OpenAL() - defined in
+// voice_record_openal.cpp only under #if HAVE_OPENAL, which nothing in this
+// build ever sets, so that file compiles to nothing and the call is left
+// undefined at link time. NULL here is already a handled case: the Msg()
+// right after this chain is exactly "no capture device, no voice chat".
+#elif defined( __WIIU__ )
+	g_pVoiceRecord = NULL;
 #else
 	g_pVoiceRecord = CreateVoiceRecord_OpenAL( Voice_SamplesPerSec() );
 #endif

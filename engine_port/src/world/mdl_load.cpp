@@ -1,12 +1,13 @@
 //=============================================================================
 // mdl_load.cpp - studiomodel loading for static props.
 //
-// What this file is NOT, any more: a byteswapper. All three files are swapped
-// whole at load by StudioByteSwap (via studio_glue.cpp), so every struct read
-// below is native and reads like the PC code it came from. The port used to
-// swab each field on read - which worked, but meant nothing could hold on to a
-// header afterwards, and that is exactly what Valve's own decoder needs to do.
-// See docs/WORLD.md section 9.10.8.
+// What this file is NOT, any more: a byteswapper, or a file cache. The .mdl
+// and .vvd come from the engine's own model cache, g_pMDLCache (datacache's
+// CMDLCache), which swaps them whole with StudioByteSwap on read; the .vtx is
+// read here and swapped by the same StudioByteSwap, configured by the cache.
+// So every struct read below is native and reads like the PC code it came
+// from. See docs/WORLD.md sections 9.10.8 and 9.19, and
+// docs/ENGINE_BRINGUP.md 9.8.
 //
 // What remains here is the genuinely port-specific half: turning Valve's
 // bodypart -> model -> mesh -> stripgroup -> strip tree into GX2 meshes, and
@@ -23,18 +24,21 @@
 //
 //   2. The VVD may carry a fixup table. When it does, the vertices on disk are
 //      NOT in LOD order and have to be reassembled through the fixups before
-//      any index means anything. Models without fixups read straight through,
-//      which is why ignoring the table appears to work until it does not.
+//      any index means anything. The cache does that now - GetVertexData hands
+//      back the output of Valve's Studio_LoadVertexes, already in LOD order,
+//      with numFixups cleared - so this file no longer walks the table itself.
 //
 // See docs/WORLD.md section 8.5.
 //=============================================================================
 
 #include "mdl_load.h"
-#include "studio_glue.h"
 
 #include "studio.h"
 #include "optimize.h"
+#include "studiobyteswap.h"
 #include "filesystem.h"
+#include "datacache/imdlcache.h"
+#include "tier3/tier3.h"
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialsystem.h"
 #include "materialsystem/imesh.h"
@@ -101,45 +105,32 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
     if ( !pFileSystem )
         return NULL;
 
-    // The glue loads $includemodel skeletons and .ani blocks lazily, from deep
-    // inside virtualmodel_t where there is no filesystem argument in reach, so
-    // it has to be handed one up front. Idempotent.
-    world::SetStudioFileSystem( pFileSystem );
+    // The engine's model cache, Connected and Init'd by the main app system
+    // group. Without it there is no model path at all, so say so once per
+    // model rather than crash.
+    if ( !g_pMDLCache )
+    {
+        Warning( "HL2U: mdl: %s - no model cache (g_pMDLCache is NULL)\n", pszPath );
+        return NULL;
+    }
 
     CStudioModel *pModel = new CStudioModel;
     pModel->m_Name.Set( pszPath );
     g_Models.AddToTail( pModel );
 
     //-------------------------------------------------------------------------
-    // The three files. Derive the siblings from the .mdl path.
-    //-------------------------------------------------------------------------
-    char szBase[MAX_PATH];
-    V_strncpy( szBase, pszPath, sizeof( szBase ) );
-    V_StripExtension( szBase, szBase, sizeof( szBase ) );
-
-    char szVvd[MAX_PATH], szVtx[MAX_PATH];
-    V_snprintf( szVvd, sizeof( szVvd ), "%s.vvd", szBase );
-    V_snprintf( szVtx, sizeof( szVtx ), "%s.dx90.vtx", szBase );
-
-    // Swapped whole and up front, the same way the MDL is. Both keep the file's
-    // own offsets, so everything below walks them exactly as it did when each
-    // field was swapped on read. ReadAndSwap* reports its own failures.
-    CUtlVector< unsigned char > vvdBuf, vtxBuf;
-    if ( !ReadAndSwapVVD( pFileSystem, szVvd, vvdBuf ) )
-        return NULL;
-    if ( !ReadAndSwapVTX( pFileSystem, szVtx, vtxBuf ) )
-        return NULL;
-
-    //-------------------------------------------------------------------------
-    // The MDL, through studio_glue: read whole, run through
-    // StudioByteSwap::ByteswapMDL into native order, and kept RESIDENT.
+    // The MDL, through the cache: FindMDL for a handle (one reference, dropped
+    // in UnloadModels), then GetStudioHdr, which reads the file, swaps it
+    // whole with StudioByteSwap::ByteswapMDL (mdlcache.cpp, // HL2U:), gives an
+    // HL2-era header its studiohdr2 so it has somewhere to keep the handle,
+    // and keeps it RESIDENT in the cache's model section.
     //
-    // Resident is the point. The old path swapped fields one at a time on read
-    // and freed the buffer on the way out, which meant nothing downstream could
-    // ever look at the header again - and Valve's own decoder (bone_setup.cpp)
-    // reads the studiohdr at pose time, long after loading. Swapping the whole
-    // file once up front is what the DECLARE_BYTESWAP_DATADESC()s in studio.h
-    // exist for, and it is what makes the vendored decoder usable at all.
+    // Resident is the point, as it was with the flat cache this replaces:
+    // Valve's decoder (bone_setup.cpp) reads the studiohdr at pose time, long
+    // after loading. And loading it this way is what the engine does, so the
+    // header also carries its MDLHandle_t - which is how studiohdr_t's
+    // GetVirtualModel / GetAnimBlock find the $includemodel skeletons and .ani
+    // blocks (datacache's own definitions of those methods).
     //
     // Verified against the mounted content before relying on it: HL2 ships MDL
     // version 44 for 96% of its models against this tree's STUDIO_VERSION 49,
@@ -148,27 +139,97 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
     // the same numbers the hand-rolled reader had derived from v44 files), and
     // the studiohdr2 block that v44 lacks is guarded by studiohdr2index.
     //-------------------------------------------------------------------------
-    const studiohdr_t *pStudio = world::FindOrLoadGroupFile( pszPath );
-    if ( !pStudio )
+    pModel->m_hMDL = g_pMDLCache->FindMDL( pszPath );
+
+    const studiohdr_t *pStudio = g_pMDLCache->GetStudioHdr( pModel->m_hMDL );
+    if ( !pStudio || g_pMDLCache->IsErrorModel( pModel->m_hMDL ) )
     {
-        // FindOrLoadGroupFile has already said which of "missing", "swap
-        // failed" or "not a studiomodel" it was.
+        // A missing or unreadable .mdl is not NULL from the cache: it hands
+        // back models/error.mdl and flags the handle. For this loader that is
+        // still a failure - the old one returned NULL here, and the census
+        // counts it as one.
+        Warning( "HL2U: mdl: %s would not load%s\n", pszPath,
+                 pStudio ? " (the cache substituted models/error.mdl)" : "" );
         return NULL;
+    }
+
+    // The VVD, through the same cache. Swapped with ByteswapVVD on read
+    // (mdlcache.cpp, // HL2U:), checked against the MDL's checksum and version
+    // there, then run through Studio_LoadVertexes: the fixup table applied for
+    // LOD 0 and the vertices laid out in LOD order, which is what this file
+    // used to do by hand.
+    //
+    // This loader copies every vertex it needs into CStudioModel, and nothing
+    // else in the port reads the cache's copy - so it is flushed on the way
+    // out (the guard below) rather than kept resident alongside ours. That is
+    // what the old loader did with its transient buffer. When studiorender
+    // draws models, it will want the cache's copy kept; drop the flush then.
+    struct FlushVertexesOnExit
+    {
+        MDLHandle_t m_h;
+        ~FlushVertexesOnExit() { g_pMDLCache->Flush( m_h, MDLCACHE_FLUSH_VERTEXES ); }
+    } flushVertexes = { pModel->m_hMDL };
+
+    const vertexFileHeader_t *pVvd = g_pMDLCache->GetVertexData( pModel->m_hMDL );
+    if ( !pVvd )
+    {
+        // The cache has already said which of missing / bad id / wrong
+        // version / checksum mismatch it was.
+        Warning( "HL2U: mdl: %s has no usable .vvd\n", pszPath );
+        return NULL;
+    }
+
+    // The VTX. Not through the cache: its only .vtx consumer is
+    // GetHardwareData, which hands the file to studiorender's LoadModel and
+    // keeps studiorender's meshes, not the file - and the port draws through
+    // its own GX2 path, from the strips below. So this reads it directly and
+    // swaps it with the same vendored ByteswapVTX the cache's own .vtx path
+    // uses. The swapper is configured by CMDLCache::Init (source foreign on
+    // this host), which has necessarily run: GetStudioHdr above succeeded.
+    //
+    // ByteswapVTX keeps the file's own offsets (it memcpys first, then swaps
+    // in place at the same positions), so the buffer is walked exactly as the
+    // file is laid out.
+    char szVtx[MAX_PATH];
+    V_strncpy( szVtx, pszPath, sizeof( szVtx ) );
+    V_SetExtension( szVtx, ".dx90.vtx", sizeof( szVtx ) );
+
+    CUtlVector< unsigned char > vtxBuf;
+    {
+        CUtlBuffer raw;
+        if ( !pFileSystem->ReadFile( szVtx, "GAME", raw ) || raw.TellMaxPut() <= 0 )
+        {
+            Warning( "HL2U: studio: could not open %s\n", szVtx );
+            return NULL;
+        }
+
+        const int nRaw = raw.TellMaxPut();
+        vtxBuf.SetCount( nRaw );
+        if ( IsByteswappedAssetPlatform() )
+        {
+            if ( StudioByteSwap::ByteswapVTX( vtxBuf.Base(), raw.Base(), nRaw ) <= 0 )
+            {
+                Warning( "HL2U: studio: ByteswapVTX failed on %s\n", szVtx );
+                return NULL;
+            }
+        }
+        else
+        {
+            memcpy( vtxBuf.Base(), raw.Base(), nRaw );
+        }
     }
 
     const int nStudioVer = pStudio->version;
     const int nChecksum  = pStudio->checksum;
 
-    const vertexFileHeader_t *pVvd = (const vertexFileHeader_t *)vvdBuf.Base();
-    const int nVvdId  = pVvd->id;
     const int nVvdVer = pVvd->version;
     const int nVvdSum = pVvd->checksum;
 
-    if ( nVvdId != MODEL_VERTEX_FILE_ID )
-    {
-        Warning( "HL2U: mdl: %s is not a VVD (id 0x%08x)\n", szVvd, nVvdId );
-        return NULL;
-    }
+    // What the cache holds for LOD 0: the header block up to vertexDataStart,
+    // one more vertex than LOD 0 needs (Studio_VertexDataSize's prefetch pad),
+    // and the tangents after them if there are any. This is what the bounds
+    // checks below measure against, where they used to use the file size.
+    const int nVvdBytes = Studio_VertexDataSize( pVvd, 0, pVvd->tangentDataStart != 0 );
 
     const OptimizedModel::FileHeader_t *pVtx =
         (const OptimizedModel::FileHeader_t *)vtxBuf.Base();
@@ -178,7 +239,8 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
     // The checksum is the only thing tying the three files together. A
     // mismatch means they came from different compiles of the model, and the
     // indices will address vertices that moved - which produces geometry that
-    // is plausibly shaped and completely wrong.
+    // is plausibly shaped and completely wrong. (The cache checks the VVD
+    // against the MDL itself; the VTX is only checked here.)
     if ( nVvdSum != nChecksum || nVtxSum != nChecksum )
     {
         Warning( "HL2U: mdl: %s checksum mismatch (mdl %08x, vvd %08x, "
@@ -310,8 +372,8 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
         }
     }
 
-    // $includemodel, captured now because the MDL buffer is freed on the way
-    // out of this function and posing happens much later.
+    // $includemodel, captured for the log and the pose report. (The header
+    // itself stays resident in the model cache; this is a copy of the names.)
     {
         const int nInc = pStudio->numincludemodels;
 
@@ -381,21 +443,34 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
     // LOD 0 that is *every* run - so the vertices are a permutation of the
     // block, not a prefix of it. Reading the first numLODVertexes[0] straight
     // through gets the right COUNT and the wrong vertices.
+    //
+    // That walk is now Valve's: the cache ran Studio_LoadVertexes (studio.h)
+    // with rootLOD 0 before handing the data over, which copies exactly those
+    // runs, in table order, and clears numFixups. So what arrives here is
+    // already LOD 0 in order, and reading it straight through is correct. A
+    // non-zero numFixups would mean that did not happen, and is refused rather
+    // than read as the wrong permutation.
     //-------------------------------------------------------------------------
     const int nVertDataStart = pVvd->vertexDataStart;
     const int nNumLODVerts = pVvd->numLODVertexes[0];
-    const int nNumFixups = pVvd->numFixups;
+
+    if ( pVvd->numFixups != 0 )
+    {
+        Warning( "HL2U: mdl: %s - the cached .vvd still has %d fixup(s); "
+                 "Studio_LoadVertexes did not run\n", pszPath, pVvd->numFixups );
+        return NULL;
+    }
 
     if ( nNumLODVerts <= 0 ||
-         nVertDataStart + nNumLODVerts * (int)sizeof( mstudiovertex_t ) > vvdBuf.Count() )
+         nVertDataStart + nNumLODVerts * (int)sizeof( mstudiovertex_t ) > nVvdBytes )
     {
         Warning( "HL2U: mdl: %s has %d LOD0 vertices which do not fit\n",
-                 szVvd, nNumLODVerts );
+                 pszPath, nNumLODVerts );
         return NULL;
     }
 
     const mstudiovertex_t *pSrcVerts =
-        (const mstudiovertex_t *)( vvdBuf.Base() + nVertDataStart );
+        (const mstudiovertex_t *)( (const unsigned char *)pVvd + nVertDataStart );
 
     pModel->m_Vertices.EnsureCapacity( nNumLODVerts );
     pModel->m_vMins.Init( 1e9f, 1e9f, 1e9f );
@@ -495,52 +570,13 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
         }
     };
 
-    if ( nNumFixups > 0 )
-    {
-        const int nFixupStart = pVvd->fixupTableStart;
-        if ( nFixupStart + nNumFixups * (int)sizeof( vertexFileFixup_t ) >
-             vvdBuf.Count() )
-        {
-            Warning( "HL2U: mdl: %s fixup table does not fit\n", szVvd );
-            return NULL;
-        }
-
-        const vertexFileFixup_t *pFixups =
-            (const vertexFileFixup_t *)( vvdBuf.Base() + nFixupStart );
-
-        for ( int f = 0; f < nNumFixups; ++f )
-        {
-            // LOD 0 takes every run; the test is kept in this form because it
-            // is what selects a lower LOD when one is eventually wanted.
-            const int nLod = pFixups[f].lod;
-            if ( nLod < 0 )
-                continue;
-
-            const int nSrc = pFixups[f].sourceVertexID;
-            const int nCount = pFixups[f].numVertexes;
-            if ( nSrc < 0 || nCount <= 0 )
-                continue;
-
-            for ( int v = 0; v < nCount; ++v )
-            {
-                const int nFrom = nSrc + v;
-                if ( nVertDataStart + ( nFrom + 1 ) * (int)sizeof( mstudiovertex_t ) >
-                     vvdBuf.Count() )
-                    break;
-                Local::Append( pModel, &pSrcVerts[nFrom] );
-            }
-        }
-    }
-    else
-    {
-        for ( int v = 0; v < nNumLODVerts; ++v )
-            Local::Append( pModel, &pSrcVerts[v] );
-    }
+    for ( int v = 0; v < nNumLODVerts; ++v )
+        Local::Append( pModel, &pSrcVerts[v] );
 
     if ( pModel->m_Vertices.Count() < nNumLODVerts )
     {
         Warning( "HL2U: mdl: %s assembled %d of %d LOD0 vertices\n",
-                 szVvd, pModel->m_Vertices.Count(), nNumLODVerts );
+                 pszPath, pModel->m_Vertices.Count(), nNumLODVerts );
     }
 
     //-------------------------------------------------------------------------
@@ -556,7 +592,8 @@ const CStudioModel *LoadModel( IFileSystem *pFileSystem, const char *pszPath )
     // single bone matrix could, for less. Every static prop is this.
     const bool bSkinned = ( pModel->m_Bones.Count() > 1 );
 
-    // Every field below is native: all three files were swapped whole at load.
+    // Every field below is native: all three files were swapped whole at load
+    // (the .mdl and .vvd by the cache, the .vtx above).
     const unsigned char *pVtxBase = vtxBuf.Base();
     const int nVtxBodyParts = pVtx->numBodyParts;
     const int nVtxBodyOfs = pVtx->bodyPartOffset;
@@ -1173,6 +1210,7 @@ void ReportModelGeometry()
     float flWorstReach = 0.0f;
     const CStudioModel *pReachModel = NULL;
     int nSlotOutOfRange = 0;
+    int nSingleBoneSkipped = 0;
 
     for ( int i = 0; i < g_Models.Count(); ++i )
     {
@@ -1182,6 +1220,42 @@ void ReportModelGeometry()
 
         float flModelWorst = 0.0f;
         int nModelWorstBone = -1;
+
+        // Count how many DISTINCT dominant bones this model's vertices reference.
+        // See docs/WORLD.md section 9.12.3: some props (doors, brooms) have a
+        // hinge-mounted skeleton where every vertex belongs to a single bone, so
+        // the far edge is legitimately far from the bone's origin. Skip the
+        // distance check for such single-bone models.
+        CUtlVector< int > distinctBones;
+        for ( int m = 0; m < pModel->m_Meshes.Count(); ++m )
+        {
+            const ModelMesh_t &mesh = pModel->m_Meshes[m];
+            if ( mesh.m_nBoneCount <= 0 )
+                continue;
+
+            for ( int v = 0; v < mesh.m_nVertexCount; ++v )
+            {
+                const int nVert = mesh.m_nFirstVertex + v;
+                if ( !pModel->m_Vertices.IsValidIndex( nVert ) )
+                    break;
+
+                const int nSlot = pModel->m_Vertices[nVert].m_nBone[0];
+                if ( nSlot >= mesh.m_nBoneCount )
+                    continue;
+
+                const int nBone = pModel->m_BoneTable[ mesh.m_nFirstBone + nSlot ];
+                if ( distinctBones.Find( nBone ) < 0 )
+                {
+                    distinctBones.AddToTail( nBone );
+                }
+            }
+        }
+
+        bool bSingleBoneSkeleton = ( distinctBones.Count() == 1 );
+        if ( bSingleBoneSkeleton )
+        {
+            ++nSingleBoneSkipped;
+        }
 
         // Do the assembled batch vertices still lie inside the bounds the VVD
         // produced?
@@ -1236,7 +1310,7 @@ void ReportModelGeometry()
                     nModelWorstBone = nBone;
                 }
 
-                if ( flFrac > flWorstReach )
+                if ( !bSingleBoneSkeleton && flFrac > flWorstReach )
                 {
                     flWorstReach = flFrac;
                     pReachModel = pModel;
@@ -1261,7 +1335,7 @@ void ReportModelGeometry()
             }
         }
 
-        if ( flModelWorst > 0.35f )
+        if ( flModelWorst > 0.35f && !bSingleBoneSkeleton )
         {
             Warning( "HL2U: mdl:   %-42s %3.0f%% (bone %d %s)\n",
                      pModel->m_Name.Get(), flModelWorst * 100.0f,
@@ -1273,10 +1347,22 @@ void ReportModelGeometry()
 
     if ( nSkeletal > 0 )
     {
+        char szSummary[256];
+        const char *pszStatus = ( flWorstReach < 0.5f ) ? " - OK" : " - MISASSIGNED";
+        if ( nSingleBoneSkipped > 0 )
+        {
+            V_snprintf( szSummary, sizeof( szSummary ),
+                       ", %d single-bone model(s) skipped", nSingleBoneSkipped );
+        }
+        else
+        {
+            szSummary[0] = '\0';
+        }
         Msg( "HL2U: mdl: furthest vertex from its own bone %.0f%% of the "
-             "model's size%s\n",
+             "model's size%s%s\n",
              flWorstReach * 100.0f,
-             ( flWorstReach < 0.5f ) ? " - OK" : " - MISASSIGNED" );
+             pszStatus,
+             szSummary );
         if ( flWorstReach >= 0.5f && pReachModel )
         {
             Warning( "HL2U: mdl:   worst is '%s'\n", pReachModel->m_Name.Get() );
@@ -1420,15 +1506,24 @@ void ResolveModelMaterials()
 //-----------------------------------------------------------------------------
 void UnloadModels()
 {
-    for ( int i = 0; i < g_Models.Count(); ++i )
-        delete g_Models[i];
-    g_Models.Purge();
-
-    // The resident MDLs, .ani blocks and virtualmodel_t's live in the glue, not
-    // here. Dropped in the same call so a map change frees both halves - a
-    // studiohdr_t outliving the CStudioModel that referenced it would be a
+    // The resident MDLs, .ani blocks and virtualmodel_t's live in the model
+    // cache, not here. Each CStudioModel holds one reference (FindMDL's), and
+    // dropping it here is what frees them: at zero the cache flushes the
+    // model, and FreeVirtualModel releases its $includemodel handles in turn.
+    // Same call as the models themselves, so a map change frees both halves -
+    // a studiohdr_t outliving the CStudioModel that referenced it would be a
     // dangling read at the next pose.
-    UnloadStudioGlue();
+    //
+    // After the app system group's Shutdown the cache has already freed
+    // everything; IMDLCache::Release is a no-op then (it checks its own
+    // initialised flag), so the order of the two at exit does not matter.
+    for ( int i = 0; i < g_Models.Count(); ++i )
+    {
+        if ( g_pMDLCache && g_Models[i]->m_hMDL != MDLHANDLE_INVALID )
+            g_pMDLCache->Release( g_Models[i]->m_hMDL );
+        delete g_Models[i];
+    }
+    g_Models.Purge();
 }
 
 bool g_bFlatBones = false;

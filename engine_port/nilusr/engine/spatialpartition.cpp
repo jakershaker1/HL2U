@@ -76,9 +76,26 @@ union Voxel_t
 {
 	struct
 	{
+#if defined( __WIIU__ )
+		// HL2U: x has to be the low 11 bits of uiVoxel. The code does
+		// arithmetic on the packed word - ConvertToNextLevel's
+		// ( uiVoxel >> SPHASH_LEVEL_SKIP ) & 0xFFCFF9FF, and
+		// vmax.uiVoxel - vmin.uiVoxel in EnumerateElementsInBox - and both of
+		// Valve's big-endian targets get that layout from the pragmas around
+		// this union. GCC has no such pragma for PowerPC and allocates
+		// bitfields from the most significant bit on a big-endian target, so
+		// the fields are declared in reverse instead. Without it the first
+		// multi-voxel box query (SV_TriggerMoved for the spawning player)
+		// iterated a garbage voxel range: no frame for 8 minutes
+		// (docs/ENGINE_BRINGUP.md section 9.16).
+		unsigned int z:10;
+		unsigned int y:11;
+		unsigned int x:11;
+#else
 		unsigned int x:11;
 		unsigned int y:11;
 		unsigned int z:10;
+#endif
 	} bitsVoxel;
 	unsigned int uiVoxel;  
 };

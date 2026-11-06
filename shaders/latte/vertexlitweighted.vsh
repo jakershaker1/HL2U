@@ -61,16 +61,18 @@
 ;   location 5  aBoneWeight -> R6      R19  lighting, R20 N dot L
 ;                                      R21  fog, R22 MOVA scratch
 ;
-; Lighting is identical to vertexlit.vsh - see it for the ambient cube and the
-; directional lights.
+; Lighting is identical to vertexlit.vsh - see it for the ambient cube, the
+; four lights and the gamma step.
 ;
-; Two ALU clauses, not one. A clause holds at most 128 instruction slots and
-; this shader needs about 133, which the assembler reports as an assertion on a
-; bitfield rather than as a limit - "133 <= 127". The split falls after the
-; matrix blend, which is where the address register stops being needed, so
-; nothing depends on AR across the boundary. Group numbering is shader-wide and
-; continues through the split; only the CF indices in the first column count
-; the clauses.
+; Two ALU clauses, not one. The assembler caps a single ALU clause at 128
+; instruction slots, and enforces it as a bitfield assertion rather than a
+; clean diagnostic - that assertion is what caught the original single-clause
+; draft of this shader. The two clauses here measure 54 and 88 slots, 142
+; together, so a single clause still could not hold it. The split falls after
+; the matrix blend, which is where the address register stops being needed,
+; so nothing depends on AR across the boundary. Group numbering is
+; shader-wide and continues through the split; only the CF indices in the
+; first column count the clauses.
 ;
 ; The ALU clauses carry no comments because the assembler will not take them
 ; there - a comment line between "01 ALU:" and its first instruction is a
@@ -92,8 +94,10 @@
 ;          already did the model half.
 ;   27-33  Ambient cube - a face per axis chosen by the sign of the normal,
 ;          weighted by the normal squared.
-;   34-37  One directional light, then modulate by vertex colour.
-;   38-41  Fog factor from clip w, saturated by hand: there is no modifier.
+;   then   Lights 0-3 (C27..C46) and the gamma step, each in an ALU clause of
+;          its own - see vertexlit.vsh.
+;   40     Modulate by vertex colour.
+;   41-44  Fog factor from clip w, saturated by hand: there is no modifier.
 
 ; $MODE = "UniformRegister"
 
@@ -122,7 +126,7 @@
 ; $SPI_VS_OUT_ID[0].SEMANTIC_1 = 1
 
 00 CALL_FS NO_BARRIER
-01 ALU:
+01 ALU: USES_WATERFALL
     0  x: MOV R12.x, R6.x
        y: MOV R12.y, R6.y
        z: ADD R12.z, 1.0f, -R6.x
@@ -182,27 +186,27 @@
        y: DOT4 ____, R1.y, R7.y
        z: DOT4 ____, R1.z, R7.z
        w: DOT4 ____, R1.w, R7.w
-    17 x: DOT4 R10.y, R1.x, R8.x
-       y: DOT4 ____, R1.y, R8.y
+    17 x: DOT4 ____, R1.y, R8.y
+       y: DOT4 R10.y, R1.x, R8.x
        z: DOT4 ____, R1.z, R8.z
        w: DOT4 ____, R1.w, R8.w
-    18 x: DOT4 R10.z, R1.x, R9.x
+    18 x: DOT4 ____, R1.z, R9.z
        y: DOT4 ____, R1.y, R9.y
-       z: DOT4 ____, R1.z, R9.z
+       z: DOT4 R10.z, R1.x, R9.x
        w: DOT4 ____, R1.w, R9.w
-    19 x: MOV R10.w, 1.0f
+    19 w: MOV R10.w, 1.0f
 
     20 x: DOT4 R11.x, R2.x, R7.x
        y: DOT4 ____, R2.y, R7.y
        z: DOT4 ____, R2.z, R7.z
        w: DOT4 ____, R2.w, R7.w
-    21 x: DOT4 R11.y, R2.x, R8.x
-       y: DOT4 ____, R2.y, R8.y
+    21 x: DOT4 ____, R2.y, R8.y
+       y: DOT4 R11.y, R2.x, R8.x
        z: DOT4 ____, R2.z, R8.z
        w: DOT4 ____, R2.w, R8.w
-    22 x: DOT4 R11.z, R2.x, R9.x
+    22 x: DOT4 ____, R2.z, R9.z
        y: DOT4 ____, R2.y, R9.y
-       z: DOT4 ____, R2.z, R9.z
+       z: DOT4 R11.z, R2.x, R9.x
        w: DOT4 ____, R2.w, R9.w
 
     23 x: DOT4 R14.x, R10.x, C8.x
@@ -227,41 +231,245 @@
        z: MUL R15.z, R11.z, R11.z
     28 x: CNDGE R16.x, R11.x, C21.x, C22.x
        y: CNDGE R16.y, R11.x, C21.y, C22.y
-       z: CNDGE R16.z, R11.x, C21.z, C22.z
-    29 x: CNDGE R17.x, R11.y, C23.x, C24.x
+    29 z: CNDGE R16.z, R11.x, C21.z, C22.z
+    30 x: CNDGE R17.x, R11.y, C23.x, C24.x
        y: CNDGE R17.y, R11.y, C23.y, C24.y
-       z: CNDGE R17.z, R11.y, C23.z, C24.z
-    30 x: CNDGE R18.x, R11.z, C25.x, C26.x
+    31 z: CNDGE R17.z, R11.y, C23.z, C24.z
+    32 x: CNDGE R18.x, R11.z, C25.x, C26.x
        y: CNDGE R18.y, R11.z, C25.y, C26.y
-       z: CNDGE R18.z, R11.z, C25.z, C26.z
-    31 x: MUL R19.x, R16.x, R15.x
+    33 z: CNDGE R18.z, R11.z, C25.z, C26.z
+    34 x: MUL R19.x, R16.x, R15.x
        y: MUL R19.y, R16.y, R15.x
        z: MUL R19.z, R16.z, R15.x
-    32 x: MULADD R19.x, R17.x, R15.y, R19.x
+    35 x: MULADD R19.x, R17.x, R15.y, R19.x
        y: MULADD R19.y, R17.y, R15.y, R19.y
        z: MULADD R19.z, R17.z, R15.y, R19.z
-    33 x: MULADD R19.x, R18.x, R15.z, R19.x
+    36 x: MULADD R19.x, R18.x, R15.z, R19.x
        y: MULADD R19.y, R18.y, R15.z, R19.y
        z: MULADD R19.z, R18.z, R15.z, R19.z
 
-    34 x: DOT4 R20.x, R11.x, C28.x
-       y: DOT4 ____, R11.y, C28.y
-       z: DOT4 ____, R11.z, C28.z
-       w: DOT4 ____, R11.w, C28.w
-    35 x: MAX R20.x, R20.x, 0.0f
-    36 x: MULADD R19.x, C27.x, R20.x, R19.x
-       y: MULADD R19.y, C27.y, R20.x, R19.y
-       z: MULADD R19.z, C27.z, R20.x, R19.z
-    37 x: MUL R19.x, R19.x, R4.x
+03 ALU:
+    37 x: MOV R24.x, R11.x
+       y: MOV R24.y, R11.y
+       z: MOV R24.z, R11.z
+       w: MOV R24.w, 0.0f
+04 ALU:
+    38 x: ADD R25.x, C29.x, -R10.x
+       y: ADD R25.y, C29.y, -R10.y
+       z: ADD R25.z, C29.z, -R10.z
+       w: MOV R25.w, 0.0f
+    39 x: DOT4 R26.x, R25.x, R25.x
+       y: DOT4 ____, R25.y, R25.y
+       z: DOT4 ____, R25.z, R25.z
+       w: DOT4 ____, R25.w, R25.w
+    40 t: RECIPSQRT_IEEE R26.y, R26.x
+    41 z: MUL R26.z, R26.x, R26.y
+    42 x: MUL R25.x, R25.x, R26.y
+       y: MUL R25.y, R25.y, R26.y
+       z: MUL R25.z, R25.z, R26.y
+    43 x: MULADD R27.x, C31.y, R26.z, C31.x
+    44 x: MULADD R27.x, C31.z, R26.x, R27.x
+    45 t: RECIP_IEEE R27.y, R27.x
+    46 x: DOT4 ____, -R25.x, C28.x
+       y: DOT4 ____, -R25.y, C28.y
+       z: DOT4 R27.z, -R25.z, C28.z
+       w: DOT4 ____, -R25.w, C28.w
+    47 z: ADD R27.z, R27.z, -C30.z
+    48 z: MUL R27.z, R27.z, C30.w
+    49 z: MAX R27.z, R27.z, (0x38D1B717, 0.0001f)
+    50 t: LOG_CLAMPED R27.w, R27.z
+    51 w: MUL R27.w, R27.w, C30.x
+    52 t: EXP_IEEE R27.z, R27.w
+    53 z: MIN R27.z, R27.z, 1.0f
+    54 w: ADD R27.w, 1.0f, -C28.w
+    55 z: MULADD R27.z, R27.z, C28.w, R27.w
+    56 z: MUL R27.z, R27.z, R27.y
+    57 w: ADD R27.w, 1.0f, -R27.z
+    58 z: MULADD R27.z, R27.w, C27.w, R27.z
+    59 x: ADD R28.x, -C28.x, -R25.x
+       y: ADD R28.y, -C28.y, -R25.y
+       z: ADD R28.z, -C28.z, -R25.z
+       w: MOV R28.w, 0.0f
+    60 x: MULADD R28.x, R28.x, C27.w, R25.x
+       y: MULADD R28.y, R28.y, C27.w, R25.y
+       z: MULADD R28.z, R28.z, C27.w, R25.z
+    61 x: DOT4 ____, R24.x, R28.x
+       y: DOT4 ____, R24.y, R28.y
+       z: DOT4 ____, R24.z, R28.z
+       w: DOT4 R27.w, R24.w, R28.w
+    62 w: MAX R27.w, R27.w, 0.0f
+    63 w: MUL R27.w, R27.w, R27.z
+    64 x: MULADD R19.x, C27.x, R27.w, R19.x
+       y: MULADD R19.y, C27.y, R27.w, R19.y
+       z: MULADD R19.z, C27.z, R27.w, R19.z
+05 ALU:
+    65 x: ADD R25.x, C34.x, -R10.x
+       y: ADD R25.y, C34.y, -R10.y
+       z: ADD R25.z, C34.z, -R10.z
+       w: MOV R25.w, 0.0f
+    66 x: DOT4 R26.x, R25.x, R25.x
+       y: DOT4 ____, R25.y, R25.y
+       z: DOT4 ____, R25.z, R25.z
+       w: DOT4 ____, R25.w, R25.w
+    67 t: RECIPSQRT_IEEE R26.y, R26.x
+    68 z: MUL R26.z, R26.x, R26.y
+    69 x: MUL R25.x, R25.x, R26.y
+       y: MUL R25.y, R25.y, R26.y
+       z: MUL R25.z, R25.z, R26.y
+    70 x: MULADD R27.x, C36.y, R26.z, C36.x
+    71 x: MULADD R27.x, C36.z, R26.x, R27.x
+    72 t: RECIP_IEEE R27.y, R27.x
+    73 x: DOT4 ____, -R25.x, C33.x
+       y: DOT4 ____, -R25.y, C33.y
+       z: DOT4 R27.z, -R25.z, C33.z
+       w: DOT4 ____, -R25.w, C33.w
+    74 z: ADD R27.z, R27.z, -C35.z
+    75 z: MUL R27.z, R27.z, C35.w
+    76 z: MAX R27.z, R27.z, (0x38D1B717, 0.0001f)
+    77 t: LOG_CLAMPED R27.w, R27.z
+    78 w: MUL R27.w, R27.w, C35.x
+    79 t: EXP_IEEE R27.z, R27.w
+    80 z: MIN R27.z, R27.z, 1.0f
+    81 w: ADD R27.w, 1.0f, -C33.w
+    82 z: MULADD R27.z, R27.z, C33.w, R27.w
+    83 z: MUL R27.z, R27.z, R27.y
+    84 w: ADD R27.w, 1.0f, -R27.z
+    85 z: MULADD R27.z, R27.w, C32.w, R27.z
+    86 x: ADD R28.x, -C33.x, -R25.x
+       y: ADD R28.y, -C33.y, -R25.y
+       z: ADD R28.z, -C33.z, -R25.z
+       w: MOV R28.w, 0.0f
+    87 x: MULADD R28.x, R28.x, C32.w, R25.x
+       y: MULADD R28.y, R28.y, C32.w, R25.y
+       z: MULADD R28.z, R28.z, C32.w, R25.z
+    88 x: DOT4 ____, R24.x, R28.x
+       y: DOT4 ____, R24.y, R28.y
+       z: DOT4 ____, R24.z, R28.z
+       w: DOT4 R27.w, R24.w, R28.w
+    89 w: MAX R27.w, R27.w, 0.0f
+    90 w: MUL R27.w, R27.w, R27.z
+    91 x: MULADD R19.x, C32.x, R27.w, R19.x
+       y: MULADD R19.y, C32.y, R27.w, R19.y
+       z: MULADD R19.z, C32.z, R27.w, R19.z
+06 ALU:
+    92 x: ADD R25.x, C39.x, -R10.x
+       y: ADD R25.y, C39.y, -R10.y
+       z: ADD R25.z, C39.z, -R10.z
+       w: MOV R25.w, 0.0f
+    93 x: DOT4 R26.x, R25.x, R25.x
+       y: DOT4 ____, R25.y, R25.y
+       z: DOT4 ____, R25.z, R25.z
+       w: DOT4 ____, R25.w, R25.w
+    94 t: RECIPSQRT_IEEE R26.y, R26.x
+    95 z: MUL R26.z, R26.x, R26.y
+    96 x: MUL R25.x, R25.x, R26.y
+       y: MUL R25.y, R25.y, R26.y
+       z: MUL R25.z, R25.z, R26.y
+    97 x: MULADD R27.x, C41.y, R26.z, C41.x
+    98 x: MULADD R27.x, C41.z, R26.x, R27.x
+    99 t: RECIP_IEEE R27.y, R27.x
+    100 x: DOT4 ____, -R25.x, C38.x
+       y: DOT4 ____, -R25.y, C38.y
+       z: DOT4 R27.z, -R25.z, C38.z
+       w: DOT4 ____, -R25.w, C38.w
+    101 z: ADD R27.z, R27.z, -C40.z
+    102 z: MUL R27.z, R27.z, C40.w
+    103 z: MAX R27.z, R27.z, (0x38D1B717, 0.0001f)
+    104 t: LOG_CLAMPED R27.w, R27.z
+    105 w: MUL R27.w, R27.w, C40.x
+    106 t: EXP_IEEE R27.z, R27.w
+    107 z: MIN R27.z, R27.z, 1.0f
+    108 w: ADD R27.w, 1.0f, -C38.w
+    109 z: MULADD R27.z, R27.z, C38.w, R27.w
+    110 z: MUL R27.z, R27.z, R27.y
+    111 w: ADD R27.w, 1.0f, -R27.z
+    112 z: MULADD R27.z, R27.w, C37.w, R27.z
+    113 x: ADD R28.x, -C38.x, -R25.x
+       y: ADD R28.y, -C38.y, -R25.y
+       z: ADD R28.z, -C38.z, -R25.z
+       w: MOV R28.w, 0.0f
+    114 x: MULADD R28.x, R28.x, C37.w, R25.x
+       y: MULADD R28.y, R28.y, C37.w, R25.y
+       z: MULADD R28.z, R28.z, C37.w, R25.z
+    115 x: DOT4 ____, R24.x, R28.x
+       y: DOT4 ____, R24.y, R28.y
+       z: DOT4 ____, R24.z, R28.z
+       w: DOT4 R27.w, R24.w, R28.w
+    116 w: MAX R27.w, R27.w, 0.0f
+    117 w: MUL R27.w, R27.w, R27.z
+    118 x: MULADD R19.x, C37.x, R27.w, R19.x
+       y: MULADD R19.y, C37.y, R27.w, R19.y
+       z: MULADD R19.z, C37.z, R27.w, R19.z
+07 ALU:
+    119 x: ADD R25.x, C44.x, -R10.x
+       y: ADD R25.y, C44.y, -R10.y
+       z: ADD R25.z, C44.z, -R10.z
+       w: MOV R25.w, 0.0f
+    120 x: DOT4 R26.x, R25.x, R25.x
+       y: DOT4 ____, R25.y, R25.y
+       z: DOT4 ____, R25.z, R25.z
+       w: DOT4 ____, R25.w, R25.w
+    121 t: RECIPSQRT_IEEE R26.y, R26.x
+    122 z: MUL R26.z, R26.x, R26.y
+    123 x: MUL R25.x, R25.x, R26.y
+       y: MUL R25.y, R25.y, R26.y
+       z: MUL R25.z, R25.z, R26.y
+    124 x: MULADD R27.x, C46.y, R26.z, C46.x
+    125 x: MULADD R27.x, C46.z, R26.x, R27.x
+    126 t: RECIP_IEEE R27.y, R27.x
+    127 x: DOT4 ____, -R25.x, C43.x
+       y: DOT4 ____, -R25.y, C43.y
+       z: DOT4 R27.z, -R25.z, C43.z
+       w: DOT4 ____, -R25.w, C43.w
+    128 z: ADD R27.z, R27.z, -C45.z
+    129 z: MUL R27.z, R27.z, C45.w
+    130 z: MAX R27.z, R27.z, (0x38D1B717, 0.0001f)
+    131 t: LOG_CLAMPED R27.w, R27.z
+    132 w: MUL R27.w, R27.w, C45.x
+    133 t: EXP_IEEE R27.z, R27.w
+    134 z: MIN R27.z, R27.z, 1.0f
+    135 w: ADD R27.w, 1.0f, -C43.w
+    136 z: MULADD R27.z, R27.z, C43.w, R27.w
+    137 z: MUL R27.z, R27.z, R27.y
+    138 w: ADD R27.w, 1.0f, -R27.z
+    139 z: MULADD R27.z, R27.w, C42.w, R27.z
+    140 x: ADD R28.x, -C43.x, -R25.x
+       y: ADD R28.y, -C43.y, -R25.y
+       z: ADD R28.z, -C43.z, -R25.z
+       w: MOV R28.w, 0.0f
+    141 x: MULADD R28.x, R28.x, C42.w, R25.x
+       y: MULADD R28.y, R28.y, C42.w, R25.y
+       z: MULADD R28.z, R28.z, C42.w, R25.z
+    142 x: DOT4 ____, R24.x, R28.x
+       y: DOT4 ____, R24.y, R28.y
+       z: DOT4 ____, R24.z, R28.z
+       w: DOT4 R27.w, R24.w, R28.w
+    143 w: MAX R27.w, R27.w, 0.0f
+    144 w: MUL R27.w, R27.w, R27.z
+    145 x: MULADD R19.x, C42.x, R27.w, R19.x
+       y: MULADD R19.y, C42.y, R27.w, R19.y
+       z: MULADD R19.z, C42.z, R27.w, R19.z
+08 ALU:
+    146 t: LOG_CLAMPED R25.x, R19.x
+    147 x: MUL R25.x, R25.x, (0x3EE8BA2F, 0.45454545454545453f)
+    148 t: EXP_IEEE R19.x, R25.x
+    149 t: LOG_CLAMPED R25.y, R19.y
+    150 y: MUL R25.y, R25.y, (0x3EE8BA2F, 0.45454545454545453f)
+    151 t: EXP_IEEE R19.y, R25.y
+    152 t: LOG_CLAMPED R25.z, R19.z
+    153 z: MUL R25.z, R25.z, (0x3EE8BA2F, 0.45454545454545453f)
+    154 t: EXP_IEEE R19.z, R25.z
+09 ALU:
+    155 x: MUL R19.x, R19.x, R4.x
        y: MUL R19.y, R19.y, R4.y
        z: MUL R19.z, R19.z, R4.z
        w: MOV R19.w, R4.w
 
-    38 x: ADD R21.x, C16.x, -R14.w
-    39 x: MUL R21.x, R21.x, C16.y
-    40 x: MAX R21.x, R21.x, 0.0f
-    41 x: MIN R3.z, R21.x, 1.0f
-03 EXP_DONE: POS0, R14.xyzw
-04 EXP: PARAM0, R3.xyzw
-05 EXP_DONE: PARAM1, R19.xyzw NO_BARRIER
+    156 x: ADD R21.x, C16.x, -R14.w
+    157 x: MUL R21.x, R21.x, C16.y
+    158 x: MAX R21.x, R21.x, 0.0f
+    159 z: MIN R3.z, R21.x, 1.0f
+10 EXP_DONE: POS0, R14.xyzw
+11 EXP: PARAM0, R3.xyzw
+12 EXP_DONE: PARAM1, R19.xyzw NO_BARRIER
 END_OF_PROGRAM

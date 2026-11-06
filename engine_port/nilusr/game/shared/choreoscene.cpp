@@ -59,7 +59,11 @@ CChoreoScene *ChoreoLoadScene(
 
 bool IsBufferBinaryVCD( char *pBuffer, int bufferSize )
 {	
-	if ( bufferSize > 4 && *(int *)pBuffer == SCENE_BINARY_TAG )
+	// HL2U: LittleLong. The tag is the bytes 'b','v','c','d' in a
+	// little-endian image (see RestoreFromBinaryBuffer); read natively on
+	// this machine it never matched, and the client handed every compiled
+	// scene to the text parser: "unexpected token bvcd".
+	if ( bufferSize > 4 && LittleLong( *(int *)pBuffer ) == SCENE_BINARY_TAG )
 	{
 		return true;	
 	}
@@ -3783,6 +3787,17 @@ bool CChoreoScene::GetCRCFromBinaryBuffer( CUtlBuffer& buf, unsigned int& crc )
 bool CChoreoScene::RestoreFromBinaryBuffer( CUtlBuffer& buf, char const *filename, IChoreoStringPool *pStringPool )
 {
 	Q_strncpy( m_szFileName, filename, sizeof( m_szFileName ) );
+
+#if defined( __WIIU__ )
+	// HL2U: the compiled scenes in the PC's scenes.image are little-endian.
+	// Valve's big-endian console read an image its tools had written
+	// big-endian, so this code never swapped. Every read below, and in the
+	// event, actor, channel and curve restores it calls, goes through
+	// CUtlBuffer's typed getters, which swap when asked to. Without it the
+	// tag check just below failed for every scene: "Unable to load binary
+	// scene" 3560 times in 235 s (docs/ENGINE_BRINGUP.md section 9.17).
+	buf.ActivateByteSwapping( true );
+#endif
 
 	int tag = buf.GetInt();
 	if ( tag != SCENE_BINARY_TAG )

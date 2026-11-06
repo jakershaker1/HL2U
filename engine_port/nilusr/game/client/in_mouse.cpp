@@ -136,8 +136,12 @@ void CInput::ActivateMouse (void)
 
 		ResetMouse();
 #if !defined( PLATFORM_WINDOWS )
+#if defined( __WIIU__ )
+		// HL2U: no mouse device on Wii U; IVEngineClient::GetMouseDelta is declared only under USE_SDL. Nothing to discard here.
+#else
 		int dx, dy;
 		engine->GetMouseDelta( dx, dy, true );
+#endif
 #endif
 
 		// Clear accumulated error, too
@@ -601,6 +605,8 @@ void CInput::AccumulateMouse( void )
 		engine->GetMouseDelta( dx, dy );
 		m_flAccumulatedMouseXMovement += dx;
 		m_flAccumulatedMouseYMovement += dy;
+#elif defined( __WIIU__ )
+		// HL2U: no mouse device; right-stick look reaches CInput through CInput::JoyStickMove/ControllerMove (in_joystick.cpp, in_main.cpp), not this accumulator.
 #else
 #error
 #endif

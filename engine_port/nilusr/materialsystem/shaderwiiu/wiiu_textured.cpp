@@ -84,8 +84,25 @@ BEGIN_SHADER( TexturedWiiU,
                                       IS_FLAG_SET( MATERIAL_VAR_VERTEXALPHA ) ||
                                       IsAlphaModulating();
 
-            pShaderShadow->EnableBlending( bTranslucent );
-            if ( bTranslucent )
+            // HL2U: $additive. Valve's UnlitGeneric adds rather than blends
+            // when the material asks (CBaseShader::SetDefaultBlendingShadowState
+            // -> SetAdditiveBlendingShadowState: ONE/ONE, or SRC_ALPHA/ONE when
+            // something supplies an alpha, depth writes off). Ignoring the flag
+            // drew additive materials opaque - the vol_light shafts in
+            // d1_trainstation_02 ($additive, no $translucent) came out as solid
+            // black slabs, since their texture is light on black and only
+            // works added to what is behind it. Call Valve's helper itself so
+            // the factor choice is exactly its own.
+            if ( IS_FLAG_SET( MATERIAL_VAR_ADDITIVE ) )
+            {
+                SetAdditiveBlendingShadowState( BASETEXTURE, true );
+            }
+            else
+            {
+                pShaderShadow->EnableBlending( bTranslucent );
+            }
+
+            if ( bTranslucent && !IS_FLAG_SET( MATERIAL_VAR_ADDITIVE ) )
             {
                 pShaderShadow->BlendFunc( SHADER_BLEND_SRC_ALPHA,
                                           SHADER_BLEND_ONE_MINUS_SRC_ALPHA );
@@ -125,14 +142,34 @@ BEGIN_SHADER( TexturedWiiU,
                              : VERTEX_POSITION,
                 1, &nTexCoordDims, 0 );
 
-            pShaderShadow->SetVertexShader( "wiiu_textured_vs",
+            // HL2U: these were wiiu_textured_vs/ps, which multiply by the
+            // vertex colour only. UnlitGeneric also multiplies by $color and
+            // $alpha - ColorModulate/AlphaModulate write those parameters -
+            // and a material that is nothing but those two is how the engine
+            // fades the screen (debug/debugtranslucentsinglecolor, drawn by
+            // CRender::ViewDrawFade for the intro's FadeTo, env_fade, damage
+            // flashes): with no constant it came out opaque white whatever
+            // its colour and alpha, the white screens of the G-Man intro.
+            // The sprite program is the same sample * vertex colour with a
+            // constant colour multiply (C1) on top, on the same two
+            // attribute tables, so it is the textured program plus that.
+            pShaderShadow->SetVertexShader( "wiiu_sprite_vs",
                                             bVertexColor ? 0 : 1 );
-            pShaderShadow->SetPixelShader( "wiiu_textured_ps",
+            pShaderShadow->SetPixelShader( "wiiu_sprite_ps",
                                            bVertexColor ? 0 : 1 );
         }
 
         DYNAMIC_STATE
         {
+            // HL2U: as Valve's UnlitGeneric (unlitgeneric_dx9.cpp): unlit, so the
+            // flashlight pass draws nothing on it.
+            if ( pShaderAPI->InFlashlightMode() )
+            {
+                // Don't draw anything for the flashlight pass
+                Draw( false );
+                return;
+            }
+
             if ( params[BASETEXTURE]->IsDefined() )
             {
                 BindTexture( SHADER_SAMPLER0, BASETEXTURE, FRAME );
@@ -146,6 +183,16 @@ BEGIN_SHADER( TexturedWiiU,
                 // the previous material left there.
                 pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_WHITE );
             }
+
+            // HL2U: the constant colour, $color * $alpha (see above). Pixel
+            // C1, because the backend rewrites C0 with the fog colour.
+            float c[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+            if ( params[COLOR]->IsDefined() )
+            {
+                params[COLOR]->GetVecValue( c, 3 );
+            }
+            c[3] = params[ALPHA]->GetFloatValue();
+            pShaderAPI->SetPixelShaderConstant( 1, c, 1 );
         }
 
         Draw();

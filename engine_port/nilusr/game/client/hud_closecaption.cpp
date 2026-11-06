@@ -618,6 +618,21 @@ public:
 
 		Assert( pData );
 
+#if defined( __WIIU__ )
+		// HL2U: the block is the PC caption file's little-endian UCS-2; the
+		// readers below take ucs2 in host order (V_UCS2ToUnicode). Swapped
+		// here, once per load, before the block is marked complete - see
+		// CHudCloseCaption::InitCaptionDictionary for the header and directory.
+		if ( numReadBytes > 0 )
+		{
+			ucs2 *pWords = (ucs2 *)pData->m_pBlockData;
+			for ( int i = 0; i < numReadBytes / (int)sizeof( ucs2 ); ++i )
+			{
+				pWords[i] = (ucs2)( ( pWords[i] >> 8 ) | ( pWords[i] << 8 ) );
+			}
+		}
+#endif
+
 		// mark as completed in single atomic operation
 		pData->m_bLoadCompleted = true;
 	}
@@ -1662,7 +1677,15 @@ void CHudCloseCaption::AddWorkUnit( CCloseCaptionItem *item,
 	if ( wcslen( params.stream ) > 0 )
 #else
 	// params.stream is still in ucs2 format here so just do a basic zero compare for length or just space
+#if defined( __WIIU__ )
+	// HL2U: params.stream is wchar_t (4 bytes), not ucs2. On little-endian
+	// POSIX the first uint16 below is the character's low half; on the
+	// big-endian Wii U it is the high half, always 0, so every work unit was
+	// dropped and the caption box drew empty. Same test on the low half.
+	if ( (uint16)params.stream[0] != 0 && (uint16)params.stream[0] != 32 )
+#else
 	if ( ((uint16 *)params.stream)[0] != 0 && ((uint16 *)params.stream)[0] != 32  )		
+#endif
 #endif
 	{
 		CCloseCaptionWorkUnit *wu = new CCloseCaptionWorkUnit();
@@ -2599,6 +2622,19 @@ void CHudCloseCaption::InitCaptionDictionary( const char *dbfile )
 
 			// Read the header
 			filesystem->Read( &entry.m_Header, sizeof( entry.m_Header ), fh );
+#if defined( __WIIU__ )
+			// HL2U: the card carries the PC's closecaption_*.dat, written
+			// little-endian; the X360 branch above converts to a pre-swapped
+			// .360.dat on disk instead (UpdateOrCreateCaptionFile). Swapped in
+			// memory here with the same datadescs SwapClosecaptionFile
+			// (common/compiledcaptionswap.cpp) uses: header now, directory
+			// below, UCS-2 blocks as they arrive (CaptionAsyncLoaderCallback).
+			// Without it the magic check below Error()ed during the client
+			// DLL's Init (docs/ENGINE_BRINGUP.md section 9.14).
+			CByteswap captionSwap;
+			captionSwap.ActivateByteSwapping( true );
+			captionSwap.SwapFieldsToTargetEndian( &entry.m_Header );
+#endif
 			if ( entry.m_Header.magic != COMPILED_CAPTION_FILEID )
 				Error( "Invalid file id for %s\n", fullpath );
 			if ( entry.m_Header.version != COMPILED_CAPTION_VERSION )
@@ -2614,6 +2650,10 @@ void CHudCloseCaption::InitCaptionDictionary( const char *dbfile )
 			
 			filesystem->Read( dirbuffer.Base(), directoryBytes, fh );
 			filesystem->Close( fh );
+#if defined( __WIIU__ )
+			// HL2U: the directory, as SwapClosecaptionFile swaps it.
+			captionSwap.SwapFieldsToTargetEndian( (CaptionLookup_t *)dirbuffer.Base(), entry.m_Header.directorysize );
+#endif
 
 			entry.m_CaptionDirectory.CopyArray( (const CaptionLookup_t *)dirbuffer.PeekGet(), entry.m_Header.directorysize );
 			entry.m_CaptionDirectory.RedoSort( true );

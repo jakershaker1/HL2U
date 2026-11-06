@@ -521,6 +521,22 @@ public:
 			break;
 		}
 
+#ifdef __WIIU__
+		// HL2U: one pad press moved the selection two items, and A clicked
+		// twice. A press reaches vgui here as both a Pressed and a Typed
+		// (vguimatsurface/Input.cpp: nothing else on this console produces
+		// the Typed that vgui::Menu navigates on, as WM_XCONTROLLER_KEY did
+		// on the 360), and Menu::OnKeyCodeTyped moves the selection and
+		// activates the item. The block below is the PC's Steam Controller
+		// path, written for a pad that only ever sends Pressed; with it the
+		// same press was acted on a second time. The Typed path is the one
+		// the key repeat in OnThink uses, so that is the one kept.
+		if ( nDir != 0 || code == KEY_XBUTTON_A )
+		{
+			Menu::OnKeyCodePressed( code );		// keyboard mode, as below
+			return;
+		}
+#endif
 		if ( nDir != 0 )
 		{
 			CUtlSortVector< SortedPanel_t, CSortedPanelYLess > vecSortedButtons;
@@ -1632,6 +1648,15 @@ CGameMenu *CBasePanel::RecursiveLoadGameMenu(KeyValues *datafile)
 		if ( cmd && (!Q_stricmp( cmd, "OpenFriendsDialog" )
 			|| !Q_stricmp( cmd, "engine bug" )) )
 			continue;
+
+#ifdef __WIIU__
+		// HL2U: no Achievements entry. The dialog behind it is built on Steam
+		// (ISteamUserStats, the achievement manager's Steam back end) and
+		// there is no Steam on this console: opening it crashed. GameMenu.res
+		// comes out of the VPKs, so the entry is dropped here.
+		if ( cmd && !Q_stricmp( cmd, "OpenAchievementsDialog" ) )
+			continue;
+#endif
 
 		menu->AddMenuItem(name, label, cmd, this, dat);
 	}

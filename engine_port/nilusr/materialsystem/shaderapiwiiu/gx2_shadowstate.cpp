@@ -4,10 +4,66 @@
 
 #include "gx2_shadowstate.h"
 
+#include "materialsystem/imesh.h"
+#include "materialsystem/imaterial.h"
+
 #include <whb/log.h>
 
 namespace gx2
 {
+    //------------------------------------------------------------------------
+    // CMeshMgr::ComputeVertexFormat (shaderapidx9/meshdx8.cpp), transcribed.
+    //
+    // Kept line for line so a diff against the DX9 original is short. The one
+    // difference is the compression test: DX9 asks
+    // g_pHardwareConfig->SupportsCompressedVertices(), which is
+    // VERTEX_COMPRESSION_NONE on this backend (shaderapiwiiu_stubs.h), so the
+    // COMPRESSED bit is always stripped - which is also what CGX2Mesh needs,
+    // because its fat vertex has no compressed layout (gx2_mesh.cpp reports
+    // VERTEX_COMPRESSION_NONE for every lock).
+    //------------------------------------------------------------------------
+    VertexFormat_t ComputeVertexFormat(unsigned int flags, int nTexCoordArraySize,
+                                       int* pTexCoordDimensions, int numBoneWeights,
+                                       int userDataSize)
+    {
+        // Construct a bitfield that makes sense and is unique from the standard FVF formats
+        VertexFormat_t fmt = flags & ~VERTEX_FORMAT_USE_EXACT_FORMAT;
+
+        // Vertex compression is disabled - make sure all materials
+        // say "No!" to compressed verts ( tested in IsValidVertexFormat() )
+        fmt &= ~VERTEX_FORMAT_COMPRESSED;
+
+        // This'll take 3 bits at most
+        Assert(numBoneWeights <= 4);
+
+        if (numBoneWeights > 0)
+        {
+            fmt |= VERTEX_BONEWEIGHT(2); // Always exactly two weights
+        }
+
+        // Size is measured in # of floats
+        Assert(userDataSize <= 4);
+        fmt |= VERTEX_USERDATA_SIZE(userDataSize);
+
+        // NOTE: If pTexCoordDimensions isn't specified, then nTexCoordArraySize
+        // is interpreted as meaning that we have n 2D texcoords in the first N texcoord slots
+        nTexCoordArraySize = MIN(nTexCoordArraySize, (int)VERTEX_MAX_TEXTURE_COORDINATES);
+        for (int i = 0; i < nTexCoordArraySize; ++i)
+        {
+            if (pTexCoordDimensions)
+            {
+                Assert(pTexCoordDimensions[i] >= 0 && pTexCoordDimensions[i] <= 4);
+                fmt |= VERTEX_TEXCOORD_SIZE((TextureStage_t)i, pTexCoordDimensions[i]);
+            }
+            else
+            {
+                fmt |= VERTEX_TEXCOORD_SIZE((TextureStage_t)i, 2);
+            }
+        }
+
+        return fmt;
+    }
+
     namespace
     {
         //--------------------------------------------------------------------
@@ -200,6 +256,9 @@ namespace gx2
         m_PixelShader.m_nNameHash = 0;
         m_PixelShader.m_nStaticIndex = 0;
 
+        // 0, as CShaderShadowDX8::SetDefaultState has it: a pass that never
+        // calls VertexShaderVertexFormat declares no vertex usage.
+        m_VertexUsage = 0;
         m_nSamplerEnableMask = 0;
         m_szVertexShaderName[0] = '\0';
     }
@@ -241,6 +300,27 @@ namespace gx2
     {
         m_PixelShader.m_nNameHash = InternShaderName(pszName);
         m_PixelShader.m_nStaticIndex = nStaticIndex;
+    }
+
+    void CShadowStateBuilder::VertexShaderVertexFormat(unsigned int nFlags,
+                                                       int nTexCoordCount,
+                                                       int* pTexCoordDimensions,
+                                                       int nUserDataSize)
+    {
+        // CShaderShadowDX8::VertexShaderVertexFormat (shadershadowdx8.cpp),
+        // minus its D3D-only half: DX9 pads a format of 16 bytes or less with
+        // a texcoord because it binds stream 0 to the flex stream as well.
+        // CGX2Mesh has one fat vertex and no second stream, so there is
+        // nothing to pad for.
+
+        // Code that creates a Mesh should specify whether it contains bone weights+indices, *not* the shader.
+        Assert((nFlags & VERTEX_BONE_INDEX) == 0);
+        nFlags &= ~VERTEX_BONE_INDEX;
+
+        // This indicates we're using a vertex shader
+        nFlags |= VERTEX_FORMAT_VERTEX_SHADER;
+        m_VertexUsage = ComputeVertexFormat(nFlags, nTexCoordCount,
+                                            pTexCoordDimensions, 0, nUserDataSize);
     }
 
     void CShadowStateBuilder::EnableTexture(int nSampler, bool bEnable)
@@ -298,7 +378,13 @@ namespace gx2
             GX2_LOGIC_OP_COPY,
             m_bBlend ? 0x01 : 0x00,
             FALSE,                          // multi-write
-            m_bColorWrite ? TRUE : FALSE);
+            // HL2U (R15-S): on when either colour or alpha is written, not
+            // colour alone. This bit disables the whole colour buffer write;
+            // the per-channel masks below already separate rgb from a. A pass
+            // that writes alpha only (BufferClearObeyStencil's alpha clear)
+            // would otherwise write nothing. Unchanged for every pass that
+            // writes colour, which is all that existed before.
+            (m_bColorWrite || m_bAlphaWrite) ? TRUE : FALSE);
 
         // Front faces are CLOCKWISE, matching Source.
         //
@@ -321,7 +407,11 @@ namespace gx2
             GX2_FRONT_FACE_CW,
             FALSE,                          // cull front
             m_bCull ? TRUE : FALSE,         // cull back
-            TRUE,                           // use polygon mode
+            // HL2U: dual polygon mode only for point/line fill. It used to be
+            // on for every pass, solid fill included - not what GX2 titles
+            // do (they enable it for wireframe only) and a PA path Cemu
+            // ignores, so its cost or hazards on the console were never seen.
+            ToGX2PolyMode(m_PolyMode) != GX2_POLYGON_MODE_TRIANGLE ? TRUE : FALSE,
             ToGX2PolyMode(m_PolyMode),
             ToGX2PolyMode(m_PolyMode),
             bPolyOffset ? TRUE : FALSE,     // offset front-facing
@@ -380,8 +470,13 @@ namespace gx2
 
         out.m_VertexShader = m_VertexShader;
         out.m_PixelShader = m_PixelShader;
+        out.m_VertexUsage = m_VertexUsage;
         out.m_nSamplerEnableMask = m_nSamplerEnableMask;
         out.m_bDepthWrite = m_bDepthWrite ? 1u : 0u;
+        out.m_bDepthTest = m_bDepthTest ? 1u : 0u;
+        out.m_bBlend = m_bBlend ? 1u : 0u;
+        out.m_bAlphaTest = m_bAlphaTest ? 1u : 0u;
+        out.m_nDepthFunc = (uint32_t)ToGX2DepthFunc(m_DepthFunc);
     }
 
     //------------------------------------------------------------------------

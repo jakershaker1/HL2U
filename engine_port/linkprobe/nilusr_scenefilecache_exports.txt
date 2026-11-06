@@ -1,0 +1,17 @@
+# What scenefilecache/ (Valve's scenefilecache.dll: SceneFileCache002, the
+# resident image of compiled VCDs) is allowed to make visible to the rest of
+# the image. One mangled symbol name per line; # starts a comment, blank lines
+# are ignored. See engine_port/CMakeLists.txt, function hl2u_add_game_module.
+#
+# Nothing. Upstream it is a DLL whose only export is CreateInterface; here its
+# one InterfaceReg constructor registers SceneFileCache002 into the image's
+# single list, and the engine and game DLLs reach it through the app system
+# factory. Its own copy of IsBufferBinaryVCD (also defined, identically, by
+# game/shared/choreoscene.cpp in nilusr_choreoobjects) stays local - the
+# duplicate definition that a plain archive link reported
+# (docs/ENGINE_BRINGUP.md section 9.14).
+#
+# objcopy treats a list with no names as "keep everything", so the file
+# names one symbol that nothing defines - the convention the datacache,
+# studiorender and vphysics exports files use.
+__hl2u_module_exports_nothing

@@ -129,6 +129,10 @@ long CMapListItem::GetFSTimeStamp( char const *name )
 // Input  : *name - 
 // Output : Returns true on success, false on failure.
 //-----------------------------------------------------------------------------
+#if defined( __WIIU__ )
+// HL2U: engine/modelloader.cpp - swaps a PC (byte-reversed) BSP header.
+bool HL2U_SwapBspHeader( dheader_t *pHeader );
+#endif
 int CMapListItem::CheckFSHeaderVersion( char const *name )
 {
 	dheader_t header;
@@ -139,6 +143,10 @@ int CMapListItem::CheckFSHeaderVersion( char const *name )
 	{
 		g_pFileSystem->Read( &header, sizeof( header ), fp );
 		g_pFileSystem->Close( fp );
+#if defined( __WIIU__ )
+		// HL2U: see HL2U_SwapBspHeader.
+		HL2U_SwapBspHeader( &header );
+#endif
 	}
 
 	return ( header.version >= MINBSPVERSION && header.version <= BSPVERSION ) ? VALID : INVALID;

@@ -71,6 +71,16 @@ namespace gx2
     // into first.
     FormatMapping MapImageFormat(ImageFormat fmt);
 
+    // HL2U (R16-R): the colour-buffer format for a render target created as
+    // `fmt`. Not MapImageFormat: there the compMap undoes the byte order of
+    // data the CPU uploads, while a render target's bytes come from the pixel
+    // shader, which writes logical RGBA whatever Source calls the format
+    // (D3DFMT_A8R8G8B8 is a native render target on DX9). So every 8888
+    // variant is R8_G8_B8_A8 sampled with the identity map, an X channel
+    // samples as 1, and formats with no renderable equivalent fall back to
+    // R8_G8_B8_A8.
+    FormatMapping MapRenderTargetFormat(ImageFormat fmt);
+
     // The format the material system should hand us for a given request - i.e.
     // fmt itself when GX2 can store it, otherwise the nearest one it can.
     ImageFormat NearestSupportedFormat(ImageFormat fmt);

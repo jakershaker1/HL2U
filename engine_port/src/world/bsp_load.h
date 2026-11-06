@@ -62,6 +62,12 @@ struct StaticProp_t
     unsigned short  m_nLeafCount;
     int             m_nSkin;
     unsigned char   m_nFlags;
+
+    // StaticPropLumpV4/V5_t::m_LightingOrigin, meaningful only when m_nFlags
+    // has STATIC_PROP_USE_LIGHTING_ORIGIN. Where Valve lights the prop from
+    // instead of the model's $illumposition (CStaticProp::Init,
+    // engine/staticpropmgr.cpp:558).
+    Vector          m_vLightingOrigin;
     float           m_flFadeMinDist;
     float           m_flFadeMaxDist;
 };
@@ -260,6 +266,19 @@ int WorldBytesAllocated();
 // pages straight from those extents, so it is worth knowing before then.
 //-----------------------------------------------------------------------------
 int LightDataBytes();
+
+//-----------------------------------------------------------------------------
+// Read the map's LUMP_PHYSCOLLIDE into buf, headers swapped to native order
+// and the IVP data behind them left in disk order (world::SwapBspLump's
+// SwapPhysCollide), ready for IPhysicsCollision::VCollideLoad( ..., true ).
+//
+// Not part of LoadBsp: the renderer has no use for collision, and the lump is
+// a megabyte on d1_trainstation_01. src/physics reads it on demand, the way
+// CM_LoadMap would. Returns the byte count, 0 if the map has none, -1 on
+// failure.
+//-----------------------------------------------------------------------------
+int ReadPhysCollideLump( IFileSystem *pFileSystem, const char *pszMapName,
+                         CUtlVector< unsigned char > &buf );
 
 } // namespace world
 

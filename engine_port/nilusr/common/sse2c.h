@@ -15,9 +15,31 @@
 #include <cstdint>
 #include <cstring>
 
+// HL2U: a lane is 32 bits, not a float.
+//
+// ssemath.h keeps integers and compare masks in these registers and moves
+// them with the same intrinsics as floats: LoadAlignedSIMD on an int array,
+// MaskedAssign, RotateLeft, SubInt. A lane that is moved as a C float goes
+// through a floating-point register, and a small integer's bit pattern is a
+// denormal there: with the FPSCR's non-IEEE bit set, as it is on this
+// console, the store that follows writes zero.
+//
+// That is how every box-brush trace came back with face index 0: cmodel.cpp's
+// IntersectRayWithBoxBrush carries the six face ids 0..5 in a fltx4, picks
+// one with MaskedAssign and RotateLeft and reads it back with SubInt. The
+// player's hull landed on the floor at the right height with the plane of
+// the brush's -x face, CategorizePosition saw a normal with z = 0 and never
+// gave the player a ground entity (docs/ENGINE_BRINGUP.md section 9.19).
+//
+// So every operation that only moves or masks bits works on u[], and only
+// arithmetic and ordered compares read m[].
 struct __m128
 {
-	float m[4];
+	union
+	{
+		float m[4];
+		uint32_t u[4];
+	};
 };
 
 struct __m64
@@ -55,7 +77,8 @@ inline __m128 _mm_set1_ps(float a)
 
 inline __m128 _mm_load_ps(const float *p)
 {
-	__m128 r = { { p[0], p[1], p[2], p[3] } };
+	__m128 r;
+	memcpy(r.u, p, sizeof(r.u));
 	return r;
 }
 
@@ -66,7 +89,7 @@ inline __m128 _mm_loadu_ps(const float *p)
 
 inline void _mm_store_ps(float *p, __m128 a)
 {
-	p[0] = a.m[0]; p[1] = a.m[1]; p[2] = a.m[2]; p[3] = a.m[3];
+	memcpy(p, a.u, sizeof(a.u));
 }
 
 inline void _mm_storeu_ps(float *p, __m128 a)
@@ -76,7 +99,7 @@ inline void _mm_storeu_ps(float *p, __m128 a)
 
 inline void _mm_store_ss(float *p, __m128 a)
 {
-	*p = a.m[0];
+	memcpy(p, &a.u[0], sizeof(a.u[0]));
 }
 
 // Non-temporal store. There is no cache-bypassing equivalent here, and a
@@ -89,7 +112,9 @@ inline void _mm_stream_ps(float *p, __m128 a)
 // Scalar (…_ss) forms: operate on lane 0 and pass lanes 1-3 through from a.
 inline __m128 _mm_load_ss(const float *p)
 {
-	__m128 r = { { *p, 0.0f, 0.0f, 0.0f } };
+	__m128 r;
+	memcpy(&r.u[0], p, sizeof(r.u[0]));
+	r.u[1] = r.u[2] = r.u[3] = 0;
 	return r;
 }
 
@@ -185,29 +210,29 @@ inline __m128 _mm_rcp_ps(__m128 a)
 
 inline __m128 _mm_and_ps(__m128 a, __m128 b)
 {
-	__m128 r; for (int i = 0; i < 4; ++i) r.m[i] = sse2c_float(sse2c_bits(a.m[i]) & sse2c_bits(b.m[i])); return r;
+	__m128 r; for (int i = 0; i < 4; ++i) r.u[i] = a.u[i] & b.u[i]; return r;
 }
 
 inline __m128 _mm_andnot_ps(__m128 a, __m128 b)
 {
-	__m128 r; for (int i = 0; i < 4; ++i) r.m[i] = sse2c_float(~sse2c_bits(a.m[i]) & sse2c_bits(b.m[i])); return r;
+	__m128 r; for (int i = 0; i < 4; ++i) r.u[i] = ~a.u[i] & b.u[i]; return r;
 }
 
 inline __m128 _mm_or_ps(__m128 a, __m128 b)
 {
-	__m128 r; for (int i = 0; i < 4; ++i) r.m[i] = sse2c_float(sse2c_bits(a.m[i]) | sse2c_bits(b.m[i])); return r;
+	__m128 r; for (int i = 0; i < 4; ++i) r.u[i] = a.u[i] | b.u[i]; return r;
 }
 
 inline __m128 _mm_xor_ps(__m128 a, __m128 b)
 {
-	__m128 r; for (int i = 0; i < 4; ++i) r.m[i] = sse2c_float(sse2c_bits(a.m[i]) ^ sse2c_bits(b.m[i])); return r;
+	__m128 r; for (int i = 0; i < 4; ++i) r.u[i] = a.u[i] ^ b.u[i]; return r;
 }
 
 #define SSE2C_CMP(name, op) \
 	inline __m128 name(__m128 a, __m128 b) \
 	{ \
 		__m128 r; \
-		for (int i = 0; i < 4; ++i) r.m[i] = sse2c_float((a.m[i] op b.m[i]) ? 0xFFFFFFFFu : 0u); \
+		for (int i = 0; i < 4; ++i) r.u[i] = (a.m[i] op b.m[i]) ? 0xFFFFFFFFu : 0u; \
 		return r; \
 	}
 
@@ -224,34 +249,34 @@ SSE2C_CMP(_mm_cmplt_ps, <)
 inline __m128 _mm_shuffle_ps(__m128 a, __m128 b, int imm)
 {
 	__m128 r;
-	r.m[0] = a.m[(imm >> 0) & 3];
-	r.m[1] = a.m[(imm >> 2) & 3];
-	r.m[2] = b.m[(imm >> 4) & 3];
-	r.m[3] = b.m[(imm >> 6) & 3];
+	r.u[0] = a.u[(imm >> 0) & 3];
+	r.u[1] = a.u[(imm >> 2) & 3];
+	r.u[2] = b.u[(imm >> 4) & 3];
+	r.u[3] = b.u[(imm >> 6) & 3];
 	return r;
 }
 
 inline __m128 _mm_movehl_ps(__m128 a, __m128 b)
 {
-	__m128 r = { { b.m[2], b.m[3], a.m[2], a.m[3] } };
+	__m128 r; r.u[0] = b.u[2]; r.u[1] = b.u[3]; r.u[2] = a.u[2]; r.u[3] = a.u[3];
 	return r;
 }
 
 inline __m128 _mm_movelh_ps(__m128 a, __m128 b)
 {
-	__m128 r = { { a.m[0], a.m[1], b.m[0], b.m[1] } };
+	__m128 r; r.u[0] = a.u[0]; r.u[1] = a.u[1]; r.u[2] = b.u[0]; r.u[3] = b.u[1];
 	return r;
 }
 
 inline __m128 _mm_unpacklo_ps(__m128 a, __m128 b)
 {
-	__m128 r = { { a.m[0], b.m[0], a.m[1], b.m[1] } };
+	__m128 r; r.u[0] = a.u[0]; r.u[1] = b.u[0]; r.u[2] = a.u[1]; r.u[3] = b.u[1];
 	return r;
 }
 
 inline __m128 _mm_unpackhi_ps(__m128 a, __m128 b)
 {
-	__m128 r = { { a.m[2], b.m[2], a.m[3], b.m[3] } };
+	__m128 r; r.u[0] = a.u[2]; r.u[1] = b.u[2]; r.u[2] = a.u[3]; r.u[3] = b.u[3];
 	return r;
 }
 
@@ -273,7 +298,7 @@ inline int _mm_movemask_ps(__m128 a)
 	int mask = 0;
 	for (int i = 0; i < 4; ++i)
 	{
-		if (sse2c_bits(a.m[i]) & 0x80000000u)
+		if (a.u[i] & 0x80000000u)
 			mask |= (1 << i);
 	}
 	return mask;

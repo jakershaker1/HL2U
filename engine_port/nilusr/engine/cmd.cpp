@@ -994,6 +994,25 @@ const ConCommandBase *Cmd_ExecuteCommand( const CCommand &command, cmd_source_t 
 					{
 						g_pServerPluginHandler->SetCommandClient( cl.m_nPlayerSlot );
 					}
+#ifdef __WIIU__
+					// HL2U: every console command names the listen server's
+					// player, not only the ones flagged FCVAR_GAMEDLL.
+					//
+					// That flag is how the PC tells a server.dll command from
+					// the rest: each DLL has its own copy of tier1 and calls
+					// ConVar_Register with its own flag. Here the engine, the
+					// client and the server are one image with one tier1 and
+					// one list of commands, registered once by whoever calls
+					// ConVar_Register first - so no command carries
+					// FCVAR_GAMEDLL, the command client stayed -1, and every
+					// server command that asks who typed it
+					// (UTIL_GetCommandClient: noclip, god, setpos, give, ...)
+					// found nobody and did nothing, without a word.
+					else if ( cmd_source == src_command && !sv.IsDedicated() )
+					{
+						g_pServerPluginHandler->SetCommandClient( cl.m_nPlayerSlot );
+					}
+#endif
 #endif
 				}
 				// We're not the server, but we've been a listen server (game .dll loaded)

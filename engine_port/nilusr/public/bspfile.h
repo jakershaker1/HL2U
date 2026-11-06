@@ -807,8 +807,21 @@ struct dleaf_version_0_t
 	short			cluster;
 
 	BEGIN_BITFIELD( bf );
+#if defined( __WIIU__ )
+	// HL2U: area is the low nine bits of the little-endian word in the file.
+	// The lump swap (DEFINE_BITFIELD( bf, FIELD_SHORT, 16 )) turns that word
+	// into a native short, and Valve's big-endian target then reads it with
+	// the bitfield_order( lsb_to_msb ) pragma above. GCC has no such pragma
+	// and gives the first-declared field the high bits on a big-endian
+	// target, so the two are declared in reverse here. Without it area read
+	// as the word's top nine bits and flags as its low seven: every leaf's
+	// area and its sky flags were wrong (docs/ENGINE_BRINGUP.md section 9.18).
+	short			flags:7;			// Per leaf flags.
+	short			area:9;
+#else
 	short			area:9;
 	short			flags:7;			// Per leaf flags.
+#endif
 	END_BITFIELD();
 
 	short			mins[3];			// for frustum culling
@@ -834,8 +847,21 @@ struct dleaf_t
 	short			cluster;
 
 	BEGIN_BITFIELD( bf );
+#if defined( __WIIU__ )
+	// HL2U: area is the low nine bits of the little-endian word in the file.
+	// The lump swap (DEFINE_BITFIELD( bf, FIELD_SHORT, 16 )) turns that word
+	// into a native short, and Valve's big-endian target then reads it with
+	// the bitfield_order( lsb_to_msb ) pragma above. GCC has no such pragma
+	// and gives the first-declared field the high bits on a big-endian
+	// target, so the two are declared in reverse here. Without it area read
+	// as the word's top nine bits and flags as its low seven: every leaf's
+	// area and its sky flags were wrong (docs/ENGINE_BRINGUP.md section 9.18).
+	short			flags:7;			// Per leaf flags.
+	short			area:9;
+#else
 	short			area:9;
 	short			flags:7;			// Per leaf flags.
+#endif
 	END_BITFIELD();
 
 	short			mins[3];			// for frustum culling

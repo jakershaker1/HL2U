@@ -41,7 +41,11 @@ public:
 	virtual void		TransferSamples( int end ) {}
 	
 	virtual const char *DeviceName( void )			{ return NULL; }
-	virtual int			DeviceChannels( void )		{ return 0; }
+	// HL2U: was 0. GetSoundTime() divides DeviceSampleCount() by it; with a 0
+	// the compiler proves a division by zero on the speculatively devirtualised
+	// base-class path and plants a 'tweq' trap guard, which Cemu 2.6 hangs on
+	// even when the guard is not taken. Every real device overrides it anyway.
+	virtual int			DeviceChannels( void )		{ return 2; }
 	virtual int			DeviceSampleBits( void )	{ return 0; }
 	virtual int			DeviceSampleBytes( void )	{ return 0; }
 	virtual int			DeviceDmaSpeed( void )		{ return 1; }

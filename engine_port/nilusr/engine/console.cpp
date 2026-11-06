@@ -131,9 +131,9 @@ static ConVar con_filter_text_out ( "con_filter_text_out","", FCVAR_MATERIAL_SYS
 //-----------------------------------------------------------------------------
 // Purpose: Implements the console using VGUI
 //-----------------------------------------------------------------------------
-class CConPanel : public CBasePanel
+class CConPanel : public CEngineBasePanel
 {
-	typedef CBasePanel BaseClass;
+	typedef CEngineBasePanel BaseClass;
 
 public:
 	enum
@@ -841,7 +841,7 @@ void Con_NXPrintf( const struct con_nprint_s *info, const char *fmt, ... )
 // Purpose: Creates the console panel
 // Input  : *parent - 
 //-----------------------------------------------------------------------------
-CConPanel::CConPanel( vgui::Panel *parent ) : CBasePanel( parent, "CConPanel" )
+CConPanel::CConPanel( vgui::Panel *parent ) : CEngineBasePanel( parent, "CConPanel" )
 {
 	// Full screen assumed
 	SetSize( videomode->GetModeStereoWidth(), videomode->GetModeStereoHeight() );

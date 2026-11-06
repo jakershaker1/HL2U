@@ -3,7 +3,12 @@
 //=============================================================================
 
 #include "gx2_texture.h"
+#include "gx2_cpuflush.h"
 #include "gx2_trace.h"
+#include "gx2_stats.h"   // HL2U: debug overlay counters
+#include "gx2_gpudebug.h"
+#include <gx2/event.h>
+#include <gx2/surface.h>
 #include <gx2/mem.h>
 #include <gx2/texture.h>
 #include <whb/log.h>
@@ -13,8 +18,38 @@
 
 namespace gx2
 {
+    // HL2U: the overlay counters (gx2_stats.h).
+    Stats_t g_Stats;
+}
+
+namespace wiiu
+{
+    // Read by engine_port/src/engine/debug_overlay.cpp, which cannot see this
+    // directory's headers. Monotonic counts; the caller takes differences.
+    void getGX2Stats(uint32_t* pDraws, uint32_t* pPrims,
+                     uint32_t* pTextureBytes, uint32_t* pRenderTargetBytes)
+    {
+        *pDraws = gx2::g_Stats.m_nDraws;
+        *pPrims = gx2::g_Stats.m_nPrims;
+        *pTextureBytes = gx2::g_Stats.m_nTextureBytes;
+        *pRenderTargetBytes = gx2::g_Stats.m_nRenderTargetBytes;
+    }
+}
+
+namespace gx2
+{
+
     namespace
     {
+        // HL2U: overlay accounting (gx2_stats.h). Every surface byte
+        // allocated below is added to g_Stats.m_nTextureBytes, and taken off
+        // again here.
+        void SubBytes(uint32_t n)
+        {
+            g_Stats.m_nTextureBytes = g_Stats.m_nTextureBytes > n
+                                          ? g_Stats.m_nTextureBytes - n : 0;
+        }
+
         // Frees the image memory a GX2Texture owns and the texture itself.
         void DestroyTexture(GX2Texture* pTexture)
         {
@@ -25,19 +60,64 @@ namespace gx2
 
             if (pTexture->surface.image)
             {
+                SubBytes(pTexture->surface.imageSize);
                 free(pTexture->surface.image);
                 pTexture->surface.image = NULL;
             }
             if (pTexture->surface.mipmaps)
             {
+                SubBytes(pTexture->surface.mipmapSize);
                 free(pTexture->surface.mipmaps);
                 pTexture->surface.mipmaps = NULL;
             }
             free(pTexture);
         }
+
+        // HL2U (R16-R): the render-target structs share pTexture's image, so
+        // only the structs themselves are freed here.
+        void DestroyTargets(TextureHandle& handle)
+        {
+            if (handle.m_pColorBuffer)
+            {
+                free(handle.m_pColorBuffer);
+                handle.m_pColorBuffer = NULL;
+            }
+            if (handle.m_pDepthBuffer)
+            {
+                free(handle.m_pDepthBuffer);
+                handle.m_pDepthBuffer = NULL;
+            }
+        }
+
+        // A tiled surface (a render target) has no row layout a CPU copy can
+        // write into; the upload paths refuse one rather than scramble it.
+        bool IsLinear(const GX2Texture* pTexture)
+        {
+            return pTexture->surface.tileMode == GX2_TILE_MODE_LINEAR_ALIGNED ||
+                   pTexture->surface.tileMode == GX2_TILE_MODE_LINEAR_SPECIAL;
+        }
+
+        // BC1..BC5, UNORM or sRGB.
+        bool IsBlockCompressed(uint32_t nFormat)
+        {
+            const uint32_t n = nFormat & 0xFFu;
+            return n >= 0x31u && n <= 0x35u;
+        }
+    }
+
+    // Set by the shader API: puts the context state, render target, viewport
+    // and scissor back after a GX2 operation that replaces them
+    // (GX2CopySurface, used to tile compressed uploads).
+    void (*g_pfnRestoreAfterGX2Op)() = NULL;
+
+    bool DepthFormatHasStencil(uint32_t nFormat)
+    {
+        // UNORM_D24_S8, FLOAT_D24_S8, FLOAT_D32_S8X24.
+        return nFormat == 0x011u || nFormat == 0x811u || nFormat == 0x81cu;
     }
 
     CGX2TextureManager::CGX2TextureManager()
+        : m_nRenderTargetBytes(0)
     {
         // TextureHandle's default ctor zeroes each slot.
         memset(m_bHasSamplerState, 0, sizeof(m_bHasSamplerState));
@@ -50,6 +130,7 @@ namespace gx2
         for (int i = 0; i < MAX_TEXTURES; ++i)
         {
             m_SourceFormats[i] = -1;
+            m_DecodedCubeFormat[i] = 0;
         }
     }
 
@@ -70,10 +151,12 @@ namespace gx2
         {
             if (m_Textures[i].IsValid())
             {
+                DestroyTargets(m_Textures[i]);
                 DestroyTexture(m_Textures[i].m_pTexture);
                 m_Textures[i] = TextureHandle();
             }
         }
+        m_nRenderTargetBytes = 0;
     }
 
     int CGX2TextureManager::TextureCount() const
@@ -131,6 +214,28 @@ namespace gx2
             return result;
         }
 
+        // HL2U (R21-P): a block-compressed cubemap is stored decoded, as
+        // R8G8B8A8. Under Cemu 2.6 a linear BC cube's slices are fetched at
+        // four times the stride GX2CalcSurfaceSizeAndAlignment gives them
+        // (pitch x height in texel rows rather than block rows), so every
+        // face after the first was read from past the end of the image: the
+        // rainbow patches and purple tint on the train car's seats and rails
+        // (environment maps/train_01, a 32x32 DXT1 cube), different from run
+        // to run with whatever followed the image in memory. Shown by
+        // filling the memory after the image with magenta (the reflections
+        // turned magenta) and by placing the faces at the 4x stride (they
+        // turned right). An uncompressed texel is its own element, so the two
+        // readings agree, and this is right on hardware too. Cubes are few
+        // and small (a map's are 32x32), so the extra memory is a few MB.
+        m_DecodedCubeFormat[nSlot] = 0;
+        if (bCubemap && ((format & 0xFFu) == 0x31 || (format & 0xFFu) == 0x32 ||
+                         (format & 0xFFu) == 0x33))
+        {
+            m_DecodedCubeFormat[nSlot] = format;
+            format = (format & 0x400u) ? (uint32_t)GX2_SURFACE_FORMAT_SRGB_R8_G8_B8_A8
+                                       : (uint32_t)GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
+        }
+
         GX2Texture* pTexture = (GX2Texture*)memalign(64, sizeof(GX2Texture));
         if (!pTexture)
         {
@@ -168,6 +273,20 @@ namespace gx2
         // docs/RENDERER.md section 7.1. Lightmap pages want to stay linear
         // even then, because they take partial sub-rect updates every frame.
         pTexture->surface.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
+        // HL2U: except block-compressed textures, which are TILED. Latte's
+        // texture unit does not take a linear BC surface (AMD's own drivers
+        // never create one: "compressed textures must always be tiled"), and
+        // on the console sampling one stalls the GPU - the first draw of the
+        // engine path, __background's 512x512 DXT1, never retired (hardware
+        // log, "HL2U: gpu: HUNG f0 d5 mesh ... mat=__background"). Cemu
+        // samples linear BC without complaint, which is how this survived.
+        // Uploads go through a linear staging surface and GX2CopySurface
+        // (UploadTiledLevel). Cubes are excluded: theirs are stored decoded
+        // to R8G8B8A8 above, which a linear surface handles.
+        if (IsBlockCompressed(format))
+        {
+            pTexture->surface.tileMode = GX2_TILE_MODE_DEFAULT;
+        }
         pTexture->surface.swizzle = 0;
         pTexture->viewNumMips = nMipLevels;
         pTexture->viewNumSlices = nSlices;
@@ -197,6 +316,13 @@ namespace gx2
             return result;
         }
         memset(pTexture->surface.image, 0, pTexture->surface.imageSize);
+        // Out of the CPU cache now. An upload flushes only the level it wrote,
+        // so without this a level never uploaded is sampled from whatever RAM
+        // held, and a dirty zero line evicted later can land on top of texels
+        // an upload already flushed.
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, pTexture->surface.image,
+                       pTexture->surface.imageSize);
+        g_Stats.m_nTextureBytes += pTexture->surface.imageSize;   // HL2U: overlay
 
         // Mip chains live in their own allocation; GX2 sizes it for us.
         if (nMipLevels > 1 && pTexture->surface.mipmapSize > 0)
@@ -212,6 +338,9 @@ namespace gx2
                 return result;
             }
             memset(pTexture->surface.mipmaps, 0, pTexture->surface.mipmapSize);
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, pTexture->surface.mipmaps,
+                           pTexture->surface.mipmapSize);
+            g_Stats.m_nTextureBytes += pTexture->surface.mipmapSize;   // HL2U: overlay
         }
 
         // Only now, with the image and mip pointers in place.
@@ -259,6 +388,135 @@ namespace gx2
             case 0x35: return 16;  // BC5
             default:   return 0;
             }
+        }
+
+        //--------------------------------------------------------------------
+        // HL2U (R21-P): BC1/BC2/BC3 to R8G8B8A8, for cubemaps (see
+        // AllocateTexture). The block data is the PC's: its 16- and 32-bit
+        // fields are little-endian, and are read here byte by byte so the
+        // host's byte order does not enter into it.
+        //--------------------------------------------------------------------
+        void DecodeBCColour(const uint8_t* b, bool bFourColour, uint8_t out[16][4])
+        {
+            const uint32_t c0 = (uint32_t)b[0] | ((uint32_t)b[1] << 8);
+            const uint32_t c1 = (uint32_t)b[2] | ((uint32_t)b[3] << 8);
+            uint8_t pal[4][4];
+            for (int i = 0; i < 2; ++i)
+            {
+                const uint32_t c = i ? c1 : c0;
+                const uint32_t r = (c >> 11) & 31, g = (c >> 5) & 63, bl = c & 31;
+                pal[i][0] = (uint8_t)((r << 3) | (r >> 2));
+                pal[i][1] = (uint8_t)((g << 2) | (g >> 4));
+                pal[i][2] = (uint8_t)((bl << 3) | (bl >> 2));
+                pal[i][3] = 255;
+            }
+            if (bFourColour || c0 > c1)
+            {
+                for (int k = 0; k < 3; ++k)
+                {
+                    pal[2][k] = (uint8_t)((2 * pal[0][k] + pal[1][k]) / 3);
+                    pal[3][k] = (uint8_t)((pal[0][k] + 2 * pal[1][k]) / 3);
+                }
+                pal[2][3] = 255;
+                pal[3][3] = 255;
+            }
+            else
+            {
+                for (int k = 0; k < 3; ++k)
+                {
+                    pal[2][k] = (uint8_t)((pal[0][k] + pal[1][k]) / 2);
+                    pal[3][k] = 0;
+                }
+                pal[2][3] = 255;
+                pal[3][3] = 0;
+            }
+            const uint32_t bits = (uint32_t)b[4] | ((uint32_t)b[5] << 8) |
+                                  ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24);
+            for (int i = 0; i < 16; ++i)
+            {
+                memcpy(out[i], pal[(bits >> (2 * i)) & 3], 4);
+            }
+        }
+
+        // One level, tightly packed, into w x h R8G8B8A8 texels. False for a
+        // format it does not decode.
+        bool DecodeBCToRGBA8(uint32_t nFormat, const uint8_t* pSrc, uint32_t nSrcSize,
+                             uint32_t w, uint32_t h, uint8_t* pDst)
+        {
+            const uint32_t nKind = nFormat & 0xFFu;
+            if (nKind != 0x31 && nKind != 0x32 && nKind != 0x33)
+            {
+                return false;
+            }
+            const uint32_t nBlockBytes = BytesPerBlock(nFormat);
+            const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4;
+            for (uint32_t by = 0; by < bh; ++by)
+            {
+                for (uint32_t bx = 0; bx < bw; ++bx)
+                {
+                    const uint32_t nOff = (by * bw + bx) * nBlockBytes;
+                    if (nOff + nBlockBytes > nSrcSize)
+                    {
+                        return true;    // a short source leaves the rest as it was
+                    }
+                    const uint8_t* b = pSrc + nOff;
+                    uint8_t texel[16][4];
+                    if (nKind == 0x31)
+                    {
+                        DecodeBCColour(b, false, texel);
+                    }
+                    else if (nKind == 0x32)
+                    {
+                        DecodeBCColour(b + 8, true, texel);
+                        for (int i = 0; i < 16; ++i)
+                        {
+                            const uint32_t a = (b[i / 2] >> (4 * (i & 1))) & 15;
+                            texel[i][3] = (uint8_t)(a * 17);
+                        }
+                    }
+                    else
+                    {
+                        DecodeBCColour(b + 8, true, texel);
+                        uint32_t a[8];
+                        a[0] = b[0];
+                        a[1] = b[1];
+                        if (a[0] > a[1])
+                        {
+                            for (int k = 1; k < 7; ++k)
+                            {
+                                a[k + 1] = ((7 - k) * a[0] + k * a[1]) / 7;
+                            }
+                        }
+                        else
+                        {
+                            for (int k = 1; k < 5; ++k)
+                            {
+                                a[k + 1] = ((5 - k) * a[0] + k * a[1]) / 5;
+                            }
+                            a[6] = 0;
+                            a[7] = 255;
+                        }
+                        uint64_t bits = 0;
+                        for (int k = 0; k < 6; ++k)
+                        {
+                            bits |= (uint64_t)b[2 + k] << (8 * k);
+                        }
+                        for (int i = 0; i < 16; ++i)
+                        {
+                            texel[i][3] = (uint8_t)a[(bits >> (3 * i)) & 7];
+                        }
+                    }
+                    for (int i = 0; i < 16; ++i)
+                    {
+                        const uint32_t x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+                        if (x < w && y < h)
+                        {
+                            memcpy(pDst + (y * w + x) * 4, texel[i], 4);
+                        }
+                    }
+                }
+            }
+            return true;
         }
 
         //--------------------------------------------------------------------
@@ -406,6 +664,14 @@ namespace gx2
             return false;
         }
 
+        if (m_Textures[nSlot].IsRenderTarget())
+        {
+            const uint32_t nBytes = m_Textures[nSlot].m_pTexture->surface.imageSize;
+            m_nRenderTargetBytes = (m_nRenderTargetBytes > nBytes)
+                                       ? m_nRenderTargetBytes - nBytes : 0;
+            g_Stats.m_nRenderTargetBytes = m_nRenderTargetBytes;   // HL2U: overlay
+        }
+        DestroyTargets(m_Textures[nSlot]);
         DestroyTexture(m_Textures[nSlot].m_pTexture);
         m_Textures[nSlot] = TextureHandle();
 
@@ -445,6 +711,40 @@ namespace gx2
         if (nLevel >= pTexture->surface.mipLevels)
         {
             return;
+        }
+        if (!IsLinear(pTexture))
+        {
+            if (!pHandle->IsRenderTarget() && IsBlockCompressed(pTexture->surface.format))
+            {
+                UploadTiledLevel(pTexture, nLevel, nFace, pData, nDataSize);
+                return;
+            }
+            WHBLogPrintf("HL2U: upload into tiled texture %u (a render target) refused", nID);
+            return;
+        }
+
+        // HL2U (R21-P): a block-compressed cube's data is decoded here into
+        // the R8G8B8A8 it is stored as (AllocateTexture).
+        struct DecodeBuffer_t
+        {
+            uint8_t* m_p;
+            DecodeBuffer_t() : m_p(NULL) {}
+            ~DecodeBuffer_t() { free(m_p); }
+        } decoded;
+        const int nDecodeSlot = SlotForID(nID);
+        if (nDecodeSlot >= 0 && m_DecodedCubeFormat[nDecodeSlot] != 0)
+        {
+            const uint32_t w = (pTexture->surface.width >> nLevel) ? (pTexture->surface.width >> nLevel) : 1u;
+            const uint32_t h = (pTexture->surface.height >> nLevel) ? (pTexture->surface.height >> nLevel) : 1u;
+            decoded.m_p = static_cast<uint8_t*>(malloc((size_t)w * h * 4));
+            if (!decoded.m_p ||
+                !DecodeBCToRGBA8(m_DecodedCubeFormat[nDecodeSlot],
+                                 static_cast<const uint8_t*>(pData), nDataSize, w, h, decoded.m_p))
+            {
+                return;
+            }
+            pData = decoded.m_p;
+            nDataSize = w * h * 4;
         }
 
         // mipLevelOffset does NOT start at level 1.
@@ -542,7 +842,79 @@ namespace gx2
         CopyLevelIntoSurface(pDst, face, pData, nDataSize);
 
         // The GPU does not see the CPU's cache.
-        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, pDst, nDstSize);
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, pDst, nDstSize);
+    }
+
+    //------------------------------------------------------------------------
+    // One level of a tiled (block-compressed) texture: the data is copied
+    // into a linear staging surface of that level's size, and the GPU tiles
+    // it into place with GX2CopySurface. The staging memory is freed once the
+    // GPU has finished with it, so each upload waits for the GPU - uploads
+    // happen at load time, when it is idle.
+    //------------------------------------------------------------------------
+    void CGX2TextureManager::UploadTiledLevel(GX2Texture* pTexture, uint32_t nLevel,
+                                              uint32_t nSlice, const void* pData,
+                                              uint32_t nDataSize)
+    {
+        const uint32_t nSlices = pTexture->surface.depth > 0 ? pTexture->surface.depth : 1u;
+        if (nSlice >= nSlices)
+        {
+            return;
+        }
+
+        GX2Surface staging;
+        memset(&staging, 0, sizeof(staging));
+        staging.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+        staging.width = (pTexture->surface.width >> nLevel) ? (pTexture->surface.width >> nLevel) : 1u;
+        staging.height = (pTexture->surface.height >> nLevel) ? (pTexture->surface.height >> nLevel) : 1u;
+        staging.depth = 1;
+        staging.mipLevels = 1;
+        staging.format = pTexture->surface.format;
+        staging.aa = GX2_AA_MODE1X;
+        staging.use = GX2_SURFACE_USE_TEXTURE;
+        staging.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
+        GX2CalcSurfaceSizeAndAlignment(&staging);
+        if (staging.imageSize == 0)
+        {
+            return;
+        }
+        staging.image = memalign(staging.alignment, staging.imageSize);
+        if (!staging.image)
+        {
+            WHBLogPrintf("HL2U: no memory for a %u-byte upload staging surface - level %u dropped",
+                         staging.imageSize, nLevel);
+            return;
+        }
+        memset(staging.image, 0, staging.imageSize);
+        CopyLevelIntoSurface(static_cast<uint8_t*>(staging.image), staging, pData, nDataSize);
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, staging.image, staging.imageSize);
+
+        GX2CopySurface(&staging, 0, 0, &pTexture->surface, nLevel, nSlice);
+        GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, pTexture->surface.image,
+                      pTexture->surface.imageSize);
+        if (pTexture->surface.mipmaps)
+        {
+            GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, pTexture->surface.mipmaps,
+                          pTexture->surface.mipmapSize);
+        }
+        GpuDebugAfterDraw("tile-upload", (uint32_t)staging.format, staging.width);
+
+        // GX2CopySurface draws with its own state, as a clear does.
+        if (g_pfnRestoreAfterGX2Op)
+        {
+            g_pfnRestoreAfterGX2Op();
+        }
+
+        if (!GX2DrawDone())
+        {
+            static int s_nLogged = 0;
+            if (s_nLogged++ < 4)
+            {
+                WHBLogPrintf("HL2U: gpu: tiling upload of a %ux%u level did not retire",
+                             staging.width, staging.height);
+            }
+        }
+        free(staging.image);
     }
 
     //------------------------------------------------------------------------
@@ -564,6 +936,11 @@ namespace gx2
         uint8_t* pImage = static_cast<uint8_t*>(pTexture->surface.image);
         if (!pImage || pTexture->surface.height == 0)
         {
+            return;
+        }
+        if (!IsLinear(pTexture))
+        {
+            WHBLogPrintf("HL2U: sub-rect upload into tiled texture %u (a render target) refused", nID);
             return;
         }
 
@@ -601,8 +978,10 @@ namespace gx2
                    pSrc + y * nSrcStride, nRowBytes);
         }
 
-        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, pImage,
-                      pTexture->surface.imageSize);
+        // Only the rows written: a glyph is a few hundred bytes of a page.
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE,
+                       pImage + nY * nDstStride + nX * nBytesPerTexel,
+                       (nHeight - 1) * nDstStride + nRowBytes);
     }
 
     void CGX2TextureManager::SetComponentMap(uint32_t nID, uint32_t nCompMap)
@@ -630,6 +1009,190 @@ namespace gx2
         }
 
         GX2SetPixelTexture(pHandle->m_pTexture, nSamplerUnit);
+    }
+
+    //------------------------------------------------------------------------
+    // Render targets (HL2U R16-R; docs/RENDERER.md section 8).
+    //------------------------------------------------------------------------
+    int CGX2TextureManager::FindFreeSlot() const
+    {
+        for (int i = 0; i < MAX_TEXTURES; ++i)
+        {
+            if (!m_Textures[i].IsValid())
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    TextureHandle CGX2TextureManager::Register(int nSlot, GX2Texture* pTexture,
+                                               GX2ColorBuffer* pColorBuffer,
+                                               GX2DepthBuffer* pDepthBuffer)
+    {
+        TextureHandle result;
+        result.m_nID = (m_SlotGeneration[nSlot] << SLOT_BITS) | (uint32_t)nSlot;
+        result.m_pTexture = pTexture;
+        result.m_pColorBuffer = pColorBuffer;
+        result.m_pDepthBuffer = pDepthBuffer;
+        m_Textures[nSlot] = result;
+        if (result.IsRenderTarget())
+        {
+            m_nRenderTargetBytes += pTexture->surface.imageSize;
+            g_Stats.m_nRenderTargetBytes = m_nRenderTargetBytes;   // HL2U: overlay
+        }
+        return result;
+    }
+
+    namespace
+    {
+        // Builds and allocates one tiled 2D surface. GX2_TILE_MODE_DEFAULT
+        // lets GX2CalcSurfaceSizeAndAlignment pick the tiled mode the GPU
+        // renders to (and write it back into tileMode), exactly as WHBGfx
+        // builds the TV colour and depth buffers.
+        //
+        // The image is zeroed and the zeroes flushed out of the CPU cache
+        // before the GPU touches it. Without the flush a dirty line written
+        // back later - after the GPU has rendered into the surface - would
+        // punch a hole of zeroes into the picture.
+        GX2Texture* NewTargetSurface(uint32_t width, uint32_t height, uint32_t format,
+                                     GX2SurfaceUse use)
+        {
+            GX2Texture* pTexture = (GX2Texture*)memalign(64, sizeof(GX2Texture));
+            if (!pTexture)
+            {
+                return NULL;
+            }
+            memset(pTexture, 0, sizeof(GX2Texture));
+
+            GX2Surface& surf = pTexture->surface;
+            surf.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+            surf.width = width;
+            surf.height = height;
+            surf.depth = 1;
+            surf.mipLevels = 1;
+            surf.format = (GX2SurfaceFormat)format;
+            surf.aa = GX2_AA_MODE1X;
+            surf.use = use;
+            surf.tileMode = GX2_TILE_MODE_DEFAULT;
+            surf.swizzle = 0;
+            GX2CalcSurfaceSizeAndAlignment(&surf);
+
+            if (surf.imageSize == 0)
+            {
+                free(pTexture);
+                return NULL;
+            }
+            surf.image = memalign(surf.alignment, surf.imageSize);
+            if (!surf.image)
+            {
+                WHBLogPrintf("HL2U: [rt] out of memory for %ux%u target (%u bytes)",
+                             width, height, surf.imageSize);
+                free(pTexture);
+                return NULL;
+            }
+            memset(surf.image, 0, surf.imageSize);
+            g_Stats.m_nTextureBytes += surf.imageSize;   // HL2U: overlay
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU, surf.image, surf.imageSize);
+
+            pTexture->viewFirstMip = 0;
+            pTexture->viewNumMips = 1;
+            pTexture->viewFirstSlice = 0;
+            pTexture->viewNumSlices = 1;
+            return pTexture;
+        }
+    }
+
+    TextureHandle CGX2TextureManager::AllocateRenderTarget(uint32_t width, uint32_t height,
+                                                           uint32_t format, uint32_t nCompMap,
+                                                           const char* pszName)
+    {
+        TextureHandle result;
+        const int nSlot = FindFreeSlot();
+        if (width == 0 || height == 0 || nSlot < 0)
+        {
+            WHBLogPrintf("HL2U: [rt] cannot allocate %ux%u target '%s' (slot %d)",
+                         width, height, pszName ? pszName : "?", nSlot);
+            return result;
+        }
+
+        GX2Texture* pTexture = NewTargetSurface(
+            width, height, format,
+            (GX2SurfaceUse)(GX2_SURFACE_USE_TEXTURE | GX2_SURFACE_USE_COLOR_BUFFER));
+        if (!pTexture)
+        {
+            return result;
+        }
+        pTexture->compMap = nCompMap;
+        GX2InitTextureRegs(pTexture);
+
+        GX2ColorBuffer* pColorBuffer = (GX2ColorBuffer*)memalign(64, sizeof(GX2ColorBuffer));
+        if (!pColorBuffer)
+        {
+            DestroyTexture(pTexture);
+            return result;
+        }
+        memset(pColorBuffer, 0, sizeof(GX2ColorBuffer));
+        pColorBuffer->surface = pTexture->surface;   // same image, same layout
+        pColorBuffer->viewMip = 0;
+        pColorBuffer->viewFirstSlice = 0;
+        pColorBuffer->viewNumSlices = 1;
+        GX2InitColorBufferRegs(pColorBuffer);
+
+        result = Register(nSlot, pTexture, pColorBuffer, NULL);
+        WHBLogPrintf("HL2U: [rt] colour '%s' %ux%u fmt=0x%x tile=%u pitch=%u swizzle=0x%x "
+                     "%u bytes (render targets now %u bytes) -> handle %u",
+                     pszName ? pszName : "?", width, height, format,
+                     (uint32_t)pTexture->surface.tileMode, pTexture->surface.pitch,
+                     pTexture->surface.swizzle, pTexture->surface.imageSize,
+                     m_nRenderTargetBytes, result.m_nID);
+        return result;
+    }
+
+    TextureHandle CGX2TextureManager::AllocateDepthTarget(uint32_t width, uint32_t height,
+                                                          const char* pszName)
+    {
+        TextureHandle result;
+        const int nSlot = FindFreeSlot();
+        if (width == 0 || height == 0 || nSlot < 0)
+        {
+            WHBLogPrintf("HL2U: [rt] cannot allocate %ux%u depth '%s' (slot %d)",
+                         width, height, pszName ? pszName : "?", nSlot);
+            return result;
+        }
+
+        // USE_TEXTURE as well, as WHBGfx does for its TV depth buffer, so the
+        // surface stays legal for GX2ConvertDepthBufferToTextureSurface.
+        GX2Texture* pTexture = NewTargetSurface(
+            width, height, GX2_DEPTH_FORMAT_UNORM_D24_S8,
+            (GX2SurfaceUse)(GX2_SURFACE_USE_DEPTH_BUFFER | GX2_SURFACE_USE_TEXTURE));
+        if (!pTexture)
+        {
+            return result;
+        }
+
+        GX2DepthBuffer* pDepthBuffer = (GX2DepthBuffer*)memalign(64, sizeof(GX2DepthBuffer));
+        if (!pDepthBuffer)
+        {
+            DestroyTexture(pTexture);
+            return result;
+        }
+        memset(pDepthBuffer, 0, sizeof(GX2DepthBuffer));
+        pDepthBuffer->surface = pTexture->surface;
+        pDepthBuffer->viewMip = 0;
+        pDepthBuffer->viewFirstSlice = 0;
+        pDepthBuffer->viewNumSlices = 1;
+        pDepthBuffer->depthClear = 1.0f;
+        pDepthBuffer->stencilClear = 0;
+        GX2InitDepthBufferRegs(pDepthBuffer);
+
+        result = Register(nSlot, pTexture, NULL, pDepthBuffer);
+        WHBLogPrintf("HL2U: [rt] depth '%s' %ux%u D24S8 tile=%u %u bytes "
+                     "(render targets now %u bytes) -> handle %u",
+                     pszName ? pszName : "?", width, height,
+                     (uint32_t)pTexture->surface.tileMode, pTexture->surface.imageSize,
+                     m_nRenderTargetBytes, result.m_nID);
+        return result;
     }
 
     TextureHandle CGX2TextureManager::CreatePlaceholderWhiteTexture()

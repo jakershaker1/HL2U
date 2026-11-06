@@ -59,6 +59,11 @@
 #include "tier0/threadtools.h"
 #include "tier0/dynfunction.h"
 
+#ifdef __WIIU__
+// HL2U: CThreadEvent is backed by a native OSEvent (see CThreadSyncObject::Wait).
+#include <coreinit/event.h>
+#endif
+
 #ifdef _X360
 #include "xbox/xbox_win32stubs.h"
 #endif
@@ -812,6 +817,9 @@ CThreadSyncObject::~CThreadSyncObject()
 		  Assert( 0 );
 	  }
    }
+#elif defined(POSIX) && defined(__WIIU__)
+   // HL2U: an OSEvent owns no resources; nothing to release.
+   m_bInitalized = false;
 #elif defined(POSIX) && !defined( PS3 )
    if ( m_bInitalized )
    {
@@ -852,6 +860,21 @@ void CThreadSyncObject::AssertUseable()
 
 //---------------------------------------------------------
 
+// HL2U: on Cafe OS, CThreadEvent uses coreinit's OSEvent, the native
+// Win32-style event, instead of the POSIX mutex + condition variable below.
+// devkitPPC's pthreads map onto wut's __syscall_* layer, i.e. OSFastMutex
+// and OSFastCond. Cemu (2.6, coreinit_Synchronization.cpp) has a lost
+// wakeup between those two: OSFastCond_Wait releases the fast mutex under
+// the scheduler lock only, while a contended OSFastMutex_Lock fails its
+// owner CAS under the fast-mutex spinlock and only then takes the scheduler
+// lock and queues itself, without re-checking the owner. If the cond waiter
+// releases in that gap, the locker sleeps on a mutex nobody holds until
+// someone unlocks it again. CThread::Start hit exactly this: the new
+// thread's pInitCompleteEvent->Set() blocked in pthread_mutex_lock while
+// the creator was between pthread_mutex_lock and pthread_cond_timedwait
+// here, so both slept until the 60 s timeout ("Thread failed to
+// initialize"). OSEvent does its whole check-and-sleep under the scheduler
+// lock, has a native timeout, and is what the _WIN32 path means anyway.
 #if defined(_WIN32) || ( defined(POSIX) && !defined( _PS3 ) )
 bool CThreadSyncObject::Wait( uint32 dwTimeout )
 {
@@ -860,6 +883,20 @@ bool CThreadSyncObject::Wait( uint32 dwTimeout )
 #endif
 #ifdef _WIN32
    return ( WaitForSingleObject( m_hSyncObject, dwTimeout ) == WAIT_OBJECT_0 );
+#elif defined( POSIX ) && defined( __WIIU__ )
+	if ( !m_bInitalized )
+	{
+		AssertMsg( 0, "Thread synchronization object is unuseable" );
+		return false;
+	}
+	OSEvent *pEvent = reinterpret_cast<OSEvent *>( m_OSEventStorage );
+	if ( dwTimeout == TT_INFINITE )
+	{
+		OSWaitEvent( pEvent );
+		return true;
+	}
+	// OSWaitEventWithTimeout takes nanoseconds; 0 polls without blocking.
+	return OSWaitEventWithTimeout( pEvent, (OSTime)dwTimeout * 1000000 ) != FALSE;
 #elif defined( POSIX ) && !defined( PS3 )
     pthread_mutex_lock( &m_Mutex );
     bool bRet = false;
@@ -1082,6 +1119,12 @@ CThreadEvent::CThreadEvent( bool bManualReset )
 	{
 		LLLinkNode(m_pWaitObjectsPool, &m_waitObjects[i]);
 	}
+#elif defined( POSIX ) && defined( __WIIU__ )
+	// HL2U: native OSEvent, see CThreadSyncObject::Wait.
+	COMPILE_TIME_ASSERT( sizeof( OSEvent ) <= sizeof( m_OSEventStorage ) );
+	OSInitEvent( reinterpret_cast<OSEvent *>( m_OSEventStorage ), FALSE,
+		bManualReset ? OS_EVENT_MODE_MANUAL : OS_EVENT_MODE_AUTO );
+	m_bInitalized = true;
 #elif defined( POSIX )
     pthread_mutexattr_t Attr;
     pthread_mutexattr_init( &Attr );
@@ -1289,6 +1332,13 @@ bool CThreadEvent::Set()
 	return true;
 
 
+#elif defined(POSIX) && defined(__WIIU__)
+	// HL2U: native OSEvent, see CThreadSyncObject::Wait. Auto-reset wakes one
+	// waiter or latches; manual-reset latches and wakes all — SetEvent().
+	if ( !m_bInitalized )
+		return false;
+	OSSignalEvent( reinterpret_cast<OSEvent *>( m_OSEventStorage ) );
+	return true;
 #elif defined(POSIX)
    pthread_mutex_lock( &m_Mutex );
 	m_cSet = 1;
@@ -1350,6 +1400,12 @@ bool CThreadEvent::Reset()
    m_bSet = 0;
 
    return true;
+#elif defined(POSIX) && defined(__WIIU__)
+	// HL2U: native OSEvent, see CThreadSyncObject::Wait.
+	if ( !m_bInitalized )
+		return false;
+	OSResetEvent( reinterpret_cast<OSEvent *>( m_OSEventStorage ) );
+	return true;
 #elif defined(POSIX)
 	pthread_mutex_lock( &m_Mutex );
 	m_cSet = 0;

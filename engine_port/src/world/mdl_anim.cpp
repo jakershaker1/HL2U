@@ -29,10 +29,11 @@
 
 #include "mdl_anim.h"
 #include "mdl_load.h"
-#include "studio_glue.h"
 
 #include "studio.h"
 #include "bone_setup.h"
+#include "datacache/imdlcache.h"
+#include "tier3/tier3.h"
 
 #include "mathlib/mathlib.h"
 #include "tier0/dbg.h"
@@ -82,7 +83,8 @@ CUtlVector< Unposed_t > g_Unposed;
 //
 // The CStudioHdr is heap-allocated and kept rather than constructed per frame
 // for exactly that reason; the headers it points into are resident in the
-// studio glue's cache for the life of the map.
+// engine's model cache (g_pMDLCache) for the life of the map - each
+// CStudioModel holds a reference until UnloadModels.
 //-----------------------------------------------------------------------------
 struct PosedModel_t
 {
@@ -106,6 +108,29 @@ bool g_bAnimateEnabled = true;
 double g_flAnimMs = 0.0;
 int g_nPoseChanges = 0;
 float g_flMaxBoneStep = 0.0f;
+
+// The same step, for the MOST RECENT decode pass only.
+//
+// Every census in this file is a running maximum, which answers "did this ever
+// happen" and cannot answer "is it happening now" - and the two readings differ
+// by the whole bug. One bone that jumps 32 units on the first decode and then
+// stands still reports exactly the same peak as a skeleton that moves 32 units
+// every frame, and the run peak was read as the second when it was the first.
+// A per-pass number separates them, and the bone count beside it separates
+// "one bone twitches" from "the skeleton moves".
+float g_flLastStep = 0.0f;
+int   g_nLastMovingBones = 0;
+
+// Per-instance phase (BuildInstancePose): what the draw spent on it. Summed
+// from one AdvancePoses to the next - one frame's draws - then latched there,
+// because the draw that follows the report would otherwise have reset it.
+int    g_nInstancePoses = 0;
+double g_flInstanceMs = 0.0;
+int    g_nLastInstancePoses = 0;
+double g_flLastInstanceMs = 0.0;
+
+// BuildInstancePose's output. Scratch, like g_BoneToModel below.
+matrix3x4_t g_InstanceBones[MAXSTUDIOBONES];
 bool  g_bDumpPose = false;
 float g_flWorstBoneDrift = 0.0f;
 int   g_nWorstBone = -1;
@@ -260,10 +285,27 @@ void ApplyIdlePose( IFileSystem *pFileSystem )
     g_Posed.Purge();
     g_flLastAdvance = 0.0;
 
+    // The three "worst ..." censuses hold a CStudioModel pointer, and on a map
+    // change UnloadModels has just deleted every model they can point at. Kept
+    // as run peaks, they outlived their models: ReportAnimation then read a
+    // freed CStudioModel's bone table and name, and the title died a few
+    // seconds into the new map whenever the new map's peak had not yet beaten
+    // the old one (docs/ENGINE_BRINGUP.md 9.8, found exercising the uitest map
+    // change; the pre-2b image froze the same way). So they are per map now.
+    // A first map is unaffected: they start at these values.
+    g_flWorstBoneDrift = 0.0f;
+    g_nWorstBone = -1;
+    g_pWorstBoneModel = NULL;
+    g_flWorstLocalPos = 0.0f;
+    g_nWorstLocalPosBone = -1;
+    g_pWorstLocalPosModel = NULL;
+    g_flWorstLocalRot = 0.0f;
+    g_nWorstLocalRotBone = -1;
+    g_pWorstLocalRotModel = NULL;
+
     if ( !pFileSystem || !g_bPoseEnabled )
         return;
 
-    SetStudioFileSystem( pFileSystem );
     memset( g_PoseParameter, 0, sizeof( g_PoseParameter ) );
 
     for ( int i = 0; i < ModelCacheCount(); ++i )
@@ -274,19 +316,25 @@ void ApplyIdlePose( IFileSystem *pFileSystem )
 
         // The same resident, byte-swapped header mdl_load.cpp built the model
         // from - a cache hit, not a second read.
-        studiohdr_t *pHdr = FindOrLoadGroupFile( pModel->m_Name.Get() );
+        studiohdr_t *pHdr = ( g_pMDLCache && pModel->m_hMDL != MDLHANDLE_INVALID )
+                                ? g_pMDLCache->GetStudioHdr( pModel->m_hMDL )
+                                : NULL;
         if ( !pHdr )
         {
             NoteUnposed( pModel, "header would not load" );
             continue;
         }
 
-        // Constructing this pulls in the $includemodel skeletons: with
-        // numincludemodels != 0 it calls studiohdr_t::GetVirtualModel(), which
-        // is the port's glue, which loads each include model and lets
-        // virtualmodel_t merge the sequence and bone tables by name. That merge
-        // is the thing the hand-rolled version reimplemented.
-        CStudioHdr *pStudio = new CStudioHdr( pHdr, NULL );
+        // Constructing this pulls in the $includemodel skeletons, the way the
+        // engine's own consumers do it (given the cache, for its frame-unlock
+        // counter): CStudioHdr calls studiohdr_t::GetVirtualModel(), which is
+        // datacache's (mdlcache.cpp), which asks the cache with the handle the
+        // header carries. The cache loads each include model and lets
+        // virtualmodel_t merge the sequence and bone tables by name - the
+        // thing the hand-rolled version reimplemented. (Usually the cache has
+        // built it already: mod_forcedata, on by default, makes every model
+        // load build its virtual model and pull in every anim block.)
+        CStudioHdr *pStudio = new CStudioHdr( pHdr, g_pMDLCache );
         CStudioHdr &studio = *pStudio;
         if ( !studio.SequencesAvailable() || studio.GetNumSeq() <= 0 )
         {
@@ -470,6 +518,29 @@ void ApplyIdlePose( IFileSystem *pFileSystem )
                  "sectionframes %d -> %d section(s)\n",
                  nBase, ad.numframes, ad.fps, ad.animblock,
                  ad.sectionframes, nSections );
+
+            // Which block each section actually lives in.
+            //
+            // Cheap, once per posed model, and it is what section 9.18 was
+            // missing: a section table truncated by the byteswap reads
+            // "block 0 index 0" from the first truncated entry onward, which
+            // is visible here and invisible in every other counter - the
+            // decode still runs, the cycle still advances, and the pose is
+            // silently the bind pose for the second half of the animation.
+            int nZeroSections = 0;
+            for ( int s = 0; s < nSections; ++s )
+            {
+                if ( ad.pSection( s )->animblock == 0 &&
+                     ad.pSection( s )->animindex == 0 && s > 0 )
+                    ++nZeroSections;
+            }
+            if ( nZeroSections > 0 )
+            {
+                Warning( "HL2U: anim:     %d of %d section(s) read block 0 "
+                         "index 0 - the section table is truncated, and every "
+                         "frame in them will decode as the bind pose\n",
+                         nZeroSections, nSections );
+            }
         }
 
         // Does the REFERENCE pose survive the round trip?
@@ -539,6 +610,81 @@ void SetDumpPose( bool bEnabled )
 }
 
 //-----------------------------------------------------------------------------
+// One instance's pose, at the shared cycle plus its own phase.
+//
+// The same decode AdvancePoses does - InitPose, AccumulatePose, bind-seeded
+// Studio_BuildMatrices - into a scratch array instead of the shared model, and
+// without any of AdvancePoses' census: those numbers are about the shared
+// pose, and one frame draws the same model several times over.
+//
+// Once per instance, not per skinned batch: the caller builds it before its
+// batch loop. A citizen is one batch today, but a model's batch count is a
+// property of its strips, not of how many skeletons it has.
+//-----------------------------------------------------------------------------
+const matrix3x4_t *BuildInstancePose( const CStudioModel *pModel,
+                                      float flPhaseOffset )
+{
+    if ( !pModel || !g_bPoseEnabled || !g_bAnimateEnabled )
+        return NULL;
+
+    const int nModelBones = pModel->m_Bones.Count();
+    if ( nModelBones <= 1 || nModelBones > MAXSTUDIOBONES )
+        return NULL;
+
+    const PosedModel_t *pPosed = NULL;
+    for ( int i = 0; i < g_Posed.Count(); ++i )
+    {
+        if ( g_Posed[i].m_pModel == pModel )
+        {
+            pPosed = &g_Posed[i];
+            break;
+        }
+    }
+
+    // Not animated: a model with no idle keeps its bind pose, and one whose
+    // idle has no duration keeps the frame ApplyIdlePose baked. Either way the
+    // shared matrices are already the answer, and replacing them with the bind
+    // pose would undo a load-time pose that AdvancePoses never revisits.
+    if ( !pPosed || !pPosed->m_pStudio || pPosed->m_flCyclesPerSec <= 0.0f )
+        return NULL;
+
+    const double flStart = Plat_FloatTime();
+
+    float flCycle = pPosed->m_flCycle + flPhaseOffset;
+    flCycle -= floorf( flCycle );
+    if ( flCycle >= 1.0f )
+        flCycle = 0.0f;
+
+    CStudioHdr &studio = *pPosed->m_pStudio;
+
+    IBoneSetup setup( &studio, BONE_USED_BY_ANYTHING, g_PoseParameter );
+    setup.InitPose( g_Pos, g_Q );
+    setup.AccumulatePose( g_Pos, g_Q, pPosed->m_nSeq, flCycle, 1.0f, 0.0f, NULL );
+
+    // Bind seed, for the reason ApplyIdlePose gives: a bone the mask skips
+    // would otherwise keep another model's matrix.
+    const int nBones = MIN( nModelBones, studio.numbones() );
+    for ( int b = 0; b < nBones; ++b )
+        MatrixCopy( pModel->m_Bones[b].m_BindToModel, g_BoneToModel[b] );
+
+    Studio_BuildMatrices( &studio, vec3_angle, vec3_origin, g_Pos, g_Q,
+                          -1, 1.0f, g_BoneToModel, BONE_USED_BY_ANYTHING );
+
+    for ( int b = 0; b < nBones; ++b )
+        MatrixCopy( g_BoneToModel[b], g_InstanceBones[b] );
+
+    // Bones the animation's skeleton does not reach keep what the shared pose
+    // gives them, exactly as AdvancePoses leaves them.
+    for ( int b = nBones; b < nModelBones; ++b )
+        MatrixCopy( pModel->m_Bones[b].m_PosedToModel, g_InstanceBones[b] );
+
+    ++g_nInstancePoses;
+    g_flInstanceMs += ( Plat_FloatTime() - flStart ) * 1000.0;
+
+    return g_InstanceBones;
+}
+
+//-----------------------------------------------------------------------------
 // Step every posed model's idle forward and rebuild its bone matrices.
 //
 // This is what turns the characters from statues into people. ApplyIdlePose
@@ -562,6 +708,11 @@ void AdvancePoses( double flCurrentTime )
 {
     g_flAnimMs = 0.0;
 
+    g_nLastInstancePoses = g_nInstancePoses;
+    g_flLastInstanceMs = g_flInstanceMs;
+    g_nInstancePoses = 0;
+    g_flInstanceMs = 0.0;
+
     if ( !g_bPoseEnabled || !g_bAnimateEnabled || g_Posed.Count() <= 0 )
         return;
 
@@ -584,6 +735,10 @@ void AdvancePoses( double flCurrentTime )
         flDelta = 0.1f;
 
     const double flStart = Plat_FloatTime();
+
+    // Per-pass, not per-run: see g_flLastStep.
+    float flPassStep = 0.0f;
+    int   nPassMoving = 0;
 
     for ( int i = 0; i < g_Posed.Count(); ++i )
     {
@@ -637,9 +792,16 @@ void AdvancePoses( double flCurrentTime )
             const float d = FastSqrt( dx * dx + dy * dy + dz * dz );
             if ( d > flMaxStep )
                 flMaxStep = d;
+            // A hundredth of a unit is well under a pixel at any camera this
+            // port has used, so a bone below it did not move for rendering
+            // purposes whatever the pose checksum says.
+            if ( d > 0.01f )
+                ++nPassMoving;
         }
         if ( flMaxStep > g_flMaxBoneStep )
             g_flMaxBoneStep = flMaxStep;
+        if ( flMaxStep > flPassStep )
+            flPassStep = flMaxStep;
 
         for ( int b = 0; b < nBones; ++b )
             MatrixCopy( g_BoneToModel[b], posed.m_pModel->m_Bones[b].m_PosedToModel );
@@ -699,6 +861,9 @@ void AdvancePoses( double flCurrentTime )
         posed.m_flPoseChecksum = flSum;
     }
 
+    g_flLastStep = flPassStep;
+    g_nLastMovingBones = nPassMoving;
+
     g_flAnimMs = ( Plat_FloatTime() - flStart ) * 1000.0;
 }
 
@@ -708,6 +873,12 @@ void ReportAnimation()
     Msg( "HL2U: anim: %s - %d model(s) animating, %.2f ms\n",
          g_bAnimateEnabled ? "playing" : "FROZEN at cycle 0",
          g_Posed.Count(), g_flAnimMs );
+
+    // What per-instance phase costs on top of that, in the draw. Separate,
+    // because the line above is the shared decode and this one scales with
+    // how many animated instances are on screen, not with how many models.
+    Msg( "HL2U: anim:   instance phase: %d instance pose(s) built last frame, "
+         "%.2f ms\n", g_nLastInstancePoses, g_flLastInstanceMs );
 
     // The cycle itself, for the first few. "N models animating" only says the
     // loop ran; a cycle that is not moving says it ran and did nothing, and
@@ -726,6 +897,12 @@ void ReportAnimation()
          "decode(s), repeated on %d; fastest bone %.3f units/frame\n",
          Plat_FloatTime(), g_flLastAdvance, g_nPoseChanges, g_nPoseRepeats,
          g_flMaxBoneStep );
+
+    // The line above is a run peak, reached once and kept. This one is the
+    // decode that just ran, and it is the one that says whether anything is
+    // moving on screen now.
+    Msg( "HL2U: anim:   last decode: %d bone(s) moved over 0.01 units, "
+         "fastest %.4f units\n", g_nLastMovingBones, g_flLastStep );
 
     if ( g_pWorstLocalPosModel &&
          g_pWorstLocalPosModel->m_Bones.IsValidIndex( g_nWorstLocalPosBone ) )

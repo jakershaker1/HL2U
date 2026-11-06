@@ -12,6 +12,7 @@
 #include "bsp_swap.h"
 
 #include "gl_model_private.h"
+#include "gl_matsysiface.h"
 #include "bspfile.h"
 #include "gamebspfile.h"
 #include "filesystem.h"
@@ -26,40 +27,28 @@
 #include <string.h>
 
 //-----------------------------------------------------------------------------
-// host_state, which the engine defines in host.cpp.
+// host_state and materialSortInfoArray: the engine's, filled by this loader.
 //
-// Every MSurf_* accessor in gl_model_private.h takes
-// "worldbrushdata_t *pData = host_state.worldbrush" as a default argument, so
-// this global is not incidental - it is the interface those accessors are
-// written against, and populating it is what lets Valve's own surface code be
-// dropped in later unmodified.
+// host_state (engine/host.cpp, declared in host.h): every MSurf_* accessor in
+// gl_model_private.h takes "worldbrushdata_t *pData = host_state.worldbrush"
+// as a default argument, so this global is not incidental - it is the
+// interface those accessors are written against, and populating it is what
+// lets Valve's own surface code be dropped in later unmodified.
 //
-// host.cpp is compiled by nilusr_engine_bootstrap but that target is
-// compile-only and is not on hl2u's link line, so there is no duplicate here
-// today. If it is ever linked, this definition is the one to delete - keep the
-// vendored engine unpatched where there is a choice. Same rule as the
-// dheader_t datadesc in bsp_swap.cpp.
-//-----------------------------------------------------------------------------
-CCommonHostState host_state;
-
-//-----------------------------------------------------------------------------
-// materialSortInfoArray, which the engine defines in matsys_interface.cpp:201.
+// materialSortInfoArray (engine/matsys_interface.cpp:201, declared in
+// gl_matsysiface.h): the global gl_rsurf.cpp, gl_lightmap.cpp and
+// gl_matsysiface.cpp read to turn a surface's sort id into a lightmap page.
+// AllocateLightmaps fills it.
 //
-// Same reasoning as host_state: this is the global gl_rsurf.cpp,
-// gl_lightmap.cpp and gl_matsysiface.cpp read to turn a surface's sort id into
-// a lightmap page, so populating it is part of being a drop-in replacement for
-// the loader rather than an implementation detail. AllocateLightmaps fills it.
+// HL2U: this file used to define both, plus CCommonHostState::SetWorldModel,
+// because no engine object was on hl2u's link line. nilusr_engine and
+// nilusr_engine_bootstrap are linked now (docs/ENGINE_BRINGUP.md section
+// 9.13), so the port yields: it writes the engine's objects instead of
+// defining its own. Both start zeroed either way, nothing in the engine
+// writes them before Host_Init (which does not run yet), and nothing here
+// ever called SetWorldModel. This loader itself retires at task 10, when
+// modelloader.cpp loads the world.
 //-----------------------------------------------------------------------------
-MaterialSystem_SortInfo_t *materialSortInfoArray = NULL;
-
-void CCommonHostState::SetWorldModel( model_t *pModel )
-{
-    // The port has no model_t for the world yet; nothing calls this. Defined
-    // rather than left out because host.h declares it and a caller appearing
-    // later should fail to link loudly rather than silently pick up something
-    // else.
-    worldmodel = pModel;
-}
 
 namespace
 {
@@ -1284,31 +1273,126 @@ bool LoadLeafs( CLumpReader &lump )
     }
 
     mleaf_t *out = g_Arena.AllocArray< mleaf_t >( nCount );
-    mleafambientindex_t *pTable = g_Arena.AllocArray< mleafambientindex_t >( nCount );
-    mleafambientlighting_t *pSamples =
-        g_Arena.AllocArray< mleafambientlighting_t >( nCount );
-    if ( !out || !pTable || !pSamples )
+    if ( !out )
         return false;
 
-    // The ambient cube. Version 1 keeps it in a separate lump pair; where that
-    // is absent, upstream fills in flat grey rather than leaving it black, so
-    // an unlit model is visibly unlit rather than invisible.
+    //-------------------------------------------------------------------------
+    // The ambient cube(s). Mirrors Mod_LoadLeafs_Version_1 (modelloader.cpp:
+    // 2244): a v1 leaf lump keeps its ambient data in a separate lump PAIR -
+    // LUMP_LEAF_AMBIENT_INDEX, one dleafambientindex_t per leaf, and
+    // LUMP_LEAF_AMBIENT_LIGHTING, the dleafambientlighting_t samples it
+    // indexes into. A leaf can own several samples spread through its volume,
+    // or none at all if vrad decided it was solid - see SampleAmbientCube
+    // (bsp_render.cpp), which is what follows a zero-count leaf's
+    // firstAmbientSample to the neighbour vrad picked for it and does the
+    // weighted average over however many samples a leaf really has.
+    //
+    // Where that pair is not there - no index lump, or the lighting lump's
+    // own version tag is not LUMP_LEAF_AMBIENT_LIGHTING_VERSION - Valve
+    // reinterprets LUMP_LEAF_AMBIENT_LIGHTING as one CompressedLightCube per
+    // leaf, no positions, from an older compiler. This port has never needed
+    // that: every v1 map docs/WORLD.md has seen either carries the real index
+    // lump or, before this change, was read as one dleafambientlighting_t per
+    // leaf (see the second branch below), and nothing here targets pre-v1
+    // compiler output. So the fallback below is that existing behaviour, not
+    // Valve's older-format conversion - a deliberate, minimal divergence,
+    // not an attempt at full 1:1 for a format this codebase has no content
+    // for.
+    //-------------------------------------------------------------------------
+    mleafambientindex_t    *pTable   = NULL;
+    mleafambientlighting_t *pSamples = NULL;
+    bool bMultiSample = false;
+
+    CUtlVector< unsigned char > indexBuf;
     CUtlVector< unsigned char > ambientBuf;
     const dleafambientlighting_t *pInCubes = NULL;
+
     if ( nVersion == 1 )
     {
-        const int nAmbient = lump.Read( LUMP_LEAF_AMBIENT_LIGHTING, ambientBuf );
+        const int nIndexCount = lump.Read( LUMP_LEAF_AMBIENT_INDEX, indexBuf );
+        const int nRawSamples = lump.Read( LUMP_LEAF_AMBIENT_LIGHTING, ambientBuf );
+        const int nLightingVersion = lump.LumpVersion( LUMP_LEAF_AMBIENT_LIGHTING );
 
-        // As dleafambientlighting_t, NOT as CompressedLightCube. The lump's
-        // element is the cube plus the sample's x/y/z position inside its leaf
-        // and a pad byte - 28 bytes, not 24 - and reading it at the cube's
-        // stride walks four bytes further out of step with every entry. It
-        // never bit because the guard below only accepts a one-sample-per-leaf
-        // map and nothing had sampled these at all; both of those just stopped
-        // being true.
-        if ( nAmbient == nCount )
+        if ( nIndexCount == nCount && nIndexCount > 0 && nRawSamples > 0 &&
+             nLightingVersion == LUMP_LEAF_AMBIENT_LIGHTING_VERSION )
+        {
+            const mleafambientindex_t *pDiskIndex =
+                (const mleafambientindex_t *)indexBuf.Base();
+
+            // Every sample a leaf's index claims has to actually lie inside
+            // the lighting lump, and every zero-count leaf's redirect has to
+            // name a real leaf, or a short/corrupt lump reads off the end of
+            // the array later in SampleAmbientCube. Valve's own loader trusts
+            // its compiler here (it Q_memcpy's straight in); this one does
+            // not, the same as the marksurface range check above.
+            bool bRangeOK = true;
+            for ( int i = 0; i < nCount && bRangeOK; ++i )
+            {
+                const mleafambientindex_t &e = pDiskIndex[i];
+                if ( e.ambientSampleCount > 0 )
+                {
+                    if ( (int)e.firstAmbientSample + (int)e.ambientSampleCount > nRawSamples )
+                        bRangeOK = false;
+                }
+                else if ( (int)e.firstAmbientSample >= nCount )
+                {
+                    bRangeOK = false;
+                }
+            }
+
+            if ( bRangeOK )
+            {
+                pTable = g_Arena.AllocArray< mleafambientindex_t >( nCount );
+                pSamples = g_Arena.AllocArray< mleafambientlighting_t >( nRawSamples );
+                if ( pTable && pSamples )
+                {
+                    // Same layout on both sides - mleafambientindex_t and
+                    // mleafambientlighting_t are typedefs of the disk structs
+                    // (gl_model_private.h) - and lump.Read() already swapped
+                    // both into native order, so this is the same straight
+                    // copy Mod_LoadLeafs_Version_1 does.
+                    memcpy( pTable, pDiskIndex, nCount * sizeof( mleafambientindex_t ) );
+                    memcpy( pSamples, ambientBuf.Base(),
+                            (size_t)nRawSamples * sizeof( mleafambientlighting_t ) );
+                    bMultiSample = true;
+
+                    Msg( "HL2U: bsp: leaf ambient - %d leaf(s), %d sample(s) "
+                         "(multi-sample)\n", nCount, nRawSamples );
+                }
+                else
+                {
+                    pTable = NULL;
+                    pSamples = NULL;
+                }
+            }
+            else
+            {
+                Warning( "HL2U: bsp: leaf ambient index out of range - "
+                         "falling back to one sample per leaf\n" );
+            }
+        }
+
+        if ( !bMultiSample && nRawSamples == nCount )
+        {
+            // The collapsed fallback this loader used before: a lighting
+            // lump with exactly one dleafambientlighting_t per leaf and no
+            // usable index lump. As dleafambientlighting_t, NOT as
+            // CompressedLightCube. The lump's element is the cube plus the
+            // sample's x/y/z position inside its leaf and a pad byte - 28
+            // bytes, not 24 - and reading it at the cube's stride walks four
+            // bytes further out of step with every entry.
             pInCubes = (const dleafambientlighting_t *)ambientBuf.Base();
+        }
     }
+
+    if ( !bMultiSample )
+    {
+        pTable = g_Arena.AllocArray< mleafambientindex_t >( nCount );
+        pSamples = g_Arena.AllocArray< mleafambientlighting_t >( nCount );
+    }
+
+    if ( !pTable || !pSamples )
+        return false;
 
     ColorRGBExp32 grayColor;
     Vector gray( 0.5f, 0.5f, 0.5f );
@@ -1363,18 +1447,23 @@ bool LoadLeafs( CLumpReader &lump )
         out[i].dispListStart = 0;
         out[i].leafWaterDataID = (short)leafWaterDataID;
 
-        pTable[i].ambientSampleCount = 1;
-        pTable[i].firstAmbientSample = i;
-        pSamples[i].x = pSamples[i].y = pSamples[i].z = 128;
-        pSamples[i].pad = 0;
-        if ( pCube )
+        // In the multi-sample case pTable/pSamples were already filled
+        // wholesale, straight from the index and lighting lumps, above.
+        if ( !bMultiSample )
         {
-            memcpy( &pSamples[i].cube, pCube, sizeof( pSamples[i].cube ) );
-        }
-        else
-        {
-            for ( int j = 0; j < 6; ++j )
-                pSamples[i].cube.m_Color[j] = grayColor;
+            pTable[i].ambientSampleCount = 1;
+            pTable[i].firstAmbientSample = i;
+            pSamples[i].x = pSamples[i].y = pSamples[i].z = 128;
+            pSamples[i].pad = 0;
+            if ( pCube )
+            {
+                memcpy( &pSamples[i].cube, pCube, sizeof( pSamples[i].cube ) );
+            }
+            else
+            {
+                for ( int j = 0; j < 6; ++j )
+                    pSamples[i].cube.m_Color[j] = grayColor;
+            }
         }
     }
 
@@ -1738,6 +1827,7 @@ bool LoadStaticProps( CLumpReader &lump )
             out.m_nFlags = in->m_Flags;
             out.m_flFadeMinDist = in->m_FadeMinDist;
             out.m_flFadeMaxDist = in->m_FadeMaxDist;
+            out.m_vLightingOrigin = in->m_LightingOrigin;
         }
 
         Msg( "HL2U: world: static props v%d - %d model(s), %d instance(s)\n",
@@ -1772,6 +1862,58 @@ bool LoadEntities( CLumpReader &lump )
     memcpy( g_pEntityText, buf.Base(), nBytes );
     g_pEntityText[nBytes] = '\0';
     return true;
+}
+
+//-----------------------------------------------------------------------------
+// ComputeLightRadius, transcribed from engine/gl_drawlights.cpp:43 (LDR: the
+// port has no HDR, so minLightValue is LIGHT_MIN_LIGHT_VALUE unhalved).
+// Used by the Mod_LoadWorldlights fixup below.
+//-----------------------------------------------------------------------------
+#define LIGHT_MIN_LIGHT_VALUE 0.03f
+
+float ComputeLightRadius( const dworldlight_t &light )
+{
+    float flLightRadius = light.radius;
+    if ( flLightRadius == 0.0f )
+    {
+        const float minLightValue = LIGHT_MIN_LIGHT_VALUE;
+
+        // Compute the light range based on attenuation factors
+        const float flIntensity = sqrtf( DotProduct( light.intensity, light.intensity ) );
+        if ( light.quadratic_attn == 0.0f )
+        {
+            if ( light.linear_attn == 0.0f )
+            {
+                // Infinite, but we're not going to draw it as such
+                flLightRadius = 2000;
+            }
+            else
+            {
+                flLightRadius = ( flIntensity / minLightValue - light.constant_attn ) /
+                                light.linear_attn;
+            }
+        }
+        else
+        {
+            const float a = light.quadratic_attn;
+            const float b = light.linear_attn;
+            const float c = light.constant_attn - flIntensity / minLightValue;
+            const float discrim = b * b - 4 * a * c;
+            if ( discrim < 0.0f )
+            {
+                // Infinite, but we're not going to draw it as such
+                flLightRadius = 2000;
+            }
+            else
+            {
+                flLightRadius = ( -b + sqrtf( discrim ) ) / ( 2.0f * a );
+                if ( flLightRadius < 0 )
+                    flLightRadius = 0;
+            }
+        }
+    }
+
+    return flLightRadius;
 }
 
 //-----------------------------------------------------------------------------
@@ -1841,6 +1983,51 @@ bool LoadWorldLights( CLumpReader &lump )
         }
 
         g_WorldLights.AddToTail( out );
+    }
+
+    //-------------------------------------------------------------------------
+    // Transcribed from the end of Mod_LoadWorldlights (engine/modelloader.cpp
+    // :1209, "Fixup for backward compatability"), which the port's loader had
+    // skipped. It is not cosmetic. Every light on d1_trainstation_01 is stored
+    // with radius 0, and Valve's model-light selection
+    // (LightIntensityAndDirectionInBox, engine/lightcache.cpp:1076) rejects a
+    // point light whose radius does not reach the model, a spot or surface
+    // light by a sphere test against the same radius - so with radius 0 almost
+    // nothing would reach anything. The engine never sees a 0: this replaces
+    // it at load with ComputeLightRadius.
+    //-------------------------------------------------------------------------
+    for ( int i = 0; i < g_WorldLights.Count(); ++i )
+    {
+        dworldlight_t &wl = g_WorldLights[i];
+        if ( wl.type == emit_spotlight )
+        {
+            if ( ( wl.constant_attn == 0.0 ) &&
+                 ( wl.linear_attn == 0.0 ) &&
+                 ( wl.quadratic_attn == 0.0 ) )
+            {
+                wl.quadratic_attn = 1.0;
+            }
+
+            if ( wl.exponent == 0.0 )
+                wl.exponent = 1.0;
+        }
+        else if ( wl.type == emit_point )
+        {
+            // To match earlier lighting, use quadratic...
+            if ( ( wl.constant_attn == 0.0 ) &&
+                 ( wl.linear_attn == 0.0 ) &&
+                 ( wl.quadratic_attn == 0.0 ) )
+            {
+                wl.quadratic_attn = 1.0;
+            }
+        }
+
+        // "I replaced the cuttoff_dot field (which took a value from 0 to 1)
+        // with a max light radius. Radius of less than 1 will never happen,
+        // so I can get away with this. When I set radius to 0, it'll run the
+        // old code which computed a radius"
+        if ( wl.radius < 1 )
+            wl.radius = ComputeLightRadius( wl );
     }
 
     int nByType[8] = { 0 };
@@ -2293,10 +2480,13 @@ bool UploadLightmaps( bool bFullbright )
     }
 
     // One surface's worth of linear RGBA. Brush surfaces cap at
-    // MAX_BRUSH_LIGHTMAP_DIM_INCLUDING_BORDER (35) per side; displacements go
-    // to 128 but are Phase 7, and the guard below catches one arriving early
-    // rather than letting it run off the end.
-    static const int kMaxDim = MAX_BRUSH_LIGHTMAP_DIM_INCLUDING_BORDER;
+    // MAX_BRUSH_LIGHTMAP_DIM_INCLUDING_BORDER (35) per side, displacements at
+    // MAX_DISP_LIGHTMAP_DIM_INCLUDING_BORDER (128) - MAX_LIGHTMAP_DIM_INCLUDING_
+    // BORDER is the larger. This was the brush cap while displacements were
+    // still Phase 7, and it outlived them: every displacement with a lightmap
+    // wider than 35 luxels was skipped here and drew black (d1_trainstation_01's
+    // ground between the tracks - "2 surface(s) skipped", docs/WORLD.md 9.14.7).
+    static const int kMaxDim = MAX_LIGHTMAP_DIM_INCLUDING_BORDER;
     CUtlVector< float > image;
     image.SetCount( kMaxDim * kMaxDim * 4 );
 
@@ -2695,6 +2885,28 @@ bool LoadBsp( IFileSystem *pFileSystem, const char *pszMapName )
          g_Arena.BytesAllocated() / 1024 );
 
     return true;
+}
+
+//-----------------------------------------------------------------------------
+int ReadPhysCollideLump( IFileSystem *pFileSystem, const char *pszMapName,
+                         CUtlVector< unsigned char > &buf )
+{
+    buf.RemoveAll();
+    if ( !pFileSystem || !pszMapName || !pszMapName[0] )
+        return -1;
+
+    char szPath[MAX_PATH];
+    V_snprintf( szPath, sizeof( szPath ), "maps/%s.bsp", pszMapName );
+
+    CLumpReader lump;
+    if ( !lump.Open( pFileSystem, szPath ) )
+        return -1;
+
+    // Read() swaps through SwapBspLump, which for this lump is
+    // SwapPhysCollide; a malformed lump comes back as -1.
+    if ( lump.Read( LUMP_PHYSCOLLIDE, buf ) < 0 )
+        return -1;
+    return buf.Count();
 }
 
 } // namespace world

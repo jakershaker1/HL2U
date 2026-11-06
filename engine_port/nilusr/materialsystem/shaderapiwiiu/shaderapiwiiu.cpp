@@ -17,16 +17,19 @@
 //=============================================================================
 
 #include "materialsystem/imaterialsystem.h"
+#include "materialsystem/imaterial.h"
 #include "materialsystem/idebugtextureinfo.h"
 #include "materialsystem/IHardwareConfigInternal.h"
 #include "shaderapi/ishaderapi.h"
-#include "shaderapi/ishaderdevice.h"
+#include "shaderapi/IShaderDevice.h"
 #include "tier1/interface.h"
 #include "tier1/strtools.h"
 #include "pixelwriter.h"                              // CPixelWriter, for TexLock
 #include "vtf/vtf.h"                                  // IVTFTexture, for TexImageFromVTF
 #include "shaderapiwiiu_stubs.h"
 #include "gx2_builtinshaders.h"
+#include "gx2_cpuflush.h"
+#include "gx2_gpudebug.h"
 #include "gx2_format.h"
 #include "gx2_framebuffer.h"
 #include "gx2_internal.h"
@@ -45,12 +48,31 @@
 #include "mathlib/vmatrix.h"
 
 #include <gx2/draw.h>
+#include <gx2/event.h>                                  // GX2DrawDone (gpu-readback)
+#include <coreinit/cache.h>                             // DCInvalidateRange (gpu-readback)
+#include <coreinit/thread.h>
+#include <coreinit/time.h>
+#include <gx2/clear.h>
+#include <gx2/surface.h>
+#include <gx2/texture.h>
+#include <gx2/sampler.h>
+#include <malloc.h>                                     // memalign (GPU self-test)
+namespace wiiu { void onFrameComplete(); }              // HL2U: debug kit (platform_wiiu.h)
+#if HL2U_GPU_DEBUG
+// gpu-readback probes (shaders/latte/dbg_*.?sh), loaded only by the self-test.
+#include "shaders/dbg_alu_gsh.h"
+#include "shaders/dbg_badslot_gsh.h"
+#include "shaders/dbg_cube_gsh.h"
+#endif
+#include "tier0/icommandline.h"                         // -hl2u_gputest
 #include <gx2/mem.h>                                    // GX2Invalidate
+#include <whb/gfx.h>                                    // WHBGfxFinishRender, for Present
 #include <gx2/registers.h>
 #include <gx2/shaders.h>
 #include <gx2/utils.h>
 #include <stddef.h>
 
+#include <whb/gfx.h>
 #include <whb/log.h>
 #include <stdlib.h>
 #include <string.h>
@@ -203,6 +225,21 @@ static gx2::CShadowStateBuilder g_ShadowBuilder;
 static gx2::CGX2SnapshotTable   g_Snapshots;
 
 //------------------------------------------------------------------------------
+// GamePad steps 3-4: the DRC panel. engine_port/src/engine/drc_panel.cpp
+// paints the weapon-selection HUD into the render target named below and
+// calls markDRCPanelFrame(); Present() then shows that target on the DRC for
+// the frame instead of mirroring the TV.
+//------------------------------------------------------------------------------
+static const char* const kDRCPanelRTName = "_rt_HL2U_DRC";
+static uint32_t g_nDRCPanelTexture = 0;
+static bool g_bDRCPanelFrame = false;
+
+namespace wiiu
+{
+void markDRCPanelFrame() { g_bDRCPanelFrame = true; }
+}
+
+//------------------------------------------------------------------------------
 // GX2 shader API.
 //------------------------------------------------------------------------------
 class CWiiUShaderAPI : public CShaderAPIWiiUStubs,
@@ -227,20 +264,19 @@ public:
     //--------------------------------------------------------------------------
     // Brings up everything that needs only GX2, without needing a video mode.
     //
-    // The material system creates and downloads textures during its own Init()
-    // and ModInit() - well before anyone calls SetMode(). If the texture
-    // manager does not exist by then, CanDownloadTextures() is false, every
-    // standard texture (error/white/black/grey/...) is created but never
-    // realised, and they all sit at refcount 0. The first config update then
-    // reaches CTextureManager::RemoveUnusedTextures(), which destroys and
-    // removes *all* of them in a single pass while iterating - and
-    // ITextureInternal::Destroy mutates the same map, invalidating the
-    // precomputed iNext. The loop then walks off the end of the map.
-    //
     // Only the framebuffer genuinely needs a mode set: it borrows WHBGfx's TV
     // colour/depth buffers. The texture, shader and render-state managers just
     // need GX2 itself, which wiiu::init() already brought up via WHBGfxInit()
     // before main() touches the material system. So create those on demand.
+    //
+    // History: this was added (61263b7) while IsUsingGraphics() still answered
+    // true before SetMode. That made the material system create, download
+    // and even draw before SetMode - ModInit's first config update reloaded
+    // every material and drew one triangle per texture through
+    // ForceAllTexturesIntoHardware - and with no managers that faulted.
+    // Building the managers early let that path survive; it did not make it
+    // the right path. Since IsUsingGraphics() reports the device honestly,
+    // nothing downloads or draws before SetMode, and SetMode itself calls this.
     //--------------------------------------------------------------------------
     void EnsureManagers()
     {
@@ -305,6 +341,8 @@ public:
             // Raise it if the world draw ever reports skipped meshes; the
             // frame report prints the high-water mark every map load.
             m_pDynamicMesh = new gx2::CGX2Mesh(true, 16384, 49152);
+            // HL2U: no format until GetDynamicMeshEx gives one (every slot).
+            m_pDynamicMesh->SetVertexFormat(0);
         }
     }
 
@@ -346,20 +384,71 @@ public:
     //--------------------------------------------------------------------------
     // Viewports
     //--------------------------------------------------------------------------
+    //--------------------------------------------------------------------------
+    // HL2U (R16-R): the viewport is real GX2 state now, as
+    // CShaderAPIDx8::SetViewports makes it D3D state: one viewport, clamped to
+    // the bound target, re-applied whenever the target changes. It used to be
+    // recorded and dropped, so every draw covered the whole TV surface - the
+    // same picture while nothing set anything else, and wrong for every
+    // render target smaller than the screen.
+    //--------------------------------------------------------------------------
     virtual void SetViewports(int nCount, const ShaderViewport_t* pViewports) override
     {
         m_State.SetViewportCount(nCount);
+        if (nCount != 1 || !pViewports || !m_pFramebuffer)
+        {
+            return;
+        }
+
+        const ShaderViewport_t& vp = pViewports[0];
+        m_pFramebuffer->SetViewport(vp.m_nTopLeftX, vp.m_nTopLeftY, vp.m_nWidth, vp.m_nHeight,
+                                    vp.m_flMinZ, vp.m_flMaxZ);
+
+        // The first few distinct viewports, so a run shows what was asked for.
+        static int s_nLogged = 0;
+        static int s_Last[4] = { -1, -1, -1, -1 };
+        if (s_nLogged < 24 &&
+            (s_Last[0] != vp.m_nTopLeftX || s_Last[1] != vp.m_nTopLeftY ||
+             s_Last[2] != vp.m_nWidth || s_Last[3] != vp.m_nHeight))
+        {
+            ++s_nLogged;
+            s_Last[0] = vp.m_nTopLeftX; s_Last[1] = vp.m_nTopLeftY;
+            s_Last[2] = vp.m_nWidth;    s_Last[3] = vp.m_nHeight;
+            int tw = 0, th = 0;
+            m_pFramebuffer->GetTargetDimensions(tw, th);
+            WHBLogPrintf("HL2U: [rt] viewport %d,%d %dx%d z %.2f..%.2f on a %dx%d target",
+                         vp.m_nTopLeftX, vp.m_nTopLeftY, vp.m_nWidth, vp.m_nHeight,
+                         vp.m_flMinZ, vp.m_flMaxZ, tw, th);
+        }
     }
 
     virtual int GetViewports(ShaderViewport_t* pViewports, int nMax) const override
     {
-        if (pViewports && nMax > 0 && m_pFramebuffer)
+        if (!pViewports || nMax <= 0)
         {
-            int width = 0, height = 0;
-            m_pFramebuffer->GetDimensions(width, height);
-            pViewports[0].Init(0, 0, width, height);
+            return 1;
         }
-        return m_State.State().m_nViewportCount;
+        if (m_pFramebuffer)
+        {
+            int x, y, w, h;
+            float flMinZ, flMaxZ;
+            m_pFramebuffer->GetViewport(x, y, w, h, flMinZ, flMaxZ);
+            pViewports[0].Init(x, y, w, h, flMinZ, flMaxZ);
+        }
+        else
+        {
+            pViewports[0].Init(0, 0, 1280, 720);
+        }
+        return 1;
+    }
+
+    virtual void SetScissorRect(const int nLeft, const int nTop, const int nRight,
+                                const int nBottom, const bool bEnableScissor) override
+    {
+        if (m_pFramebuffer)
+        {
+            m_pFramebuffer->SetScissorRect(nLeft, nTop, nRight, nBottom, bEnableScissor);
+        }
     }
 
     //--------------------------------------------------------------------------
@@ -380,12 +469,114 @@ public:
         m_pFramebuffer->SetClearColor(pColor[0] / 255.0f, pColor[1] / 255.0f,
                                       pColor[2] / 255.0f, pColor[3] / 255.0f);
 
-        // NOTE: this clears the whole render target. GX2's clear API has no
-        // rect form, so honouring the viewport/scissor here needs a
-        // full-screen quad pass instead - required before render-target and
-        // water passes will look right.
-        m_pFramebuffer->Clear(bClearColor, bClearDepth, bClearStencil);
+        // HL2U (R16-R): a D3D9 Clear covers the viewport (and honours the
+        // scissor), not the surface. GX2's clears only do whole surfaces, so a
+        // buffer the viewport covers entirely is cleared with them, as before,
+        // and anything smaller with a quad (CGX2Framebuffer::ClearRect). The
+        // colour and depth surfaces are judged separately: a 256x256 target
+        // drawn with the back buffer's 1920x1080 depth-stencil
+        // (MATERIAL_RT_DEPTH_SHARED) clears all of its colour but only its
+        // corner of the depth, as on DX9 - not the depth of the scene.
+        int vx, vy, vw, vh;
+        float flMinZ, flMaxZ;
+        m_pFramebuffer->GetViewport(vx, vy, vw, vh, flMinZ, flMaxZ);
+        int tw = 0, th = 0, dw = 0, dh = 0;
+        m_pFramebuffer->GetTargetDimensions(tw, th);
+        m_pFramebuffer->GetDepthDimensions(dw, dh);
+        if (vw < 0 || vw > tw) vw = tw;
+        if (vh < 0 || vh > th) vh = th;
+
+        const bool bScissor = m_pFramebuffer->IsScissorEnabled();
+        const bool bColorWhole = !bScissor && vx <= 0 && vy <= 0 && vx + vw >= tw && vy + vh >= th;
+        const bool bDepthWhole = !bScissor && vx <= 0 && vy <= 0 && vx + vw >= dw && vy + vh >= dh;
+
+        const bool bWholeColor = bClearColor && bColorWhole;
+        const bool bWholeDepth = (bClearDepth || bClearStencil) && bDepthWhole;
+        const bool bRectColor = bClearColor && !bColorWhole;
+        const bool bRectDepth = (bClearDepth || bClearStencil) && !bDepthWhole;
+
+        if (bWholeColor || bWholeDepth)
+        {
+            m_pFramebuffer->Clear(bWholeColor, bWholeDepth && bClearDepth,
+                                  bWholeDepth && bClearStencil);
+        }
+        if (bRectColor || bRectDepth)
+        {
+            const float color[4] = { pColor[0] / 255.0f, pColor[1] / 255.0f,
+                                     pColor[2] / 255.0f, pColor[3] / 255.0f };
+            m_pFramebuffer->ClearRect(vx, vy, vw, vh, bRectColor, bRectColor,
+                                      bRectDepth && bClearDepth, bRectDepth && bClearStencil,
+                                      color, 1.0f, 0);
+        }
     }
+
+    //--------------------------------------------------------------------------
+    // Clears that obey the stencil test: CShaderAPIDx8::ClearBuffersObeyStencilEx,
+    // which draws a quad with the BufferClearObeyStencil material through the
+    // material system (ShaderUtil()->DrawClearBufferQuad) while the caller's
+    // dynamic stencil state is in force.
+    //--------------------------------------------------------------------------
+    virtual void ClearBuffersObeyStencil(bool bClearColor, bool bClearDepth) override
+    {
+        // copy the clear color bool into the clear alpha bool
+        ClearBuffersObeyStencilEx(bClearColor, bClearColor, bClearDepth);
+    }
+
+    virtual void ClearBuffersObeyStencilEx(bool bClearColor, bool bClearAlpha,
+                                           bool bClearDepth) override
+    {
+        if (!bClearColor && !bClearAlpha && !bClearDepth)
+        {
+            return;
+        }
+        if (!ShaderUtil())
+        {
+            return;
+        }
+        const unsigned char* c = m_State.State().m_ClearColor;
+        ShaderUtil()->DrawClearBufferQuad(c[0], c[1], c[2], c[3],
+                                          bClearColor, bClearAlpha, bClearDepth);
+    }
+
+    // Perform stencil operations to every pixel on the screen.
+    virtual void PerformFullScreenStencilOperation(void) override
+    {
+        if (ShaderUtil())
+        {
+            ShaderUtil()->DrawClearBufferQuad(0, 0, 0, 0, false, false, false);
+        }
+    }
+
+    // D3D: Clear( 1, &rect, D3DCLEAR_STENCIL, 0, 0, value ).
+    virtual void ClearStencilBufferRectangle(int xmin, int ymin, int xmax, int ymax,
+                                             int value) override
+    {
+        if (!m_pFramebuffer)
+        {
+            return;
+        }
+        const float kNoColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        m_pFramebuffer->ClearRect(xmin, ymin, xmax - xmin, ymax - ymin,
+                                  false, false, false, true, kNoColor, 1.0f,
+                                  (uint8_t)(value & 0xFF));
+    }
+
+    //--------------------------------------------------------------------------
+    // Stencil: dynamic state, exactly as CShaderAPIDx8 has it (SetRenderState
+    // D3DRS_STENCIL*). Applied by RenderPass on top of the snapshot's depth
+    // state - see ApplyDynamicDepthStencil.
+    //--------------------------------------------------------------------------
+    virtual void SetStencilEnable(bool onoff) override { m_Stencil.m_bEnable = onoff; }
+    virtual void SetStencilFailOperation(StencilOperation_t op) override { m_Stencil.m_Fail = op; }
+    virtual void SetStencilZFailOperation(StencilOperation_t op) override { m_Stencil.m_ZFail = op; }
+    virtual void SetStencilPassOperation(StencilOperation_t op) override { m_Stencil.m_Pass = op; }
+    virtual void SetStencilCompareFunction(StencilComparisonFunction_t cmpfn) override
+    {
+        m_Stencil.m_Func = cmpfn;
+    }
+    virtual void SetStencilReferenceValue(int ref) override { m_Stencil.m_nRef = ref; }
+    virtual void SetStencilTestMask(uint32 msk) override { m_Stencil.m_nTestMask = msk; }
+    virtual void SetStencilWriteMask(uint32 msk) override { m_Stencil.m_nWriteMask = msk; }
 
     virtual void ClearColor3ub(unsigned char r, unsigned char g, unsigned char b) override
     {
@@ -413,7 +604,30 @@ public:
     // IShaderDevice
     //--------------------------------------------------------------------------
     virtual int GetCurrentAdapter() const override { return 0; }
-    virtual bool IsUsingGraphics() const override { return true; }
+
+    // "Is there a device yet?" - true once SetMode has built the framebuffer,
+    // false before it. shaderapidx9 answers the same question the same way
+    // (CShaderDeviceDx8::IsUsingGraphics is IsActive(), g_pD3DDevice != NULL,
+    // and the D3D device is created by SetMode).
+    //
+    // This used to return true unconditionally, and the material system reads
+    // it as a branch on its own state, not as a capability:
+    //   - CMaterialSystem::OverrideConfig takes its "no device yet" branch
+    //     (store the config, build the gamma tables, return) only when this is
+    //     false. Answering true sent ModInit's first UpdateConfig down the
+    //     live-device branch instead: ReloadMaterials, CacheUsedMaterials,
+    //     ForceAllTexturesIntoHardware drawing a triangle per texture, then
+    //     Release/RestoreShaderObjects - all before SetMode, with no device.
+    //     That is the call chain behind the six crashes main.cpp used to
+    //     describe (docs/ENGINE_BRINGUP.md section 9.9).
+    //   - CMaterialSystem::SetMode allocates the standard textures, restores
+    //     the textures created before it and builds nothing else on the first
+    //     mode set - which it detects by this being false on entry. Answering
+    //     true made every mode set look like a second one, so the standard
+    //     textures never came from there.
+    //   - CTexture::DownloadTexture and CMaterial's Precache paths defer work
+    //     while this is false; SetMode's restore pass picks it up afterwards.
+    virtual bool IsUsingGraphics() const override { return m_pFramebuffer != NULL; }
     virtual void SpewDriverInfo() const override {}
     virtual ImageFormat GetBackBufferFormat() const override { return IMAGE_FORMAT_RGBA8888; }
 
@@ -435,7 +649,76 @@ public:
 
     virtual int StencilBufferBits() const override { return 8; }
     virtual bool IsAAEnabled() const override { return false; }
-    virtual void Present() override {}
+    // IMaterialSystem::SwapBuffers -> CMatRenderContext::SwapBuffers -> here,
+    // once per engine frame (Shader_SwapBuffers, engine/gl_shader.cpp) - the
+    // place shaderapidx9 calls IDirect3DDevice9::Present. WHBGfxFinishRender
+    // swaps the scan buffers and waits for the flip; WHBGfxBeginRender then
+    // opens the next frame (it is what main.cpp's wiiu::beginFrame/endFrame
+    // pair does around the port's own loop, gx2_framebuffer.cpp). Only the
+    // engine path calls SwapBuffers: main.cpp's loop never does, so the two
+    // never both present one frame. Before this, the engine's frames ran
+    // (300/s under Cemu) and none reached the screen
+    // (docs/ENGINE_BRINGUP.md section 9.15).
+    //
+    // HL2U (R18-V): the TV pass is closed here, before the swap. The engine's
+    // order is BeginFrame, the frame's draws, SwapBuffers, EndFrame
+    // (Shader_SwapBuffers runs before materials->EndFrame), and EndFrame is
+    // where WHBGfxFinishRenderTV - GX2CopyColorBufferToScanBuffer - used to
+    // be issued: after GX2SwapScanBuffers. WHBGfx's own order is copy, then
+    // swap. With the two reversed, under Cemu everything a frame drew before
+    // its first render-target change or surface copy was missing from the
+    // picture: the sky, world and opaque pass of a frame with one view (the
+    // intro train ride), and the first of the opening sequence's two views
+    // (a black cut scene). EndFrame after this is a no-op: the frame is
+    // already closed (docs/ENGINE_BRINGUP.md section 9.23).
+    virtual void Present() override
+    {
+        // GamePad step 2: mirror the TV image onto the DRC. The TV colour buffer
+        // is complete here, and the port's own textured-quad Blit (bilinear when
+        // stretching) scales 1280x720 into WHBGfx's 854x480 DRC buffer. It has
+        // to run while the TV pass is still open (Blit needs the frame); the DRC
+        // pass brackets it so WHBGfxFinishRenderDRC copies the buffer to the DRC
+        // scan buffer. Blit's ApplyTargetState re-binds the TV target, and the
+        // next BeginFrame's WHBGfxBeginRenderTV restores the TV context state.
+        // Falls back to the step-1 clear when the blit is unavailable.
+        WHBGfxBeginRenderDRC();
+        bool bMirrored = false;
+        if (g_bDRCPanelFrame && g_nDRCPanelTexture && m_pFramebuffer && m_pTextureManager)
+        {
+            // GamePad step 3: the weapon panel's render target, 1:1.
+            const gx2::TextureHandle* pPanel = m_pTextureManager->FindTexture(g_nDRCPanelTexture);
+            GX2ColorBuffer* pDRC = WHBGfxGetDRCColourBuffer();
+            if (pPanel && pPanel->IsValid() && pPanel->m_pColorBuffer && pDRC)
+            {
+                const GX2Surface& src = pPanel->m_pColorBuffer->surface;
+                bMirrored = m_pFramebuffer->Blit(src, 0, 0, (int)src.width, (int)src.height,
+                                pDRC, 0, 0, (int)pDRC->surface.width, (int)pDRC->surface.height);
+            }
+        }
+        g_bDRCPanelFrame = false;
+        if (!bMirrored && m_pFramebuffer && m_pFramebuffer->BackBufferColor())
+        {
+            GX2ColorBuffer* pTV = m_pFramebuffer->BackBufferColor();
+            GX2ColorBuffer* pDRC = WHBGfxGetDRCColourBuffer();
+            bMirrored = pDRC && m_pFramebuffer->Blit(pTV->surface, 0, 0,
+                            (int)pTV->surface.width, (int)pTV->surface.height,
+                            pDRC, 0, 0, (int)pDRC->surface.width, (int)pDRC->surface.height);
+        }
+        if (!bMirrored)
+        {
+            WHBGfxClearColor(0.1f, 0.1f, 0.12f, 1.0f);
+        }
+        WHBGfxFinishRenderDRC();
+        if (m_pFramebuffer)
+        {
+            m_pFramebuffer->EndFrame();
+        }
+        wiiu::onFrameComplete();    // HL2U: debug kit screenshots (platform/wiiu/screenshot_wiiu.cpp)
+        gx2::GpuDebugBeforeSwap();
+        WHBGfxFinishRender();
+        gx2::GpuDebugAfterSwap();
+        WHBGfxBeginRender();
+    }
     virtual void SetHardwareGammaRamp(float fGamma, float fGammaTVRangeMin,
                                       float fGammaTVRangeMax, float fGammaTVExponent,
                                       bool bTVEnabled) override {}
@@ -452,9 +735,9 @@ public:
         (void)info;
 
         // The texture/shader/render-state managers may already exist -
-        // EnsureManagers() builds them the first time the material system
-        // asks for a texture, which happens well before this point. Only the
-        // framebuffer is genuinely mode-dependent, so only it is rebuilt here.
+        // EnsureManagers() is idempotent and CreateTexture() also calls it.
+        // Only the framebuffer is genuinely mode-dependent, so only it is
+        // rebuilt here. Building it is what turns IsUsingGraphics() true.
         EnsureManagers();
 
         if (m_pFramebuffer)
@@ -464,6 +747,8 @@ public:
             m_pFramebuffer = NULL;
         }
 
+        gx2::g_pfnRestoreAfterGX2Op = NULL;
+        s_pHookFramebuffer = NULL;
         m_pFramebuffer = new gx2::CGX2Framebuffer();
         if (!m_pFramebuffer->Initialize())
         {
@@ -471,8 +756,23 @@ public:
             m_pFramebuffer = NULL;
             return false;
         }
+        s_pHookFramebuffer = m_pFramebuffer;
+        gx2::g_pfnRestoreAfterGX2Op = &RestoreAfterGX2Op;
 
+#if HL2U_GPU_DEBUG
+        RunGpuSelfTestOnce();
+#endif
         return true;
+    }
+
+    // gx2::g_pfnRestoreAfterGX2Op.
+    static gx2::CGX2Framebuffer* s_pHookFramebuffer;
+    static void RestoreAfterGX2Op()
+    {
+        if (s_pHookFramebuffer)
+        {
+            s_pHookFramebuffer->RestoreAfterInternalOp();
+        }
     }
 
     virtual void ChangeVideoMode(const ShaderDeviceInfo_t& info) override {}
@@ -579,17 +879,93 @@ public:
         }
     }
 
+    //--------------------------------------------------------------------------
+    // HL2U: CMeshMgr::GetDynamicMesh's overrides. A caller may ask for the
+    // dynamic mesh with a static mesh's vertices and/or indices standing in
+    // for its own - gl_rsurf draws the world as dynamic indices over each
+    // sort group's static vertex buffer. Ignoring them (as this did) made
+    // those indices address whatever the dynamic buffer last held. Every
+    // static mesh this backend hands out is a CGX2Mesh (CreateStaticMesh), so
+    // the cast is the same one CMeshMgr makes to CBaseMeshDX8. Set on every
+    // call, so a request without overrides clears the previous one's.
+    //--------------------------------------------------------------------------
     virtual IMesh* GetDynamicMesh(IMaterial* pMaterial, int nHWSkinBoneCount, bool bBuffered,
                                   IMesh* pVertexOverride, IMesh* pIndexOverride) override
     {
-        return m_pDynamicMesh;
+        // HL2U: CShaderAPIDx8::GetDynamicMesh -> CMeshMgr::GetDynamicMesh with
+        // no format of its own, so the material's.
+        return GetDynamicMeshEx(pMaterial, 0, nHWSkinBoneCount, bBuffered,
+                                pVertexOverride, pIndexOverride);
     }
 
     virtual IMesh* GetDynamicMeshEx(IMaterial* pMaterial, VertexFormat_t vertexFormat,
                                     int nHWSkinBoneCount, bool bBuffered,
                                     IMesh* pVertexOverride, IMesh* pIndexOverride) override
     {
+        if (m_pDynamicMesh)
+        {
+            m_pDynamicMesh->SetOverrides(static_cast<gx2::CGX2Mesh*>(pVertexOverride),
+                                         static_cast<gx2::CGX2Mesh*>(pIndexOverride));
+
+            // HL2U: the vertex format, as CMeshMgr::GetDynamicMesh sets it
+            // (shaderapidx9/meshdx8.cpp): the caller's, else the material's
+            // without compression, with the requested bone weights. The lock
+            // describes only the texcoord slots it carries (gx2_mesh.cpp).
+            // No material and no format: unknown, every slot.
+            if (!pVertexOverride)
+            {
+                IMaterialInternal* pMatInternal = static_cast<IMaterialInternal*>(pMaterial);
+                VertexFormat_t materialFormat =
+                    pMatInternal ? (pMatInternal->GetVertexFormat() & ~VERTEX_FORMAT_COMPRESSED) : 0;
+                VertexFormat_t fmt = (vertexFormat != 0) ? vertexFormat : materialFormat;
+                if (vertexFormat != 0)
+                {
+                    int nVertexFormatBoneWeights = NumBoneWeights(vertexFormat);
+                    if (nHWSkinBoneCount < nVertexFormatBoneWeights)
+                    {
+                        nHWSkinBoneCount = nVertexFormatBoneWeights;
+                    }
+                }
+                if (fmt != 0)
+                {
+                    fmt &= ~VERTEX_BONE_WEIGHT_MASK;
+                    if (nHWSkinBoneCount > 0)
+                    {
+                        fmt |= VERTEX_BONEWEIGHT(2);
+                        fmt |= VERTEX_BONE_INDEX;
+                    }
+                }
+                m_pDynamicMesh->SetVertexFormat(fmt);
+            }
+        }
         return m_pDynamicMesh;
+    }
+
+    // The layout a vertex buffer in this backend has, described at pBuffer:
+    // the one fat vertex (gx2_mesh.h), whatever the format - which is what
+    // CMeshBuilder writes into a real lock too. Format 0 is "no vertices".
+    // CMatQueuedMesh builds into its own memory through this and copies
+    // m_ActualVertexSize bytes per vertex into a real lock later.
+    virtual void ComputeVertexDescription(unsigned char* pBuffer, VertexFormat_t vertexFormat,
+                                          MeshDesc_t& desc) const override
+    {
+        if (vertexFormat == 0)
+        {
+            gx2::CGX2Mesh::DescribeVertices(NULL, desc);
+            return;
+        }
+        // DescribeVertices treats NULL as "discard". A caller that only wants
+        // the sizes passes 0: describe a dummy base, whose pointers it ignores.
+        static unsigned char s_Dummy[gx2::GX2_VERTEX_STRIDE];
+        // HL2U: texcoord slots per the format, as a lock describes them.
+        gx2::CGX2Mesh::DescribeVertices(pBuffer ? pBuffer : s_Dummy, desc, vertexFormat);
+    }
+
+    virtual int GetCurrentDynamicVBSize(void) override
+    {
+        return m_pDynamicMesh
+                   ? (int)(m_pDynamicMesh->FrameVertexCapacity() * gx2::GX2_VERTEX_STRIDE)
+                   : 0;
     }
 
     virtual bool IsDepthWriteEnabled(StateSnapshot_t id) const override
@@ -597,6 +973,31 @@ public:
         const gx2::ShadowState_t* pState = g_Snapshots.Get((int)id);
         return pState ? (pState->m_bDepthWrite != 0)
                       : m_State.State().m_bDepthWrite;
+    }
+
+    //--------------------------------------------------------------------------
+    // HL2U (R18-V): CShaderAPIDx8::IsTranslucent / IsAlphaTested - the
+    // snapshot's alpha-blend and alpha-test enables. Both were stubs that
+    // answered false, so CMaterial::IsTranslucent was true only for a
+    // material carrying the $translucent flag: an $additive material, or any
+    // other whose shader simply enables blending, was opaque to the engine.
+    // The engine sorts by this, and for a brush model it decides whether the
+    // model is drawn at all - Mod_RecomputeTranslucency clears
+    // MODELFLAG_TRANSLUCENT every frame and sets it again from the
+    // materials, while the faces keep the SURFDRAW_TRANS the BSP gave them,
+    // and R_DrawBrushModel's opaque path skips those. The Breen-cast
+    // screens are such a model (docs/ENGINE_BRINGUP.md section 9.25).
+    //--------------------------------------------------------------------------
+    virtual bool IsTranslucent(StateSnapshot_t id) const override
+    {
+        const gx2::ShadowState_t* pState = g_Snapshots.Get((int)id);
+        return pState && pState->m_bBlend != 0;
+    }
+
+    virtual bool IsAlphaTested(StateSnapshot_t id) const override
+    {
+        const gx2::ShadowState_t* pState = g_Snapshots.Get((int)id);
+        return pState && pState->m_bAlphaTest != 0;
     }
 
     //--------------------------------------------------------------------------
@@ -687,6 +1088,7 @@ public:
         if (pState)
         {
             pState->Apply();
+            ApplyDynamicDepthStencil(*pState);
         }
 
         // The program comes from the name and static index the pass declared,
@@ -727,6 +1129,10 @@ public:
             WHBLogPrintf("HL2U: [draw] first geometry submit");
         }
 
+        gx2::GpuDebugSetContext(m_pMaterial ? m_pMaterial->GetName() : NULL,
+                                pState->m_VertexShader.m_nNameHash,
+                                pState->m_VertexShader.m_nStaticIndex,
+                                m_nCurrentSnapshot);
         m_pRenderMesh->RenderPass();
     }
 
@@ -890,14 +1296,100 @@ public:
         m_Matrices[m_MatrixMode] = m_MatrixStack[m_MatrixMode][--nDepth];
     }
 
-    virtual VertexFormat_t ComputeVertexFormat(int numSnapshots, StateSnapshot_t* pIds) const override
+    //--------------------------------------------------------------------------
+    // The vertex format a material's passes declared, aggregated.
+    //
+    // CShaderAPIDx8::ComputeVertexUsage / ComputeVertexFormat
+    // (shaderapidx9/shaderapidx8.cpp), transcribed: flags are OR'd, bone
+    // count and user data size take the last non-zero pass (DX9 warns when two
+    // disagree), and each texcoord slot takes the largest size. Format and
+    // usage are the same value there and here.
+    //
+    // Nothing in the GX2 backend sizes a buffer from this - CGX2Mesh is one fat
+    // vertex whatever it is told - so its consumers are the material system's
+    // own (CMaterial::GetVertexFormat, which the engine's gl_rsurf,
+    // matsys_interface and studiorender read) rather than this backend.
+    //--------------------------------------------------------------------------
+    virtual VertexFormat_t ComputeVertexUsage(int num, StateSnapshot_t* pIds) const override
     {
-        return VERTEX_POSITION;
+        if (num == 0)
+        {
+            return 0;
+        }
+
+        // We don't have to all sorts of crazy stuff if there's only one snapshot
+        if (num == 1)
+        {
+            const gx2::ShadowState_t* pState = g_Snapshots.Get((int)pIds[0]);
+            return pState ? pState->m_VertexUsage : 0;
+        }
+
+        Assert(pIds);
+
+        int userDataSize = 0;
+        int numBones = 0;
+        int texCoordSize[VERTEX_MAX_TEXTURE_COORDINATES] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+        int flags = 0;
+
+        for (int i = num; --i >= 0; )
+        {
+            const gx2::ShadowState_t* pState = g_Snapshots.Get((int)pIds[i]);
+            if (!pState)
+            {
+                continue;
+            }
+            VertexFormat_t fmt = pState->m_VertexUsage;
+            flags |= VertexFlags(fmt);
+
+            // DX9 also reconciles the compression type here. Every format this
+            // backend stores has had COMPRESSED stripped
+            // (gx2::ComputeVertexFormat), so there is nothing to reconcile.
+
+            int newNumBones = NumBoneWeights(fmt);
+            if ((numBones != newNumBones) && (newNumBones != 0))
+            {
+                if (numBones != 0)
+                {
+                    Warning("Encountered a material with two passes that use different numbers of bones!\n");
+                }
+                numBones = newNumBones;
+            }
+
+            int newUserSize = UserDataSize(fmt);
+            if ((userDataSize != newUserSize) && (newUserSize != 0))
+            {
+                if (userDataSize != 0)
+                {
+                    Warning("Encountered a material with two passes that use different user data sizes!\n");
+                }
+                userDataSize = newUserSize;
+            }
+
+            for (int j = 0; j < VERTEX_MAX_TEXTURE_COORDINATES; ++j)
+            {
+                int newSize = TexCoordSize((TextureStage_t)j, fmt);
+                if ((texCoordSize[j] != newSize) && (newSize != 0))
+                {
+                    if (texCoordSize[j] != 0)
+                    {
+                        Warning("Encountered a material with two passes that use different texture coord sizes!\n");
+                    }
+                    if (texCoordSize[j] < newSize)
+                    {
+                        texCoordSize[j] = newSize;
+                    }
+                }
+            }
+        }
+
+        return gx2::ComputeVertexFormat(flags, VERTEX_MAX_TEXTURE_COORDINATES,
+                                        texCoordSize, numBones, userDataSize);
     }
 
-    virtual VertexFormat_t ComputeVertexUsage(int numSnapshots, StateSnapshot_t* pIds) const override
+    virtual VertexFormat_t ComputeVertexFormat(int num, StateSnapshot_t* pIds) const override
     {
-        return VERTEX_POSITION;
+        VertexFormat_t fmt = ComputeVertexUsage(num, pIds);
+        return fmt;
     }
 
     //--------------------------------------------------------------------------
@@ -943,6 +1435,41 @@ public:
 
         const bool bCubemap = (flags & TEXTURE_CREATE_CUBEMAP) != 0;
 
+        // HL2U (R16-R): render targets and depth buffers are their own kind of
+        // surface - tiled, and bound through a GX2ColorBuffer/GX2DepthBuffer.
+        if (flags & TEXTURE_CREATE_DEPTHBUFFER)
+        {
+            return CreateDepthTexture(dstImageFormat, width, height, pDebugName, false);
+        }
+        if ((flags & TEXTURE_CREATE_RENDERTARGET) && !bCubemap)
+        {
+            const gx2::FormatMapping rt = gx2::MapRenderTargetFormat(dstImageFormat);
+            if (!rt.m_bSupported)
+            {
+                WHBLogPrintf("HL2U: [rt] '%s': no render-target format for '%s' - "
+                             "using R8_G8_B8_A8", pDebugName ? pDebugName : "?",
+                             gx2::FormatName(dstImageFormat));
+            }
+            gx2::TextureHandle rtHandle = m_pTextureManager->AllocateRenderTarget(
+                (uint32_t)width, (uint32_t)height, (uint32_t)rt.m_Format, rt.m_nCompMap,
+                pDebugName);
+            if (!rtHandle.IsValid())
+            {
+                return INVALID_SHADERAPI_TEXTURE_HANDLE;
+            }
+            m_pTextureManager->SetSourceFormat(rtHandle.m_nID, (int)dstImageFormat);
+            if (pDebugName && !V_stricmp(pDebugName, kDRCPanelRTName))
+            {
+                g_nDRCPanelTexture = rtHandle.m_nID;
+                WHBLogPrintf("HL2U: drc: '%s' is handle %u, %ux%u, %u bytes",
+                             pDebugName, (unsigned)rtHandle.m_nID,
+                             (unsigned)rtHandle.m_pColorBuffer->surface.width,
+                             (unsigned)rtHandle.m_pColorBuffer->surface.height,
+                             (unsigned)rtHandle.m_pColorBuffer->surface.imageSize);
+            }
+            return (ShaderAPITextureHandle_t)rtHandle.m_nID;
+        }
+
         const gx2::FormatMapping mapping = gx2::MapImageFormat(dstImageFormat);
         if (!mapping.m_bSupported)
         {
@@ -967,6 +1494,17 @@ public:
         // the memory to a CPixelWriter in those terms, and the GX2 format it
         // was mapped to does not carry enough to get back here.
         m_pTextureManager->SetSourceFormat(handle.m_nID, (int)dstImageFormat);
+
+        // CMaterialSystem::AllocateStandardTextures names its textures in
+        // brackets ("[WHITE_TEXID]", ...); the only other bracketed names are
+        // the lightmap pages ("[lightmap N]"), which are left out. Logging
+        // them here is how a run shows which route created them, and when.
+        if (pDebugName && pDebugName[0] == '[' &&
+            V_strncmp(pDebugName, "[lightmap", 9) != 0)
+        {
+            Msg("HL2U: standard texture %s -> handle %u (%dx%d)\n",
+                pDebugName, (unsigned)handle.m_nID, width, height);
+        }
 
         return (ShaderAPITextureHandle_t)handle.m_nID;
     }
@@ -1009,6 +1547,17 @@ public:
     {
         if (m_pTextureManager && textureHandle != INVALID_SHADERAPI_TEXTURE_HANDLE)
         {
+            // A render target still bound would leave GX2 drawing into freed
+            // memory; fall back to the back buffer first.
+            const gx2::TextureHandle* p =
+                m_pTextureManager->FindTexture((uint32_t)textureHandle);
+            if (p && p->IsRenderTarget() && m_pFramebuffer &&
+                ((p->m_pColorBuffer && m_pFramebuffer->CurrentColor() == p->m_pColorBuffer) ||
+                 p->m_pDepthBuffer))
+            {
+                m_pFramebuffer->SetTargets(NULL, m_pFramebuffer->BackBufferDepth());
+                m_hColorTarget = (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_BACKBUFFER;
+            }
             m_pTextureManager->FreeTextureByID((uint32_t)textureHandle);
         }
     }
@@ -1241,6 +1790,13 @@ public:
         }
 
         const GX2Surface& surf = pHandle->m_pTexture->surface;
+        if (pHandle->IsRenderTarget())
+        {
+            // Tiled: there is no row stride to hand a pixel writer.
+            WHBLogPrintf("HL2U: TexLock refused on render target %d",
+                         (int)m_hModifyTexture);
+            return false;
+        }
 
         const int nSourceFormat =
             m_pTextureManager->GetSourceFormat((uint32_t)m_hModifyTexture);
@@ -1311,8 +1867,8 @@ public:
         // The GPU does not see the CPU's cache, and the writes just made went
         // through it. Only the locked span is flushed - a lightmap update
         // touches one small rectangle of a large page every frame.
-        GX2Invalidate(GX2_INVALIDATE_MODE_CPU_TEXTURE, m_pLockedBase,
-                      (uint32_t)m_nLockedBytes);
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, m_pLockedBase,
+                            (uint32_t)m_nLockedBytes);
 
         m_LockedTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
         m_pLockedBase = NULL;
@@ -1582,24 +2138,192 @@ public:
         }
         SetVertexShaderConstant(VERTEX_SHADER_AMBIENT_LIGHT,
                                 cube[0].Base(), 6, false);
+
+        // HL2U (R20-E): kept for GetAmbientLightCubeLuminance (Eyes' glint).
+        const Vector4D lum(0.3f, 0.59f, 0.11f, 0.0f);
+        float sum = 0.0f;
+        for (int i = 0; i < 6; ++i)
+        {
+            sum += lum.Dot(cube[i]);
+        }
+        m_flAmbientCubeLuminance = sum / 6.0f;
+
+        // HL2U: kept for SetPixelShaderStateAmbientLightCube, as
+        // CShaderAPIDx8 keeps m_DynamicState.m_AmbientLightCube.
+        memcpy(m_AmbientLightCube, cube, sizeof(m_AmbientLightCube));
+    }
+
+    //--------------------------------------------------------------------------
+    // HL2U: the pixel-shader lighting state Valve's bump path reads
+    // (vertexlitgeneric_dx9_helper.cpp: SetPixelShaderStateAmbientLightCube( 5 ),
+    // CommitPixelShaderLighting( 13 )). Transcribed from CShaderAPIDx8
+    // (shaderapidx8.cpp:8857, :11122).
+    //--------------------------------------------------------------------------
+    virtual void SetPixelShaderStateAmbientLightCube(int pshReg, bool bForceToBlack) override
+    {
+        Vector4D tempCube[6];
+        const float* pCubeBase = m_AmbientLightCube[0].Base();
+        if (bForceToBlack)
+        {
+            for (int i = 0; i < 6; ++i)
+            {
+                tempCube[i].Init();
+            }
+            pCubeBase = tempCube[0].Base();
+        }
+        SetPixelShaderConstant(pshReg, pCubeBase, 6, false);
+    }
+
+    virtual void SetLightingOrigin(Vector vLightingOrigin) override
+    {
+        m_vLightingOrigin = vLightingOrigin;
+    }
+
+    // Valve's packing, PixelShaderLightInfo cLightInfo[3] with the fourth
+    // light spread over the w components (common_vertexlitgeneric_dx9.h).
+    // One difference: Valve packs the enabled lights in SortLights order and
+    // picks a NUM_LIGHTS combo; this packs slot i into place i, a disabled
+    // slot as black, because the Latte bump programs evaluate all four and
+    // read light i's attenuation from the vertex shader's light i, which
+    // CommitLights uploads unsorted. Black at a far position (not at the
+    // origin) so normalize( pos - worldPos ) can never be 0/0.
+    virtual void CommitPixelShaderLighting(int pshReg) override
+    {
+        // Offset to create a point light from directional
+        const float fFarAway = 10000.0f;
+
+        Vector vPos[MAX_DYNAMIC_LIGHTS];
+        Vector vColor[MAX_DYNAMIC_LIGHTS];
+        for (int i = 0; i < MAX_DYNAMIC_LIGHTS; ++i)
+        {
+            const LightDesc_t& light = m_Lights[i];
+            if (light.m_Type == MATERIAL_LIGHT_DIRECTIONAL)
+            {
+                vColor[i] = light.m_Color;
+                vPos[i] = m_vLightingOrigin - light.m_Direction * fFarAway;
+            }
+            else if (light.m_Type == MATERIAL_LIGHT_POINT ||
+                     light.m_Type == MATERIAL_LIGHT_SPOT)
+            {
+                vColor[i] = light.m_Color;
+                vPos[i] = light.m_Position;
+            }
+            else
+            {
+                vColor[i].Init(0.0f, 0.0f, 0.0f);
+                vPos[i].Init(0.0f, 0.0f, 1.0e6f);
+            }
+        }
+
+        Vector4D lightState[6];
+        lightState[0].Init(vColor[0].x, vColor[0].y, vColor[0].z, vColor[3].x);
+        lightState[1].Init(vPos[0].x, vPos[0].y, vPos[0].z, vColor[3].y);
+        lightState[2].Init(vColor[1].x, vColor[1].y, vColor[1].z, vColor[3].z);
+        lightState[3].Init(vPos[1].x, vPos[1].y, vPos[1].z, vPos[3].x);
+        lightState[4].Init(vColor[2].x, vColor[2].y, vColor[2].z, vPos[3].y);
+        lightState[5].Init(vPos[2].x, vPos[2].y, vPos[2].z, vPos[3].z);
+
+        SetPixelShaderConstant(pshReg, lightState[0].Base(), 6, false);
+    }
+
+    //--------------------------------------------------------------------------
+    // HL2U: the flashlight state, as CShaderAPIDx8 keeps it
+    // (shaderapidx8.cpp:4760, :13005-13038). The engine sets it per projected
+    // light (CShadowMgr::SetFlashlightRenderState / RenderFlashlights) and the
+    // shaders' flashlight snapshots read it back. Shadow-depth textures are not
+    // supported here (SupportsShadowDepthTextures is false), so - as Valve does
+    // without ps_2_b - the shadows are switched off and no depth texture kept.
+    //--------------------------------------------------------------------------
+    virtual bool InFlashlightMode() const override
+    {
+        return ShaderUtil() ? ShaderUtil()->InFlashlightMode() : false;
+    }
+
+    virtual void SetFlashlightState(const FlashlightState_t &state,
+                                    const VMatrix &worldToTexture) override
+    {
+        SetFlashlightStateEx(state, worldToTexture, NULL);
+    }
+
+    virtual void SetFlashlightStateEx(const FlashlightState_t &state,
+                                      const VMatrix &worldToTexture,
+                                      ITexture *pFlashlightDepthTexture) override
+    {
+        m_FlashlightState = state;
+        m_FlashlightWorldToTexture = worldToTexture;
+        m_pFlashlightDepthTexture = pFlashlightDepthTexture;
+
+        if (!SupportsShadowDepthTextures())
+        {
+            m_FlashlightState.m_bEnableShadows = false;
+            m_pFlashlightDepthTexture = NULL;
+        }
+    }
+
+    virtual const FlashlightState_t &GetFlashlightState(VMatrix &worldToTexture) const override
+    {
+        worldToTexture = m_FlashlightWorldToTexture;
+        return m_FlashlightState;
+    }
+
+    virtual const FlashlightState_t &GetFlashlightStateEx(VMatrix &worldToTexture,
+                                                          ITexture **ppFlashlightDepthTexture) const override
+    {
+        worldToTexture = m_FlashlightWorldToTexture;
+        *ppFlashlightDepthTexture = m_pFlashlightDepthTexture;
+        return m_FlashlightState;
+    }
+
+    // HL2U: the eye in world space, as CShaderAPIDx8::GetWorldSpaceCameraPosition
+    // returns it: CacheWorldSpaceCameraPosition's formula, computed on demand
+    // instead of cached on every view-matrix change. The stored view matrix is
+    // already in D3D's row-vector layout (see MatrixMode), the layout Valve's
+    // GetTransform( MATERIAL_VIEW ) hands that formula, so it applies term for
+    // term: the translation is row 3, and the eye is minus that row through
+    // the transposed rotation. Read by CommitCameraPosition (cEyePos, vertex
+    // C2) and by the flashlight pass (PSREG_EYEPOS_SPEC_EXPONENT).
+    virtual void GetWorldSpaceCameraPosition(float* pPos) const override
+    {
+        const VMatrix& view = m_Matrices[MATERIAL_VIEW];
+        pPos[0] = -( view[3][0] * view[0][0] +
+                     view[3][1] * view[0][1] +
+                     view[3][2] * view[0][2] );
+        pPos[1] = -( view[3][0] * view[1][0] +
+                     view[3][1] * view[1][1] +
+                     view[3][2] * view[1][2] );
+        pPos[2] = -( view[3][0] * view[2][0] +
+                     view[3][1] * view[2][1] +
+                     view[3][2] * view[2][2] );
+
+        // Protect against zero, as some pixel shaders will divide by this in
+        // CalcWaterFogAlpha() in common_ps_fxc.h (Valve's comment).
+        if (fabs(pPos[2]) <= 0.00001f)
+        {
+            pPos[2] = 0.01f;
+        }
+    }
+
+    // HL2U (R20-E): as CShaderAPIDx8::GetAmbientLightCubeLuminance.
+    virtual float GetAmbientLightCubeLuminance() override
+    {
+        return m_flAmbientCubeLuminance;
     }
 
     //--------------------------------------------------------------------------
     // Dynamic lights.
     //
     // The ambient cube gives a model its base shading; these are what put a
-    // highlight on the side facing the sun, or a lamp. Only directional lights
-    // are honoured so far - that is light_environment, which is the dominant
-    // light on anything outdoors. Point and spot lights need an attenuation
-    // term and a per-vertex position difference, and adding them half-done
-    // would light props from the wrong place rather than not at all.
+    // highlight on the side facing the sun, or a lamp. Four of them, as on
+    // Valve's DX9 path (r_worldlights 4), and all three kinds - directional,
+    // point and spot. Until docs/WORLD.md 9.14.7 only directional lights were
+    // honoured and two slots existed, so every correctly chosen indoor light
+    // was uploaded as black.
     //
-    // Registers follow Source's spacing: light i starts at
-    // VERTEX_SHADER_LIGHTS + 5*i, because that is the stride cLightInfo uses.
-    // Only the first two slots of each are filled here (colour, then direction);
-    // the other three are position, spot parameters and attenuation. Keeping
-    // the stride costs nothing and means real Source microcode would find its
-    // constants where it expects them.
+    // Registers and their contents are Valve's: light i occupies
+    // VERTEX_SHADER_LIGHTS + 5*i .. +4, packed exactly as
+    // CShaderAPIDx8::CommitVertexShaderLighting does (see CommitLights), so the
+    // Latte vertexlit shaders evaluate the same cLightInfo layout
+    // common_vs_fxc.h's VertexAttenInternal / CosineTermInternal read.
     //--------------------------------------------------------------------------
     virtual int GetMaxLights() const override { return MAX_DYNAMIC_LIGHTS; }
 
@@ -1634,44 +2358,95 @@ private:
     //--------------------------------------------------------------------------
     // Uploads the light state the shaders read.
     //
-    // A disabled light is written as a black colour rather than skipped. The
-    // shader then evaluates it and adds nothing, which is cheaper than the
-    // branch it would otherwise need and - more importantly - means a stale
-    // light from a previous draw cannot survive into this one.
+    // Transcribed from CShaderAPIDx8::CommitVertexShaderLighting
+    // (shaderapidx9/shaderapidx8.cpp:11035) with the LightDesc_t -> D3DLIGHT
+    // step of CShaderAPIDx8::SetLight (:8670) folded in. Per light, five
+    // registers:
+    //
+    //   +0  colour.rgb, w = 1 for directional          (cLightInfo.color)
+    //   +1  direction,  w = 1 for spot                 (cLightInfo.dir)
+    //   +2  position, 1                                (cLightInfo.pos)
+    //   +3  exponent, stopdot, stopdot2, 1/(stopdot-stopdot2)  (spotParams)
+    //   +4  attenuation 0, 1, 2, 0                     (atten)
+    //
+    // The two w codes are what VertexAttenInternal lerps on, so one branchless
+    // evaluation in the shader serves all three types. Valve's SortLights only
+    // orders lights by type for its static-flow-control combos; the Latte
+    // shaders evaluate all four unconditionally, so order does not matter.
+    //
+    // A disabled light is written as a black DIRECTIONAL light rather than
+    // skipped - Valve skips it with a loop count, this shader cannot. Black
+    // alone is not enough: the shader still evaluates the light, and a
+    // position on top of the vertex or a zero attenuation would make the
+    // product black * NaN = NaN. So a disabled slot also gets a far position,
+    // constant attenuation 1 and Valve's own non-spot spot parameters, and
+    // the directional code makes the attenuation exactly 1. A stale light
+    // from a previous draw still cannot survive into this one.
     //--------------------------------------------------------------------------
     void CommitLights()
     {
         for (int i = 0; i < MAX_DYNAMIC_LIGHTS; ++i)
         {
-            const LightDesc_t& light = m_Lights[i];
-            const bool bOn = (light.m_Type == MATERIAL_LIGHT_DIRECTIONAL);
+            const LightDesc_t& desc = m_Lights[i];
 
-            const float colour[4] =
+            Vector4D lightState[5];
+            const bool bOn = (desc.m_Type == MATERIAL_LIGHT_POINT ||
+                              desc.m_Type == MATERIAL_LIGHT_SPOT ||
+                              desc.m_Type == MATERIAL_LIGHT_DIRECTIONAL);
+            if (!bOn)
             {
-                bOn ? light.m_Color.x : 0.0f,
-                bOn ? light.m_Color.y : 0.0f,
-                bOn ? light.m_Color.z : 0.0f,
-                0.0f,
-            };
-
-            // Source stores the direction the light travels. The shader wants
-            // the direction *to* the light, which is what N dotted against it
-            // has to be, so it is negated here rather than in microcode.
-            //
-            // w is zero so the shader's DOT4 behaves as a three-component dot:
-            // the normal's w is zeroed by its attribute mask for the same
-            // reason. That saves needing a separate DOT3 form.
-            const float dir[4] =
+                lightState[0].Init(0.0f, 0.0f, 0.0f, 1.0f);
+                lightState[1].Init(0.0f, 0.0f, -1.0f, 0.0f);
+                lightState[2].Init(0.0f, 0.0f, 1.0e6f, 1.0f);
+                lightState[3].Init(0.0f, 1.0f, 1.0f, 1.0f);
+                lightState[4].Init(1.0f, 0.0f, 0.0f, 0.0f);
+            }
+            else
             {
-                bOn ? -light.m_Direction.x : 0.0f,
-                bOn ? -light.m_Direction.y : 0.0f,
-                bOn ? -light.m_Direction.z : 0.0f,
-                0.0f,
-            };
+                // The first one is the light color (and light type code on DX9)
+                float w = (desc.m_Type == MATERIAL_LIGHT_DIRECTIONAL) ? 1.0f : 0.0f;
+                lightState[0].Init(desc.m_Color.x, desc.m_Color.y, desc.m_Color.z, w);
 
-            const int nBase = VERTEX_SHADER_LIGHTS + i * LIGHT_REGISTER_STRIDE;
-            SetVertexShaderConstant(nBase + 0, colour, 1, false);
-            SetVertexShaderConstant(nBase + 1, dir, 1, false);
+                // The next constant holds the light direction (and light type code on DX9)
+                w = (desc.m_Type == MATERIAL_LIGHT_SPOT) ? 1.0f : 0.0f;
+                lightState[1].Init(desc.m_Direction.x, desc.m_Direction.y,
+                                   desc.m_Direction.z, w);
+
+                // The next constant holds the light position
+                lightState[2].Init(desc.m_Position.x, desc.m_Position.y,
+                                   desc.m_Position.z, 1.0f);
+
+                // The next constant holds exponent, stopdot, stopdot2, 1 / (stopdot - stopdot2)
+                if (desc.m_Type == MATERIAL_LIGHT_SPOT)
+                {
+                    // SetLight's D3DLIGHT clamps first.
+                    float flTheta = desc.m_Theta;
+                    float flPhi = desc.m_Phi;
+                    if (flPhi > M_PI)
+                        flPhi = M_PI;
+
+                    // "This piece of crap line of code is because if theta gets
+                    // too close to phi, we get no light at all."
+                    if (flTheta - flPhi > -1e-3)
+                        flTheta = flPhi - 1e-3;
+
+                    const float stopdot = cosf(flTheta * 0.5f);
+                    const float stopdot2 = cosf(flPhi * 0.5f);
+                    const float oodot = (stopdot > stopdot2) ? 1.0f / (stopdot - stopdot2) : 0.0f;
+                    lightState[3].Init(desc.m_Falloff, stopdot, stopdot2, oodot);
+                }
+                else
+                {
+                    lightState[3].Init(0, 1, 1, 1);
+                }
+
+                // The last constant holds attenuation0, attenuation1, attenuation2
+                lightState[4].Init(desc.m_Attenuation0, desc.m_Attenuation1,
+                                   desc.m_Attenuation2, 0.0f);
+            }
+
+            SetVertexShaderConstant(VERTEX_SHADER_LIGHTS + i * LIGHT_REGISTER_STRIDE,
+                                    lightState[0].Base(), 5, false);
         }
     }
 
@@ -1714,6 +2489,18 @@ public:
                                 pMatrix + 4, 1, false);
         SetVertexShaderConstant(VERTEX_SHADER_BONE_ROW2 + nBoneIndex,
                                 pMatrix + 8, 1, false);
+
+        // HL2U: bone 0 is also the model matrix, as in
+        // CShaderAPIDx8::LoadBoneMatrix. studiorender draws a strip with no
+        // bone weights (SetNumBoneWeights( 0 )) of a multi-bone model after
+        // loading only hardware bone 0, and expects the unskinned transform
+        // to be that bone.
+        if (nBoneIndex == 0)
+        {
+            VMatrix m;
+            m.Init(*(const matrix3x4_t*)pMatrix);
+            MatrixTranspose(m, m_Matrices[MATERIAL_MODEL]);
+        }
     }
 
     virtual void SetNumBoneWeights(int nBones) override
@@ -1793,16 +2580,24 @@ public:
 
         // bMaxUntilFlush asks what is left before the buffer has to wrap, which
         // is a smaller number than the capacity once a frame has drawn into it.
+        //
+        // HL2U: "nothing left" is answered with the full capacity, as
+        // CMeshMgr::GetMaxToRender does - the next lock starts a fresh page
+        // (D3D: a DISCARD lock), so that much really can be given.
         const bool bUseRemaining = bMaxUntilFlush && (pMesh == m_pDynamicMesh);
         if (pMaxVerts)
         {
-            *pMaxVerts = (int)(bUseRemaining ? pDynamic->RemainingVertices()
-                                             : pDynamic->FrameVertexCapacity());
+            uint32_t n = bUseRemaining ? pDynamic->RemainingVertices()
+                                       : pDynamic->FrameVertexCapacity();
+            if (n == 0) { n = pDynamic->FrameVertexCapacity(); }
+            *pMaxVerts = (int)n;
         }
         if (pMaxIndices)
         {
-            *pMaxIndices = (int)(bUseRemaining ? pDynamic->RemainingIndices()
-                                               : pDynamic->FrameIndexCapacity());
+            uint32_t n = bUseRemaining ? pDynamic->RemainingIndices()
+                                       : pDynamic->FrameIndexCapacity();
+            if (n == 0) { n = pDynamic->FrameIndexCapacity(); }
+            *pMaxIndices = (int)n;
         }
     }
 
@@ -1877,6 +2672,13 @@ private:
                     ? m_pTextureManager->FindTexture((uint32_t)hTexture)
                     : NULL;
 
+            if (pHandle && pHandle->m_pDepthBuffer)
+            {
+                // A depth-stencil surface is not a texture here (see
+                // CreateDepthTexture). Treated as unbound.
+                pHandle = NULL;
+            }
+
             if (!pHandle || !pHandle->IsValid())
             {
                 // A pass that enabled a sampler but bound nothing to it is a
@@ -1931,21 +2733,233 @@ private:
 
 public:
 
+    //--------------------------------------------------------------------------
+    // Render targets (HL2U R16-R). CShaderAPIDx8::SetRenderTargetEx: the
+    // colour handle is the back buffer or a texture created with
+    // TEXTURE_CREATE_RENDERTARGET; the depth handle is the back buffer's
+    // depth-stencil, a CreateDepthTexture surface, or none.
+    //--------------------------------------------------------------------------
     virtual void SetRenderTarget(ShaderAPITextureHandle_t colorTextureHandle,
                                  ShaderAPITextureHandle_t depthTextureHandle) override
     {
-        (void)colorTextureHandle;
-        (void)depthTextureHandle;
-        if (m_pFramebuffer)
+        SetRenderTargetEx(0, colorTextureHandle, depthTextureHandle);
+    }
+
+    virtual void SetRenderTargetEx(int nRenderTargetID,
+                                   ShaderAPITextureHandle_t colorTextureHandle,
+                                   ShaderAPITextureHandle_t depthTextureHandle) override
+    {
+        if (!m_pFramebuffer || !m_pTextureManager)
         {
-            m_pFramebuffer->SetRenderTarget(0);
+            return;
         }
+
+        // Render targets 1..3. CMatRenderContext::CommitRenderTargetAndViewport
+        // sets every MRT slot each time, the unused ones to the back buffer -
+        // which on DX9 means "disable this slot". Nothing in HL2 binds a real
+        // second target, so the GX2 side is single-target.
+        if (nRenderTargetID != 0)
+        {
+            if (colorTextureHandle != (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_BACKBUFFER)
+            {
+                static bool s_bWarned = false;
+                if (!s_bWarned)
+                {
+                    s_bWarned = true;
+                    WHBLogPrintf("HL2U: [rt] multiple render targets (slot %d) are not "
+                                 "supported - ignored", nRenderTargetID);
+                }
+            }
+            return;
+        }
+
+        GX2ColorBuffer* pColor = NULL;
+        if (colorTextureHandle != (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_BACKBUFFER)
+        {
+            const gx2::TextureHandle* pHandle =
+                m_pTextureManager->FindTexture((uint32_t)colorTextureHandle);
+            if (!pHandle || !pHandle->IsValid() || !pHandle->m_pColorBuffer)
+            {
+                WHBLogPrintf("HL2U: [rt] SetRenderTarget: handle %d is not a colour "
+                             "render target - ignored", (int)colorTextureHandle);
+                return;
+            }
+            pColor = pHandle->m_pColorBuffer;
+        }
+
+        GX2DepthBuffer* pDepth = NULL;
+        if (depthTextureHandle == (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_DEPTHBUFFER)
+        {
+            pDepth = m_pFramebuffer->BackBufferDepth();
+        }
+        else if (depthTextureHandle != (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_NONE)
+        {
+            const gx2::TextureHandle* pHandle =
+                m_pTextureManager->FindTexture((uint32_t)depthTextureHandle);
+            if (!pHandle || !pHandle->IsValid() || !pHandle->m_pDepthBuffer)
+            {
+                WHBLogPrintf("HL2U: [rt] SetRenderTarget: handle %d is not a depth "
+                             "target - ignored", (int)depthTextureHandle);
+                return;
+            }
+            pDepth = pHandle->m_pDepthBuffer;
+        }
+
+        m_hColorTarget = colorTextureHandle;
+        m_pFramebuffer->SetTargets(pColor, pDepth);
+
+        static int s_nLogged = 0;
+        if (s_nLogged < 16 && colorTextureHandle !=
+                                  (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_BACKBUFFER)
+        {
+            ++s_nLogged;
+            WHBLogPrintf("HL2U: [rt] SetRenderTarget colour %d depth %d", (int)colorTextureHandle,
+                         (int)depthTextureHandle);
+        }
+    }
+
+    virtual ShaderAPITextureHandle_t CreateDepthTexture(ImageFormat renderTargetFormat,
+                                                        int width, int height,
+                                                        const char* pDebugName,
+                                                        bool bTexture) override
+    {
+        (void)renderTargetFormat;
+        EnsureManagers();
+        if (!m_pTextureManager)
+        {
+            return INVALID_SHADERAPI_TEXTURE_HANDLE;
+        }
+        if (bTexture)
+        {
+            // A depth texture to be sampled (shadow mapping) needs
+            // GX2ConvertDepthBufferToTextureSurface into a separate texture;
+            // SupportsShadowDepthTextures() is false, so nothing asks.
+            WHBLogPrintf("HL2U: [rt] '%s' asked for a sampleable depth texture - "
+                         "created as a plain depth-stencil surface",
+                         pDebugName ? pDebugName : "?");
+        }
+        gx2::TextureHandle handle = m_pTextureManager->AllocateDepthTarget(
+            (uint32_t)width, (uint32_t)height, pDebugName);
+        return handle.IsValid() ? (ShaderAPITextureHandle_t)handle.m_nID
+                                : INVALID_SHADERAPI_TEXTURE_HANDLE;
+    }
+
+    //--------------------------------------------------------------------------
+    // CShaderAPIDx8::CopyRenderTargetToTextureEx: StretchRect from the bound
+    // render target into the texture, NULL rectangles meaning whole surfaces,
+    // linear filtering. Equal sizes and formats over whole surfaces copy with
+    // GX2CopySurface; everything else draws a textured quad.
+    //--------------------------------------------------------------------------
+    virtual void CopyRenderTargetToTexture(ShaderAPITextureHandle_t textureHandle) override
+    {
+        CopyRenderTargetToTextureEx(textureHandle, 0, NULL, NULL);
+    }
+
+    virtual void CopyRenderTargetToTextureEx(ShaderAPITextureHandle_t textureHandle,
+                                             int nRenderTargetID, Rect_t* pSrcRect,
+                                             Rect_t* pDstRect) override
+    {
+        if (!m_pFramebuffer || !m_pTextureManager || !m_pFramebuffer->CurrentColor())
+        {
+            return;
+        }
+        const gx2::TextureHandle* pDst = m_pTextureManager->FindTexture((uint32_t)textureHandle);
+        if (!pDst || !pDst->IsValid() || pDst->m_pDepthBuffer)
+        {
+            return;
+        }
+        if (nRenderTargetID != 0)
+        {
+            static bool s_bWarned = false;
+            if (!s_bWarned)
+            {
+                s_bWarned = true;
+                WHBLogPrintf("HL2U: [rt] CopyRenderTargetToTexture from target %d is not "
+                             "supported", nRenderTargetID);
+            }
+            return;
+        }
+
+        const GX2Surface& src = m_pFramebuffer->CurrentColor()->surface;
+        GX2Surface& dst = pDst->m_pTexture->surface;
+
+        const int sx = pSrcRect ? pSrcRect->x : 0;
+        const int sy = pSrcRect ? pSrcRect->y : 0;
+        const int sw = pSrcRect ? pSrcRect->width : (int)src.width;
+        const int sh = pSrcRect ? pSrcRect->height : (int)src.height;
+        const int dx = pDstRect ? pDstRect->x : 0;
+        const int dy = pDstRect ? pDstRect->y : 0;
+        const int dw = pDstRect ? pDstRect->width : (int)dst.width;
+        const int dh = pDstRect ? pDstRect->height : (int)dst.height;
+
+        const bool bWholeToWhole =
+            sx == 0 && sy == 0 && sw == (int)src.width && sh == (int)src.height &&
+            dx == 0 && dy == 0 && dw == (int)dst.width && dh == (int)dst.height;
+
+        bool bDone = false;
+        const char* pszHow = "GX2CopySurface";
+        if (bWholeToWhole && src.width == dst.width && src.height == dst.height &&
+            src.format == dst.format)
+        {
+            bDone = m_pFramebuffer->CopySurface(src, dst);
+        }
+        if (!bDone && pDst->m_pColorBuffer)
+        {
+            pszHow = "blit";
+            bDone = m_pFramebuffer->Blit(src, sx, sy, sw, sh, pDst->m_pColorBuffer,
+                                         dx, dy, dw, dh);
+        }
+
+        static int s_nLogged = 0;
+        if (s_nLogged < 8)
+        {
+            ++s_nLogged;
+            WHBLogPrintf("HL2U: [rt] CopyRenderTargetToTexture %d,%d %dx%d of %ux%u -> "
+                         "handle %d %d,%d %dx%d: %s", sx, sy, sw, sh, src.width, src.height,
+                         (int)textureHandle, dx, dy, dw, dh,
+                         bDone ? pszHow : "FAILED");
+        }
+    }
+
+    // The reverse: draw a texture into the bound target.
+    virtual void CopyTextureToRenderTargetEx(int nRenderTargetID,
+                                             ShaderAPITextureHandle_t textureHandle,
+                                             Rect_t* pSrcRect, Rect_t* pDstRect) override
+    {
+        if (!m_pFramebuffer || !m_pTextureManager || nRenderTargetID != 0 ||
+            !m_pFramebuffer->CurrentColor())
+        {
+            return;
+        }
+        const gx2::TextureHandle* pSrc = m_pTextureManager->FindTexture((uint32_t)textureHandle);
+        if (!pSrc || !pSrc->IsValid() || pSrc->m_pDepthBuffer)
+        {
+            return;
+        }
+        GX2ColorBuffer* pDst = m_pFramebuffer->CurrentColor();
+        const GX2Surface& src = pSrc->m_pTexture->surface;
+        m_pFramebuffer->Blit(src,
+                             pSrcRect ? pSrcRect->x : 0, pSrcRect ? pSrcRect->y : 0,
+                             pSrcRect ? pSrcRect->width : (int)src.width,
+                             pSrcRect ? pSrcRect->height : (int)src.height,
+                             pDst,
+                             pDstRect ? pDstRect->x : 0, pDstRect ? pDstRect->y : 0,
+                             pDstRect ? pDstRect->width : (int)pDst->surface.width,
+                             pDstRect ? pDstRect->height : (int)pDst->surface.height,
+                             pSrc->m_pTexture->compMap);
+    }
+
+    virtual void SetFullScreenTextureHandle(ShaderAPITextureHandle_t h) override
+    {
+        m_hFullScreenTexture = h;
     }
 
     // Gates real texture uploads: ctexture.cpp skips the download entirely
     // when this is false, so leaving it at the stub default would mean no
-    // texture ever reaches the GPU. Upstream this tracks "device not lost";
-    // here it just means SetMode() has run.
+    // texture ever reaches the GPU. Upstream (CShaderAPIDx8) it is "device
+    // exists and is not lost"; here that is "SetMode() has run", the same
+    // condition as IsUsingGraphics(). Before SetMode it used to answer true
+    // as well, which made ReloadMaterials believe the device was ready.
     //
     // NOTE: cmaterialsystem.cpp also reads this as its "device ready" signal
     // when picking a thread mode, so returning true makes queued rendering
@@ -1954,7 +2968,7 @@ public:
     virtual bool CanDownloadTextures() const override
     {
         const_cast<CWiiUShaderAPI*>(this)->EnsureManagers();
-        return m_pTextureManager != NULL;
+        return IsUsingGraphics() && m_pTextureManager != NULL;
     }
 
     //--------------------------------------------------------------------------
@@ -1999,6 +3013,12 @@ public:
     virtual bool SupportsVertexShaders_2_0() const override { return true; }
     virtual bool SupportsVertexAndPixelShaders() const override { return true; }
     virtual bool SupportsHardwareLighting() const override { return false; }
+    // HL2U: the vertexlit programs evaluate four lights (CommitLights). At
+    // the stub's 0 the engine's light cache clamps r_worldlights to 0 and
+    // folds every nearby light into the ambient cube instead
+    // (lightcache.cpp), which has no falloff with the normal: a prop next to
+    // a lamp came out several times overbright on all sides.
+    virtual int MaxNumLights() const override { return MAX_DYNAMIC_LIGHTS; }
     virtual bool SupportsSRGB() const override { return false; }
     virtual bool SupportsCubeMaps() const override { return true; }
     virtual bool SupportsNonPow2Textures() const override { return true; }
@@ -2013,6 +3033,13 @@ public:
     virtual int MaxTextureAspectRatio() const override { return 8192; }
     virtual int TextureMemorySize() const override { return 512 * 1024 * 1024; }
     virtual int MaxViewports() const override { return 1; }
+    // HL2U (R16-R): a render target may use the back buffer's larger
+    // depth-stencil (MATERIAL_RT_DEPTH_SHARED), as on DX9. Answering false -
+    // the old GL restriction, which CMaterialSystem applies to every POSIX
+    // build - gives each differently-sized shared target a depth surface of
+    // its own: 4 MB for each 1024x1024 target. The scissor and the rectangle
+    // clears keep drawing inside both surfaces (gx2_framebuffer.cpp).
+    virtual bool SupportsGLMixedSizeTargets() const override { return true; }
     virtual bool HasStencilBuffer() const override { return StencilBufferBits() > 0; }
     virtual bool HasDestAlphaBuffer() const override { return true; }
     virtual bool HasSetDeviceGammaRamp() const override { return false; }
@@ -2032,6 +3059,1091 @@ public:
     }
 
 private:
+#if HL2U_GPU_DEBUG
+    //--------------------------------------------------------------------------
+    // "HL2U: gpu-selftest:" - one triangle per program family and texture
+    // layout into a 64x64 offscreen target, each waited for, so a single
+    // console run says which combinations the GPU cannot finish. Runs once,
+    // when the device is created, before the engine draws anything. On by
+    // default in diagnostic builds (HL2U_GPU_SELFTEST_DEFAULT); the words
+    // "gputest" / "nogputest" in hl2u_map.txt force it on / off.
+    //--------------------------------------------------------------------------
+    void RunGpuSelfTestOnce()
+    {
+        static bool s_bRan = false;
+        if (s_bRan)
+        {
+            return;
+        }
+        s_bRan = true;
+        const bool bForce = CommandLine()->FindParm("-hl2u_gputest") != 0;
+        const bool bOff = CommandLine()->FindParm("-hl2u_nogputest") != 0;
+        if (bOff || (!bForce && !HL2U_GPU_SELFTEST_DEFAULT))
+        {
+            return;
+        }
+
+        const uint32_t kSize = 64;
+        const uint32_t kStride = gx2::GX2_VERTEX_STRIDE;
+
+        // Target.
+        GX2ColorBuffer target;
+        memset(&target, 0, sizeof(target));
+        target.surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+        target.surface.width = kSize;
+        target.surface.height = kSize;
+        target.surface.depth = 1;
+        target.surface.mipLevels = 1;
+        target.surface.format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
+        target.surface.aa = GX2_AA_MODE1X;
+        target.surface.use = (GX2SurfaceUse)(GX2_SURFACE_USE_TEXTURE | GX2_SURFACE_USE_COLOR_BUFFER);
+        target.surface.tileMode = GX2_TILE_MODE_DEFAULT;
+        GX2CalcSurfaceSizeAndAlignment(&target.surface);
+        target.surface.image = memalign(target.surface.alignment, target.surface.imageSize);
+        target.viewNumSlices = 1;
+
+        // Vertices in the superset layout every cached program fetches from,
+        // and indices drawn the way CGX2Mesh draws them.
+        uint8_t* pVerts = (uint8_t*)memalign(GX2_VERTEX_BUFFER_ALIGNMENT, 3 * kStride);
+        uint16_t* pIndices = (uint16_t*)memalign(GX2_INDEX_BUFFER_ALIGNMENT, 64);
+        if (!target.surface.image || !pVerts || !pIndices)
+        {
+            WHBLogPrintf("HL2U: gpu-selftest: out of memory - skipped");
+            free(target.surface.image);
+            free(pVerts);
+            free(pIndices);
+            return;
+        }
+        memset(target.surface.image, 0, target.surface.imageSize);
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU, target.surface.image,
+                            target.surface.imageSize);
+        GX2InitColorBufferRegs(&target);
+
+        memset(pVerts, 0, 3 * kStride);
+        const float pos[3][3] = { { -1.0f, -1.0f, 0.5f }, { 3.0f, -1.0f, 0.5f }, { -1.0f, 3.0f, 0.5f } };
+        const float uv[3][2] = { { 0.0f, 1.0f }, { 2.0f, 1.0f }, { 0.0f, -1.0f } };
+        for (int i = 0; i < 3; ++i)
+        {
+            uint8_t* v = pVerts + i * kStride;
+            memcpy(v + gx2::VTX_OFFSET_POSITION, pos[i], sizeof(pos[i]));
+            const float n[3] = { 0.0f, 0.0f, 1.0f };
+            memcpy(v + gx2::VTX_OFFSET_NORMAL, n, sizeof(n));
+            memset(v + gx2::VTX_OFFSET_COLOR, 0xFF, 4);
+            for (int t = 0; t < 4; ++t)
+            {
+                memcpy(v + gx2::VTX_OFFSET_TEXCOORD + 8 * t, uv[i], sizeof(uv[i]));
+            }
+        }
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pVerts, 3 * kStride);
+        pIndices[0] = 0;
+        pIndices[1] = 1;
+        pIndices[2] = 2;
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pIndices, 64);
+
+        // Textures: RGBA8 and DXT1, linear and tiled. The tiled DXT1 goes
+        // through the texture manager, so it also exercises the staged
+        // upload every DXT texture now takes.
+        GX2Texture texLinRGBA, texTiledRGBA, texLinBC1;
+        MakeSelfTestTexture(texLinRGBA, kSize, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8,
+                            GX2_TILE_MODE_LINEAR_ALIGNED, 0xFF);
+        MakeSelfTestTexture(texTiledRGBA, kSize, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8,
+                            GX2_TILE_MODE_DEFAULT, 0xFF);
+        MakeSelfTestTexture(texLinBC1, kSize, GX2_SURFACE_FORMAT_UNORM_BC1,
+                            GX2_TILE_MODE_LINEAR_ALIGNED, 0x55);
+        gx2::TextureHandle hTiledBC1 = m_pTextureManager->AllocateTexture(
+            kSize, kSize, GX2_SURFACE_FORMAT_UNORM_BC1, 1, 0x00010203u, false);
+        if (hTiledBC1.IsValid())
+        {
+            const uint32_t nBytes = (kSize / 4) * (kSize / 4) * 8;
+            uint8_t* pBC = (uint8_t*)malloc(nBytes);
+            if (pBC)
+            {
+                memset(pBC, 0x55, nBytes);
+                m_pTextureManager->UploadTextureData(hTiledBC1.m_nID, pBC, nBytes);
+                free(pBC);
+            }
+        }
+        const GX2Texture* pTiledBC1 = hTiledBC1.IsValid() ? hTiledBC1.m_pTexture : NULL;
+
+        GX2Sampler sampler;
+        GX2InitSampler(&sampler, GX2_TEX_CLAMP_MODE_WRAP, GX2_TEX_XY_FILTER_MODE_LINEAR);
+
+        // Uniforms: every vertex register an identity row (so any matrix that
+        // starts on a multiple of 4 is the identity), every pixel register 1.
+        static float s_VS[256][4];
+        static float s_PS[256][4];
+        for (int i = 0; i < 256; ++i)
+        {
+            for (int c = 0; c < 4; ++c)
+            {
+                s_VS[i][c] = (c == (i & 3)) ? 1.0f : 0.0f;
+                s_PS[i][c] = 1.0f;
+            }
+        }
+
+        // The built-in programs, with attribute tables over the same layout.
+        const gx2::ProgramAttrib_t kPosCol[] =
+        {
+            { "aPosition", 0, gx2::VTX_OFFSET_POSITION, GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+            { "aColour", 0, gx2::VTX_OFFSET_COLOR, GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+              GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+              GX2_ENDIAN_SWAP_NONE },
+        };
+        const gx2::ProgramAttrib_t kPosUv[] =
+        {
+            { "aPosition", 0, gx2::VTX_OFFSET_POSITION, GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+            { "aTexCoord", 0, gx2::VTX_OFFSET_TEXCOORD, GX2_ATTRIB_FORMAT_FLOAT_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+        };
+        gx2::CGX2Program progPosCol, progTextured;
+        const bool bPosCol = gx2::LoadBuiltinProgram(progPosCol, gx2::BUILTIN_SHADER_POS_COL,
+                                                     kPosCol, 2);
+        const bool bTextured = gx2::LoadBuiltinProgram(progTextured, gx2::BUILTIN_SHADER_TEXTURED,
+                                                       kPosUv, 2);
+
+        const uint32_t hSprite = gx2::HashShaderName("wiiu_sprite_vs");
+        const uint32_t hTextured = gx2::HashShaderName("wiiu_textured_vs");
+        const uint32_t hVertexLit = gx2::HashShaderName("wiiu_vertexlit_vs");
+        const uint32_t hLightmapped = gx2::HashShaderName("wiiu_lightmapped_vs");
+
+        // How each case draws. The first block isolates program and texture
+        // into a small offscreen target; the second walks towards the first
+        // real draw of the engine path (__background: the sprite program,
+        // a tiled DXT1, the 1280x720 TV colour buffer, the back buffer's
+        // depth-stencil, snapshot 0's registers, a dynamic-mesh page) one
+        // condition at a time.
+        enum { TARGET_SMALL = 0, TARGET_TV };
+        enum { DEPTH_CONTEXT = 0, DEPTH_OWN, DEPTH_ALIAS };
+        struct Test_t
+        {
+            const char* m_pszName;
+            const gx2::CGX2Program* m_pProgram;
+            const GX2Texture* m_pTexture;
+            int m_nTarget;
+            int m_nDepth;              // what is bound as the depth buffer
+            bool m_bDepthTest;         // test + write, LESS
+            bool m_bAliasClearFirst;   // the old start-up sequence: clear the alias, restore context
+            bool m_bSnapshot0;         // snapshot 0's registers + the +0.5 viewport
+            bool m_bMeshPage;          // a quad from deep inside a 1 MiB page, like a dynamic mesh
+        };
+        const gx2::CGX2Program* pSprite1 = m_ProgramCache.Resolve(hSprite, 1, 0);
+        const Test_t tests[] =
+        {
+            { "clear only", NULL, NULL, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "debug_pos_col, no texture", bPosCol ? &progPosCol : NULL, NULL, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "debug_textured, RGBA8 linear", bTextured ? &progTextured : NULL, &texLinRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "debug_textured, RGBA8 tiled", bTextured ? &progTextured : NULL, &texTiledRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "debug_textured, DXT1 tiled (staged upload)", bTextured ? &progTextured : NULL, pTiledBC1, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "sprite s0, RGBA8 linear", m_ProgramCache.Resolve(hSprite, 0, 0), &texLinRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "sprite s1, RGBA8 linear", pSprite1, &texLinRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "sprite s1, DXT1 tiled", pSprite1, pTiledBC1, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "textured_vs s0, RGBA8 linear", m_ProgramCache.Resolve(hTextured, 0, 0), &texLinRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "lightmapped s0, RGBA8 linear", m_ProgramCache.Resolve(hLightmapped, 0, 0), &texLinRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "vertexlit s0, RGBA8 linear", m_ProgramCache.Resolve(hVertexLit, 0, 0), &texLinRGBA, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "debug_textured, DXT1 LINEAR (old layout)", bTextured ? &progTextured : NULL, &texLinBC1, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            { "sprite s1, DXT1 LINEAR (old layout)", pSprite1, &texLinBC1, TARGET_SMALL, DEPTH_CONTEXT, false, false, false, false },
+            // Towards the real draw.
+            { "sprite s1 DXT1 -> TV colour, WHBGfx depth", pSprite1, pTiledBC1, TARGET_TV, DEPTH_CONTEXT, false, false, false, false },
+            { "  + own D24S8 bound, depth off", pSprite1, pTiledBC1, TARGET_TV, DEPTH_OWN, false, false, false, false },
+            { "  + own D24S8, depth test+write", pSprite1, pTiledBC1, TARGET_TV, DEPTH_OWN, true, false, false, false },
+            { "  + own D24S8, snapshot 0 state", pSprite1, pTiledBC1, TARGET_TV, DEPTH_OWN, false, false, true, false },
+            { "  + own D24S8, snapshot 0, mesh page", pSprite1, pTiledBC1, TARGET_TV, DEPTH_OWN, false, false, true, true },
+            { "  TV, snapshot 0, mesh page, WHBGfx depth", pSprite1, pTiledBC1, TARGET_TV, DEPTH_CONTEXT, false, false, true, true },
+            // The old layout last: the D24S8 laid over WHBGfx's TV depth memory.
+            { "OLD alias D24S8 bound, depth off", pSprite1, pTiledBC1, TARGET_TV, DEPTH_ALIAS, false, false, false, false },
+            { "OLD alias D24S8, depth test+write", pSprite1, pTiledBC1, TARGET_TV, DEPTH_ALIAS, true, false, false, false },
+            { "OLD start-up: clear alias, restore context, snapshot 0, mesh page", pSprite1, pTiledBC1, TARGET_TV, DEPTH_CONTEXT, false, true, true, true },
+        };
+        const int nTests = (int)(sizeof(tests) / sizeof(tests[0]));
+
+        // The old aliased depth-stencil, rebuilt the way gx2_framebuffer.cpp
+        // used to build it, for the last cases only.
+        GX2DepthBuffer alias;
+        memset(&alias, 0, sizeof(alias));
+        const GX2DepthBuffer* pTVDepth = WHBGfxGetTVDepthBuffer();
+        if (pTVDepth)
+        {
+            alias.surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+            alias.surface.width = pTVDepth->surface.width;
+            alias.surface.height = pTVDepth->surface.height;
+            alias.surface.depth = 1;
+            alias.surface.mipLevels = 1;
+            alias.surface.format = (GX2SurfaceFormat)gx2::GX2_DEPTH_FORMAT_UNORM_D24_S8;
+            alias.surface.aa = GX2_AA_MODE1X;
+            alias.surface.use = (GX2SurfaceUse)(GX2_SURFACE_USE_DEPTH_BUFFER | GX2_SURFACE_USE_TEXTURE);
+            alias.surface.tileMode = GX2_TILE_MODE_DEFAULT;
+            GX2CalcSurfaceSizeAndAlignment(&alias.surface);
+            alias.surface.image = pTVDepth->surface.image;
+            alias.viewNumSlices = 1;
+            alias.depthClear = 1.0f;
+            GX2InitDepthBufferRegs(&alias);
+        }
+        GX2ColorBuffer* pTVColour = WHBGfxGetTVColourBuffer();
+        GX2DepthBuffer* pOwnDepth = m_pFramebuffer ? m_pFramebuffer->BackBufferDepth() : NULL;
+
+        // Snapshot 0 of the start-up graphic: UnlitGeneric, $ignorez, $nocull.
+        gx2::ShadowState_t snap0;
+        {
+            gx2::CShadowStateBuilder b;
+            b.EnableDepthTest(false);
+            b.EnableDepthWrites(false);
+            b.EnableCulling(false);
+            b.SetVertexShader("wiiu_sprite_vs", 1);
+            b.EnableTexture(0, true);
+            b.Build(snap0);
+        }
+
+        // A dynamic mesh page: the quad sits 64 KiB in, as a later lock would.
+        const uint32_t kPageBytes = 1024 * 1024;
+        uint8_t* pPage = (uint8_t*)memalign(GX2_VERTEX_BUFFER_ALIGNMENT, kPageBytes);
+        uint8_t* pPageVerts = pPage ? pPage + 64 * 1024 : NULL;
+        uint16_t* pPageIndices = pPage ? (uint16_t*)(pPage + 512 * 1024 + 96) : NULL;
+        if (pPage)
+        {
+            memset(pPage, 0, kPageBytes);
+            const float qpos[4][3] = { { -1.0f, 1.0f, 0.5f }, { 1.0f, 1.0f, 0.5f },
+                                       { 1.0f, -1.0f, 0.5f }, { -1.0f, -1.0f, 0.5f } };
+            const float quv[4][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } };
+            for (int i = 0; i < 4; ++i)
+            {
+                uint8_t* v = pPageVerts + i * kStride;
+                memcpy(v + gx2::VTX_OFFSET_POSITION, qpos[i], sizeof(qpos[i]));
+                memset(v + gx2::VTX_OFFSET_COLOR, 0xFF, 4);
+                memcpy(v + gx2::VTX_OFFSET_TEXCOORD, quv[i], sizeof(quv[i]));
+            }
+            const uint16_t q[6] = { 0, 1, 2, 0, 2, 3 };
+            memcpy(pPageIndices, q, sizeof(q));
+            gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pPage, kPageBytes);
+        }
+
+        WHBLogPrintf("HL2U: gpu-selftest: %d tests, %ux%u target", nTests, kSize, kSize);
+        GX2ContextState* pContext = WHBGfxGetTVContextState();
+        int nHung = 0;
+        bool bStuck = false;
+        for (int t = 0; t < nTests; ++t)
+        {
+            const Test_t& test = tests[t];
+            const bool bTV = test.m_nTarget == TARGET_TV;
+            if ((t > 0 && !test.m_pProgram) || (bTV && !pTVColour) ||
+                (test.m_nDepth == DEPTH_OWN && !pOwnDepth) ||
+                ((test.m_nDepth == DEPTH_ALIAS || test.m_bAliasClearFirst) && !pTVDepth) ||
+                (test.m_bMeshPage && !pPage))
+            {
+                WHBLogPrintf("HL2U: gpu-selftest: [%d] %s: missing a resource - skipped", t,
+                             test.m_pszName);
+                continue;
+            }
+            // Said before anything is issued: if the CPU itself stops inside
+            // GX2, this is the last line.
+            WHBLogPrintf("HL2U: gpu-selftest: [%d] %s ...", t, test.m_pszName);
+
+            GX2ColorBuffer* pCB = bTV ? pTVColour : &target;
+            const uint32_t w = pCB->surface.width;
+            const uint32_t h = pCB->surface.height;
+            GX2ClearColor(pCB, 0.0f, 0.0f, 0.0f, 1.0f);
+            if (test.m_bAliasClearFirst)
+            {
+                GX2ClearDepthStencilEx(&alias, 1.0f, 0,
+                                       (GX2ClearFlags)(GX2_CLEAR_FLAGS_DEPTH | GX2_CLEAR_FLAGS_STENCIL));
+            }
+            if (pContext)
+            {
+                GX2SetContextState(pContext);
+            }
+            GX2SetColorBuffer(pCB, GX2_RENDER_TARGET_0);
+            if (test.m_nDepth == DEPTH_OWN)
+            {
+                GX2ClearDepthStencilEx(pOwnDepth, 1.0f, 0,
+                                       (GX2ClearFlags)(GX2_CLEAR_FLAGS_DEPTH | GX2_CLEAR_FLAGS_STENCIL));
+                if (pContext)
+                {
+                    GX2SetContextState(pContext);
+                }
+                GX2SetColorBuffer(pCB, GX2_RENDER_TARGET_0);
+                GX2SetDepthBuffer(pOwnDepth);
+            }
+            else if (test.m_nDepth == DEPTH_ALIAS)
+            {
+                GX2SetDepthBuffer(&alias);
+            }
+            const float flOffset = test.m_bSnapshot0 ? 0.5f : 0.0f;
+            GX2SetViewport(flOffset, flOffset, (float)w, (float)h, 0.0f, 1.0f);
+            GX2SetScissor(0, 0, w, h);
+
+            if (test.m_pProgram)
+            {
+                if (test.m_bSnapshot0)
+                {
+                    snap0.Apply();
+                }
+                else
+                {
+                    GX2SetDepthOnlyControl(test.m_bDepthTest ? TRUE : FALSE,
+                                           test.m_bDepthTest ? TRUE : FALSE,
+                                           GX2_COMPARE_FUNC_LESS);
+                    GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x00, FALSE, TRUE);
+                    GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, (GX2ChannelMask)0,
+                                             (GX2ChannelMask)0, (GX2ChannelMask)0,
+                                             (GX2ChannelMask)0, (GX2ChannelMask)0,
+                                             (GX2ChannelMask)0, (GX2ChannelMask)0);
+                    GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+                    GX2SetCullOnlyControl(GX2_FRONT_FACE_CW, FALSE, FALSE);
+                }
+                test.m_pProgram->Apply();
+                GX2SetVertexUniformReg(0, 256 * 4, &s_VS[0][0]);
+                GX2SetPixelUniformReg(0, 256 * 4, &s_PS[0][0]);
+                const GX2Texture* pTex = test.m_pTexture ? test.m_pTexture : &texLinRGBA;
+                for (uint32_t u = 0; u < 8; ++u)
+                {
+                    GX2SetPixelTexture(pTex, u);
+                    GX2SetPixelSampler(&sampler, u);
+                }
+                if (test.m_bMeshPage)
+                {
+                    GX2SetAttribBuffer(0, 4 * kStride, kStride, pPageVerts);
+                    GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, 6, GX2_INDEX_TYPE_U16,
+                                     pPageIndices, 0, 1);
+                }
+                else
+                {
+                    GX2SetAttribBuffer(0, 3 * kStride, kStride, pVerts);
+                    GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, 3, GX2_INDEX_TYPE_U16,
+                                     pIndices, 0, 1);
+                }
+            }
+
+            const OSTime start = OSGetSystemTime();
+            if (gx2::GpuWaitRetired(500))
+            {
+                WHBLogPrintf("HL2U: gpu-selftest: [%d] ok (%u us)", t,
+                             (unsigned)OSTicksToMicroseconds(OSGetSystemTime() - start));
+                // The UDP log is fire-and-forget broadcast; a burst of lines
+                // loses some. A pause between cases keeps every result.
+                OSSleepTicks(OSMillisecondsToTicks(3));
+                continue;
+            }
+            ++nHung;
+            const bool bRecovered = gx2::GpuWaitRetired(8000);
+            WHBLogPrintf("HL2U: gpu-selftest: [%d] HUNG (not retired in 500 ms; %s after %u ms)",
+                         t, bRecovered ? "recovered" : "STILL STUCK",
+                         (unsigned)OSTicksToMilliseconds(OSGetSystemTime() - start));
+            if (!bRecovered)
+            {
+                WHBLogPrintf("HL2U: gpu-selftest: the GPU did not recover - remaining tests skipped");
+                bStuck = true;
+                break;
+            }
+        }
+        WHBLogPrintf("HL2U: gpu-selftest: done, %d hung", nHung);
+        free(pPage);
+        if (!bStuck)
+        {
+            RunGpuReadbackTests(target);
+        }
+
+        if (pContext)
+        {
+            GX2SetContextState(pContext);
+        }
+        if (m_pFramebuffer)
+        {
+            m_pFramebuffer->RestoreAfterInternalOp();
+        }
+        if (hTiledBC1.IsValid())
+        {
+            m_pTextureManager->FreeTexture(hTiledBC1);
+        }
+        free(texLinRGBA.surface.image);
+        free(texTiledRGBA.surface.image);
+        free(texLinBC1.surface.image);
+        free(target.surface.image);
+        free(pVerts);
+        free(pIndices);
+    }
+
+    //--------------------------------------------------------------------------
+    // "HL2U: gpu-readback:" - the model paths, checked by colour.
+    //
+    // Each case draws one full-target triangle into the 64x64 RGBA8 target,
+    // waits for it (a colour-buffer flush, then GX2DrawDone), invalidates the
+    // CPU's cache over the image and reads pixel (0,0) - offset 0 of the
+    // tiled surface - against the colour the inputs are built to give. Every
+    // case makes the whole target one colour, so one pixel is a fair sample.
+    //
+    // What the cases separate (the console showed props white and skinned
+    // bodies missing while the world was right; Cemu showed neither):
+    //   - the model programs: plain, rigid and weighted vertexlit and the bump
+    //     path (vertexlitbump*), against an ambient cube whose six faces
+    //     differ, so a constant read through the wrong read port lands on
+    //     the wrong colour;
+    //   - skinning: each vertex names a different bone of the 53-bone palette,
+    //     each bone a different rotation + translation that the vertex was
+    //     pre-transformed by the inverse of, every other bone zero. A wrong
+    //     bone for any vertex - a bad index, or AR not waterfalled across the
+    //     vertices of one vector - changes the colour or uncovers the pixel;
+    //   - cube sampling: an RGBA8 cube and a DXT1 cube (stored decoded), six
+    //     different faces, through the bump envmap program;
+    //   - the tiled DXT staging: DXT5 256x128 with nine levels, DXT1 64x256
+    //     and DXT3 128x64 with theirs, each level its own colour (and alpha),
+    //     sampled at chosen LODs by scaling the texture coordinates - down to
+    //     the 4x2, 2x1 and 1x1 levels.
+    //
+    // Expected values are computed from the inputs (see each group); the
+    // tolerance absorbs 565 expansion and rounding.
+    //--------------------------------------------------------------------------
+    static uint16_t Rb565(uint32_t r5, uint32_t g6, uint32_t b5)
+    {
+        return (uint16_t)((r5 << 11) | (g6 << 5) | b5);
+    }
+
+    static void RbExpand565(uint16_t c, uint8_t out[3])
+    {
+        const uint32_t r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+        out[0] = (uint8_t)((r << 3) | (r >> 2));
+        out[1] = (uint8_t)((g << 2) | (g >> 4));
+        out[2] = (uint8_t)((b << 3) | (b >> 2));
+    }
+
+    // One 4x4 block of a solid colour (and alpha), in the little-endian
+    // layout the material system uploads from a VTF.
+    static uint32_t RbBlock(uint32_t format, uint16_t c, uint8_t a, uint8_t* p)
+    {
+        uint32_t n = 0;
+        if (format == GX2_SURFACE_FORMAT_UNORM_BC2)
+        {
+            const uint8_t a4 = (uint8_t)(a >> 4);
+            for (int i = 0; i < 8; ++i)
+            {
+                p[n++] = (uint8_t)((a4 << 4) | a4);
+            }
+        }
+        else if (format == GX2_SURFACE_FORMAT_UNORM_BC3)
+        {
+            p[n++] = a;
+            p[n++] = a;
+            for (int i = 0; i < 6; ++i)
+            {
+                p[n++] = 0;
+            }
+        }
+        p[n++] = (uint8_t)(c & 0xFF);
+        p[n++] = (uint8_t)(c >> 8);
+        p[n++] = 0;
+        p[n++] = 0;
+        for (int i = 0; i < 4; ++i)
+        {
+            p[n++] = 0;  // every texel index 0: colour 0
+        }
+        return n;
+    }
+
+    // A block-compressed texture through the texture manager (so through the
+    // tiled staged upload), every level solid in pColours[l] / pAlphas[l].
+    gx2::TextureHandle RbMakeBC(uint32_t w, uint32_t h, uint32_t format, uint32_t nMips,
+                                const uint16_t* pColours, const uint8_t* pAlphas)
+    {
+        gx2::TextureHandle hTex = m_pTextureManager->AllocateTexture(w, h, format, nMips,
+                                                                     0x00010203u, false);
+        if (!hTex.IsValid())
+        {
+            return hTex;
+        }
+        const uint32_t nBlockBytes = (format == GX2_SURFACE_FORMAT_UNORM_BC1) ? 8u : 16u;
+        for (uint32_t l = 0; l < nMips; ++l)
+        {
+            const uint32_t lw = (w >> l) ? (w >> l) : 1u;
+            const uint32_t lh = (h >> l) ? (h >> l) : 1u;
+            const uint32_t nBlocks = ((lw + 3) / 4) * ((lh + 3) / 4);
+            uint8_t* pData = (uint8_t*)malloc(nBlocks * nBlockBytes);
+            if (!pData)
+            {
+                continue;
+            }
+            for (uint32_t b = 0; b < nBlocks; ++b)
+            {
+                RbBlock(format, pColours[l], pAlphas[l], pData + b * nBlockBytes);
+            }
+            m_pTextureManager->UploadTextureLevel(hTex.m_nID, l, pData, nBlocks * nBlockBytes, 0);
+            free(pData);
+        }
+        return hTex;
+    }
+
+    static void RbSolidRGBA(GX2Texture& tex, uint32_t nSize, uint8_t r, uint8_t g, uint8_t b,
+                            uint8_t a)
+    {
+        MakeSelfTestTexture(tex, nSize, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8,
+                            GX2_TILE_MODE_LINEAR_ALIGNED, 0);
+        uint8_t* p = (uint8_t*)tex.surface.image;
+        if (!p)
+        {
+            return;
+        }
+        for (uint32_t i = 0; i < tex.surface.imageSize / 4; ++i)
+        {
+            p[4 * i + 0] = r;
+            p[4 * i + 1] = g;
+            p[4 * i + 2] = b;
+            p[4 * i + 3] = a;
+        }
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, p, tex.surface.imageSize);
+    }
+
+    // Bones the vertices use: rigid, and two weighted 0.5 / 0.5 per vertex.
+    static int RbRigidBone(int i)
+    {
+        static const int k[3] = { 7, 30, 52 };
+        return k[i];
+    }
+
+    static int RbWeightedBone(int i, int j)
+    {
+        static const int k[3][2] = { { 3, 11 }, { 25, 40 }, { 47, 51 } };
+        return k[i][j];
+    }
+
+    static void RbBoneTranslation(int b, float t[3])
+    {
+        t[0] = (float)(b % 5) * 0.2f - 0.4f;
+        t[1] = (float)((b / 5) % 5) * 0.2f - 0.4f;
+        t[2] = 0.0f;
+    }
+
+    // s such that R_k s = v, where R_k v = (v[k], v[k+1], v[k+2]) (mod 3).
+    static void RbUnrotate(int k, const float v[3], float s[3])
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            s[(i + k) % 3] = v[i];
+        }
+    }
+
+    // The full-target triangle in the superset layout, for no skinning (0),
+    // one bone (1) or two weighted bones (2). Vertex i is stored rotated by
+    // the inverse of the cyclic axis permutation R_i and moved by the inverse
+    // of its bone translation(s), so the right bones put every vertex - and
+    // its normal (0,0,1) and tangent (1,0,0) - where the unskinned case has it.
+    static void RbWriteVerts(uint8_t* pVerts, int nSkin, float flUVScale, const float* pDir)
+    {
+        const uint32_t kStride = gx2::GX2_VERTEX_STRIDE;
+        memset(pVerts, 0, 3 * kStride);
+        const float pos[3][3] = { { -1.0f, -1.0f, 0.5f }, { 3.0f, -1.0f, 0.5f }, { -1.0f, 3.0f, 0.5f } };
+        const float uv[3][2] = { { 0.0f, 1.0f }, { 2.0f, 1.0f }, { 0.0f, -1.0f } };
+        for (int i = 0; i < 3; ++i)
+        {
+            uint8_t* v = pVerts + i * kStride;
+            const int k = nSkin ? i : 0;
+            float p[3] = { pos[i][0], pos[i][1], pos[i][2] };
+            uint8_t bones[4] = { 0, 0, 0, 0 };
+            if (nSkin == 1)
+            {
+                float t[3];
+                RbBoneTranslation(RbRigidBone(i), t);
+                for (int c = 0; c < 3; ++c)
+                {
+                    p[c] -= t[c];
+                }
+                bones[0] = (uint8_t)RbRigidBone(i);
+            }
+            else if (nSkin == 2)
+            {
+                float t0[3], t1[3];
+                RbBoneTranslation(RbWeightedBone(i, 0), t0);
+                RbBoneTranslation(RbWeightedBone(i, 1), t1);
+                for (int c = 0; c < 3; ++c)
+                {
+                    p[c] -= 0.5f * (t0[c] + t1[c]);
+                }
+                bones[0] = (uint8_t)RbWeightedBone(i, 0);
+                bones[1] = (uint8_t)RbWeightedBone(i, 1);
+                bones[2] = 0;  // weight 1 - 0.5 - 0.5 = 0, and bone 0 is zero
+            }
+            const float n[3] = { pDir ? pDir[0] : 0.0f, pDir ? pDir[1] : 0.0f,
+                                 pDir ? pDir[2] : 1.0f };
+            const float tan[3] = { 1.0f, 0.0f, 0.0f };
+            float sp[3], sn[3], st[4];
+            RbUnrotate(k, p, sp);
+            RbUnrotate(k, n, sn);
+            RbUnrotate(k, tan, st);
+            st[3] = 1.0f;
+            const float w[2] = { 0.5f, 0.5f };
+            const float tc[2] = { uv[i][0] * flUVScale, uv[i][1] * flUVScale };
+            memcpy(v + gx2::VTX_OFFSET_POSITION, sp, sizeof(sp));
+            memcpy(v + gx2::VTX_OFFSET_NORMAL, sn, sizeof(sn));
+            memset(v + gx2::VTX_OFFSET_COLOR, 0xFF, 4);
+            memcpy(v + gx2::VTX_OFFSET_TEXCOORD, tc, sizeof(tc));
+            memcpy(v + gx2::VTX_OFFSET_BONE_INDEX, bones, sizeof(bones));
+            memcpy(v + gx2::VTX_OFFSET_BONE_WEIGHT, w, sizeof(w));
+            memcpy(v + gx2::VTX_OFFSET_USER_DATA, st, sizeof(st));
+        }
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pVerts, 3 * kStride);
+    }
+
+    void RunGpuReadbackTests(GX2ColorBuffer& target)
+    {
+        const uint32_t kStride = gx2::GX2_VERTEX_STRIDE;
+        uint8_t* pVerts = (uint8_t*)memalign(GX2_VERTEX_BUFFER_ALIGNMENT, 3 * kStride);
+        uint16_t* pIndices = (uint16_t*)memalign(GX2_INDEX_BUFFER_ALIGNMENT, 64);
+        if (!pVerts || !pIndices || !target.surface.image)
+        {
+            free(pVerts);
+            free(pIndices);
+            WHBLogPrintf("HL2U: gpu-readback: out of memory - skipped");
+            return;
+        }
+        pIndices[0] = 0;
+        pIndices[1] = 1;
+        pIndices[2] = 2;
+        gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pIndices, 64);
+
+        // ---- Vertex constants -------------------------------------------
+        // C2 eye (0, 0, 100). C4..C7 and C8..C11 identity (clip w = 1); C16
+        // fog (2, 1): factor saturate((2 - w) * 1) = 1, no fog. Ambient cube
+        // C21..C26 all different, +Z (C25) = (0.25, 0.5, 1.0). Light 0
+        // directional, colour (0.25, 0, 0) along -Z, so N.L = 1 for N = +Z;
+        // lights 1..3 black directional. C58..C60 identity rows. Bones: row 0
+        // at C64+b, row 1 at C117+b, row 2 at C170+b; the bones the vertices
+        // use are R_i + a translation, every other bone zero.
+        static float s_VS[256][4];
+        memset(s_VS, 0, sizeof(s_VS));
+        for (int r = 0; r < 4; ++r)
+        {
+            s_VS[4 + r][r] = 1.0f;
+            s_VS[8 + r][r] = 1.0f;
+        }
+        s_VS[2][2] = 100.0f;
+        s_VS[16][0] = 2.0f;
+        s_VS[16][1] = 1.0f;
+        const float cube[6][4] = { { 1.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f, 1.0f },
+                                   { 0.0f, 0.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 0.0f, 1.0f },
+                                   { 0.25f, 0.5f, 1.0f, 1.0f }, { 0.0f, 1.0f, 1.0f, 1.0f } };
+        memcpy(s_VS[21], cube, sizeof(cube));
+        for (int l = 0; l < 4; ++l)
+        {
+            const int base = 27 + 5 * l;
+            s_VS[base + 0][0] = (l == 0) ? 0.25f : 0.0f;  // colour; w = 1 directional
+            s_VS[base + 0][3] = 1.0f;
+            s_VS[base + 1][2] = -1.0f;                    // direction (0, 0, -1); w = 0 not spot
+            s_VS[base + 3][0] = 1.0f;                     // spot: exponent 1, 1/(..) = 1
+            s_VS[base + 3][3] = 1.0f;
+            s_VS[base + 4][0] = 1.0f;                     // attenuation (1, 0, 0)
+        }
+        for (int r = 0; r < 3; ++r)
+        {
+            s_VS[58 + r][r] = 1.0f;
+        }
+        // dbg_alu / dbg_badslot: (C100.C101, C100.C102, 1/C103.x, exp2(C103.y))
+        // = (0.5, 0.25, 0.25, 0.5).
+        s_VS[100][0] = 0.5f;
+        s_VS[100][1] = 0.25f;
+        s_VS[101][0] = 0.5f;
+        s_VS[101][1] = 1.0f;
+        s_VS[102][1] = 1.0f;
+        s_VS[103][0] = 4.0f;
+        s_VS[103][1] = -1.0f;
+        for (int i = 0; i < 3; ++i)
+        {
+            const int bones[3] = { RbRigidBone(i), RbWeightedBone(i, 0), RbWeightedBone(i, 1) };
+            for (int j = 0; j < 3; ++j)
+            {
+                const int b = bones[j];
+                float t[3];
+                RbBoneTranslation(b, t);
+                const int rowBase[3] = { 64, 117, 170 };
+                for (int r = 0; r < 3; ++r)
+                {
+                    float* row = s_VS[rowBase[r] + b];
+                    row[0] = row[1] = row[2] = 0.0f;
+                    row[(r + i) % 3] = 1.0f;   // R_i: out[r] = in[(r + i) % 3]
+                    row[3] = t[r];
+                }
+            }
+        }
+
+        // ---- Pixel constants --------------------------------------------
+        // C0 fog colour 0; C1 envmap tint (1,1,1), contrast 0; C2.z 0 (no
+        // normal-map-alpha mask); C3 saturation (1,1,1); C5..C10 the ambient
+        // cube (+Z = C9 = (0.25, 0.5, 1.0)) for the lit set, zero for the
+        // envmap set; C13..C18 pixel lights black.
+        static float s_PSLit[256][4];
+        static float s_PSEnv[256][4];
+        memset(s_PSLit, 0, sizeof(s_PSLit));
+        for (int c = 0; c < 3; ++c)
+        {
+            s_PSLit[1][c] = 1.0f;
+            s_PSLit[3][c] = 1.0f;
+        }
+        memcpy(s_PSEnv, s_PSLit, sizeof(s_PSLit));
+        memcpy(s_PSLit[5], cube, sizeof(cube));
+
+        // ---- Textures ---------------------------------------------------
+        GX2Texture texWhite, texFlatNormal;
+        RbSolidRGBA(texWhite, 64, 0xFF, 0xFF, 0xFF, 0xFF);
+        RbSolidRGBA(texFlatNormal, 64, 0x80, 0x80, 0xFF, 0xFF);
+
+        // Six faces +X -X +Y -Y +Z -Z, RGBA8 and DXT1.
+        const uint8_t faceRGBA[6][4] = { { 255, 0, 0, 255 }, { 0, 255, 0, 255 }, { 0, 0, 255, 255 },
+                                         { 255, 255, 0, 255 }, { 64, 128, 192, 255 }, { 255, 0, 255, 255 } };
+        const uint16_t face565[6] = { Rb565(31, 0, 0), Rb565(0, 63, 0), Rb565(0, 0, 31),
+                                      Rb565(31, 63, 0), Rb565(0, 63, 31), Rb565(31, 0, 31) };
+        gx2::TextureHandle hCubeRGBA = m_pTextureManager->AllocateTexture(
+            4, 4, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8, 1, 0x00010203u, true);
+        gx2::TextureHandle hCubeBC1 = m_pTextureManager->AllocateTexture(
+            4, 4, GX2_SURFACE_FORMAT_UNORM_BC1, 1, 0x00010203u, true);
+        for (uint32_t f = 0; f < 6; ++f)
+        {
+            uint8_t rgba[16 * 4];
+            for (int i = 0; i < 16; ++i)
+            {
+                memcpy(rgba + 4 * i, faceRGBA[f], 4);
+            }
+            if (hCubeRGBA.IsValid())
+            {
+                m_pTextureManager->UploadTextureLevel(hCubeRGBA.m_nID, 0, rgba, sizeof(rgba), f);
+            }
+            uint8_t block[8];
+            RbBlock(GX2_SURFACE_FORMAT_UNORM_BC1, face565[f], 0xFF, block);
+            if (hCubeBC1.IsValid())
+            {
+                m_pTextureManager->UploadTextureLevel(hCubeBC1.m_nID, 0, block, sizeof(block), f);
+            }
+        }
+
+        // Level colours: red green blue yellow cyan magenta white grey dark.
+        const uint16_t mip565[9] = { Rb565(31, 0, 0), Rb565(0, 63, 0), Rb565(0, 0, 31),
+                                     Rb565(31, 63, 0), Rb565(0, 63, 31), Rb565(31, 0, 31),
+                                     Rb565(31, 63, 31), Rb565(16, 32, 16), Rb565(8, 16, 8) };
+        const uint8_t mipA5[9] = { 255, 230, 200, 170, 140, 110, 80, 50, 20 };
+        const uint8_t mipA3[9] = { 0xF0, 0xD0, 0xB0, 0x90, 0x70, 0x50, 0x30, 0x10, 0x00 };
+        const uint8_t mipA1[9] = { 255, 255, 255, 255, 255, 255, 255, 255, 255 };
+        gx2::TextureHandle hDXT5 = RbMakeBC(256, 128, GX2_SURFACE_FORMAT_UNORM_BC3, 9, mip565, mipA5);
+        gx2::TextureHandle hDXT1 = RbMakeBC(64, 256, GX2_SURFACE_FORMAT_UNORM_BC1, 9, mip565, mipA1);
+        gx2::TextureHandle hDXT3 = RbMakeBC(128, 64, GX2_SURFACE_FORMAT_UNORM_BC2, 8, mip565, mipA3);
+
+        // Point mips with GX2InitSampler's own LOD range. The first hardware
+        // run also called GX2InitSamplerLOD(0, 16, 0) here and every LOD > 0
+        // came back as level 0: 16.0 does not fit MAX_LOD's unsigned 4.6
+        // fixed point (max 15.98; 16.0 is 1024 and wraps to 0), so the
+        // sampler was clamped to level 0. That sampler stays as a control
+        // (SAMP_LOD16), beside the engine's own (gx2_sampler.cpp: no LOD
+        // call, linear mips).
+        GX2Sampler sampler;
+        GX2InitSampler(&sampler, GX2_TEX_CLAMP_MODE_WRAP, GX2_TEX_XY_FILTER_MODE_POINT);
+        GX2InitSamplerZMFilter(&sampler, GX2_TEX_Z_FILTER_MODE_POINT, GX2_TEX_MIP_FILTER_MODE_POINT);
+        GX2Sampler samplerLod16 = sampler;
+        GX2InitSamplerLOD(&samplerLod16, 0.0f, 16.0f, 0.0f);
+        GX2Sampler samplerEngine;
+        GX2InitSampler(&samplerEngine, GX2_TEX_CLAMP_MODE_WRAP, GX2_TEX_XY_FILTER_MODE_POINT);
+        GX2InitSamplerZMFilter(&samplerEngine, GX2_TEX_Z_FILTER_MODE_NONE,
+                               GX2_TEX_MIP_FILTER_MODE_LINEAR);
+
+        // ---- Programs ---------------------------------------------------
+        const gx2::ProgramAttrib_t kPosUv[] =
+        {
+            { "aPosition", 0, gx2::VTX_OFFSET_POSITION, GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+            { "aTexCoord", 0, gx2::VTX_OFFSET_TEXCOORD, GX2_ATTRIB_FORMAT_FLOAT_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+        };
+        gx2::CGX2Program progTextured;
+        const bool bTextured = gx2::LoadBuiltinProgram(progTextured, gx2::BUILTIN_SHADER_TEXTURED,
+                                                       kPosUv, 2);
+        const gx2::CGX2Program* pTextured = bTextured ? &progTextured : NULL;
+        const uint32_t hVL = gx2::HashShaderName("wiiu_vertexlit_vs");
+
+        // Probes: position straight to clip space, attribute 1 (the vertex
+        // "normal" slot, three floats) passed through as PARAM0.
+        const gx2::ProgramAttrib_t kPosDir[] =
+        {
+            { "aPosition", 0, gx2::VTX_OFFSET_POSITION, GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+            { "aColour", 0, gx2::VTX_OFFSET_NORMAL, GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+              GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+              GX2_ENDIAN_SWAP_8_IN_32 },
+        };
+        gx2::CGX2Program progAlu, progBadSlot, progCube;
+        const gx2::CGX2Program* pAlu =
+            (g_DbgAluShaderSize && progAlu.Load(g_DbgAluShader, g_DbgAluShaderSize, kPosDir, 2))
+                ? &progAlu : NULL;
+        const gx2::CGX2Program* pBadSlot =
+            (g_DbgBadSlotShaderSize &&
+             progBadSlot.Load(g_DbgBadSlotShader, g_DbgBadSlotShaderSize, kPosDir, 2))
+                ? &progBadSlot : NULL;
+        const gx2::CGX2Program* pCube =
+            (g_DbgCubeShaderSize && progCube.Load(g_DbgCubeShader, g_DbgCubeShaderSize, kPosDir, 2))
+                ? &progCube : NULL;
+
+        // Families, for naming what a miss looks like.
+        enum { FAM_NONE = 0, FAM_DXT5, FAM_DXT1, FAM_DXT3, FAM_CUBE_RGBA, FAM_CUBE_BC1 };
+        enum { PS_LIT = 0, PS_ENV };
+        enum { SAMP_POINT = 0, SAMP_LOD16, SAMP_ENGINE };
+        struct Case_t
+        {
+            const char* m_pszName;
+            const gx2::CGX2Program* m_pProgram;
+            int m_nSkin;
+            float m_flUVScale;
+            const GX2Texture* m_pTex[4];   // units 0..3; NULL = white
+            int m_nPS;
+            uint8_t m_Expect[4];
+            int m_nFamily;
+            int m_nSampler;
+            float m_Dir[3];                // the vertex normal; all 0 = (0, 0, 1)
+        };
+        const GX2Texture* pCubeRGBA = hCubeRGBA.IsValid() ? hCubeRGBA.m_pTexture : NULL;
+        const GX2Texture* pCubeBC1 = hCubeBC1.IsValid() ? hCubeBC1.m_pTexture : NULL;
+        const GX2Texture* pDXT5 = hDXT5.IsValid() ? hDXT5.m_pTexture : NULL;
+        const GX2Texture* pDXT1 = hDXT1.IsValid() ? hDXT1.m_pTexture : NULL;
+        const GX2Texture* pDXT3 = hDXT3.IsValid() ? hDXT3.m_pTexture : NULL;
+
+        uint8_t m5[9][4], m1[9][4], m3[9][4];
+        for (int l = 0; l < 9; ++l)
+        {
+            RbExpand565(mip565[l], m5[l]);
+            memcpy(m1[l], m5[l], 3);
+            memcpy(m3[l], m5[l], 3);
+            m5[l][3] = mipA5[l];
+            m1[l][3] = 255;
+            m3[l][3] = (uint8_t)((mipA3[l] >> 4) * 17);
+        }
+        uint8_t cyan[3];
+        RbExpand565(face565[4], cyan);
+
+        // Model expectations. Plain: C25 + light 0 = (0.5, 0.5, 1.0), to the
+        // 1/2.2 power (0.730, 0.730, 1.0) -> (186, 186, 255), times the white
+        // base and vertex colour; alpha 255. Bump: the flat normal map leaves
+        // N = +Z; PS cube C9 (0.25, 0.5, 1.0) and black pixel lights ->
+        // (0.533, 0.730, 1.0) -> (136, 186, 255). Envmap: black PS cube, so
+        // base * diffuse = 0 and the result is the reflection of the eye at
+        // (0, 0, 100) about N = +Z: the +Z face.
+        //
+        // Texture LOD = log2(scale * max(w, h) / 64): the triangle's
+        // coordinates span 2 over 128 pixels at scale 1.
+#define RB_RGBA(a) { (a)[0], (a)[1], (a)[2], (a)[3] }
+        const Case_t cases[] =
+        {
+            { "vertexlit s0 (static prop)", m_ProgramCache.Resolve(hVL, 0, 0), 0, 1.0f,
+              { NULL, NULL, NULL, NULL }, PS_LIT, { 186, 186, 255, 255 }, FAM_NONE },
+            { "vertexlit skinned, 53-bone palette", m_ProgramCache.Resolve(hVL, 0, 1), 1, 1.0f,
+              { NULL, NULL, NULL, NULL }, PS_LIT, { 186, 186, 255, 255 }, FAM_NONE },
+            { "vertexlit weighted, 2 bones/vertex", m_ProgramCache.Resolve(hVL, 0, 2), 2, 1.0f,
+              { NULL, NULL, NULL, NULL }, PS_LIT, { 186, 186, 255, 255 }, FAM_NONE },
+            { "vertexlitbump s2 (tangent userdata)", m_ProgramCache.Resolve(hVL, 2, 0), 0, 1.0f,
+              { NULL, NULL, NULL, &texFlatNormal }, PS_LIT, { 136, 186, 255, 255 }, FAM_NONE },
+            { "vertexlitbump skinned", m_ProgramCache.Resolve(hVL, 2, 1), 1, 1.0f,
+              { NULL, NULL, NULL, &texFlatNormal }, PS_LIT, { 136, 186, 255, 255 }, FAM_NONE },
+            { "vertexlitbump weighted", m_ProgramCache.Resolve(hVL, 2, 2), 2, 1.0f,
+              { NULL, NULL, NULL, &texFlatNormal }, PS_LIT, { 136, 186, 255, 255 }, FAM_NONE },
+            { "bump envmap, RGBA8 cube (+Z face)", m_ProgramCache.Resolve(hVL, 3, 0), 0, 1.0f,
+              { NULL, pCubeRGBA, NULL, &texFlatNormal }, PS_ENV, { 64, 128, 192, 255 }, FAM_CUBE_RGBA },
+            { "bump envmap, DXT1 cube decoded (+Z face)", m_ProgramCache.Resolve(hVL, 3, 0), 0, 1.0f,
+              { NULL, pCubeBC1, NULL, &texFlatNormal }, PS_ENV, { cyan[0], cyan[1], cyan[2], 255 }, FAM_CUBE_BC1 },
+            { "bump envmap skinned, RGBA8 cube (+Z face)", m_ProgramCache.Resolve(hVL, 3, 1), 1, 1.0f,
+              { NULL, pCubeRGBA, NULL, &texFlatNormal }, PS_ENV, { 64, 128, 192, 255 }, FAM_CUBE_RGBA },
+            { "DXT5 256x128 tiled, LOD 0", pTextured, 0, 0.25f, { pDXT5 }, PS_LIT, RB_RGBA(m5[0]), FAM_DXT5 },
+            { "DXT5 256x128 tiled, LOD 2 (64x32)", pTextured, 0, 1.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[2]), FAM_DXT5 },
+            { "DXT5 256x128 tiled, LOD 4 (16x8)", pTextured, 0, 4.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[4]), FAM_DXT5 },
+            { "DXT5 256x128 tiled, LOD 6 (4x2)", pTextured, 0, 16.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[6]), FAM_DXT5 },
+            { "DXT5 256x128 tiled, LOD 7 (2x1)", pTextured, 0, 32.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[7]), FAM_DXT5 },
+            { "DXT5 256x128 tiled, LOD 8 (1x1)", pTextured, 0, 64.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[8]), FAM_DXT5 },
+            { "DXT1 64x256 tiled, LOD 0", pTextured, 0, 0.25f, { pDXT1 }, PS_LIT, RB_RGBA(m1[0]), FAM_DXT1 },
+            { "DXT1 64x256 tiled, LOD 3 (8x32)", pTextured, 0, 2.0f, { pDXT1 }, PS_LIT, RB_RGBA(m1[3]), FAM_DXT1 },
+            { "DXT1 64x256 tiled, LOD 6 (1x4)", pTextured, 0, 16.0f, { pDXT1 }, PS_LIT, RB_RGBA(m1[6]), FAM_DXT1 },
+            { "DXT3 128x64 tiled, LOD 0", pTextured, 0, 0.5f, { pDXT3 }, PS_LIT, RB_RGBA(m3[0]), FAM_DXT3 },
+            { "DXT3 128x64 tiled, LOD 5 (4x2)", pTextured, 0, 16.0f, { pDXT3 }, PS_LIT, RB_RGBA(m3[5]), FAM_DXT3 },
+            { "DXT3 128x64 tiled, LOD 7 (1x1)", pTextured, 0, 64.0f, { pDXT3 }, PS_LIT, RB_RGBA(m3[7]), FAM_DXT3 },
+            // Mips through the engine's sampler (linear mips, no LOD call),
+            // and the 16.0 clamp as a control: level 0 there means MAX_LOD
+            // wrapped, as suspected.
+            { "DXT5 LOD 4, engine sampler (linear mips)", pTextured, 0, 4.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[4]), FAM_DXT5, SAMP_ENGINE },
+            { "DXT1 LOD 6, engine sampler (linear mips)", pTextured, 0, 16.0f, { pDXT1 }, PS_LIT, RB_RGBA(m1[6]), FAM_DXT1, SAMP_ENGINE },
+            { "CONTROL DXT5 LOD 4, MAX_LOD 16.0 (level 0 = wraps)", pTextured, 0, 4.0f, { pDXT5 }, PS_LIT, RB_RGBA(m5[0]), FAM_DXT5, SAMP_LOD16 },
+            // The ALU slot rule on its own: DOT4 into .x and .y, RECIP, EXP.
+            { "dbg_alu: DOT4 in own slots, RECIP, EXP", pAlu, 0, 1.0f, { NULL }, PS_LIT, { 128, 64, 64, 128 }, FAM_NONE },
+            { "CONTROL dbg_badslot: old 'x: DOT4 R.y' encoding (FAIL = slot rule real)", pBadSlot, 0, 1.0f, { NULL }, PS_LIT, { 128, 64, 64, 128 }, FAM_NONE },
+            // The cube unit on its own: each axis direction, GX2 face order.
+            { "cube RGBA8 along +X (face 0)", pCube, 0, 1.0f, { pCubeRGBA }, PS_LIT, RB_RGBA(faceRGBA[0]), FAM_CUBE_RGBA, SAMP_POINT, { 1.0f, 0.0f, 0.0f } },
+            { "cube RGBA8 along -X (face 1)", pCube, 0, 1.0f, { pCubeRGBA }, PS_LIT, RB_RGBA(faceRGBA[1]), FAM_CUBE_RGBA, SAMP_POINT, { -1.0f, 0.0f, 0.0f } },
+            { "cube RGBA8 along +Y (face 2)", pCube, 0, 1.0f, { pCubeRGBA }, PS_LIT, RB_RGBA(faceRGBA[2]), FAM_CUBE_RGBA, SAMP_POINT, { 0.0f, 1.0f, 0.0f } },
+            { "cube RGBA8 along -Y (face 3)", pCube, 0, 1.0f, { pCubeRGBA }, PS_LIT, RB_RGBA(faceRGBA[3]), FAM_CUBE_RGBA, SAMP_POINT, { 0.0f, -1.0f, 0.0f } },
+            { "cube RGBA8 along +Z (face 4)", pCube, 0, 1.0f, { pCubeRGBA }, PS_LIT, RB_RGBA(faceRGBA[4]), FAM_CUBE_RGBA, SAMP_POINT, { 0.0f, 0.0f, 1.0f } },
+            { "cube RGBA8 along -Z (face 5)", pCube, 0, 1.0f, { pCubeRGBA }, PS_LIT, RB_RGBA(faceRGBA[5]), FAM_CUBE_RGBA, SAMP_POINT, { 0.0f, 0.0f, -1.0f } },
+            { "cube DXT1 decoded along -Y (face 3)", pCube, 0, 1.0f, { pCubeBC1 }, PS_LIT, { 255, 255, 0, 255 }, FAM_CUBE_BC1, SAMP_POINT, { 0.0f, -1.0f, 0.0f } },
+        };
+#undef RB_RGBA
+        const int nCases = (int)(sizeof(cases) / sizeof(cases[0]));
+        const int kTolerance = 3;
+
+        WHBLogPrintf("HL2U: gpu-readback: %d cases, pixel (0,0) of a 64x64 RGBA8 target", nCases);
+        OSSleepTicks(OSMillisecondsToTicks(3));
+        GX2ContextState* pContext = WHBGfxGetTVContextState();
+        int nPass = 0, nRun = 0;
+        for (int c = 0; c < nCases; ++c)
+        {
+            const Case_t& tc = cases[c];
+            const bool bMissing = !tc.m_pProgram ||
+                (tc.m_nFamily == FAM_DXT5 && !pDXT5) || (tc.m_nFamily == FAM_DXT1 && !pDXT1) ||
+                (tc.m_nFamily == FAM_DXT3 && !pDXT3) ||
+                (tc.m_nFamily == FAM_CUBE_RGBA && !pCubeRGBA) ||
+                (tc.m_nFamily == FAM_CUBE_BC1 && !pCubeBC1);
+            if (bMissing)
+            {
+                WHBLogPrintf("HL2U: gpu-readback: [%d] %s: missing a resource - skipped", c,
+                             tc.m_pszName);
+                continue;
+            }
+            const bool bDir = tc.m_Dir[0] != 0.0f || tc.m_Dir[1] != 0.0f || tc.m_Dir[2] != 0.0f;
+            RbWriteVerts(pVerts, tc.m_nSkin, tc.m_flUVScale, bDir ? tc.m_Dir : NULL);
+
+            GX2ClearColor(&target, 0.0f, 0.0f, 0.0f, 1.0f);
+            if (pContext)
+            {
+                GX2SetContextState(pContext);
+            }
+            GX2SetColorBuffer(&target, GX2_RENDER_TARGET_0);
+            GX2SetViewport(0.0f, 0.0f, (float)target.surface.width, (float)target.surface.height,
+                           0.0f, 1.0f);
+            GX2SetScissor(0, 0, target.surface.width, target.surface.height);
+            GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);
+            GX2SetColorControl(GX2_LOGIC_OP_COPY, 0x00, FALSE, TRUE);
+            GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, (GX2ChannelMask)0, (GX2ChannelMask)0,
+                                     (GX2ChannelMask)0, (GX2ChannelMask)0, (GX2ChannelMask)0,
+                                     (GX2ChannelMask)0, (GX2ChannelMask)0);
+            GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+            GX2SetCullOnlyControl(GX2_FRONT_FACE_CW, FALSE, FALSE);
+            tc.m_pProgram->Apply();
+            GX2SetVertexUniformReg(0, 256 * 4, &s_VS[0][0]);
+            GX2SetPixelUniformReg(0, 256 * 4, tc.m_nPS == PS_ENV ? &s_PSEnv[0][0] : &s_PSLit[0][0]);
+            for (uint32_t u = 0; u < 8; ++u)
+            {
+                const GX2Texture* pTex = (u < 4 && tc.m_pTex[u]) ? tc.m_pTex[u] : &texWhite;
+                GX2SetPixelTexture(pTex, u);
+                GX2SetPixelSampler(tc.m_nSampler == SAMP_LOD16 ? &samplerLod16
+                                   : tc.m_nSampler == SAMP_ENGINE ? &samplerEngine : &sampler, u);
+            }
+            GX2SetAttribBuffer(0, 3 * kStride, kStride, pVerts);
+            GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, 3, GX2_INDEX_TYPE_U16, pIndices, 0, 1);
+            GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER, target.surface.image,
+                          target.surface.imageSize);
+            ++nRun;
+            if (!gx2::GpuWaitRetired(500))
+            {
+                WHBLogPrintf("HL2U: gpu-readback: [%d] %s: did not retire - stopping", c,
+                             tc.m_pszName);
+                break;
+            }
+            GX2DrawDone();
+            DCInvalidateRange(target.surface.image, 256);
+            const uint8_t* px = (const uint8_t*)target.surface.image;
+            bool bPass = true;
+            for (int k = 0; k < 4; ++k)
+            {
+                const int d = (int)px[k] - (int)tc.m_Expect[k];
+                bPass = bPass && d <= kTolerance && d >= -kTolerance;
+            }
+
+            // On a miss, name what it looks like: another level of the same
+            // texture, another cube face, or the clear colour.
+            char szLike[48];
+            szLike[0] = 0;
+            if (!bPass)
+            {
+                const bool bLevels = tc.m_nFamily == FAM_DXT5 || tc.m_nFamily == FAM_DXT1 ||
+                                     tc.m_nFamily == FAM_DXT3;
+                const bool bFaces = tc.m_nFamily == FAM_CUBE_RGBA || tc.m_nFamily == FAM_CUBE_BC1;
+                const int nCand = bLevels ? 9 : (bFaces ? 6 : 0);
+                for (int l = 0; l < nCand && !szLike[0]; ++l)
+                {
+                    uint8_t cand[4];
+                    switch (tc.m_nFamily)
+                    {
+                    case FAM_DXT5: memcpy(cand, m5[l], 4); break;
+                    case FAM_DXT1: memcpy(cand, m1[l], 4); break;
+                    case FAM_DXT3: memcpy(cand, m3[l], 4); break;
+                    case FAM_CUBE_RGBA: memcpy(cand, faceRGBA[l], 4); break;
+                    default:
+                        RbExpand565(face565[l], cand);
+                        cand[3] = 255;
+                        break;
+                    }
+                    bool bSame = true;
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        const int d = (int)px[k] - (int)cand[k];
+                        bSame = bSame && d <= kTolerance && d >= -kTolerance;
+                    }
+                    if (bSame)
+                    {
+                        snprintf(szLike, sizeof(szLike), " (= %s %d)", bLevels ? "level" : "face", l);
+                    }
+                }
+                if (!szLike[0] && px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] == 255)
+                {
+                    snprintf(szLike, sizeof(szLike), " (= clear: pixel not drawn)");
+                }
+                // Not even the clear reached memory: the GPU's writes are not
+                // visible to the CPU at all. Cemu renders on the host and does
+                // not write targets back, so every case reads this there.
+                if (!szLike[0] && px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] == 0)
+                {
+                    snprintf(szLike, sizeof(szLike), " (= untouched memory: no write-back)");
+                }
+            }
+            nPass += bPass ? 1 : 0;
+            WHBLogPrintf("HL2U: gpu-readback: [%d] %s: got %u %u %u %u want %u %u %u %u %s%s", c,
+                         tc.m_pszName, px[0], px[1], px[2], px[3], tc.m_Expect[0], tc.m_Expect[1],
+                         tc.m_Expect[2], tc.m_Expect[3], bPass ? "PASS" : "FAIL", szLike);
+            OSSleepTicks(OSMillisecondsToTicks(3));
+        }
+        WHBLogPrintf("HL2U: gpu-readback: done, %d/%d pass", nPass, nRun);
+
+        if (hCubeRGBA.IsValid()) m_pTextureManager->FreeTexture(hCubeRGBA);
+        if (hCubeBC1.IsValid()) m_pTextureManager->FreeTexture(hCubeBC1);
+        if (hDXT5.IsValid()) m_pTextureManager->FreeTexture(hDXT5);
+        if (hDXT1.IsValid()) m_pTextureManager->FreeTexture(hDXT1);
+        if (hDXT3.IsValid()) m_pTextureManager->FreeTexture(hDXT3);
+        free(texWhite.surface.image);
+        free(texFlatNormal.surface.image);
+        free(pVerts);
+        free(pIndices);
+    }
+
+    static void MakeSelfTestTexture(GX2Texture& tex, uint32_t nSize, GX2SurfaceFormat format,
+                                    GX2TileMode tileMode, uint8_t nFill)
+    {
+        memset(&tex, 0, sizeof(tex));
+        tex.surface.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+        tex.surface.width = nSize;
+        tex.surface.height = nSize;
+        tex.surface.depth = 1;
+        tex.surface.mipLevels = 1;
+        tex.surface.format = format;
+        tex.surface.aa = GX2_AA_MODE1X;
+        tex.surface.use = GX2_SURFACE_USE_TEXTURE;
+        tex.surface.tileMode = tileMode;
+        GX2CalcSurfaceSizeAndAlignment(&tex.surface);
+        tex.surface.image = memalign(tex.surface.alignment, tex.surface.imageSize);
+        if (tex.surface.image)
+        {
+            memset(tex.surface.image, nFill, tex.surface.imageSize);
+            gx2::FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, tex.surface.image,
+                                tex.surface.imageSize);
+        }
+        tex.viewNumMips = 1;
+        tex.viewNumSlices = 1;
+        tex.compMap = 0x00010203u;
+        GX2InitTextureRegs(&tex);
+    }
+#endif  // HL2U_GPU_DEBUG
+
     //--------------------------------------------------------------------------
     // Uploads the constants dirtied since the last draw.
     //
@@ -2083,16 +4195,18 @@ private:
     // both functions of the normal alone, so until now no shader cared where
     // the surface was being looked at from.
     //
-    // The view matrix takes world space to view space, so the camera's world
-    // position is the translation of its inverse. It is a rotation and a
-    // translation, so the cheap rigid inverse is exact here - a general
-    // inverse would also work and cost more.
+    // HL2U: as CShaderAPIDx8::CommitVertexShaderTransforms' fog block uploads
+    // it: eyepos.x eyepos.y eyepos.z cWaterZ. This used to take the rigid
+    // inverse of the stored view matrix and read its column 3, which assumes
+    // Source's column-vector layout; the stored matrix is the transposed (D3D)
+    // one, whose column 3 is (0,0,0,1), so every shader saw the eye at the
+    // world origin. GetWorldSpaceCameraPosition is Valve's formula for the
+    // layout actually stored.
     void CommitCameraPosition()
     {
-        VMatrix inv;
-        MatrixInverseTR(m_Matrices[MATERIAL_VIEW], inv);
-
-        const float pos[4] = { inv[0][3], inv[1][3], inv[2][3], 1.0f };
+        float pos[4];
+        GetWorldSpaceCameraPosition(pos);
+        pos[3] = m_flFogZ;  // waterheight
         SetVertexShaderConstant(VERTEX_SHADER_CAMERA_POS, pos, 1, false);
     }
 
@@ -2102,14 +4216,100 @@ private:
         // because the bone table started at VERTEX_SHADER_MODEL and writing
         // here would have overwritten bone zero. The bone table has its own
         // base now (VERTEX_SHADER_BONE_ROW0), so there is nothing to protect
-        // and the skip was doing harm: nothing ever sets the bone count back
-        // to zero, so after the first skinned batch of a frame every later
-        // draw kept a stale model matrix. Unskinned VertexLitGeneric reads
-        // C58..C60 absolutely, so that is a real wrong transform on a prop
-        // drawn after a character.
+        // and the skip can go.
+        //
+        // An earlier version of this note said the bone count was "never set
+        // back to zero". That was wrong, and bsp_render.cpp contradicts it:
+        // DrawModelMeshes has reset it after its mesh loop since before the
+        // section 9.17 work, and the model pass resets it once more before
+        // gathering. The window was narrower - a batch with no bone table
+        // drawn AFTER a skinned batch of the SAME model kept the skinned
+        // combo, because the reset was per model and not per batch. That is
+        // what the per-batch else branch in DrawModelMeshes closed, and it is
+        // bounded to one model rather than to the rest of the frame.
         VMatrix transposed;
         MatrixTranspose(m_Matrices[MATERIAL_MODEL], transposed);
         SetVertexShaderConstant(VERTEX_SHADER_MODEL, transposed.Base(), 3, false);
+    }
+
+    //--------------------------------------------------------------------------
+    // Stencil, and the "no depth buffer" target, on top of a snapshot.
+    //
+    // The snapshot's depth-stencil register has the stencil test off - the
+    // IShaderShadow stencil methods are no-ops, as in shaderapidx9. When the
+    // dynamic stencil is on, or the target has no depth buffer
+    // (SHADER_RENDERTARGET_NONE: D3D then neither tests nor writes depth),
+    // the register is rebuilt from the snapshot's depth fields. Otherwise
+    // the snapshot's register stands untouched.
+    //
+    // D3D9 without two-sided stencil applies one set of operations to both
+    // faces; GX2 is told the same explicitly (back face enabled, identical).
+    //--------------------------------------------------------------------------
+    static GX2CompareFunction ToGX2StencilFunc(StencilComparisonFunction_t f)
+    {
+        switch (f)
+        {
+        case STENCILCOMPARISONFUNCTION_NEVER:        return GX2_COMPARE_FUNC_NEVER;
+        case STENCILCOMPARISONFUNCTION_LESS:         return GX2_COMPARE_FUNC_LESS;
+        case STENCILCOMPARISONFUNCTION_EQUAL:        return GX2_COMPARE_FUNC_EQUAL;
+        case STENCILCOMPARISONFUNCTION_LESSEQUAL:    return GX2_COMPARE_FUNC_LEQUAL;
+        case STENCILCOMPARISONFUNCTION_GREATER:      return GX2_COMPARE_FUNC_GREATER;
+        case STENCILCOMPARISONFUNCTION_NOTEQUAL:     return GX2_COMPARE_FUNC_NOT_EQUAL;
+        case STENCILCOMPARISONFUNCTION_GREATEREQUAL: return GX2_COMPARE_FUNC_GEQUAL;
+        default:                                     return GX2_COMPARE_FUNC_ALWAYS;
+        }
+    }
+
+    static GX2StencilFunction ToGX2StencilOp(StencilOperation_t op)
+    {
+        switch (op)
+        {
+        case STENCILOPERATION_ZERO:    return GX2_STENCIL_FUNCTION_ZERO;
+        case STENCILOPERATION_REPLACE: return GX2_STENCIL_FUNCTION_REPLACE;
+        case STENCILOPERATION_INCRSAT: return GX2_STENCIL_FUNCTION_INCR_CLAMP;
+        case STENCILOPERATION_DECRSAT: return GX2_STENCIL_FUNCTION_DECR_CLAMP;
+        case STENCILOPERATION_INVERT:  return GX2_STENCIL_FUNCTION_INV;
+        case STENCILOPERATION_INCR:    return GX2_STENCIL_FUNCTION_INCR_WRAP;
+        case STENCILOPERATION_DECR:    return GX2_STENCIL_FUNCTION_DECR_WRAP;
+        default:                       return GX2_STENCIL_FUNCTION_KEEP;
+        }
+    }
+
+    void ApplyDynamicDepthStencil(const gx2::ShadowState_t& state)
+    {
+        const bool bNoDepth = m_pFramebuffer && !m_pFramebuffer->HasDepth();
+        if (!m_Stencil.m_bEnable && !bNoDepth)
+        {
+            return;
+        }
+
+        const bool bStencil = m_Stencil.m_bEnable && !bNoDepth &&
+                              m_pFramebuffer && m_pFramebuffer->DepthHasStencil();
+        const GX2CompareFunction func = ToGX2StencilFunc(m_Stencil.m_Func);
+        const GX2StencilFunction pass = ToGX2StencilOp(m_Stencil.m_Pass);
+        const GX2StencilFunction zfail = ToGX2StencilOp(m_Stencil.m_ZFail);
+        const GX2StencilFunction fail = ToGX2StencilOp(m_Stencil.m_Fail);
+
+        GX2DepthStencilControlReg reg;
+        GX2InitDepthStencilControlReg(
+            &reg,
+            (state.m_bDepthTest && !bNoDepth) ? TRUE : FALSE,
+            (state.m_bDepthWrite && !bNoDepth) ? TRUE : FALSE,
+            (GX2CompareFunction)state.m_nDepthFunc,
+            bStencil ? TRUE : FALSE, bStencil ? TRUE : FALSE,
+            func, pass, zfail, fail,
+            func, pass, zfail, fail);
+        GX2SetDepthStencilControlReg(&reg);
+
+        if (bStencil)
+        {
+            const uint8_t nMask = (uint8_t)(m_Stencil.m_nTestMask & 0xFF);
+            const uint8_t nWrite = (uint8_t)(m_Stencil.m_nWriteMask & 0xFF);
+            const uint8_t nRef = (uint8_t)(m_Stencil.m_nRef & 0xFF);
+            GX2StencilMaskReg mask;
+            GX2InitStencilMaskReg(&mask, nMask, nWrite, nRef, nMask, nWrite, nRef);
+            GX2SetStencilMaskReg(&mask);
+        }
     }
 
     void FlushConstants()
@@ -2210,7 +4410,7 @@ private:
     // Two directional lights. Source allows four; the limit here is what
     // the vertex shader evaluates, and raising it is a shader change plus
     // this constant rather than a design change.
-    static const int MAX_DYNAMIC_LIGHTS = 2;
+    static const int MAX_DYNAMIC_LIGHTS = 4;   // r_worldlights; cLightInfo[4]
 
     // Registers per light, matching Source's cLightInfo stride.
     static const int LIGHT_REGISTER_STRIDE = 5;
@@ -2218,6 +4418,13 @@ private:
     LightDesc_t m_Lights[MAX_DYNAMIC_LIGHTS];
     // Fog, as the render context last set it.
     MaterialFogMode_t m_FogMode = MATERIAL_FOG_NONE;
+    float m_flAmbientCubeLuminance = 0.0f;   // HL2U (R20-E)
+    Vector4D m_AmbientLightCube[6];          // HL2U: for the pixel-shader copy
+    Vector m_vLightingOrigin = Vector(0.0f, 0.0f, 0.0f);   // HL2U: SetLightingOrigin
+    // HL2U: SetFlashlightStateEx (CShaderAPIDx8 m_FlashlightState & co).
+    FlashlightState_t m_FlashlightState;
+    VMatrix m_FlashlightWorldToTexture;
+    ITexture* m_pFlashlightDepthTexture = NULL;
     float m_flFogMaxDensity = 1.0f;
     float m_flFogStart = 0.0f;
     float m_flFogEnd = 0.0f;
@@ -2225,6 +4432,25 @@ private:
     float m_flFogColor[3] = { 0.0f, 0.0f, 0.0f };
     // Target of the current ModifyTexture()/TexImage2D() pair.
     ShaderAPITextureHandle_t m_hModifyTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
+
+    // HL2U (R16-R): dynamic stencil state, with D3D9's defaults.
+    struct StencilState_t
+    {
+        bool m_bEnable = false;
+        StencilComparisonFunction_t m_Func = STENCILCOMPARISONFUNCTION_ALWAYS;
+        StencilOperation_t m_Pass = STENCILOPERATION_KEEP;
+        StencilOperation_t m_ZFail = STENCILOPERATION_KEEP;
+        StencilOperation_t m_Fail = STENCILOPERATION_KEEP;
+        int m_nRef = 0;
+        uint32 m_nTestMask = 0xFFFFFFFFu;
+        uint32 m_nWriteMask = 0xFFFFFFFFu;
+    };
+    StencilState_t m_Stencil;
+
+    // The bound colour target, and the texture SetFullScreenTextureHandle named.
+    ShaderAPITextureHandle_t m_hColorTarget =
+        (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_BACKBUFFER;
+    ShaderAPITextureHandle_t m_hFullScreenTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
 
     // Filter/wrap state accumulated for that texture. Source sets the
     // components one call at a time, so this is built up and written through
@@ -2283,6 +4509,8 @@ private:
     int m_nMatrixStackDepth[NUM_MATRIX_MODES] = {};
 };
 
+gx2::CGX2Framebuffer* CWiiUShaderAPI::s_pHookFramebuffer = NULL;
+
 // Declared ahead of the device manager, which drives its SetMode().
 static CWiiUShaderAPI g_ShaderAPIWiiU;
 
@@ -2301,10 +4529,33 @@ public:
         info.m_nMaxDXSupportLevel = 90;
     }
 
+    // What CShaderDeviceMgrBase::GetRecommendedConfigurationInfo does when
+    // there is no dxsupport.cfg: refuse a dx level above the adapter's
+    // maximum, otherwise succeed and add nothing. There is no card table to
+    // match a console against, so this backend never reads the file.
+    //
+    // It used to return false. CMaterialSystem::GenerateConfigFromConfigKeyValues
+    // (run by ModInit) treats false as "no config for this card" and returns
+    // before it writes the config's flags, writes the convars, or sets
+    // m_bGeneratedConfig - so the first UpdateConfig compared a
+    // half-generated config against the convars and found differences
+    // (trilinear, anisotropy, AA samples, shadow depth texture) that each
+    // ask for a reload.
     virtual bool GetRecommendedConfigurationInfo(int nAdapter, int nDXLevel,
                                                  KeyValues* pConfiguration) override
     {
-        return false;
+        (void)pConfiguration;
+        MaterialAdapterInfo_t info;
+        GetAdapterInfo(nAdapter, info);
+        if (nDXLevel == 0)
+        {
+            nDXLevel = info.m_nDXSupportLevel;
+        }
+        if (nDXLevel < ABSOLUTE_MINIMUM_DXLEVEL)
+        {
+            nDXLevel = ABSOLUTE_MINIMUM_DXLEVEL;
+        }
+        return nDXLevel <= info.m_nMaxDXSupportLevel;
     }
 
     virtual int GetModeCount(int nAdapter) const override { return 1; }
@@ -2318,8 +4569,12 @@ public:
         // Assign a fresh instance rather than memset: ShaderDisplayMode_t has
         // a constructor that stamps m_nVersion.
         *pInfo = ShaderDisplayMode_t();
-        pInfo->m_nWidth = 1280;
-        pInfo->m_nHeight = 720;
+        // HL2U: the one mode is the back buffer WHBGfx built (1280x720 unless
+        // HL2U_RENDER_HEIGHT says otherwise - include/platform_wiiu.h), so
+        // this agrees with wiiu::getTVSize() and GetBackBufferDimensions().
+        const GX2ColorBuffer* pTV = WHBGfxGetTVColourBuffer();
+        pInfo->m_nWidth = (pTV && pTV->surface.width) ? (int)pTV->surface.width : 1280;
+        pInfo->m_nHeight = (pTV && pTV->surface.height) ? (int)pTV->surface.height : 720;
         pInfo->m_Format = IMAGE_FORMAT_RGBA8888;
         pInfo->m_nRefreshRateNumerator = 60;
         pInfo->m_nRefreshRateDenominator = 1;
@@ -2449,6 +4704,12 @@ public:
     virtual void SetPixelShader(const char* pFileName, int nStaticPshIndex) override
     {
         g_ShadowBuilder.SetPixelShader(pFileName, nStaticPshIndex);
+    }
+    virtual void VertexShaderVertexFormat(unsigned int nFlags, int nTexCoordCount,
+                                          int* pTexCoordDimensions, int nUserDataSize) override
+    {
+        g_ShadowBuilder.VertexShaderVertexFormat(nFlags, nTexCoordCount, pTexCoordDimensions,
+                                                 nUserDataSize);
     }
 };
 
