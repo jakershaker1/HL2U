@@ -576,6 +576,7 @@ namespace gx2
         // On DX9 a shader whose format lacks colour simply does not read it;
         // white is that, expressed in data. A caller that does write colour
         // overwrites this.
+        if ((m_Format & VERTEX_COLOR) == 0)
         {
             unsigned char* p = pBase + VTX_OFFSET_COLOR;
             for (int i = 0; i < nVertexCount; ++i, p += GX2_VERTEX_STRIDE)
@@ -751,7 +752,7 @@ namespace gx2
 
     void CGX2Mesh::ModifyBegin(bool bReadOnly, int nFirstIndex, int nIndexCount, IndexDesc_t& desc)
     {
-        (void)bReadOnly;
+        m_nModifyIndexCount = 0;
         if (!m_bIsDynamic)
         {
             // HL2U: the modified range starts at nFirstIndex, as in the DX8
@@ -764,7 +765,26 @@ namespace gx2
                 m_pLockIndices += nFirstIndex;
             }
         }
-        BuildIndexDesc(desc, nIndexCount >= 0 && nIndexCount <= IndexCount());
+        const int nTotalIndices = IndexCount();
+        const bool bValid = nIndexCount >= 0 && nFirstIndex >= 0 &&
+                            nFirstIndex + nIndexCount <= nTotalIndices;
+        if (!bReadOnly && !m_bIsDynamic && bValid && nIndexCount > 0)
+        {
+            m_nModifyIndexCount = nIndexCount;
+        }
+        BuildIndexDesc(desc, bValid);
+    }
+
+    void CGX2Mesh::ModifyEnd(IndexDesc_t& desc)
+    {
+        (void)desc;
+        if (m_pLockIndices && m_nModifyIndexCount > 0)
+        {
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
+                           m_pLockIndices,
+                           (uint32_t)m_nModifyIndexCount * sizeof(uint16_t));
+        }
+        m_nModifyIndexCount = 0;
     }
 
     void CGX2Mesh::LockMesh(int nVertexCount, int nIndexCount, MeshDesc_t& desc)
@@ -795,7 +815,8 @@ namespace gx2
 
     void CGX2Mesh::ModifyBeginEx(bool bReadOnly, int nFirstVertex, int nVertexCount, int nFirstIndex, int nIndexCount, MeshDesc_t& desc)
     {
-        (void)bReadOnly;
+        m_nModifyVertexCount = 0;
+        m_nModifyIndexCount = 0;
 
         if (!m_bIsDynamic)
         {
@@ -820,10 +841,46 @@ namespace gx2
             }
         }
 
-        BuildVertexDesc((VertexDesc_t&)desc,
-                        nVertexCount >= 0 && nVertexCount <= VertexCount());
-        BuildIndexDesc((IndexDesc_t&)desc,
-                       nIndexCount >= 0 && nIndexCount <= IndexCount());
+        const int nTotalVerts = VertexCount();
+        const int nTotalIndices = IndexCount();
+        const bool bValidVerts = nVertexCount >= 0 && nFirstVertex >= 0 &&
+                                 nFirstVertex + nVertexCount <= nTotalVerts;
+        const bool bValidIndices = nIndexCount >= 0 && nFirstIndex >= 0 &&
+                                   nFirstIndex + nIndexCount <= nTotalIndices;
+
+        if (!bReadOnly && !m_bIsDynamic)
+        {
+            if (bValidVerts && nVertexCount > 0)
+            {
+                m_nModifyVertexCount = nVertexCount;
+            }
+            if (bValidIndices && nIndexCount > 0)
+            {
+                m_nModifyIndexCount = nIndexCount;
+            }
+        }
+
+        BuildVertexDesc((VertexDesc_t&)desc, bValidVerts);
+        BuildIndexDesc((IndexDesc_t&)desc, bValidIndices);
+    }
+
+    void CGX2Mesh::ModifyEnd(MeshDesc_t& desc)
+    {
+        (void)desc;
+        if (m_pLockVertices && m_nModifyVertexCount > 0)
+        {
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
+                           m_pLockVertices,
+                           (uint32_t)m_nModifyVertexCount * GX2_VERTEX_STRIDE);
+        }
+        if (m_pLockIndices && m_nModifyIndexCount > 0)
+        {
+            FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER,
+                           m_pLockIndices,
+                           (uint32_t)m_nModifyIndexCount * sizeof(uint16_t));
+        }
+        m_nModifyVertexCount = 0;
+        m_nModifyIndexCount = 0;
     }
 
     //------------------------------------------------------------------------

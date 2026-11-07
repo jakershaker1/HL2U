@@ -140,8 +140,7 @@ bool IsBreadcrumb(const char* pszMsg) {
     return strstr(pszMsg, "TRACEINIT") || strstr(pszMsg, "HL2U: net") ||
            strstr(pszMsg, "HL2U: gpu") || strstr(pszMsg, "HL2U: watchdog") ||
            strstr(pszMsg, "HL2U: crash") || strstr(pszMsg, "HL2U: rcon") ||
-           strstr(pszMsg, "WARNING") || strstr(pszMsg, "FATAL") ||
-           strstr(pszMsg, "Sys_Error");
+           strstr(pszMsg, "FATAL") || strstr(pszMsg, "Sys_Error");
 }
 
 void SdLogHandler(const char* pszMsg) {
@@ -169,12 +168,14 @@ void SdLogHandler(const char* pszMsg) {
         }
         ++g_nLogLinesSinceFlush;
         ++g_nLogLinesSinceSync;
-        if (IsBreadcrumb(szLine) || g_nLogLinesSinceSync >= kLinesPerSync ||
-            OSTicksToMilliseconds(OSGetTime() - g_LogLastSync) >= 1000) {
+        const OSTime now = OSGetTime();
+        if (IsBreadcrumb(szLine) || g_nLogLinesSinceSync >= kLinesPerSync) {
             LogFileSyncLocked();
-        } else if (g_nLogLinesSinceFlush >= kLinesPerFlush) {
+        } else if (g_nLogLinesSinceFlush >= kLinesPerFlush ||
+                   OSTicksToMilliseconds(now - g_LogLastSync) >= 1000) {
             fflush(g_pLogFile);
             g_nLogLinesSinceFlush = 0;
+            g_LogLastSync = now;
         }
     }
     UnlockLog(&g_LogFileMutex, bLocked);

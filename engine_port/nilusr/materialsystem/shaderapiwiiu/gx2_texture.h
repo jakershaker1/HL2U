@@ -136,6 +136,11 @@ namespace gx2
                                 const void* pData, uint32_t nDataSize,
                                 uint32_t nFace = 0);
 
+        // Batch multiple mip-level uploads of a tiled texture into a single
+        // GPU invalidate + context restore + GX2DrawDone synchronization.
+        void BeginBatchUpload();
+        void EndBatchUpload();
+
         // Blit a sub-rectangle into mip level 0. This is how vgui fills a font
         // page: the page is allocated once and each glyph is written into it
         // as it is rasterised, so a no-op here leaves the page holding
@@ -246,12 +251,19 @@ namespace gx2
         // A level of a tiled block-compressed texture, via GX2CopySurface.
         void UploadTiledLevel(GX2Texture* pTexture, uint32_t nLevel, uint32_t nSlice,
                               const void* pData, uint32_t nDataSize);
+        void FlushBatchUpload();
 
         // Puts a built texture (and its target structs) into a slot.
         TextureHandle Register(int nSlot, GX2Texture* pTexture,
                                GX2ColorBuffer* pColorBuffer, GX2DepthBuffer* pDepthBuffer);
 
         uint32_t m_nRenderTargetBytes;
+
+        static const int MAX_BATCH_STAGING = 32;
+        bool m_bBatchUpload;
+        GX2Texture* m_pBatchTexture;
+        void* m_BatchStaging[MAX_BATCH_STAGING];
+        int m_nBatchStagingCount;
     };
 
 }  // namespace gx2

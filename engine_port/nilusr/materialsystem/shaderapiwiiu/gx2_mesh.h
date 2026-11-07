@@ -155,7 +155,7 @@ namespace gx2
         virtual bool Lock(int nMaxIndexCount, bool bAppend, IndexDesc_t& desc) override;
         virtual void Unlock(int nWrittenIndexCount, IndexDesc_t& desc) override;
         virtual void ModifyBegin(bool bReadOnly, int nFirstIndex, int nIndexCount, IndexDesc_t& desc) override;
-        virtual void ModifyEnd(IndexDesc_t& desc) override {}
+        virtual void ModifyEnd(IndexDesc_t& desc) override;
         virtual void Spew(int nIndexCount, const IndexDesc_t& desc) override {}
         virtual void ValidateData(int nIndexCount, const IndexDesc_t& desc) override {}
 
@@ -169,7 +169,7 @@ namespace gx2
         virtual void ValidateData(int nVertexCount, int nIndexCount, const MeshDesc_t& desc) override {}
         virtual void LockMesh(int nVertexCount, int nIndexCount, MeshDesc_t& desc) override;
         virtual void ModifyBegin(int nFirstVertex, int nVertexCount, int nFirstIndex, int nIndexCount, MeshDesc_t& desc) override;
-        virtual void ModifyEnd(MeshDesc_t& desc) override {}
+        virtual void ModifyEnd(MeshDesc_t& desc) override;
         virtual void UnlockMesh(int nVertexCount, int nIndexCount, MeshDesc_t& desc) override;
         virtual void ModifyBeginEx(bool bReadOnly, int nFirstVertex, int nVertexCount, int nFirstIndex, int nIndexCount, MeshDesc_t& desc) override;
         virtual void SetFlexMesh(IMesh* pMesh, int nVertexOffset) override {}
@@ -251,6 +251,8 @@ namespace gx2
         // Highwater marks from the most recent successful lock.
         int m_nLockedVertexCount;
         int m_nLockedIndexCount;
+        int m_nModifyVertexCount;
+        int m_nModifyIndexCount;
 
         // What Unlock actually committed, and what the pending Draw() asked
         // for. Kept apart from the lock counts because a pass renders after
@@ -342,13 +344,24 @@ namespace gx2
         // terms. Zero means the next lock starts a fresh page.
         uint32_t RemainingVertices() const
         {
-            return (m_nVertexBump < m_nFrameVertexCapacity)
-                       ? (m_nFrameVertexCapacity - m_nVertexBump) : 0u;
+            uint32_t nPageCap = m_nFrameVertexCapacity;
+            if (m_bIsDynamic && m_pVertexChains &&
+                m_nVertexPage < m_pVertexChains[m_nFrameSlice].m_nPages)
+            {
+                nPageCap = m_pVertexChains[m_nFrameSlice].m_Pages[m_nVertexPage].m_nCapacity;
+            }
+            const uint32_t nLeft = (m_nVertexBump < nPageCap) ? (nPageCap - m_nVertexBump) : 0u;
+            return nLeft < m_nFrameVertexCapacity ? nLeft : m_nFrameVertexCapacity;
         }
 
         uint32_t RemainingIndices() const
         {
-            const uint32_t nPage = m_nFrameIndexCapacity * INDEX_PAGE_LOCKS;
+            uint32_t nPage = m_nFrameIndexCapacity * INDEX_PAGE_LOCKS;
+            if (m_bIsDynamic && m_pIndexChains &&
+                m_nIndexPage < m_pIndexChains[m_nFrameSlice].m_nPages)
+            {
+                nPage = m_pIndexChains[m_nFrameSlice].m_Pages[m_nIndexPage].m_nCapacity;
+            }
             const uint32_t nLeft = (m_nIndexBump < nPage) ? (nPage - m_nIndexBump) : 0u;
             return nLeft < m_nFrameIndexCapacity ? nLeft : m_nFrameIndexCapacity;
         }

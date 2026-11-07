@@ -200,18 +200,21 @@ void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible )
         s_bLogged = true;
         Msg( "HL2U: drc: panel object %s\n", pPanel ? "found" : "NOT found (fade vars left alone)" );
     }
-    static const char *const s_pszFadeVars[] = { "Alpha", "SelectionAlpha" };
+    static KeyValues *const s_pFadeKVs[2] = {
+        new KeyValues( "Alpha" ),
+        new KeyValues( "SelectionAlpha" )
+    };
+    static const char *const s_pszFadeVars[2] = { "Alpha", "SelectionAlpha" };
     float flSaved[2] = { 0.0f, 0.0f };
     if ( pPanel )
     {
         for ( int i = 0; i < 2; ++i )
         {
-            KeyValues *kv = new KeyValues( s_pszFadeVars[i] );
+            KeyValues *kv = s_pFadeKVs[i];
             if ( pPanel->RequestInfo( kv ) )
                 flSaved[i] = kv->GetFloat( s_pszFadeVars[i] );
             kv->SetFloat( s_pszFadeVars[i], 255.0f );
             pPanel->SetInfo( kv );
-            kv->deleteThis();
         }
     }
 
@@ -221,10 +224,9 @@ void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible )
     {
         for ( int i = 0; i < 2; ++i )
         {
-            KeyValues *kv = new KeyValues( s_pszFadeVars[i] );
+            KeyValues *kv = s_pFadeKVs[i];
             kv->SetFloat( s_pszFadeVars[i], flSaved[i] );
             pPanel->SetInfo( kv );
-            kv->deleteThis();
         }
     }
     vgui::ipanel()->SetVisible( panel, bWasVisible );

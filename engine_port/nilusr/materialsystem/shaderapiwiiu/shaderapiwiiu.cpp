@@ -718,6 +718,7 @@ public:
         WHBGfxFinishRender();
         gx2::GpuDebugAfterSwap();
         WHBGfxBeginRender();
+        InvalidateHardwareConstants();
     }
     virtual void SetHardwareGammaRamp(float fGamma, float fGammaTVRangeMin,
                                       float fGammaTVRangeMax, float fGammaTVExponent,
@@ -758,6 +759,7 @@ public:
         }
         s_pHookFramebuffer = m_pFramebuffer;
         gx2::g_pfnRestoreAfterGX2Op = &RestoreAfterGX2Op;
+        InvalidateHardwareConstants();
 
 #if HL2U_GPU_DEBUG
         RunGpuSelfTestOnce();
@@ -767,13 +769,7 @@ public:
 
     // gx2::g_pfnRestoreAfterGX2Op.
     static gx2::CGX2Framebuffer* s_pHookFramebuffer;
-    static void RestoreAfterGX2Op()
-    {
-        if (s_pHookFramebuffer)
-        {
-            s_pHookFramebuffer->RestoreAfterInternalOp();
-        }
-    }
+    static void RestoreAfterGX2Op();
 
     virtual void ChangeVideoMode(const ShaderDeviceInfo_t& info) override {}
     virtual char* GetDisplayDeviceName() override { return m_szDisplayName; }
@@ -1120,6 +1116,12 @@ public:
         CommitCameraPosition();
         CommitFog();
         CommitLights();
+        m_bMatrixDirty[MATERIAL_MODEL] = false;
+        m_bMatrixDirty[MATERIAL_VIEW] = false;
+        m_bMatrixDirty[MATERIAL_PROJECTION] = false;
+        m_bFogDirty = false;
+        m_bLightsDirty = false;
+        m_bForceConstantUpload = false;
         FlushConstants();
 
         static bool s_bLoggedFirstSubmit = false;
@@ -1176,42 +1178,44 @@ public:
     virtual void SetVertexShaderConstant(int var, float const* pVec, int numConst,
                                          bool bForce) override
     {
-        (void)bForce;
         if (!pVec || var < 0 || numConst <= 0 || var + numConst > MAX_SHADER_CONSTANTS)
         {
             return;
         }
 
-        memcpy(&m_VertexShaderConstants[var][0], pVec, numConst * 4 * sizeof(float));
-
-        if (var < m_nVSConstDirtyMin)
+        const bool bForceUpload = bForce || m_bForceConstantUpload;
+        for (int i = 0; i < numConst; ++i)
         {
-            m_nVSConstDirtyMin = var;
-        }
-        if (var + numConst - 1 > m_nVSConstDirtyMax)
-        {
-            m_nVSConstDirtyMax = var + numConst - 1;
+            const int reg = var + i;
+            const float* pSrc = pVec + i * 4;
+            if (bForceUpload ||
+                memcmp(&m_VertexShaderConstants[reg][0], pSrc, 4 * sizeof(float)) != 0)
+            {
+                memcpy(&m_VertexShaderConstants[reg][0], pSrc, 4 * sizeof(float));
+                m_VSConstDirtyMask[reg >> 5] |= (1u << (reg & 31));
+            }
         }
     }
 
     virtual void SetPixelShaderConstant(int var, float const* pVec, int numConst,
                                         bool bForce) override
     {
-        (void)bForce;
         if (!pVec || var < 0 || numConst <= 0 || var + numConst > MAX_SHADER_CONSTANTS)
         {
             return;
         }
 
-        memcpy(&m_PixelShaderConstants[var][0], pVec, numConst * 4 * sizeof(float));
-
-        if (var < m_nPSConstDirtyMin)
+        const bool bForceUpload = bForce || m_bForceConstantUpload;
+        for (int i = 0; i < numConst; ++i)
         {
-            m_nPSConstDirtyMin = var;
-        }
-        if (var + numConst - 1 > m_nPSConstDirtyMax)
-        {
-            m_nPSConstDirtyMax = var + numConst - 1;
+            const int reg = var + i;
+            const float* pSrc = pVec + i * 4;
+            if (bForceUpload ||
+                memcmp(&m_PixelShaderConstants[reg][0], pSrc, 4 * sizeof(float)) != 0)
+            {
+                memcpy(&m_PixelShaderConstants[reg][0], pSrc, 4 * sizeof(float));
+                m_PSConstDirtyMask[reg >> 5] |= (1u << (reg & 31));
+            }
         }
     }
 
@@ -1232,6 +1236,7 @@ public:
     virtual void LoadIdentity() override
     {
         MatrixSetIdentity(m_Matrices[m_MatrixMode]);
+        m_bMatrixDirty[m_MatrixMode] = true;
     }
 
     virtual void LoadMatrix(float* m) override
@@ -1239,6 +1244,7 @@ public:
         if (m)
         {
             memcpy(m_Matrices[m_MatrixMode].Base(), m, 16 * sizeof(float));
+            m_bMatrixDirty[m_MatrixMode] = true;
         }
     }
 
@@ -1252,6 +1258,7 @@ public:
         memcpy(rhs.Base(), m, 16 * sizeof(float));
         MatrixMultiply(m_Matrices[m_MatrixMode], rhs, result);
         m_Matrices[m_MatrixMode] = result;
+        m_bMatrixDirty[m_MatrixMode] = true;
     }
 
     virtual void MultMatrixLocal(float* m) override
@@ -1264,6 +1271,7 @@ public:
         memcpy(lhs.Base(), m, 16 * sizeof(float));
         MatrixMultiply(lhs, m_Matrices[m_MatrixMode], result);
         m_Matrices[m_MatrixMode] = result;
+        m_bMatrixDirty[m_MatrixMode] = true;
     }
 
     virtual void GetMatrix(MaterialMatrixMode_t matrixMode, float* dst) override
@@ -1294,6 +1302,7 @@ public:
             return;
         }
         m_Matrices[m_MatrixMode] = m_MatrixStack[m_MatrixMode][--nDepth];
+        m_bMatrixDirty[m_MatrixMode] = true;
     }
 
     //--------------------------------------------------------------------------
@@ -2344,13 +2353,18 @@ public:
             return;
         }
         m_Lights[nLight] = desc;
+        m_bLightsDirty = true;
     }
 
     virtual void DisableAllLocalLights() override
     {
         for (int i = 0; i < MAX_DYNAMIC_LIGHTS; ++i)
         {
-            m_Lights[i].m_Type = MATERIAL_LIGHT_DISABLE;
+            if (m_Lights[i].m_Type != MATERIAL_LIGHT_DISABLE)
+            {
+                m_Lights[i].m_Type = MATERIAL_LIGHT_DISABLE;
+                m_bLightsDirty = true;
+            }
         }
     }
 
@@ -2385,6 +2399,11 @@ private:
     //--------------------------------------------------------------------------
     void CommitLights()
     {
+        if (!m_bLightsDirty && !m_bForceConstantUpload)
+        {
+            return;
+        }
+
         for (int i = 0; i < MAX_DYNAMIC_LIGHTS; ++i)
         {
             const LightDesc_t& desc = m_Lights[i];
@@ -2500,6 +2519,7 @@ public:
             VMatrix m;
             m.Init(*(const matrix3x4_t*)pMatrix);
             MatrixTranspose(m, m_Matrices[MATERIAL_MODEL]);
+            m_bMatrixDirty[MATERIAL_MODEL] = true;
         }
     }
 
@@ -2908,6 +2928,7 @@ public:
             pszHow = "blit";
             bDone = m_pFramebuffer->Blit(src, sx, sy, sw, sh, pDst->m_pColorBuffer,
                                          dx, dy, dw, dh);
+            InvalidateHardwareConstants();
         }
 
         static int s_nLogged = 0;
@@ -2947,6 +2968,7 @@ public:
                              pDstRect ? pDstRect->width : (int)pDst->surface.width,
                              pDstRect ? pDstRect->height : (int)pDst->surface.height,
                              pSrc->m_pTexture->compMap);
+        InvalidateHardwareConstants();
     }
 
     virtual void SetFullScreenTextureHandle(ShaderAPITextureHandle_t h) override
@@ -2976,6 +2998,7 @@ public:
     //--------------------------------------------------------------------------
     virtual void BeginFrame() override
     {
+        InvalidateHardwareConstants();
         if (m_pFramebuffer)
         {
             m_pFramebuffer->BeginFrame();
@@ -4159,24 +4182,35 @@ private:
     // shaders were authored to match, so the C++ side hands over rows.
     void CommitViewProjection()
     {
-        VMatrix modelView, modelViewProj, transposed;
-        MatrixMultiply(m_Matrices[MATERIAL_MODEL], m_Matrices[MATERIAL_VIEW], modelView);
-        MatrixMultiply(modelView, m_Matrices[MATERIAL_PROJECTION], modelViewProj);
+        const bool bViewOrProjDirty =
+            m_bMatrixDirty[MATERIAL_VIEW] || m_bMatrixDirty[MATERIAL_PROJECTION] ||
+            m_bForceConstantUpload;
+        const bool bModelDirty =
+            m_bMatrixDirty[MATERIAL_MODEL] || bViewOrProjDirty;
+
+        if (!bModelDirty)
+        {
+            return;
+        }
+
+        if (bViewOrProjDirty)
+        {
+            MatrixMultiply(m_Matrices[MATERIAL_VIEW], m_Matrices[MATERIAL_PROJECTION],
+                           m_CachedViewProj);
+            VMatrix viewProjT;
+            MatrixTranspose(m_CachedViewProj, viewProjT);
+            SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ, viewProjT.Base(), 4,
+                                    m_bForceConstantUpload);
+        }
+
+        VMatrix modelViewProj, transposed;
+        MatrixMultiply(m_Matrices[MATERIAL_MODEL], m_CachedViewProj, modelViewProj);
         MatrixTranspose(modelViewProj, transposed);
 
         // Explicit final argument: the override does not inherit the
         // interface's default parameters.
-        SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ, transposed.Base(), 4, false);
-
-        // View-projection on its own, for shaders whose vertices are already in
-        // world space by the time they reach it. A skinned vertex is: its bone
-        // matrix carried it there, so applying the model transform again would
-        // place it twice.
-        VMatrix viewProj, viewProjT;
-        MatrixMultiply(m_Matrices[MATERIAL_VIEW], m_Matrices[MATERIAL_PROJECTION],
-                       viewProj);
-        MatrixTranspose(viewProj, viewProjT);
-        SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ, viewProjT.Base(), 4, false);
+        SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ, transposed.Base(), 4,
+                                m_bForceConstantUpload);
     }
 
     //--------------------------------------------------------------------------
@@ -4204,14 +4238,22 @@ private:
     // layout actually stored.
     void CommitCameraPosition()
     {
+        if (!m_bMatrixDirty[MATERIAL_VIEW] && !m_bFogDirty && !m_bForceConstantUpload)
+        {
+            return;
+        }
         float pos[4];
         GetWorldSpaceCameraPosition(pos);
         pos[3] = m_flFogZ;  // waterheight
-        SetVertexShaderConstant(VERTEX_SHADER_CAMERA_POS, pos, 1, false);
+        SetVertexShaderConstant(VERTEX_SHADER_CAMERA_POS, pos, 1, m_bForceConstantUpload);
     }
 
     void CommitModelMatrix()
     {
+        if (!m_bMatrixDirty[MATERIAL_MODEL] && !m_bForceConstantUpload)
+        {
+            return;
+        }
         // This used to return early while m_nNumBoneWeights was non-zero,
         // because the bone table started at VERTEX_SHADER_MODEL and writing
         // here would have overwritten bone zero. The bone table has its own
@@ -4229,7 +4271,8 @@ private:
         // bounded to one model rather than to the rest of the frame.
         VMatrix transposed;
         MatrixTranspose(m_Matrices[MATERIAL_MODEL], transposed);
-        SetVertexShaderConstant(VERTEX_SHADER_MODEL, transposed.Base(), 3, false);
+        SetVertexShaderConstant(VERTEX_SHADER_MODEL, transposed.Base(), 3,
+                                m_bForceConstantUpload);
     }
 
     //--------------------------------------------------------------------------
@@ -4312,27 +4355,90 @@ private:
         }
     }
 
-    void FlushConstants()
+    static void FlushDirtyUniformRuns(uint32_t dirtyMask[8],
+                                      const float constants[][4],
+                                      bool bVertexStage)
     {
-        if (m_nVSConstDirtyMin <= m_nVSConstDirtyMax)
+        int nRunStart = -1;
+        for (int w = 0; w < 8; ++w)
         {
-            const int nCount = m_nVSConstDirtyMax - m_nVSConstDirtyMin + 1;
-            GX2SetVertexUniformReg(gx2::UniformRegOffset(m_nVSConstDirtyMin),
-                                   gx2::UniformRegCount(nCount),
-                                   &m_VertexShaderConstants[m_nVSConstDirtyMin][0]);
-            m_nVSConstDirtyMin = MAX_SHADER_CONSTANTS;
-            m_nVSConstDirtyMax = -1;
+            uint32_t bits = dirtyMask[w];
+            dirtyMask[w] = 0;
+            if (bits == 0)
+            {
+                if (nRunStart >= 0)
+                {
+                    const int nRunEnd = w * 32;
+                    const int nCount = nRunEnd - nRunStart;
+                    if (bVertexStage)
+                    {
+                        GX2SetVertexUniformReg(gx2::UniformRegOffset(nRunStart),
+                                               gx2::UniformRegCount(nCount),
+                                               &constants[nRunStart][0]);
+                    }
+                    else
+                    {
+                        GX2SetPixelUniformReg(gx2::UniformRegOffset(nRunStart),
+                                              gx2::UniformRegCount(nCount),
+                                              &constants[nRunStart][0]);
+                    }
+                    nRunStart = -1;
+                }
+                continue;
+            }
+
+            for (int b = 0; b < 32; ++b)
+            {
+                const int reg = w * 32 + b;
+                if (bits & (1u << b))
+                {
+                    if (nRunStart < 0)
+                    {
+                        nRunStart = reg;
+                    }
+                }
+                else if (nRunStart >= 0)
+                {
+                    const int nCount = reg - nRunStart;
+                    if (bVertexStage)
+                    {
+                        GX2SetVertexUniformReg(gx2::UniformRegOffset(nRunStart),
+                                               gx2::UniformRegCount(nCount),
+                                               &constants[nRunStart][0]);
+                    }
+                    else
+                    {
+                        GX2SetPixelUniformReg(gx2::UniformRegOffset(nRunStart),
+                                              gx2::UniformRegCount(nCount),
+                                              &constants[nRunStart][0]);
+                    }
+                    nRunStart = -1;
+                }
+            }
         }
 
-        if (m_nPSConstDirtyMin <= m_nPSConstDirtyMax)
+        if (nRunStart >= 0)
         {
-            const int nCount = m_nPSConstDirtyMax - m_nPSConstDirtyMin + 1;
-            GX2SetPixelUniformReg(gx2::UniformRegOffset(m_nPSConstDirtyMin),
-                                  gx2::UniformRegCount(nCount),
-                                  &m_PixelShaderConstants[m_nPSConstDirtyMin][0]);
-            m_nPSConstDirtyMin = MAX_SHADER_CONSTANTS;
-            m_nPSConstDirtyMax = -1;
+            const int nCount = MAX_SHADER_CONSTANTS - nRunStart;
+            if (bVertexStage)
+            {
+                GX2SetVertexUniformReg(gx2::UniformRegOffset(nRunStart),
+                                       gx2::UniformRegCount(nCount),
+                                       &constants[nRunStart][0]);
+            }
+            else
+            {
+                GX2SetPixelUniformReg(gx2::UniformRegOffset(nRunStart),
+                                      gx2::UniformRegCount(nCount),
+                                      &constants[nRunStart][0]);
+            }
         }
+    }
+
+    void FlushConstants()
+    {
+        FlushDirtyUniformRuns(m_VSConstDirtyMask, m_VertexShaderConstants, true);
+        FlushDirtyUniformRuns(m_PSConstDirtyMask, m_PixelShaderConstants, false);
     }
 
     //--------------------------------------------------------------------------
@@ -4493,14 +4599,31 @@ private:
 
     float m_VertexShaderConstants[MAX_SHADER_CONSTANTS][4] = {};
     float m_PixelShaderConstants[MAX_SHADER_CONSTANTS][4] = {};
-    int m_nVSConstDirtyMin = MAX_SHADER_CONSTANTS;
-    int m_nVSConstDirtyMax = -1;
-    int m_nPSConstDirtyMin = MAX_SHADER_CONSTANTS;
-    int m_nPSConstDirtyMax = -1;
+    uint32_t m_VSConstDirtyMask[8] = {};
+    uint32_t m_PSConstDirtyMask[8] = {};
 
     MaterialMatrixMode_t m_MatrixMode = MATERIAL_MODEL;
     bool m_bMatricesInitialised = false;
     VMatrix m_Matrices[NUM_MATRIX_MODES];
+    VMatrix m_CachedViewProj;
+    bool m_bMatrixDirty[NUM_MATRIX_MODES] = { true, true, true, true, true, true, true, true, true, true };
+    bool m_bFogDirty = true;
+    bool m_bLightsDirty = true;
+    bool m_bForceConstantUpload = true;
+
+    // Marks cached uniform state dirty when an external GX2 helper (such as
+    // CGX2Framebuffer::Blit or GX2CopySurface) modifies GX2 uniform registers
+    // or context state behind CWiiUShaderAPI's back.
+    void InvalidateHardwareConstants()
+    {
+        for (int i = 0; i < NUM_MATRIX_MODES; ++i)
+        {
+            m_bMatrixDirty[i] = true;
+        }
+        m_bFogDirty = true;
+        m_bLightsDirty = true;
+        m_bForceConstantUpload = true;
+    }
 
     // One level of push/pop per mode is all the material system uses at this
     // stage; deeper nesting logs rather than corrupting the stack silently.
@@ -4513,6 +4636,15 @@ gx2::CGX2Framebuffer* CWiiUShaderAPI::s_pHookFramebuffer = NULL;
 
 // Declared ahead of the device manager, which drives its SetMode().
 static CWiiUShaderAPI g_ShaderAPIWiiU;
+
+void CWiiUShaderAPI::RestoreAfterGX2Op()
+{
+    if (s_pHookFramebuffer)
+    {
+        s_pHookFramebuffer->RestoreAfterInternalOp();
+    }
+    g_ShaderAPIWiiU.InvalidateHardwareConstants();
+}
 
 class CShaderDeviceMgrWiiU : public CShaderDeviceMgrWiiUStubs
 {

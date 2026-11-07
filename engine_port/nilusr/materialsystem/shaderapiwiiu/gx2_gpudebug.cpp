@@ -14,10 +14,24 @@
 
 #include <string.h>
 
+#include "tier0/icommandline.h"
+
 namespace gx2
 {
     namespace
     {
+        bool IsPerDrawCheckEnabled()
+        {
+            static int s_nEnabled = -1;
+            if (s_nEnabled < 0)
+            {
+                const bool bForce = CommandLine()->FindParm("-hl2u_gputest") != 0;
+                const bool bOff = CommandLine()->FindParm("-hl2u_nogputest") != 0;
+                s_nEnabled = (!bOff && (bForce || HL2U_GPU_SELFTEST_DEFAULT)) ? 1 : 0;
+            }
+            return s_nEnabled != 0;
+        }
+
         // Frames (Presents) whose every draw is checked, and frames that get a
         // line each even when all is well.
         const uint32_t kDrawCheckFrames = 90;
@@ -92,7 +106,7 @@ namespace gx2
     void GpuDebugSetContext(const char* pszMaterial, uint32_t nProgramHash,
                             int nStaticIndex, int nSnapshot)
     {
-        if (s_nFrame >= kDrawCheckFrames || s_bStuck)
+        if (!IsPerDrawCheckEnabled() || s_nFrame >= kDrawCheckFrames || s_bStuck)
         {
             return;
         }
@@ -107,7 +121,7 @@ namespace gx2
     {
         ++s_nDrawsThisFrame;
         ++s_nDrawsTotal;
-        if (s_nFrame >= kDrawCheckFrames || s_bStuck)
+        if (!IsPerDrawCheckEnabled() || s_nFrame >= kDrawCheckFrames || s_bStuck)
         {
             return;
         }

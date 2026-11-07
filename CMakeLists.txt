@@ -14,6 +14,10 @@ set(CMAKE_DEPENDS_USE_COMPILER FALSE)
 
 project(HL2U)
 
+option(HL2U_CEMU_WORKAROUNDS
+       "Enable GCC codegen workarounds (-fno-gcse, etc.) for Cemu JIT bugs; set OFF for real Wii U hardware"
+       ON)
+
 # HL2U: keep GCC from holding a compare result across a call.
 #
 # Cemu's PPC recompiler (2.5 and 2.6) loses a volatile CR field that is set in
@@ -29,7 +33,7 @@ project(HL2U)
 #
 # Here, before add_subdirectory, so that every target is compiled with them:
 # the vendored engine, both game modules, IVP, and the port's own sources.
-if(WIIU_BUILD)
+if(WIIU_BUILD AND HL2U_CEMU_WORKAROUNDS)
     add_compile_options(-fno-gcse -fno-cse-follow-jumps)
 endif()
 
@@ -46,7 +50,7 @@ endif()
 # to 0; the -attribute twin is the same hazard for nonnull/returns_nonnull
 # paths and is turned off with it. Real hardware does not need either, and
 # the generated code only loses the trap on a path that is undefined anyway.
-if(WIIU_BUILD)
+if(WIIU_BUILD AND HL2U_CEMU_WORKAROUNDS)
     add_compile_options(-fno-isolate-erroneous-paths-dereference
                         -fno-isolate-erroneous-paths-attribute)
 endif()

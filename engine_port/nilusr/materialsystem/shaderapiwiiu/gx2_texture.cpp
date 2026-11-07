@@ -845,6 +845,69 @@ namespace gx2
         FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, pDst, nDstSize);
     }
 
+    void CGX2TextureManager::BeginBatchUpload()
+    {
+        if (m_bBatchUpload)
+        {
+            FlushBatchUpload();
+        }
+        m_bBatchUpload = true;
+    }
+
+    void CGX2TextureManager::EndBatchUpload()
+    {
+        if (m_bBatchUpload)
+        {
+            FlushBatchUpload();
+            m_bBatchUpload = false;
+        }
+    }
+
+    void CGX2TextureManager::FlushBatchUpload()
+    {
+        if (m_nBatchStagingCount <= 0)
+        {
+            m_pBatchTexture = NULL;
+            return;
+        }
+
+        if (m_pBatchTexture)
+        {
+            GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE,
+                          m_pBatchTexture->surface.image,
+                          m_pBatchTexture->surface.imageSize);
+            if (m_pBatchTexture->surface.mipmaps)
+            {
+                GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE,
+                              m_pBatchTexture->surface.mipmaps,
+                              m_pBatchTexture->surface.mipmapSize);
+            }
+        }
+
+        if (g_pfnRestoreAfterGX2Op)
+        {
+            g_pfnRestoreAfterGX2Op();
+        }
+
+        if (!GX2DrawDone())
+        {
+            static int s_nLogged = 0;
+            if (s_nLogged++ < 4)
+            {
+                WHBLogPrintf("HL2U: gpu: batched tiling upload (%d levels) did not retire",
+                             m_nBatchStagingCount);
+            }
+        }
+
+        for (int i = 0; i < m_nBatchStagingCount; ++i)
+        {
+            free(m_BatchStaging[i]);
+            m_BatchStaging[i] = NULL;
+        }
+        m_nBatchStagingCount = 0;
+        m_pBatchTexture = NULL;
+    }
+
     //------------------------------------------------------------------------
     // One level of a tiled (block-compressed) texture: the data is copied
     // into a linear staging surface of that level's size, and the GPU tiles
@@ -889,10 +952,27 @@ namespace gx2
         CopyLevelIntoSurface(static_cast<uint8_t*>(staging.image), staging, pData, nDataSize);
         FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_TEXTURE, staging.image, staging.imageSize);
 
+        if (m_bBatchUpload)
+        {
+            if ((m_pBatchTexture && m_pBatchTexture != pTexture) ||
+                m_nBatchStagingCount >= MAX_BATCH_STAGING)
+            {
+                FlushBatchUpload();
+            }
+            m_pBatchTexture = pTexture;
+            m_BatchStaging[m_nBatchStagingCount++] = staging.image;
+            GX2CopySurface(&staging, 0, 0, &pTexture->surface, nLevel, nSlice);
+            GpuDebugAfterDraw("tile-upload", (uint32_t)staging.format, staging.width);
+            return;
+        }
+
         GX2CopySurface(&staging, 0, 0, &pTexture->surface, nLevel, nSlice);
-        GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, pTexture->surface.image,
-                      pTexture->surface.imageSize);
-        if (pTexture->surface.mipmaps)
+        if (nLevel == 0 || !pTexture->surface.mipmaps)
+        {
+            GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, pTexture->surface.image,
+                          pTexture->surface.imageSize);
+        }
+        else
         {
             GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, pTexture->surface.mipmaps,
                           pTexture->surface.mipmapSize);

@@ -40,7 +40,7 @@
 // On for the hardware run that validates the read-port fix; set this to 0
 // afterwards so normal runs are quiet and only "gputest" runs it.
 #ifndef HL2U_GPU_SELFTEST_DEFAULT
-#define HL2U_GPU_SELFTEST_DEFAULT 1
+#define HL2U_GPU_SELFTEST_DEFAULT 0
 #endif
 
 namespace gx2
