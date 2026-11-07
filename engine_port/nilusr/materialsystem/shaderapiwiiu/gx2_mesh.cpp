@@ -141,6 +141,8 @@ namespace gx2
           m_nIndexBump(0),
           m_pLockVertices(NULL),
           m_pLockIndices(NULL),
+          m_nModifyVertexCount(0),
+          m_nModifyIndexCount(0),
           m_pDrawVertices(NULL),
           m_pDrawIndices(NULL),
           m_nDrawVertexCount(0)
@@ -576,12 +578,11 @@ namespace gx2
         // On DX9 a shader whose format lacks colour simply does not read it;
         // white is that, expressed in data. A caller that does write colour
         // overwrites this.
-        if ((m_Format & VERTEX_COLOR) == 0)
         {
             unsigned char* p = pBase + VTX_OFFSET_COLOR;
             for (int i = 0; i < nVertexCount; ++i, p += GX2_VERTEX_STRIDE)
             {
-                memset(p, 0xFF, 4);
+                *reinterpret_cast<uint32_t*>(p) = 0xFFFFFFFFu;
             }
         }
 

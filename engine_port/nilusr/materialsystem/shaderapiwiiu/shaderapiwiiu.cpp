@@ -499,6 +499,7 @@ public:
         {
             m_pFramebuffer->Clear(bWholeColor, bWholeDepth && bClearDepth,
                                   bWholeDepth && bClearStencil);
+            InvalidateHardwareConstants();
         }
         if (bRectColor || bRectDepth)
         {
@@ -507,6 +508,7 @@ public:
             m_pFramebuffer->ClearRect(vx, vy, vw, vh, bRectColor, bRectColor,
                                       bRectDepth && bClearDepth, bRectDepth && bClearStencil,
                                       color, 1.0f, 0);
+            InvalidateHardwareConstants();
         }
     }
 
@@ -559,6 +561,7 @@ public:
         m_pFramebuffer->ClearRect(xmin, ymin, xmax - xmin, ymax - ymin,
                                   false, false, false, true, kNoColor, 1.0f,
                                   (uint8_t)(value & 0xFF));
+        InvalidateHardwareConstants();
     }
 
     //--------------------------------------------------------------------------
@@ -1911,6 +1914,7 @@ public:
                                            gx2::MapImageFormat(pVTF->Format()).m_nCompMap);
 
         const int nMipCount = pVTF->MipCount();
+        m_pTextureManager->BeginBatchUpload();
         for (int iFace = 0; iFace < nFaceCount; ++iFace)
         {
             for (int iMip = 0; iMip < nMipCount; ++iMip)
@@ -1931,6 +1935,7 @@ public:
                                                       (uint32_t)iFace);
             }
         }
+        m_pTextureManager->EndBatchUpload();
     }
 
     virtual void TexImage2D(int level, int cubeFaceID, ImageFormat dstFormat, int zOffset,
@@ -2014,7 +2019,11 @@ public:
     //--------------------------------------------------------------------------
     virtual void SceneFogMode(MaterialFogMode_t fogMode) override
     {
-        m_FogMode = fogMode;
+        if (m_FogMode != fogMode)
+        {
+            m_FogMode = fogMode;
+            m_bFogDirty = true;
+        }
     }
 
     virtual void FogMaxDensity(float flMaxDensity) override
@@ -2051,9 +2060,16 @@ public:
     virtual void SceneFogColor3ub(unsigned char r, unsigned char g,
                                   unsigned char b) override
     {
-        m_flFogColor[0] = (float)r / 255.0f;
-        m_flFogColor[1] = (float)g / 255.0f;
-        m_flFogColor[2] = (float)b / 255.0f;
+        const float fr = (float)r / 255.0f;
+        const float fg = (float)g / 255.0f;
+        const float fb = (float)b / 255.0f;
+        if (m_flFogColor[0] != fr || m_flFogColor[1] != fg || m_flFogColor[2] != fb)
+        {
+            m_flFogColor[0] = fr;
+            m_flFogColor[1] = fg;
+            m_flFogColor[2] = fb;
+            m_bFogDirty = true;
+        }
     }
 
     virtual void GetSceneFogColor(unsigned char* rgb) override
@@ -2068,9 +2084,30 @@ public:
         }
     }
 
-    virtual void FogStart(float flStart) override { m_flFogStart = flStart; }
-    virtual void FogEnd(float flEnd) override { m_flFogEnd = flEnd; }
-    virtual void SetFogZ(float flFogZ) override { m_flFogZ = flFogZ; }
+    virtual void FogStart(float flStart) override
+    {
+        if (m_flFogStart != flStart)
+        {
+            m_flFogStart = flStart;
+            m_bFogDirty = true;
+        }
+    }
+    virtual void FogEnd(float flEnd) override
+    {
+        if (m_flFogEnd != flEnd)
+        {
+            m_flFogEnd = flEnd;
+            m_bFogDirty = true;
+        }
+    }
+    virtual void SetFogZ(float flFogZ) override
+    {
+        if (m_flFogZ != flFogZ)
+        {
+            m_flFogZ = flFogZ;
+            m_bFogDirty = true;
+        }
+    }
 
     virtual void GetFogDistances(float* pStart, float* pEnd, float* pFogZ) override
     {
@@ -2094,6 +2131,10 @@ private:
     //--------------------------------------------------------------------------
     void CommitFog()
     {
+        if (!m_bFogDirty && !m_bForceConstantUpload)
+        {
+            return;
+        }
         float fogParams[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
         // The world renderer sets LINEAR_BELOW_FOG_Z as well as LINEAR
@@ -2120,13 +2161,14 @@ private:
             fogParams[1] = 1.0e9f;
         }
 
-        SetVertexShaderConstant(VERTEX_SHADER_FOG_PARAMS, fogParams, 1, false);
+        SetVertexShaderConstant(VERTEX_SHADER_FOG_PARAMS, fogParams, 1,
+                                m_bForceConstantUpload);
 
         const float fogColor[4] =
         {
             m_flFogColor[0], m_flFogColor[1], m_flFogColor[2], 1.0f
         };
-        SetPixelShaderConstant(0, fogColor, 1, false);
+        SetPixelShaderConstant(0, fogColor, 1, m_bForceConstantUpload);
     }
 
 public:
@@ -2465,7 +2507,7 @@ private:
             }
 
             SetVertexShaderConstant(VERTEX_SHADER_LIGHTS + i * LIGHT_REGISTER_STRIDE,
-                                    lightState[0].Base(), 5, false);
+                                    lightState[0].Base(), 5, m_bForceConstantUpload);
         }
     }
 
@@ -4606,7 +4648,9 @@ private:
     bool m_bMatricesInitialised = false;
     VMatrix m_Matrices[NUM_MATRIX_MODES];
     VMatrix m_CachedViewProj;
-    bool m_bMatrixDirty[NUM_MATRIX_MODES] = { true, true, true, true, true, true, true, true, true, true };
+    bool m_bMatrixDirty[NUM_MATRIX_MODES] = {
+        true, true, true, true, true, true, true, true, true, true, true
+    };
     bool m_bFogDirty = true;
     bool m_bLightsDirty = true;
     bool m_bForceConstantUpload = true;

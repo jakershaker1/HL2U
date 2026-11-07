@@ -260,10 +260,10 @@ namespace gx2
         uint32_t m_nRenderTargetBytes;
 
         static const int MAX_BATCH_STAGING = 32;
-        bool m_bBatchUpload;
-        GX2Texture* m_pBatchTexture;
-        void* m_BatchStaging[MAX_BATCH_STAGING];
-        int m_nBatchStagingCount;
+        bool m_bBatchUpload = false;
+        GX2Texture* m_pBatchTexture = NULL;
+        void* m_BatchStaging[MAX_BATCH_STAGING] = {};
+        int m_nBatchStagingCount = 0;
     };
 
 }  // namespace gx2

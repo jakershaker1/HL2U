@@ -1,4 +1,5 @@
 build/
+dist/
 # Scratch checkout + build dir for host tools (see tools/latte-assembler).
 build_tools/
 # Host tools built from source (tools/latte-assembler/build.sh installs here).

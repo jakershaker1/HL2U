@@ -117,10 +117,14 @@ namespace gx2
     }
 
     CGX2TextureManager::CGX2TextureManager()
-        : m_nRenderTargetBytes(0)
+        : m_nRenderTargetBytes(0),
+          m_bBatchUpload(false),
+          m_pBatchTexture(NULL),
+          m_nBatchStagingCount(0)
     {
         // TextureHandle's default ctor zeroes each slot.
         memset(m_bHasSamplerState, 0, sizeof(m_bHasSamplerState));
+        memset(m_BatchStaging, 0, sizeof(m_BatchStaging));
         for (int i = 0; i < MAX_TEXTURES; ++i)
         {
             // From 1, so the low bits can never make an ID of 0 - that
@@ -147,6 +151,8 @@ namespace gx2
 
     void CGX2TextureManager::Shutdown()
     {
+        FlushBatchUpload();
+        m_bBatchUpload = false;
         for (int i = 0; i < MAX_TEXTURES; ++i)
         {
             if (m_Textures[i].IsValid())
