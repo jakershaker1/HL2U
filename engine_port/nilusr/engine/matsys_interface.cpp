@@ -248,7 +248,10 @@ static const char *s_pRegistryConVars[] =
 	""
 };
 
-#if defined( OSX )
+#if defined( __WIIU__ )
+	#define MOD_VIDEO_CONFIG_SETTINGS "videoconfig_wiiu.cfg"
+	#define USE_VIDEOCONFIG_FILE 1
+#elif defined( OSX )
 	#define MOD_VIDEO_CONFIG_SETTINGS "videoconfig_mac.cfg"
 	#define USE_VIDEOCONFIG_FILE 1
 #elif defined( ANDROID )

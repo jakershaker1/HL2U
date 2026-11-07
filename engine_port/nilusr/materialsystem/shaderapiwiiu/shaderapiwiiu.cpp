@@ -729,10 +729,7 @@ public:
         gx2::GpuDebugBeforeSwap();
         WHBGfxFinishRender();
         gx2::GpuDebugAfterSwap();
-        if (m_bWaitForVSync)
-        {
-            WHBGfxBeginRender();
-        }
+        WHBGfxBeginRender();
         InvalidateHardwareConstants();
     }
     virtual void SetHardwareGammaRamp(float fGamma, float fGammaTVRangeMin,

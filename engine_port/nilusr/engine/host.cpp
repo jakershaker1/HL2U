@@ -1627,6 +1627,11 @@ void Host_ReadConfiguration()
 		}
 	}
 
+#ifdef __WIIU__
+	ConVarRef mat_vsync_ref( "mat_vsync" );
+	const int nSavedWiiUVSync = mat_vsync_ref.IsValid() ? mat_vsync_ref.GetInt() : 1;
+#endif
+
 	if ( g_pFileSystem->FileExists( "//mod/cfg/config.cfg" ) )
 	{
 		Cbuf_AddText( "exec config.cfg\n" );
@@ -1638,6 +1643,15 @@ void Host_ReadConfiguration()
 	}
 
 	Cbuf_Execute();
+
+#ifdef __WIIU__
+	// mat_vsync is owned by videoconfig_wiiu.cfg (loaded in InitMaterialSystemConfig),
+	// not config.cfg. Ignore any stale mat_vsync entry in config.cfg.
+	if ( mat_vsync_ref.IsValid() && mat_vsync_ref.GetInt() != nSavedWiiUVSync )
+	{
+		mat_vsync_ref.SetValue( nSavedWiiUVSync );
+	}
+#endif
 
 	if ( pRemoteStorage )
 	{

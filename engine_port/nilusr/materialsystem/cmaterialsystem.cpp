@@ -1777,7 +1777,7 @@ static void MatProxyCallback( IConVar *pConVar, const char *old, float flOldValu
 // Convars that control the config record
 //-----------------------------------------------------------------------------
 #ifdef __WIIU__
-static ConVar mat_vsync(			"mat_vsync", "1", FCVAR_ARCHIVE | FCVAR_ALLOWED_IN_COMPETITIVE, "Force sync to vertical retrace", true, 0.0, true, 1.0 );
+static ConVar mat_vsync(			"mat_vsync", "1", FCVAR_ALLOWED_IN_COMPETITIVE, "Force sync to vertical retrace", true, 0.0, true, 1.0 );
 #else
 static ConVar mat_vsync(			"mat_vsync", "0", FCVAR_ALLOWED_IN_COMPETITIVE, "Force sync to vertical retrace", true, 0.0, true, 1.0 );
 #endif

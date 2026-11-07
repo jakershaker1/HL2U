@@ -839,6 +839,7 @@ public:
 		// HL2U: colour correction is hidden; multicore is pinned off
 		// (the dialog must never write mat_queue_mode -1 here, see the hide block).
 		ApplyChangesToConVar( "mat_queue_mode", 0 );
+		engine->ClientCmd_Unrestricted( "mat_savechanges\n" );
 #else
 		int iMC = m_pMulticore->GetActiveItem();
 		ApplyChangesToConVar( "mat_queue_mode", (iMC == 0) ? 0 : -1 );	 
