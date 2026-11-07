@@ -62,13 +62,22 @@ uid_t getuid(void)
 // in this engine reads.
 struct passwd *getpwuid(uid_t uid)
 {
-	static struct passwd s_pw;
 	static char s_name[] = "wiiu";
+	static char s_empty[] = "";
+	static struct passwd s_pw = []() {
+		struct passwd pw;
+		memset( &pw, 0, sizeof( pw ) );
+		pw.pw_name = s_name;
+		pw.pw_passwd = s_empty;
+		pw.pw_gecos = s_empty;
+		pw.pw_dir = s_empty;
+		pw.pw_shell = s_empty;
+		return pw;
+	}();
 
 	if ( uid != 0 )
 		return NULL;
 
-	memset( &s_pw, 0, sizeof( s_pw ) );
 	s_pw.pw_name = s_name;
 	return &s_pw;
 }
@@ -133,13 +142,21 @@ extern "C" char *__wrap_getcwd(char *buf, size_t size)
 	if (!pszCwd)
 		return pszCwd;
 
-	// "<device>:/path" - the device name is everything before the first ':',
-	// and it must come before any '/' or this is a path that merely has a
-	// colon in a directory name.
-	const char *pszColon = strchr(pszCwd, ':');
-	const char *pszSlash = strchr(pszCwd, '/');
-	if (pszColon && pszSlash && pszColon < pszSlash)
-		memmove(pszCwd, pszColon + 1, strlen(pszColon + 1) + 1);
+	// "<device>:/path" - scan only up to the first '/' or ':' so an already
+	// unprefixed "/vol/..." path stops at byte 0 instead of walking the full
+	// string twice with strchr().
+	const char *p = pszCwd;
+	while (*p && *p != ':' && *p != '/')
+		++p;
+
+	if (*p == ':')
+	{
+		const char *pszSlash = strchr(p + 1, '/');
+		if (pszSlash == p + 1)
+			memmove(pszCwd, pszSlash, strlen(pszSlash) + 1);
+		else if (pszSlash)
+			memmove(pszCwd, p + 1, strlen(p + 1) + 1);
+	}
 
 	return pszCwd;
 }

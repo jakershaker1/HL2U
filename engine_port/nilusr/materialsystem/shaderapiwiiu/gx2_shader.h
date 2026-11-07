@@ -144,7 +144,11 @@ namespace gx2
         bool FreeShaderByID(uint32_t nID);
 
         // Look up a live shader by ID. Returns NULL if the ID is unknown.
-        const ShaderHandle* FindShader(uint32_t nID) const;
+        const ShaderHandle* FindShader(uint32_t nID) const
+        {
+            const int nSlot = SlotForID(nID);
+            return nSlot >= 0 ? &m_Shaders[nSlot] : NULL;
+        }
 
         // Allocate a placeholder shader if real compilation fails. Each call
         // takes its own slot and ID so handles stay unique and destroyable -
@@ -154,7 +158,7 @@ namespace gx2
         ShaderHandle GetPlaceholderPixelShader();
 
         // Number of slots currently in use, for diagnostics.
-        int ShaderCount() const;
+        int ShaderCount() const { return m_nShaderCount; }
 
     private:
         // Takes ownership of pOwnedBlob (may be NULL for a placeholder).
@@ -163,12 +167,35 @@ namespace gx2
 
         ShaderHandle CompileShader(ShaderType_t eType, const void* pGFDData, uint32_t nDataSize);
 
-        uint32_t m_nNextShaderID;
-
         // HL2 ships on the order of a thousand shader combos; this pool is
         // sized for bring-up only and AllocateSlot logs loudly when it fills.
         static const int MAX_SHADERS = 1024;
         ShaderHandle m_Shaders[MAX_SHADERS];
+
+        //--------------------------------------------------------------------
+        // ID -> slot, in constant time.
+        //
+        // Like CGX2TextureManager, a shader ID encodes its slot index in the
+        // low bits and a generation counter above them so FindShader and
+        // FreeShaderByID are O(1) instead of scanning all 1024 slots.
+        //--------------------------------------------------------------------
+        static const uint32_t SLOT_BITS = 10;   // 1024 slots
+        static const uint32_t SLOT_MASK = (1u << SLOT_BITS) - 1u;
+
+        int SlotForID(uint32_t nID) const
+        {
+            const uint32_t nSlot = nID & SLOT_MASK;
+            if (nID == 0 || nSlot >= (uint32_t)MAX_SHADERS)
+            {
+                return -1;
+            }
+            return m_Shaders[nSlot].m_nID == nID ? (int)nSlot : -1;
+        }
+
+        uint32_t m_SlotGeneration[MAX_SHADERS];
+        int m_NextFreeSlot[MAX_SHADERS];
+        int m_nFirstFreeSlot;
+        int m_nShaderCount;
     };
 
 }  // namespace gx2

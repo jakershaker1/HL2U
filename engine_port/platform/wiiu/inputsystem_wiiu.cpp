@@ -147,10 +147,22 @@ private:
     int m_nEventsQueued = 0;
     int m_nPollsWithButton = 0;
 
-    // What the GamePad was holding at its last real sample, so a poll that
-    // finds no new one contributes the state that still applies rather than
-    // nothing (which the merge would read as "released").
-    uint32_t m_nLastGamePadButtons = 0;
+    // What each controller was holding and tilting at its last real sample,
+    // so a poll that finds no new sample (VPAD_READ_NO_SAMPLES /
+    // KPAD_ERROR_NO_SAMPLES) contributes the state that still applies rather
+    // than dropping buttons or analog sticks to zero for a frame.
+    struct LastPadState_t
+    {
+        uint32_t m_nButtons = 0;
+        float    m_flLeftX = 0.0f;
+        float    m_flLeftY = 0.0f;
+        float    m_flRightX = 0.0f;
+        float    m_flRightY = 0.0f;
+        bool     m_bConnected = false;
+    };
+
+    LastPadState_t m_LastGamePad;
+    LastPadState_t m_LastKPad[4];
 
 public:
     //--- generated inert defaults -----------------------------------------
@@ -212,6 +224,8 @@ public:
         memset( m_bButtonDown, 0, sizeof( m_bButtonDown ) );
         memset( m_nAnalogValue, 0, sizeof( m_nAnalogValue ) );
         memset( m_nAnalogDelta, 0, sizeof( m_nAnalogDelta ) );
+        memset( &m_LastGamePad, 0, sizeof( m_LastGamePad ) );
+        memset( m_LastKPad, 0, sizeof( m_LastKPad ) );
         m_nEventCount = 0;
     }
     virtual void SetPrimaryUserId(int userId) override { }
@@ -437,25 +451,31 @@ void CInputSystemWiiU::ReadGamePad( PollState_t &state )
     // rendered frame, which is close to but not locked to that rate, so a
     // handful of polls every second legitimately find nothing new. "No new
     // sample" means the pad's state is UNCHANGED, not that everything was let
-    // go - releasing on it turns a held button into a press/release/press
-    // stutter at the frame rate, which in a vgui menu is a single tap on the
-    // stick walking several items down the list. Report the device as present
-    // and contribute the state we already had.
+    // go - releasing on it turns a held button or stick into a
+    // press/release/press stutter at the frame rate, which in a vgui menu is a
+    // single tap on the stick walking several items down the list. Report the
+    // device as present and contribute both the buttons and stick deflections
+    // we already had.
     if ( nRead <= 0 && err == VPAD_READ_NO_SAMPLES )
     {
         ++m_nNoSample;
         state.m_bAnyDevice = true;
-        state.m_nButtons |= m_nLastGamePadButtons;
+        state.m_nButtons |= m_LastGamePad.m_nButtons;
+        state.Stick( state.m_flLeftX,  m_LastGamePad.m_flLeftX );
+        state.Stick( state.m_flLeftY,  m_LastGamePad.m_flLeftY );
+        state.Stick( state.m_flRightX, m_LastGamePad.m_flRightX );
+        state.Stick( state.m_flRightY, m_LastGamePad.m_flRightY );
         return;
     }
 
     if ( nRead <= 0 || err != VPAD_READ_SUCCESS )
     {
-        m_nLastGamePadButtons = 0;
+        memset( &m_LastGamePad, 0, sizeof( m_LastGamePad ) );
         return;
     }
 
     state.m_bAnyDevice = true;
+    m_LastGamePad.m_bConnected = true;
 
     {
         VPADTouchData touch;
@@ -474,27 +494,32 @@ void CInputSystemWiiU::ReadGamePad( PollState_t &state )
     }
 
     const uint32_t h = status.hold;
-    uint32_t nBefore = state.m_nButtons;
+    PollState_t pad = {};
 
-    state.Set( LB_A,     ( h & VPAD_BUTTON_A ) != 0 );
-    state.Set( LB_B,     ( h & VPAD_BUTTON_B ) != 0 );
-    state.Set( LB_X,     ( h & VPAD_BUTTON_X ) != 0 );
-    state.Set( LB_Y,     ( h & VPAD_BUTTON_Y ) != 0 );
-    state.Set( LB_L,     ( h & VPAD_BUTTON_L ) != 0 );
-    state.Set( LB_R,     ( h & VPAD_BUTTON_R ) != 0 );
-    state.Set( LB_ZL,    ( h & VPAD_BUTTON_ZL ) != 0 );
-    state.Set( LB_ZR,    ( h & VPAD_BUTTON_ZR ) != 0 );
-    state.Set( LB_START, ( h & VPAD_BUTTON_PLUS ) != 0 );
-    state.Set( LB_BACK,  ( h & VPAD_BUTTON_MINUS ) != 0 );
-    state.Set( LB_STICK1, ( h & VPAD_BUTTON_STICK_L ) != 0 );
-    state.Set( LB_STICK2, ( h & VPAD_BUTTON_STICK_R ) != 0 );
-    state.Set( LB_UP,    ( h & VPAD_BUTTON_UP ) != 0 );
-    state.Set( LB_DOWN,  ( h & VPAD_BUTTON_DOWN ) != 0 );
-    state.Set( LB_LEFT,  ( h & VPAD_BUTTON_LEFT ) != 0 );
-    state.Set( LB_RIGHT, ( h & VPAD_BUTTON_RIGHT ) != 0 );
+    pad.Set( LB_A,      ( h & VPAD_BUTTON_A ) != 0 );
+    pad.Set( LB_B,      ( h & VPAD_BUTTON_B ) != 0 );
+    pad.Set( LB_X,      ( h & VPAD_BUTTON_X ) != 0 );
+    pad.Set( LB_Y,      ( h & VPAD_BUTTON_Y ) != 0 );
+    pad.Set( LB_L,      ( h & VPAD_BUTTON_L ) != 0 );
+    pad.Set( LB_R,      ( h & VPAD_BUTTON_R ) != 0 );
+    pad.Set( LB_ZL,     ( h & VPAD_BUTTON_ZL ) != 0 );
+    pad.Set( LB_ZR,     ( h & VPAD_BUTTON_ZR ) != 0 );
+    pad.Set( LB_START,  ( h & VPAD_BUTTON_PLUS ) != 0 );
+    pad.Set( LB_BACK,   ( h & VPAD_BUTTON_MINUS ) != 0 );
+    pad.Set( LB_STICK1, ( h & VPAD_BUTTON_STICK_L ) != 0 );
+    pad.Set( LB_STICK2, ( h & VPAD_BUTTON_STICK_R ) != 0 );
+    pad.Set( LB_UP,     ( h & VPAD_BUTTON_UP ) != 0 );
+    pad.Set( LB_DOWN,   ( h & VPAD_BUTTON_DOWN ) != 0 );
+    pad.Set( LB_LEFT,   ( h & VPAD_BUTTON_LEFT ) != 0 );
+    pad.Set( LB_RIGHT,  ( h & VPAD_BUTTON_RIGHT ) != 0 );
 
-    m_nLastGamePadButtons = state.m_nButtons & ~nBefore;
+    m_LastGamePad.m_nButtons = pad.m_nButtons;
+    m_LastGamePad.m_flLeftX  = status.leftStick.x;
+    m_LastGamePad.m_flLeftY  = status.leftStick.y;
+    m_LastGamePad.m_flRightX = status.rightStick.x;
+    m_LastGamePad.m_flRightY = status.rightStick.y;
 
+    state.m_nButtons |= pad.m_nButtons;
     state.Stick( state.m_flLeftX,  status.leftStick.x );
     state.Stick( state.m_flLeftY,  status.leftStick.y );
     state.Stick( state.m_flRightX, status.rightStick.x );
@@ -522,41 +547,64 @@ void CInputSystemWiiU::ReadKPad( PollState_t &state )
     {
         KPADStatus status;
         KPADError err = KPAD_ERROR_OK;
+        LastPadState_t &last = m_LastKPad[nChan];
 
         const int32_t nRead =
             (int32_t)KPADReadEx( (KPADChan)nChan, &status, 1, &err );
 
-        if ( nRead <= 0 || err != KPAD_ERROR_OK )
+        // Like VPAD, KPADReadEx returns KPAD_ERROR_NO_SAMPLES when a connected
+        // controller has not produced a new Bluetooth packet since the last
+        // poll. Preserve the channel's last sample rather than dropping its
+        // held buttons and stick axes for the frame.
+        if ( nRead <= 0 && err == KPAD_ERROR_NO_SAMPLES )
+        {
+            if ( last.m_bConnected )
+            {
+                state.m_bAnyDevice = true;
+                state.m_nButtons |= last.m_nButtons;
+                state.Stick( state.m_flLeftX,  last.m_flLeftX );
+                state.Stick( state.m_flLeftY,  last.m_flLeftY );
+                state.Stick( state.m_flRightX, last.m_flRightX );
+                state.Stick( state.m_flRightY, last.m_flRightY );
+            }
             continue;
+        }
+
+        if ( nRead <= 0 || err != KPAD_ERROR_OK )
+        {
+            memset( &last, 0, sizeof( last ) );
+            continue;
+        }
 
         state.m_bAnyDevice = true;
+        PollState_t pad = {};
 
         switch ( status.extensionType )
         {
         case WPAD_EXT_PRO_CONTROLLER:
         {
             const uint32_t h = status.pro.hold;
-            state.Set( LB_A,     ( h & WPAD_PRO_BUTTON_A ) != 0 );
-            state.Set( LB_B,     ( h & WPAD_PRO_BUTTON_B ) != 0 );
-            state.Set( LB_X,     ( h & WPAD_PRO_BUTTON_X ) != 0 );
-            state.Set( LB_Y,     ( h & WPAD_PRO_BUTTON_Y ) != 0 );
-            state.Set( LB_L,     ( h & WPAD_PRO_TRIGGER_L ) != 0 );
-            state.Set( LB_R,     ( h & WPAD_PRO_TRIGGER_R ) != 0 );
-            state.Set( LB_ZL,    ( h & WPAD_PRO_TRIGGER_ZL ) != 0 );
-            state.Set( LB_ZR,    ( h & WPAD_PRO_TRIGGER_ZR ) != 0 );
-            state.Set( LB_START, ( h & WPAD_PRO_BUTTON_PLUS ) != 0 );
-            state.Set( LB_BACK,  ( h & WPAD_PRO_BUTTON_MINUS ) != 0 );
-            state.Set( LB_STICK1, ( h & WPAD_PRO_BUTTON_STICK_L ) != 0 );
-            state.Set( LB_STICK2, ( h & WPAD_PRO_BUTTON_STICK_R ) != 0 );
-            state.Set( LB_UP,    ( h & WPAD_PRO_BUTTON_UP ) != 0 );
-            state.Set( LB_DOWN,  ( h & WPAD_PRO_BUTTON_DOWN ) != 0 );
-            state.Set( LB_LEFT,  ( h & WPAD_PRO_BUTTON_LEFT ) != 0 );
-            state.Set( LB_RIGHT, ( h & WPAD_PRO_BUTTON_RIGHT ) != 0 );
+            pad.Set( LB_A,      ( h & WPAD_PRO_BUTTON_A ) != 0 );
+            pad.Set( LB_B,      ( h & WPAD_PRO_BUTTON_B ) != 0 );
+            pad.Set( LB_X,      ( h & WPAD_PRO_BUTTON_X ) != 0 );
+            pad.Set( LB_Y,      ( h & WPAD_PRO_BUTTON_Y ) != 0 );
+            pad.Set( LB_L,      ( h & WPAD_PRO_TRIGGER_L ) != 0 );
+            pad.Set( LB_R,      ( h & WPAD_PRO_TRIGGER_R ) != 0 );
+            pad.Set( LB_ZL,     ( h & WPAD_PRO_TRIGGER_ZL ) != 0 );
+            pad.Set( LB_ZR,     ( h & WPAD_PRO_TRIGGER_ZR ) != 0 );
+            pad.Set( LB_START,  ( h & WPAD_PRO_BUTTON_PLUS ) != 0 );
+            pad.Set( LB_BACK,   ( h & WPAD_PRO_BUTTON_MINUS ) != 0 );
+            pad.Set( LB_STICK1, ( h & WPAD_PRO_BUTTON_STICK_L ) != 0 );
+            pad.Set( LB_STICK2, ( h & WPAD_PRO_BUTTON_STICK_R ) != 0 );
+            pad.Set( LB_UP,     ( h & WPAD_PRO_BUTTON_UP ) != 0 );
+            pad.Set( LB_DOWN,   ( h & WPAD_PRO_BUTTON_DOWN ) != 0 );
+            pad.Set( LB_LEFT,   ( h & WPAD_PRO_BUTTON_LEFT ) != 0 );
+            pad.Set( LB_RIGHT,  ( h & WPAD_PRO_BUTTON_RIGHT ) != 0 );
 
-            state.Stick( state.m_flLeftX,  status.pro.leftStick.x );
-            state.Stick( state.m_flLeftY,  status.pro.leftStick.y );
-            state.Stick( state.m_flRightX, status.pro.rightStick.x );
-            state.Stick( state.m_flRightY, status.pro.rightStick.y );
+            pad.m_flLeftX  = status.pro.leftStick.x;
+            pad.m_flLeftY  = status.pro.leftStick.y;
+            pad.m_flRightX = status.pro.rightStick.x;
+            pad.m_flRightY = status.pro.rightStick.y;
             break;
         }
 
@@ -564,25 +612,25 @@ void CInputSystemWiiU::ReadKPad( PollState_t &state )
         case WPAD_EXT_MPLUS_CLASSIC:
         {
             const uint32_t h = status.classic.hold;
-            state.Set( LB_A,     ( h & WPAD_CLASSIC_BUTTON_A ) != 0 );
-            state.Set( LB_B,     ( h & WPAD_CLASSIC_BUTTON_B ) != 0 );
-            state.Set( LB_X,     ( h & WPAD_CLASSIC_BUTTON_X ) != 0 );
-            state.Set( LB_Y,     ( h & WPAD_CLASSIC_BUTTON_Y ) != 0 );
-            state.Set( LB_L,     ( h & WPAD_CLASSIC_BUTTON_L ) != 0 );
-            state.Set( LB_R,     ( h & WPAD_CLASSIC_BUTTON_R ) != 0 );
-            state.Set( LB_ZL,    ( h & WPAD_CLASSIC_BUTTON_ZL ) != 0 );
-            state.Set( LB_ZR,    ( h & WPAD_CLASSIC_BUTTON_ZR ) != 0 );
-            state.Set( LB_START, ( h & WPAD_CLASSIC_BUTTON_PLUS ) != 0 );
-            state.Set( LB_BACK,  ( h & WPAD_CLASSIC_BUTTON_MINUS ) != 0 );
-            state.Set( LB_UP,    ( h & WPAD_CLASSIC_BUTTON_UP ) != 0 );
-            state.Set( LB_DOWN,  ( h & WPAD_CLASSIC_BUTTON_DOWN ) != 0 );
-            state.Set( LB_LEFT,  ( h & WPAD_CLASSIC_BUTTON_LEFT ) != 0 );
-            state.Set( LB_RIGHT, ( h & WPAD_CLASSIC_BUTTON_RIGHT ) != 0 );
+            pad.Set( LB_A,     ( h & WPAD_CLASSIC_BUTTON_A ) != 0 );
+            pad.Set( LB_B,     ( h & WPAD_CLASSIC_BUTTON_B ) != 0 );
+            pad.Set( LB_X,     ( h & WPAD_CLASSIC_BUTTON_X ) != 0 );
+            pad.Set( LB_Y,     ( h & WPAD_CLASSIC_BUTTON_Y ) != 0 );
+            pad.Set( LB_L,     ( h & WPAD_CLASSIC_BUTTON_L ) != 0 );
+            pad.Set( LB_R,     ( h & WPAD_CLASSIC_BUTTON_R ) != 0 );
+            pad.Set( LB_ZL,    ( h & WPAD_CLASSIC_BUTTON_ZL ) != 0 );
+            pad.Set( LB_ZR,    ( h & WPAD_CLASSIC_BUTTON_ZR ) != 0 );
+            pad.Set( LB_START, ( h & WPAD_CLASSIC_BUTTON_PLUS ) != 0 );
+            pad.Set( LB_BACK,  ( h & WPAD_CLASSIC_BUTTON_MINUS ) != 0 );
+            pad.Set( LB_UP,    ( h & WPAD_CLASSIC_BUTTON_UP ) != 0 );
+            pad.Set( LB_DOWN,  ( h & WPAD_CLASSIC_BUTTON_DOWN ) != 0 );
+            pad.Set( LB_LEFT,  ( h & WPAD_CLASSIC_BUTTON_LEFT ) != 0 );
+            pad.Set( LB_RIGHT, ( h & WPAD_CLASSIC_BUTTON_RIGHT ) != 0 );
 
-            state.Stick( state.m_flLeftX,  status.classic.leftStick.x );
-            state.Stick( state.m_flLeftY,  status.classic.leftStick.y );
-            state.Stick( state.m_flRightX, status.classic.rightStick.x );
-            state.Stick( state.m_flRightY, status.classic.rightStick.y );
+            pad.m_flLeftX  = status.classic.leftStick.x;
+            pad.m_flLeftY  = status.classic.leftStick.y;
+            pad.m_flRightX = status.classic.rightStick.x;
+            pad.m_flRightY = status.classic.rightStick.y;
             break;
         }
 
@@ -595,30 +643,43 @@ void CInputSystemWiiU::ReadKPad( PollState_t &state )
             // 2, but a perfectly good way to work a menu, and a player with
             // nothing else plugged in should not be stuck.
             const uint32_t h = status.hold;
-            state.Set( LB_A,     ( h & WPAD_BUTTON_A ) != 0 );
-            state.Set( LB_B,     ( h & WPAD_BUTTON_B ) != 0 );
-            state.Set( LB_X,     ( h & WPAD_BUTTON_1 ) != 0 );
-            state.Set( LB_Y,     ( h & WPAD_BUTTON_2 ) != 0 );
-            state.Set( LB_START, ( h & WPAD_BUTTON_PLUS ) != 0 );
-            state.Set( LB_BACK,  ( h & WPAD_BUTTON_MINUS ) != 0 );
+            pad.Set( LB_A,     ( h & WPAD_BUTTON_A ) != 0 );
+            pad.Set( LB_B,     ( h & WPAD_BUTTON_B ) != 0 );
+            pad.Set( LB_X,     ( h & WPAD_BUTTON_1 ) != 0 );
+            pad.Set( LB_Y,     ( h & WPAD_BUTTON_2 ) != 0 );
+            pad.Set( LB_START, ( h & WPAD_BUTTON_PLUS ) != 0 );
+            pad.Set( LB_BACK,  ( h & WPAD_BUTTON_MINUS ) != 0 );
 
             // Sideways: the remote's "up" is the player's left.
-            state.Set( LB_UP,    ( h & WPAD_BUTTON_RIGHT ) != 0 );
-            state.Set( LB_DOWN,  ( h & WPAD_BUTTON_LEFT ) != 0 );
-            state.Set( LB_LEFT,  ( h & WPAD_BUTTON_UP ) != 0 );
-            state.Set( LB_RIGHT, ( h & WPAD_BUTTON_DOWN ) != 0 );
+            pad.Set( LB_UP,    ( h & WPAD_BUTTON_RIGHT ) != 0 );
+            pad.Set( LB_DOWN,  ( h & WPAD_BUTTON_LEFT ) != 0 );
+            pad.Set( LB_LEFT,  ( h & WPAD_BUTTON_UP ) != 0 );
+            pad.Set( LB_RIGHT, ( h & WPAD_BUTTON_DOWN ) != 0 );
 
             if ( status.extensionType == WPAD_EXT_NUNCHUK ||
                  status.extensionType == WPAD_EXT_MPLUS_NUNCHUK )
             {
-                state.Set( LB_ZL, ( status.nunchuk.hold & WPAD_NUNCHUK_BUTTON_Z ) != 0 );
-                state.Set( LB_ZR, ( status.nunchuk.hold & WPAD_NUNCHUK_BUTTON_C ) != 0 );
-                state.Stick( state.m_flLeftX, status.nunchuk.stick.x );
-                state.Stick( state.m_flLeftY, status.nunchuk.stick.y );
+                pad.Set( LB_ZL, ( status.nunchuk.hold & WPAD_NUNCHUK_BUTTON_Z ) != 0 );
+                pad.Set( LB_ZR, ( status.nunchuk.hold & WPAD_NUNCHUK_BUTTON_C ) != 0 );
+                pad.m_flLeftX = status.nunchuk.stick.x;
+                pad.m_flLeftY = status.nunchuk.stick.y;
             }
             break;
         }
         }
+
+        last.m_bConnected = true;
+        last.m_nButtons   = pad.m_nButtons;
+        last.m_flLeftX    = pad.m_flLeftX;
+        last.m_flLeftY    = pad.m_flLeftY;
+        last.m_flRightX   = pad.m_flRightX;
+        last.m_flRightY   = pad.m_flRightY;
+
+        state.m_nButtons |= pad.m_nButtons;
+        state.Stick( state.m_flLeftX,  pad.m_flLeftX );
+        state.Stick( state.m_flLeftY,  pad.m_flLeftY );
+        state.Stick( state.m_flRightX, pad.m_flRightX );
+        state.Stick( state.m_flRightY, pad.m_flRightY );
     }
 }
 
@@ -1009,15 +1070,10 @@ void CInputSystemWiiU::PollInputState()
 
     if ( !state.m_bAnyDevice )
     {
-        // No controller at all this frame. Release anything that was held
-        // rather than leaving it stuck down - a button that never comes up is
-        // worse than one that never goes down, because it keeps firing.
-        for ( int i = 0; i < LB_COUNT; ++i )
-        {
-            if ( m_bButtonDown[kLogicalToButtonCode[i]] )
-                QueueButton( kLogicalToButtonCode[i], false );
-        }
-        return;
+        // No controller at all this frame. Fall through with the zeroed
+        // PollState_t so that held logical buttons, analog stick axes, and
+        // virtual stick-as-button keys (KEY_XSTICK1_*/KEY_XSTICK2_*) are all
+        // cleanly released rather than left stuck at their last deflection.
     }
 
     for ( int i = 0; i < LB_COUNT; ++i )

@@ -117,7 +117,9 @@ namespace gx2
     }
 
     CGX2TextureManager::CGX2TextureManager()
-        : m_nRenderTargetBytes(0),
+        : m_nFirstFreeSlot(0),
+          m_nTextureCount(0),
+          m_nRenderTargetBytes(0),
           m_bBatchUpload(false),
           m_pBatchTexture(NULL),
           m_nBatchStagingCount(0)
@@ -130,9 +132,7 @@ namespace gx2
             // From 1, so the low bits can never make an ID of 0 - that
             // value is INVALID_SHADERAPI_TEXTURE_HANDLE.
             m_SlotGeneration[i] = 1;
-        }
-        for (int i = 0; i < MAX_TEXTURES; ++i)
-        {
+            m_NextFreeSlot[i] = (i + 1 < MAX_TEXTURES) ? (i + 1) : -1;
             m_SourceFormats[i] = -1;
             m_DecodedCubeFormat[i] = 0;
         }
@@ -160,22 +160,21 @@ namespace gx2
                 DestroyTargets(m_Textures[i]);
                 DestroyTexture(m_Textures[i].m_pTexture);
                 m_Textures[i] = TextureHandle();
+                ++m_SlotGeneration[i];
+                if ((m_SlotGeneration[i] << SLOT_BITS) == 0)
+                {
+                    m_SlotGeneration[i] = 1;
+                }
             }
+            m_bHasSamplerState[i] = false;
+            m_SourceFormats[i] = -1;
+            m_DecodedCubeFormat[i] = 0;
+            m_NextFreeSlot[i] = (i + 1 < MAX_TEXTURES) ? (i + 1) : -1;
         }
+        m_nFirstFreeSlot = 0;
+        m_nTextureCount = 0;
         m_nRenderTargetBytes = 0;
-    }
-
-    int CGX2TextureManager::TextureCount() const
-    {
-        int nCount = 0;
-        for (int i = 0; i < MAX_TEXTURES; ++i)
-        {
-            if (m_Textures[i].IsValid())
-            {
-                ++nCount;
-            }
-        }
-        return nCount;
+        g_Stats.m_nRenderTargetBytes = 0;
     }
 
     uint32_t SurfaceLevelSize(const GX2Texture* pTexture)
@@ -203,16 +202,7 @@ namespace gx2
             return result;
         }
 
-        int nSlot = -1;
-        for (int i = 0; i < MAX_TEXTURES; ++i)
-        {
-            if (!m_Textures[i].IsValid())
-            {
-                nSlot = i;
-                break;
-            }
-        }
-
+        const int nSlot = FindFreeSlot();
         if (nSlot < 0)
         {
             WHBLogPrintf("HL2U: texture pool exhausted (%d slots) - cannot allocate %ux%u",
@@ -233,11 +223,11 @@ namespace gx2
         // turned right). An uncompressed texel is its own element, so the two
         // readings agree, and this is right on hardware too. Cubes are few
         // and small (a map's are 32x32), so the extra memory is a few MB.
-        m_DecodedCubeFormat[nSlot] = 0;
+        uint32_t nDecodedCubeFormat = 0;
         if (bCubemap && ((format & 0xFFu) == 0x31 || (format & 0xFFu) == 0x32 ||
                          (format & 0xFFu) == 0x33))
         {
-            m_DecodedCubeFormat[nSlot] = format;
+            nDecodedCubeFormat = format;
             format = (format & 0x400u) ? (uint32_t)GX2_SURFACE_FORMAT_SRGB_R8_G8_B8_A8
                                        : (uint32_t)GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8;
         }
@@ -368,9 +358,8 @@ namespace gx2
                      pTexture->surface.imageSize, pTexture->surface.alignment,
                      (uint32_t)pTexture->surface.tileMode, nMipLevels);
 
-        result.m_nID = (m_SlotGeneration[nSlot] << SLOT_BITS) | (uint32_t)nSlot;
-        result.m_pTexture = pTexture;
-        m_Textures[nSlot] = result;
+        m_DecodedCubeFormat[nSlot] = nDecodedCubeFormat;
+        result = Register(nSlot, pTexture, NULL, NULL);
 
         GX2_TRACE("HL2U: allocated texture ID %u (%ux%u format=0x%x, %u bytes)",
                   result.m_nID, width, height, format, pTexture->surface.imageSize);
@@ -576,73 +565,27 @@ namespace gx2
 
             const uint8_t* p = static_cast<const uint8_t*>(pSrc);
             const uint32_t nCopy = nSrcRow < nDstRow ? nSrcRow : nDstRow;
+            const uint32_t nMaxSrcRows = nSrcSize / nSrcRow;
+            const uint32_t nMaxDstRows =
+                (level.imageSize >= nCopy) ? ((level.imageSize - nCopy) / nDstRow + 1u) : 0u;
+            if (nRows > nMaxSrcRows) nRows = nMaxSrcRows;
+            if (nRows > nMaxDstRows) nRows = nMaxDstRows;
+            if (nRows == 0)
+            {
+                return;
+            }
+
+            if (nSrcRow == nDstRow)
+            {
+                memcpy(pDst, p, (size_t)nRows * nCopy);
+                return;
+            }
 
             for (uint32_t y = 0; y < nRows; ++y)
             {
-                if ((y + 1u) * nSrcRow > nSrcSize ||
-                    y * nDstRow + nCopy > level.imageSize)
-                {
-                    break;
-                }
                 memcpy(pDst + y * nDstRow, p + y * nSrcRow, nCopy);
             }
         }
-    }
-
-    void CGX2TextureManager::SetSourceFormat(uint32_t nID, int nImageFormat)
-    {
-        const int nSlot = SlotForID(nID);
-        if (nSlot >= 0)
-        {
-            m_SourceFormats[nSlot] = nImageFormat;
-        }
-    }
-
-    int CGX2TextureManager::GetSourceFormat(uint32_t nID) const
-    {
-        const int nSlot = SlotForID(nID);
-        return nSlot >= 0 ? m_SourceFormats[nSlot] : -1;
-    }
-
-    void CGX2TextureManager::SetSamplerState(uint32_t nID, const SamplerKey_t& key)
-    {
-        if (nID == 0)
-        {
-            return;
-        }
-
-        const int nSlot = SlotForID(nID);
-        if (nSlot >= 0)
-        {
-            m_SamplerStates[nSlot] = key;
-            m_bHasSamplerState[nSlot] = true;
-        }
-    }
-
-    const SamplerKey_t* CGX2TextureManager::GetSamplerState(uint32_t nID) const
-    {
-        if (nID == 0)
-        {
-            return NULL;
-        }
-
-        const int nSlot = SlotForID(nID);
-        if (nSlot < 0)
-        {
-            return NULL;
-        }
-        return m_bHasSamplerState[nSlot] ? &m_SamplerStates[nSlot] : NULL;
-    }
-
-    const TextureHandle* CGX2TextureManager::FindTexture(uint32_t nID) const
-    {
-        if (nID == 0)
-        {
-            return NULL;
-        }
-
-        const int nSlot = SlotForID(nID);
-        return nSlot >= 0 ? &m_Textures[nSlot] : NULL;
     }
 
     void CGX2TextureManager::FreeTexture(TextureHandle& handle)
@@ -659,15 +602,15 @@ namespace gx2
 
     bool CGX2TextureManager::FreeTextureByID(uint32_t nID)
     {
-        if (nID == 0)
-        {
-            return false;
-        }
-
         const int nSlot = SlotForID(nID);
         if (nSlot < 0)
         {
             return false;
+        }
+
+        if (m_pBatchTexture && m_pBatchTexture == m_Textures[nSlot].m_pTexture)
+        {
+            FlushBatchUpload();
         }
 
         if (m_Textures[nSlot].IsRenderTarget())
@@ -684,8 +627,16 @@ namespace gx2
         // Any ID still referring to this slot is now stale, and will fail
         // SlotForID rather than addressing whatever is allocated here next.
         ++m_SlotGeneration[nSlot];
+        if ((m_SlotGeneration[nSlot] << SLOT_BITS) == 0)
+        {
+            m_SlotGeneration[nSlot] = 1;
+        }
         m_bHasSamplerState[nSlot] = false;
         m_SourceFormats[nSlot] = -1;
+        m_DecodedCubeFormat[nSlot] = 0;
+        m_NextFreeSlot[nSlot] = m_nFirstFreeSlot;
+        m_nFirstFreeSlot = nSlot;
+        --m_nTextureCount;
         return true;
     }
 
@@ -707,8 +658,13 @@ namespace gx2
                                                 const void* pData, uint32_t nDataSize,
                                                 uint32_t nFace)
     {
-        const TextureHandle* pHandle = FindTexture(nID);
-        if (!pHandle || !pHandle->IsValid() || !pData || nDataSize == 0)
+        const int nSlot = SlotForID(nID);
+        if (nSlot < 0 || !pData || nDataSize == 0)
+        {
+            return;
+        }
+        const TextureHandle* pHandle = &m_Textures[nSlot];
+        if (!pHandle->IsValid())
         {
             return;
         }
@@ -729,6 +685,13 @@ namespace gx2
             return;
         }
 
+        const uint32_t nSlices = (pTexture->surface.depth > 0)
+                                     ? pTexture->surface.depth : 1u;
+        if (nFace >= nSlices)
+        {
+            return;
+        }
+
         // HL2U (R21-P): a block-compressed cube's data is decoded here into
         // the R8G8B8A8 it is stored as (AllocateTexture).
         struct DecodeBuffer_t
@@ -737,14 +700,13 @@ namespace gx2
             DecodeBuffer_t() : m_p(NULL) {}
             ~DecodeBuffer_t() { free(m_p); }
         } decoded;
-        const int nDecodeSlot = SlotForID(nID);
-        if (nDecodeSlot >= 0 && m_DecodedCubeFormat[nDecodeSlot] != 0)
+        if (m_DecodedCubeFormat[nSlot] != 0)
         {
             const uint32_t w = (pTexture->surface.width >> nLevel) ? (pTexture->surface.width >> nLevel) : 1u;
             const uint32_t h = (pTexture->surface.height >> nLevel) ? (pTexture->surface.height >> nLevel) : 1u;
             decoded.m_p = static_cast<uint8_t*>(malloc((size_t)w * h * 4));
             if (!decoded.m_p ||
-                !DecodeBCToRGBA8(m_DecodedCubeFormat[nDecodeSlot],
+                !DecodeBCToRGBA8(m_DecodedCubeFormat[nSlot],
                                  static_cast<const uint8_t*>(pData), nDataSize, w, h, decoded.m_p))
             {
                 return;
@@ -801,25 +763,19 @@ namespace gx2
         scratch.mipmaps = NULL;
         GX2CalcSurfaceSizeAndAlignment(&scratch);
 
-        // For a cube this level spans six slices, so its size is the whole set
-        // and one face sits at a stride into it.
-        const uint32_t nSlices = (pTexture->surface.depth > 0)
-                                     ? pTexture->surface.depth : 1u;
-        if (nFace >= nSlices)
-        {
-            return;
-        }
-
         // One slice of the same level, which is what a face's bytes actually
         // describe. It also has to be what CopyLevelIntoSurface is given:
         // that derives bytes-per-texel by dividing imageSize by pitch times
         // height, which on a six-slice surface comes out six times too large.
         GX2Surface face = scratch;
-        face.dim = GX2_SURFACE_DIM_TEXTURE_2D;
-        face.depth = 1;
-        face.image = NULL;
-        face.mipmaps = NULL;
-        GX2CalcSurfaceSizeAndAlignment(&face);
+        if (nSlices > 1 || scratch.dim != GX2_SURFACE_DIM_TEXTURE_2D)
+        {
+            face.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+            face.depth = 1;
+            face.image = NULL;
+            face.mipmaps = NULL;
+            GX2CalcSurfaceSizeAndAlignment(&face);
+        }
 
         const uint32_t nSliceStride = scratch.imageSize / nSlices;
         const uint32_t nDstSize = face.imageSize;
@@ -1100,18 +1056,6 @@ namespace gx2
     //------------------------------------------------------------------------
     // Render targets (HL2U R16-R; docs/RENDERER.md section 8).
     //------------------------------------------------------------------------
-    int CGX2TextureManager::FindFreeSlot() const
-    {
-        for (int i = 0; i < MAX_TEXTURES; ++i)
-        {
-            if (!m_Textures[i].IsValid())
-            {
-                return i;
-            }
-        }
-        return -1;
-    }
-
     TextureHandle CGX2TextureManager::Register(int nSlot, GX2Texture* pTexture,
                                                GX2ColorBuffer* pColorBuffer,
                                                GX2DepthBuffer* pDepthBuffer)
@@ -1122,6 +1066,9 @@ namespace gx2
         result.m_pColorBuffer = pColorBuffer;
         result.m_pDepthBuffer = pDepthBuffer;
         m_Textures[nSlot] = result;
+        m_nFirstFreeSlot = m_NextFreeSlot[nSlot];
+        m_NextFreeSlot[nSlot] = -1;
+        ++m_nTextureCount;
         if (result.IsRenderTarget())
         {
             m_nRenderTargetBytes += pTexture->surface.imageSize;

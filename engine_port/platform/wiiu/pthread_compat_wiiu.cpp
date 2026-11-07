@@ -22,8 +22,12 @@ extern "C" {
 //
 // Actual signal delivery has no meaning here and is refused rather than
 // silently ignored.
-int pthread_kill(pthread_t, int sig)
+int pthread_kill(pthread_t tid, int sig)
 {
+	if (!tid)
+		return ESRCH;
+	if (sig < 0)
+		return EINVAL;
 	return sig == 0 ? 0 : ENOSYS;
 }
 

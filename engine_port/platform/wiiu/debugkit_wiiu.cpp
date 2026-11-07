@@ -160,8 +160,11 @@ void TapHandler(const char* pszMsg) {
     memcpy(pRecent, szLine, nRecent);
     pRecent[nRecent] = '\0';
     ++g_nRecent;
-    for (size_t i = 0; i < o; ++i) {
-        g_Stream[(g_nStreamHead + i) & (kStreamRing - 1)] = szLine[i];
+    const size_t nRingPos = g_nStreamHead & (kStreamRing - 1);
+    const size_t nFirst = (o <= kStreamRing - nRingPos) ? o : (kStreamRing - nRingPos);
+    memcpy(g_Stream + nRingPos, szLine, nFirst);
+    if (o > nFirst) {
+        memcpy(g_Stream, szLine + nFirst, o - nFirst);
     }
     g_nStreamHead += (uint32_t)o;
     TapUnlock(bLocked);

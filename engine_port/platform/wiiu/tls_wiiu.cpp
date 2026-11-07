@@ -32,12 +32,23 @@
 namespace {
 
 constexpr OSThreadSpecificID kKeyTableSlot = OS_THREAD_SPECIFIC_0;
-constexpr uint32_t kMaxKeys = 64;
+constexpr uint32_t kMaxKeys = 128;
 
 struct KeySlot
 {
-	bool inUse;
+	// Odd values mean the key is currently allocated; even values (including
+	// the initial zero in .bss) mean free. Incrementing on both create and
+	// delete gives every key lifetime a distinct odd generation so a deleted
+	// and re-allocated key never sees stale thread-local values from an
+	// earlier lifetime without needing to walk other threads' tables.
+	uint32_t generation;
 	void (*destructor)(void *);
+};
+
+struct ThreadTlsEntry
+{
+	void *value;
+	uint32_t generation;
 };
 
 // Reached from static initializers, so this must be usable before any of
@@ -45,17 +56,27 @@ struct KeySlot
 // spinlock (which OSInitSpinLock only clears) satisfies that: the lock is
 // valid in its zeroed state.
 KeySlot g_keys[kMaxKeys];
+uint32_t g_nextKeyHint;
 OSSpinLock g_keyLock;
 
-void **CurrentThreadValues(bool createIfMissing)
+ThreadTlsEntry *CurrentThreadEntries(bool createIfMissing)
 {
-	void **values = static_cast<void **>(OSGetThreadSpecific(kKeyTableSlot));
-	if (!values && createIfMissing)
+	ThreadTlsEntry *entries = static_cast<ThreadTlsEntry *>(OSGetThreadSpecific(kKeyTableSlot));
+	if (!entries && createIfMissing)
 	{
-		values = static_cast<void **>(calloc(kMaxKeys, sizeof(void *)));
-		OSSetThreadSpecific(kKeyTableSlot, values);
+		entries = static_cast<ThreadTlsEntry *>(calloc(kMaxKeys, sizeof(ThreadTlsEntry)));
+		if (entries)
+			OSSetThreadSpecific(kKeyTableSlot, entries);
 	}
-	return values;
+	return entries;
+}
+
+uint32_t NextOddGeneration(uint32_t currentEven)
+{
+	uint32_t next = currentEven + 1u;
+	if ((next & 1u) == 0u)
+		++next;
+	return next;
 }
 
 } // namespace
@@ -67,12 +88,17 @@ int __syscall_tls_create(pthread_key_t *key, void (*destructor)(void *))
 {
 	OSUninterruptibleSpinLock_Acquire(&g_keyLock);
 
-	for (uint32_t i = 0; i < kMaxKeys; ++i)
+	const uint32_t start = g_nextKeyHint;
+	for (uint32_t offset = 0; offset < kMaxKeys; ++offset)
 	{
-		if (!g_keys[i].inUse)
+		const uint32_t i = (start + offset) & (kMaxKeys - 1);
+		const uint32_t gen = __atomic_load_n(&g_keys[i].generation, __ATOMIC_RELAXED);
+		if ((gen & 1u) == 0u)
 		{
-			g_keys[i].inUse = true;
+			const uint32_t newGen = NextOddGeneration(gen);
 			g_keys[i].destructor = destructor;
+			__atomic_store_n(&g_keys[i].generation, newGen, __ATOMIC_RELEASE);
+			g_nextKeyHint = (i + 1u) & (kMaxKeys - 1);
 			*key = i;
 			OSUninterruptibleSpinLock_Release(&g_keyLock);
 			return 0;
@@ -89,8 +115,15 @@ int __syscall_tls_delete(pthread_key_t key)
 		return EINVAL;
 
 	OSUninterruptibleSpinLock_Acquire(&g_keyLock);
-	g_keys[key].inUse = false;
+	const uint32_t gen = __atomic_load_n(&g_keys[key].generation, __ATOMIC_RELAXED);
+	if ((gen & 1u) == 0u)
+	{
+		OSUninterruptibleSpinLock_Release(&g_keyLock);
+		return EINVAL;
+	}
+	__atomic_store_n(&g_keys[key].generation, gen + 1u, __ATOMIC_RELEASE);
 	g_keys[key].destructor = nullptr;
+	g_nextKeyHint = key;
 	OSUninterruptibleSpinLock_Release(&g_keyLock);
 	return 0;
 }
@@ -100,11 +133,18 @@ int __syscall_tls_set(pthread_key_t key, const void *value)
 	if (key >= kMaxKeys)
 		return EINVAL;
 
-	void **values = CurrentThreadValues(true);
-	if (!values)
-		return ENOMEM;
+	const uint32_t gen = __atomic_load_n(&g_keys[key].generation, __ATOMIC_ACQUIRE);
+	if ((gen & 1u) == 0u)
+		return EINVAL;
 
-	values[key] = const_cast<void *>(value);
+	// Avoid allocating a per-thread table when clearing a slot to NULL on a
+	// thread that has never stored a non-null TLS value.
+	ThreadTlsEntry *entries = CurrentThreadEntries(value != nullptr);
+	if (!entries)
+		return value ? ENOMEM : 0;
+
+	entries[key].value = const_cast<void *>(value);
+	entries[key].generation = gen;
 	return 0;
 }
 
@@ -113,8 +153,15 @@ void *__syscall_tls_get(pthread_key_t key)
 	if (key >= kMaxKeys)
 		return nullptr;
 
-	void **values = CurrentThreadValues(false);
-	return values ? values[key] : nullptr;
+	ThreadTlsEntry *entries = CurrentThreadEntries(false);
+	if (!entries)
+		return nullptr;
+
+	const uint32_t gen = __atomic_load_n(&g_keys[key].generation, __ATOMIC_ACQUIRE);
+	if ((gen & 1u) == 0u || entries[key].generation != gen)
+		return nullptr;
+
+	return entries[key].value;
 }
 
 } // extern "C"

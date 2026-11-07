@@ -24,11 +24,18 @@ namespace gx2
     }
 
     CGX2ShaderManager::CGX2ShaderManager()
-        : m_nNextShaderID(1)
+        : m_nFirstFreeSlot(0),
+          m_nShaderCount(0)
     {
         // ShaderHandle's default ctor already zeroes each slot; the array is
         // default-constructed, so no memset (which would be wrong the moment
         // ShaderHandle grows a non-trivial member).
+        for (int i = 0; i < MAX_SHADERS; ++i)
+        {
+            // From 1, so the low bits can never make an ID of 0.
+            m_SlotGeneration[i] = 1;
+            m_NextFreeSlot[i] = (i + 1 < MAX_SHADERS) ? (i + 1) : -1;
+        }
     }
 
     CGX2ShaderManager::~CGX2ShaderManager()
@@ -126,39 +133,40 @@ namespace gx2
         {
             if (m_Shaders[i].IsValid())
             {
-                FreeShader(m_Shaders[i]);
+                if (m_Shaders[i].m_pGX2Shader)
+                {
+                    free(m_Shaders[i].m_pGX2Shader);
+                }
+                m_Shaders[i] = ShaderHandle();
+                ++m_SlotGeneration[i];
+                if ((m_SlotGeneration[i] << SLOT_BITS) == 0)
+                {
+                    m_SlotGeneration[i] = 1;
+                }
             }
+            m_NextFreeSlot[i] = (i + 1 < MAX_SHADERS) ? (i + 1) : -1;
         }
-    }
-
-    int CGX2ShaderManager::ShaderCount() const
-    {
-        int nCount = 0;
-        for (int i = 0; i < MAX_SHADERS; ++i)
-        {
-            if (m_Shaders[i].IsValid())
-            {
-                ++nCount;
-            }
-        }
-        return nCount;
+        m_nFirstFreeSlot = 0;
+        m_nShaderCount = 0;
     }
 
     ShaderHandle CGX2ShaderManager::AllocateSlot(ShaderType_t eType, void* pOwnedBlob, bool bPlaceholder)
     {
-        for (int i = 0; i < MAX_SHADERS; ++i)
+        const int nSlot = m_nFirstFreeSlot;
+        if (nSlot >= 0 && nSlot < MAX_SHADERS)
         {
-            if (!m_Shaders[i].IsValid())
-            {
-                ShaderHandle result;
-                result.m_nID = m_nNextShaderID++;
-                result.m_Type = eType;
-                result.m_pGX2Shader = pOwnedBlob;
-                result.m_bPlaceholder = bPlaceholder;
+            m_nFirstFreeSlot = m_NextFreeSlot[nSlot];
+            m_NextFreeSlot[nSlot] = -1;
+            ++m_nShaderCount;
 
-                m_Shaders[i] = result;
-                return result;
-            }
+            ShaderHandle result;
+            result.m_nID = (m_SlotGeneration[nSlot] << SLOT_BITS) | (uint32_t)nSlot;
+            result.m_Type = eType;
+            result.m_pGX2Shader = pOwnedBlob;
+            result.m_bPlaceholder = bPlaceholder;
+
+            m_Shaders[nSlot] = result;
+            return result;
         }
 
         WHBLogPrintf("HL2U: shader pool exhausted (%d slots) - cannot create %s shader",
@@ -220,23 +228,6 @@ namespace gx2
         return CompileShader(SHADER_TYPE_PIXEL, pGFDData, nDataSize);
     }
 
-    const ShaderHandle* CGX2ShaderManager::FindShader(uint32_t nID) const
-    {
-        if (nID == 0)
-        {
-            return NULL;
-        }
-
-        for (int i = 0; i < MAX_SHADERS; ++i)
-        {
-            if (m_Shaders[i].m_nID == nID)
-            {
-                return &m_Shaders[i];
-            }
-        }
-        return NULL;
-    }
-
     void CGX2ShaderManager::FreeShader(ShaderHandle& handle)
     {
         if (!handle.IsValid())
@@ -252,27 +243,30 @@ namespace gx2
 
     bool CGX2ShaderManager::FreeShaderByID(uint32_t nID)
     {
-        if (nID == 0)
+        const int nSlot = SlotForID(nID);
+        if (nSlot < 0)
         {
             return false;
         }
 
-        for (int i = 0; i < MAX_SHADERS; ++i)
+        if (m_Shaders[nSlot].m_pGX2Shader)
         {
-            if (m_Shaders[i].m_nID != nID)
-            {
-                continue;
-            }
+            free(m_Shaders[nSlot].m_pGX2Shader);
+        }
+        m_Shaders[nSlot] = ShaderHandle();
 
-            if (m_Shaders[i].m_pGX2Shader)
-            {
-                free(m_Shaders[i].m_pGX2Shader);
-            }
-            m_Shaders[i] = ShaderHandle();
-            return true;
+        // Any ID still referring to this slot is now stale, and will fail
+        // SlotForID rather than addressing whatever is allocated here next.
+        ++m_SlotGeneration[nSlot];
+        if ((m_SlotGeneration[nSlot] << SLOT_BITS) == 0)
+        {
+            m_SlotGeneration[nSlot] = 1;
         }
 
-        return false;
+        m_NextFreeSlot[nSlot] = m_nFirstFreeSlot;
+        m_nFirstFreeSlot = nSlot;
+        --m_nShaderCount;
+        return true;
     }
 
     ShaderHandle CGX2ShaderManager::GetPlaceholderVertexShader()

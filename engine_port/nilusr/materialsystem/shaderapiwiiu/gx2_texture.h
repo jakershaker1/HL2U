@@ -115,7 +115,11 @@ namespace gx2
         bool FreeTextureByID(uint32_t nID);
 
         // Look up a live texture by ID. Returns NULL if the ID is unknown.
-        const TextureHandle* FindTexture(uint32_t nID) const;
+        const TextureHandle* FindTexture(uint32_t nID) const
+        {
+            const int nSlot = SlotForID(nID);
+            return nSlot >= 0 ? &m_Textures[nSlot] : NULL;
+        }
 
         // Upload pixel data to a texture and flush it to the GPU.
         void UploadTextureData(uint32_t nID, const void* pData, uint32_t nDataSize);
@@ -166,10 +170,21 @@ namespace gx2
         // not reversible - several Source formats share one GX2 format and
         // differ only by component map. TexLock has to hand CPixelWriter a
         // Source format, so the original is kept rather than guessed at.
-        void SetSourceFormat(uint32_t nID, int nImageFormat);
+        void SetSourceFormat(uint32_t nID, int nImageFormat)
+        {
+            const int nSlot = SlotForID(nID);
+            if (nSlot >= 0)
+            {
+                m_SourceFormats[nSlot] = nImageFormat;
+            }
+        }
 
         // -1 when nothing was recorded for this texture.
-        int GetSourceFormat(uint32_t nID) const;
+        int GetSourceFormat(uint32_t nID) const
+        {
+            const int nSlot = SlotForID(nID);
+            return nSlot >= 0 ? m_SourceFormats[nSlot] : -1;
+        }
         // Per-texture sampler state.
         //
         // A GX2 sampler is not part of a texture, and the cache keeps them
@@ -178,10 +193,26 @@ namespace gx2
         // CTexture::SetFilteringAndClampingMode) is per texture. So the
         // *state* is recorded here and resolved to a shared sampler object at
         // bind time, which keeps both models intact.
-        void SetSamplerState(uint32_t nID, const SamplerKey_t& key);
+        void SetSamplerState(uint32_t nID, const SamplerKey_t& key)
+        {
+            const int nSlot = SlotForID(nID);
+            if (nSlot >= 0)
+            {
+                m_SamplerStates[nSlot] = key;
+                m_bHasSamplerState[nSlot] = true;
+            }
+        }
 
         // The recorded state, or NULL if the texture never had any set.
-        const SamplerKey_t* GetSamplerState(uint32_t nID) const;
+        const SamplerKey_t* GetSamplerState(uint32_t nID) const
+        {
+            const int nSlot = SlotForID(nID);
+            if (nSlot < 0)
+            {
+                return NULL;
+            }
+            return m_bHasSamplerState[nSlot] ? &m_SamplerStates[nSlot] : NULL;
+        }
         // Bind a texture to a pixel sampler unit.
         void BindTexture(uint32_t nID, uint32_t nSamplerUnit);
 
@@ -189,7 +220,7 @@ namespace gx2
         TextureHandle CreatePlaceholderWhiteTexture();
 
         // Number of live textures, for diagnostics.
-        int TextureCount() const;
+        int TextureCount() const { return m_nTextureCount; }
 
     private:
 
@@ -231,6 +262,11 @@ namespace gx2
         // Generation for each slot, incremented whenever one is freed.
         uint32_t m_SlotGeneration[MAX_TEXTURES];
 
+        // O(1) intrusive free-slot list and live texture count.
+        int m_NextFreeSlot[MAX_TEXTURES];
+        int m_nFirstFreeSlot;
+        int m_nTextureCount;
+
         // Parallel to m_Textures. m_bHasSamplerState marks entries that
         // Source actually set, so a texture it never touched keeps the
         // cache's default rather than an accidental all-zero key.
@@ -245,8 +281,8 @@ namespace gx2
         // arrive in, or 0. See AllocateTexture.
         uint32_t m_DecodedCubeFormat[MAX_TEXTURES];
 
-        // First free slot, or -1.
-        int FindFreeSlot() const;
+        // First free slot in O(1), or -1.
+        int FindFreeSlot() const { return m_nFirstFreeSlot; }
 
         // A level of a tiled block-compressed texture, via GX2CopySurface.
         void UploadTiledLevel(GX2Texture* pTexture, uint32_t nLevel, uint32_t nSlice,

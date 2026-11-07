@@ -22,6 +22,7 @@
 #include "materialsystem/IHardwareConfigInternal.h"
 #include "shaderapi/ishaderapi.h"
 #include "shaderapi/IShaderDevice.h"
+#include "tier1/convar.h"
 #include "tier1/interface.h"
 #include "tier1/strtools.h"
 #include "pixelwriter.h"                              // CPixelWriter, for TexLock
@@ -49,6 +50,7 @@
 
 #include <gx2/draw.h>
 #include <gx2/event.h>                                  // GX2DrawDone (gpu-readback)
+#include <gx2/swap.h>                                   // GX2SetSwapInterval
 #include <coreinit/cache.h>                             // DCInvalidateRange (gpu-readback)
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
@@ -717,10 +719,20 @@ public:
             m_pFramebuffer->EndFrame();
         }
         wiiu::onFrameComplete();    // HL2U: debug kit screenshots (platform/wiiu/screenshot_wiiu.cpp)
+
+        static ConVarRef s_mat_vsync("mat_vsync", true);
+        if (s_mat_vsync.IsValid())
+        {
+            SyncVSyncState(s_mat_vsync.GetBool());
+        }
+
         gx2::GpuDebugBeforeSwap();
         WHBGfxFinishRender();
         gx2::GpuDebugAfterSwap();
-        WHBGfxBeginRender();
+        if (m_bWaitForVSync)
+        {
+            WHBGfxBeginRender();
+        }
         InvalidateHardwareConstants();
     }
     virtual void SetHardwareGammaRamp(float fGamma, float fGammaTVRangeMin,
@@ -732,11 +744,23 @@ public:
     virtual void ReleaseResources() override {}
     virtual void ReacquireResources() override {}
 
+    void SyncVSyncState(bool bWaitForVSync)
+    {
+        m_bWaitForVSync = bWaitForVSync;
+        const uint32_t nInterval = bWaitForVSync ? 1u : 0u;
+        if (m_nAppliedSwapInterval != (int)nInterval)
+        {
+            GX2SetSwapInterval(nInterval);
+            m_nAppliedSwapInterval = (int)nInterval;
+            WHBLogPrintf("HL2U: vsync %s (GX2SetSwapInterval(%u))",
+                         bWaitForVSync ? "enabled" : "disabled", nInterval);
+        }
+    }
+
     virtual bool SetMode(void* hwnd, int nAdapter, const ShaderDeviceInfo_t& info) override
     {
         (void)hwnd;
         (void)nAdapter;
-        (void)info;
 
         // The texture/shader/render-state managers may already exist -
         // EnsureManagers() is idempotent and CreateTexture() also calls it.
@@ -762,6 +786,7 @@ public:
         }
         s_pHookFramebuffer = m_pFramebuffer;
         gx2::g_pfnRestoreAfterGX2Op = &RestoreAfterGX2Op;
+        SyncVSyncState(info.m_bWaitForVSync);
         InvalidateHardwareConstants();
 
 #if HL2U_GPU_DEBUG
@@ -774,7 +799,10 @@ public:
     static gx2::CGX2Framebuffer* s_pHookFramebuffer;
     static void RestoreAfterGX2Op();
 
-    virtual void ChangeVideoMode(const ShaderDeviceInfo_t& info) override {}
+    virtual void ChangeVideoMode(const ShaderDeviceInfo_t& info) override
+    {
+        SyncVSyncState(info.m_bWaitForVSync);
+    }
     virtual char* GetDisplayDeviceName() override { return m_szDisplayName; }
 
     virtual IShaderBuffer* CompileShader(const char* pProgram, size_t nBufLen,
@@ -4674,6 +4702,9 @@ private:
     static const int MATRIX_STACK_DEPTH = 8;
     VMatrix m_MatrixStack[NUM_MATRIX_MODES][MATRIX_STACK_DEPTH];
     int m_nMatrixStackDepth[NUM_MATRIX_MODES] = {};
+
+    bool m_bWaitForVSync = true;
+    int m_nAppliedSwapInterval = -1;
 };
 
 gx2::CGX2Framebuffer* CWiiUShaderAPI::s_pHookFramebuffer = NULL;

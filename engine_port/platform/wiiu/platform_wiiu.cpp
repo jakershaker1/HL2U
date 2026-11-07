@@ -137,10 +137,16 @@ void UnlockLog(OSFastMutex* pMutex, bool bLocked) {
 }
 
 bool IsBreadcrumb(const char* pszMsg) {
-    return strstr(pszMsg, "TRACEINIT") || strstr(pszMsg, "HL2U: net") ||
-           strstr(pszMsg, "HL2U: gpu") || strstr(pszMsg, "HL2U: watchdog") ||
-           strstr(pszMsg, "HL2U: crash") || strstr(pszMsg, "HL2U: rcon") ||
-           strstr(pszMsg, "FATAL") || strstr(pszMsg, "Sys_Error");
+    for (const char* p = pszMsg; (p = strstr(p, "HL2U: ")) != NULL; p += 6) {
+        const char* pszSub = p + 6;
+        if (strncmp(pszSub, "net", 3) == 0 || strncmp(pszSub, "gpu", 3) == 0 ||
+            strncmp(pszSub, "watchdog", 8) == 0 || strncmp(pszSub, "crash", 5) == 0 ||
+            strncmp(pszSub, "rcon", 4) == 0) {
+            return true;
+        }
+    }
+    return strstr(pszMsg, "TRACEINIT") != NULL || strstr(pszMsg, "FATAL") != NULL ||
+           strstr(pszMsg, "Sys_Error") != NULL;
 }
 
 void SdLogHandler(const char* pszMsg) {

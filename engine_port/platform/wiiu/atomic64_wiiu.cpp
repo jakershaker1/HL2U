@@ -23,30 +23,32 @@
 
 namespace {
 
-constexpr uintptr_t kNumAtomic64Locks = 16;
-OSSpinLock g_atomic64Locks[kNumAtomic64Locks];
+constexpr uintptr_t kNumAtomic64Locks = 32;
 
-// Cafe OS zero-initializes .bss, and OSInitSpinLock just clears the
-// struct, so the locks are already valid before static init runs. This
-// matters because these builtins can be reached from other static
-// initializers, before any init function of ours would have run.
-struct Atomic64LockInit
+// Espresso's cache line and lwarx/stwcx. reservation granule is 32 bytes,
+// whereas OSSpinLock is 16 bytes. Aligning each stripe to 32 bytes prevents
+// two adjacent lock slots from sharing a cache line and clearing each other's
+// hardware reservations across the three cores.
+//
+// Cafe OS zero-initializes .bss, and OSInitSpinLock just clears the struct,
+// so the locks are already valid before any static initializer runs. Do NOT
+// run a static constructor that calls OSInitSpinLock in a loop: an earlier
+// static initializer in another translation unit may have already spawned a
+// thread that is acquiring these locks.
+struct alignas(32) AlignedAtomic64Lock
 {
-	Atomic64LockInit()
-	{
-		for (uintptr_t i = 0; i < kNumAtomic64Locks; ++i)
-			OSInitSpinLock(&g_atomic64Locks[i]);
-	}
+	OSSpinLock lock;
 };
-Atomic64LockInit g_atomic64LockInit;
+
+AlignedAtomic64Lock g_atomic64Locks[kNumAtomic64Locks];
 
 class ScopedAtomic64Lock
 {
 public:
 	explicit ScopedAtomic64Lock(const volatile void *ptr)
 		: m_pLock(&g_atomic64Locks[((reinterpret_cast<uintptr_t>(ptr) >> 3) ^
-		                            (reinterpret_cast<uintptr_t>(ptr) >> 7)) &
-		                           (kNumAtomic64Locks - 1)])
+		                            (reinterpret_cast<uintptr_t>(ptr) >> 8)) &
+		                           (kNumAtomic64Locks - 1)].lock)
 	{
 		OSUninterruptibleSpinLock_Acquire(m_pLock);
 	}
@@ -73,7 +75,14 @@ uint64_t __sync_val_compare_and_swap_8(volatile void *ptr, uint64_t oldval, uint
 
 bool __sync_bool_compare_and_swap_8(volatile void *ptr, uint64_t oldval, uint64_t newval)
 {
-	return __sync_val_compare_and_swap_8(ptr, oldval, newval) == oldval;
+	volatile uint64_t *p = static_cast<volatile uint64_t *>(ptr);
+	ScopedAtomic64Lock lock(ptr);
+
+	const uint64_t current = *p;
+	if (current != oldval)
+		return false;
+	*p = newval;
+	return true;
 }
 
 uint64_t __sync_lock_test_and_set_8(volatile void *ptr, uint64_t value)
@@ -104,6 +113,86 @@ uint64_t __sync_fetch_and_sub_8(volatile void *ptr, uint64_t value)
 	const uint64_t previous = *p;
 	*p = previous - value;
 	return previous;
+}
+
+uint64_t __sync_fetch_and_or_8(volatile void *ptr, uint64_t value)
+{
+	volatile uint64_t *p = static_cast<volatile uint64_t *>(ptr);
+	ScopedAtomic64Lock lock(ptr);
+
+	const uint64_t previous = *p;
+	*p = previous | value;
+	return previous;
+}
+
+uint64_t __sync_fetch_and_and_8(volatile void *ptr, uint64_t value)
+{
+	volatile uint64_t *p = static_cast<volatile uint64_t *>(ptr);
+	ScopedAtomic64Lock lock(ptr);
+
+	const uint64_t previous = *p;
+	*p = previous & value;
+	return previous;
+}
+
+uint64_t __sync_fetch_and_xor_8(volatile void *ptr, uint64_t value)
+{
+	volatile uint64_t *p = static_cast<volatile uint64_t *>(ptr);
+	ScopedAtomic64Lock lock(ptr);
+
+	const uint64_t previous = *p;
+	*p = previous ^ value;
+	return previous;
+}
+
+uint64_t __sync_add_and_fetch_8(volatile void *ptr, uint64_t value)
+{
+	volatile uint64_t *p = static_cast<volatile uint64_t *>(ptr);
+	ScopedAtomic64Lock lock(ptr);
+
+	const uint64_t next = *p + value;
+	*p = next;
+	return next;
+}
+
+uint64_t __sync_sub_and_fetch_8(volatile void *ptr, uint64_t value)
+{
+	volatile uint64_t *p = static_cast<volatile uint64_t *>(ptr);
+	ScopedAtomic64Lock lock(ptr);
+
+	const uint64_t next = *p - value;
+	*p = next;
+	return next;
+}
+
+uint64_t __sync_or_and_fetch_8(volatile void *ptr, uint64_t value)
+{
+	volatile uint64_t *p = static_cast<volatile uint64_t *>(ptr);
+	ScopedAtomic64Lock lock(ptr);
+
+	const uint64_t next = *p | value;
+	*p = next;
+	return next;
+}
+
+uint64_t __sync_and_and_fetch_8(volatile void *ptr, uint64_t value)
+{
+	volatile uint64_t *p = static_cast<volatile uint64_t *>(ptr);
+	ScopedAtomic64Lock lock(ptr);
+
+	const uint64_t next = *p & value;
+	*p = next;
+	return next;
+}
+
+uint64_t __sync_xor_and_fetch_8(volatile void *ptr, uint64_t value)
+{
+	volatile uint64_t *p = static_cast<volatile uint64_t *>(ptr);
+	ScopedAtomic64Lock lock(ptr);
+
+	const uint64_t next = *p ^ value;
+	*p = next;
+	return next;
 }
 
 } // extern "C"

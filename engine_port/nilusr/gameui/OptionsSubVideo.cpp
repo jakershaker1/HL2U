@@ -444,17 +444,17 @@ public:
 
 #ifdef __WIIU__
 		// HL2U: hide the controls that do nothing on Wii U. Filtering is always
-		// trilinear (no aniso), vsync is fixed by the display, HDR / colour
-		// correction / shader detail have no effect, and water detail would only
-		// add reflection/refraction passes the GPU path does not draw. Multicore
-		// is pinned off: queued mode crashes (docs/ENGINE_BRINGUP.md 9.16). The
-		// matching ApplyChanges writes are skipped below. Each control's caption
-		// is the label panel just above it; found by position because the stock
-		// resource/OptionsSubVideoAdvancedDlg.res gives two labels the same name.
+		// trilinear (no aniso), HDR / colour correction / shader detail have no
+		// effect, and water detail would only add reflection/refraction passes
+		// the GPU path does not draw. Multicore is pinned off: queued mode
+		// crashes (docs/ENGINE_BRINGUP.md 9.16). VSync is kept visible and drives
+		// mat_vsync -> GX2SetSwapInterval / WHBGfxBeginRender. Each control's
+		// caption is the label panel just above it; found by position because the
+		// stock resource/OptionsSubVideoAdvancedDlg.res gives two labels the same name.
 		{
 			static const char *const s_HL2UHidden[] =
 			{
-				"FilteringMode", "VSync", "HDR", "ColorCorrection",
+				"FilteringMode", "HDR", "ColorCorrection",
 				"ShaderDetail", "WaterDetail", "Multicore",
 			};
 			for ( int i = 0; i < ARRAYSIZE( s_HL2UHidden ); i++ )
@@ -592,6 +592,11 @@ public:
 	MESSAGE_FUNC( OK_Confirmed, "OK_Confirmed" )
 	{
 		m_bUseChanges = true;
+		ApplyChanges();
+		if ( GetParent() )
+		{
+			PostMessage( GetParent(), new KeyValues( "ApplyButtonEnable" ) );
+		}
 		Close();
 	}
 
@@ -828,13 +833,13 @@ public:
 			break;
 		}
 
+		ApplyChangesToConVar( "mat_vsync", m_pVSync->GetActiveItem() );	 
+
 #ifdef __WIIU__
-		// HL2U: vsync and colour correction are hidden; multicore is pinned off
+		// HL2U: colour correction is hidden; multicore is pinned off
 		// (the dialog must never write mat_queue_mode -1 here, see the hide block).
 		ApplyChangesToConVar( "mat_queue_mode", 0 );
 #else
-		ApplyChangesToConVar( "mat_vsync", m_pVSync->GetActiveItem() );	 
-
 		int iMC = m_pMulticore->GetActiveItem();
 		ApplyChangesToConVar( "mat_queue_mode", (iMC == 0) ? 0 : -1 );	 
 
@@ -998,6 +1003,11 @@ public:
 			}
 
 			m_bUseChanges = true;
+			ApplyChanges();
+			if ( GetParent() )
+			{
+				PostMessage( GetParent(), new KeyValues( "ApplyButtonEnable" ) );
+			}
 			Close();
 		}
 		else
