@@ -71,5 +71,27 @@ BEGIN_SHADER( Refract_DX90, "Help for Refract" )
 		// Stand-in: screen-space and world refraction distortion is skipped,
 		// preventing the missing-shader wireframe fallback from drawing a solid
 		// white overlay when underwater or over refractive surfaces.
+		SHADOW_STATE
+		{
+			pShaderShadow->EnableDepthWrites( false );
+			pShaderShadow->EnableAlphaWrites( false );
+			pShaderShadow->EnableColorWrites( false );
+			pShaderShadow->EnableDepthTest( true );
+			pShaderShadow->DepthFunc( SHADER_DEPTHFUNC_NEAREROREQUAL );
+
+			int nTexCoordDims = 2;
+			pShaderShadow->VertexShaderVertexFormat( VERTEX_POSITION, 1, &nTexCoordDims, 0 );
+
+			pShaderShadow->SetVertexShader( "wiiu_textured_vs", 0 );
+			pShaderShadow->SetPixelShader( "wiiu_textured_ps", 0 );
+		}
+
+		DYNAMIC_STATE
+		{
+			pShaderAPI->SetDefaultState();
+			pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_WHITE );
+		}
+
+		Draw();
 	}
 END_SHADER

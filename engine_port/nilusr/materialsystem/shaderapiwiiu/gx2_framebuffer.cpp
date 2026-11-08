@@ -736,7 +736,7 @@ namespace gx2
         CountDraw(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4);
         GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4, 0, 1);
         GpuDebugAfterDraw("clear-rect", GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4);
-
+        RestoreContextState();
         ApplyViewportScissor();
     }
 
@@ -861,6 +861,7 @@ namespace gx2
         // The destination is a texture the next draw may sample.
         FlushColorForSampling(pDst->surface);
 
+        RestoreContextState();
         ApplyTargetState();
         return true;
     }

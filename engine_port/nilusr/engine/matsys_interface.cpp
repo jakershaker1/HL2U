@@ -509,6 +509,9 @@ static void ReadMaterialSystemConfigFromRegistry( MaterialSystem_Config_t &confi
 	}
 
 	nValue = ReadVideoConfigInt( "ShadowDepthTexture", -1 );
+#if defined(__WIIU__)
+	nValue = 0;
+#endif
 	if ( nValue != -1 )
 	{
 		nValue = OverrideVideoConfigFromCommandLine( "r_flashlightdepthtexture", nValue );
@@ -554,6 +557,17 @@ static void WriteMaterialSystemConfigToRegistry( const MaterialSystem_Config_t &
 		WriteVideoConfigInt( "ScreenDisplayIndex", conVar.GetInt() );
 	}
 #endif // USE_SDL && !SWDS
+#if defined(__WIIU__)
+	int nWidth = config.m_VideoMode.m_Width > 0 ? config.m_VideoMode.m_Width : 1280;
+	int nHeight = config.m_VideoMode.m_Height > 0 ? config.m_VideoMode.m_Height : 720;
+	WriteVideoConfigInt( "ScreenWidth", nWidth );
+	WriteVideoConfigInt( "ScreenHeight", nHeight );
+	WriteVideoConfigInt( "ScreenWindowed", 0 );
+	WriteVideoConfigInt( "ScreenMSAA", 0 );
+	WriteVideoConfigInt( "ScreenMSAAQuality", 0 );
+	WriteVideoConfigInt( "MotionBlur", config.m_bMotionBlur ? 1 : 0 );
+	WriteVideoConfigInt( "ShadowDepthTexture", 0 );
+#else
 	WriteVideoConfigInt( "ScreenWidth", config.m_VideoMode.m_Width );
 	WriteVideoConfigInt( "ScreenHeight", config.m_VideoMode.m_Height );
 	WriteVideoConfigInt( "ScreenWindowed", config.Windowed() );
@@ -561,6 +575,7 @@ static void WriteMaterialSystemConfigToRegistry( const MaterialSystem_Config_t &
 	WriteVideoConfigInt( "ScreenMSAAQuality", config.m_nAAQuality );
 	WriteVideoConfigInt( "MotionBlur", config.m_bMotionBlur ? 1 : 0 );
 	WriteVideoConfigInt( "ShadowDepthTexture", config.m_bShadowDepthTexture ? 1 : 0 );
+#endif
 	WriteVideoConfigInt( "VRModeAdapter", config.m_nVRModeAdapter );
 
 	// Registry only stores ints, so divide/multiply by 100 when reading/writing.
@@ -795,6 +810,13 @@ void InitMaterialSystemConfig( bool bInEditMode )
 		uint max_dxlevel = 90, recommended_dxlevel = 90;
 		materials->GetDXLevelDefaults( max_dxlevel, recommended_dxlevel );
 		uint currentDXLevel = ReadVideoConfigInt( "DXLevel_V1", -1 );
+#if defined(__WIIU__)
+		ConVarRef conVar( "mat_dxlevel" );
+		if ( conVar.IsValid() )
+		{
+			conVar.SetValue( 90 );
+		}
+#else
 		if ((max_dxlevel != recommended_dxlevel) && (currentDXLevel != recommended_dxlevel))
 		{
 			ConVarRef conVar( "mat_dxlevel" );
@@ -803,6 +825,7 @@ void InitMaterialSystemConfig( bool bInEditMode )
 				conVar.SetValue( (int)recommended_dxlevel );
 			}
 		}
+#endif
 		// Update the autoconfig version.
 		WriteVideoConfigInt( "AutoConfigVersion", AUTOCONFIG_VERSION );
 	}
@@ -826,7 +849,7 @@ void InitMaterialSystemConfig( bool bInEditMode )
 	// Don't smack registry if dxlevel is overridden, or if the video config was overridden from the command line.
 	if ( !CommandLine()->FindParm( "-dxlevel" ) && !s_bVideoConfigOverriddenFromCmdLine )
 	{
-		WriteMaterialSystemConfigToRegistry( *g_pMaterialSystemConfig );
+		WriteMaterialSystemConfigToRegistry( config );
 	}
 
 	UpdateMaterialSystemConfig();
@@ -835,7 +858,11 @@ void InitMaterialSystemConfig( bool bInEditMode )
 	// write out the current vendor has been seen & registered
 	WriteVideoConfigInt( "VendorID", driverInfo.m_VendorID );
 	WriteVideoConfigInt( "DeviceID", driverInfo.m_DeviceID );
+#if defined(__WIIU__)
+	WriteVideoConfigInt( "DXLevel_V1", 90 );
+#else
 	WriteVideoConfigInt( "DXLevel_V1", g_pMaterialSystemConfig->dxSupportLevel );
+#endif
 #endif
 }
 
