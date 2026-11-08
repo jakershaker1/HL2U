@@ -1147,7 +1147,7 @@ public:
         CommitViewProjection();
         CommitModelMatrix();
         CommitCameraPosition();
-        CommitFog(pState && pState->m_bBlend != 0);
+        CommitFog();
         CommitLights();
         m_bMatrixDirty[MATERIAL_MODEL] = false;
         m_bMatrixDirty[MATERIAL_VIEW] = false;
@@ -2271,26 +2271,26 @@ private:
     // make the factor come out 1, beats two programs differing by three
     // instructions.
     //--------------------------------------------------------------------------
-    void CommitFog(bool bBlend)
+    void CommitFog()
     {
-        if (!m_bFogDirty && !m_bForceConstantUpload &&
-            m_FogMode != MATERIAL_FOG_LINEAR_BELOW_FOG_Z)
+        if (!m_bFogDirty && !m_bForceConstantUpload)
         {
             return;
         }
         float fogParams[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
-        if (m_FogMode == MATERIAL_FOG_LINEAR && m_flFogEnd > m_flFogStart)
+        // The world renderer sets LINEAR_BELOW_FOG_Z as well as LINEAR
+        // (gl_rsurf.cpp), and matching only LINEAR left those batches entirely
+        // unfogged rather than approximately fogged. Height fog proper - clear
+        // above a world Z, fogged below - needs the plane in the vertex shader;
+        // this is the linear part of it, which is right below the plane and
+        // wrong above it.
+        if ((m_FogMode == MATERIAL_FOG_LINEAR ||
+             m_FogMode == MATERIAL_FOG_LINEAR_BELOW_FOG_Z) &&
+            m_flFogEnd > m_flFogStart)
         {
             fogParams[0] = m_flFogEnd;
             fogParams[1] = 1.0f / (m_flFogEnd - m_flFogStart);
-            fogParams[2] = 0.0f;
-        }
-        else if (m_FogMode == MATERIAL_FOG_LINEAR_BELOW_FOG_Z && m_flFogEnd > m_flFogStart)
-        {
-            fogParams[0] = m_flFogEnd - m_flFogStart;
-            fogParams[1] = 1.0f / (m_flFogEnd - m_flFogStart);
-            fogParams[2] = 1.0f;
         }
         else
         {
@@ -2301,21 +2301,13 @@ private:
             // factor of 0 - every surface drawn in solid fog colour.
             fogParams[0] = 1.0e9f;
             fogParams[1] = 1.0e9f;
-            fogParams[2] = 0.0f;
         }
 
         SetVertexShaderConstant(VERTEX_SHADER_FOG_PARAMS, fogParams, 1,
                                 m_bForceConstantUpload);
-
-        // When rendering the underwater refraction view (LINEAR_BELOW_FOG_Z),
-        // opaque surfaces write waterFogDepthValue = (1 - fogFactor) into
-        // destination alpha so the water shader can scale UV distortion,
-        // shoreline Fresnel, and underwater fog blend by depth.
-        const float flWaterDestAlpha =
-            (m_FogMode == MATERIAL_FOG_LINEAR_BELOW_FOG_Z && !bBlend) ? 1.0f : 0.0f;
         const float fogColor[4] =
         {
-            m_flFogColor[0], m_flFogColor[1], m_flFogColor[2], flWaterDestAlpha
+            m_flFogColor[0], m_flFogColor[1], m_flFogColor[2], 1.0f
         };
         SetPixelShaderConstant(0, fogColor, 1, m_bForceConstantUpload);
     }
@@ -3247,7 +3239,7 @@ public:
     virtual int MaxTextureAspectRatio() const override { return 8192; }
     virtual int TextureMemorySize() const override { return 512 * 1024 * 1024; }
     virtual int MaxViewports() const override { return 1; }
-    virtual bool UseFastClipping() const override { return true; }
+    virtual bool UseFastClipping() const override { return false; }
     // HL2U (R16-R): a render target may use the back buffer's larger
     // depth-stencil (MATERIAL_RT_DEPTH_SHARED), as on DX9. Answering false -
     // the old GL restriction, which CMaterialSystem applies to every POSIX
@@ -4457,35 +4449,14 @@ private:
             return;
         }
 
-        CommitFastClipPlane(bViewOrProjDirty);
-
         if (bViewOrProjDirty)
         {
             MatrixMultiply(m_Matrices[MATERIAL_VIEW], m_Matrices[MATERIAL_PROJECTION],
-                           m_CachedUnclippedViewProj);
-            VMatrix unclippedViewProjT;
-            MatrixTranspose(m_CachedUnclippedViewProj, unclippedViewProjT);
-            SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ_THIRD_ROW,
-                                    unclippedViewProjT[2], 1,
+                           m_CachedViewProj);
+            VMatrix viewProjT;
+            MatrixTranspose(m_CachedViewProj, viewProjT);
+            SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ, viewProjT.Base(), 4,
                                     m_bForceConstantUpload);
-
-            if (m_bFastClipEnabled)
-            {
-                MatrixMultiply(m_Matrices[MATERIAL_VIEW],
-                               m_CachedFastClipProjectionMatrix,
-                               m_CachedViewProj);
-                VMatrix viewProjT;
-                MatrixTranspose(m_CachedViewProj, viewProjT);
-                SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ, viewProjT.Base(), 4,
-                                        m_bForceConstantUpload);
-            }
-            else
-            {
-                m_CachedViewProj = m_CachedUnclippedViewProj;
-                SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ,
-                                        unclippedViewProjT.Base(), 4,
-                                        m_bForceConstantUpload);
-            }
         }
 
         VMatrix modelViewProj, transposed;
@@ -4496,23 +4467,6 @@ private:
         // interface's default parameters.
         SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ, transposed.Base(), 4,
                                 m_bForceConstantUpload);
-
-        if (m_bFastClipEnabled)
-        {
-            VMatrix unclippedModelViewProj, unclippedTransposed;
-            MatrixMultiply(m_Matrices[MATERIAL_MODEL], m_CachedUnclippedViewProj,
-                           unclippedModelViewProj);
-            MatrixTranspose(unclippedModelViewProj, unclippedTransposed);
-            SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ_THIRD_ROW,
-                                    unclippedTransposed[2], 1,
-                                    m_bForceConstantUpload);
-        }
-        else
-        {
-            SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ_THIRD_ROW,
-                                    transposed[2], 1,
-                                    m_bForceConstantUpload);
-        }
     }
 
     //--------------------------------------------------------------------------

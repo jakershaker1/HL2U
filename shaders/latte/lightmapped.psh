@@ -67,11 +67,8 @@
     5  x: ADD R7.x, R3.x, -C0.x
        y: ADD R7.y, R3.y, -C0.y
        z: ADD R7.z, R3.z, -C0.z
-       w: ADD R7.w, 1.0f, -R1.z
     6  x: MULADD R3.x, R7.x, R1.z, C0.x
        y: MULADD R3.y, R7.y, R1.z, C0.y
        z: MULADD R3.z, R7.z, R1.z, C0.z
-       w: ADD R7.w, R7.w, -R3.w
-    7  w: MULADD R3.w, R7.w, C0.w, R3.w
 02 EXP_DONE: PIX0, R3.xyzw
 END_OF_PROGRAM
