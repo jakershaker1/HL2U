@@ -169,6 +169,8 @@ BEGIN_SHADER( TexturedWiiU,
                                             bVertexColor ? 0 : 1 );
             pShaderShadow->SetPixelShader( "wiiu_sprite_ps",
                                            bVertexColor ? 0 : 1 );
+
+            FogToFogColor();
         }
 
         DYNAMIC_STATE

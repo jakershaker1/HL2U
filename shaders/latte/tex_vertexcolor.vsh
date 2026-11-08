@@ -53,6 +53,10 @@
        y: DOT4 ____, R1.y, C7.y
        z: DOT4 ____, R1.z, C7.z
        w: DOT4 R4.w, R1.w, C7.w
+    4  x: ADD R5.x, C16.x, -R4.w
+    5  x: MUL R5.x, R5.x, C16.y
+    6  x: MAX R5.x, R5.x, 0.0f
+    7  z: MIN R2.z, R5.x, 1.0f
 02 EXP_DONE: POS0, R4.xyzw
 03 EXP: PARAM0, R2.xyzw
 04 EXP_DONE: PARAM1, R3.xyzw NO_BARRIER

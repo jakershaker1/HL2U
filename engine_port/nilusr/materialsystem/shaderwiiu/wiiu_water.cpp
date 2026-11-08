@@ -386,8 +386,24 @@ BEGIN_SHADER( Water_DX90,
 		{
 			pShaderAPI->SetDefaultState();
 
-			BindTexture( SHADER_SAMPLER0, ENVMAP, ENVMAPFRAME );
-			BindTexture( SHADER_SAMPLER1, NORMALMAP, BUMPFRAME );
+			if ( params[ENVMAP]->IsTexture() )
+			{
+				BindTexture( SHADER_SAMPLER0, ENVMAP, ENVMAPFRAME );
+			}
+			else
+			{
+				pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_NORMALIZATION_CUBEMAP );
+			}
+
+			if ( params[NORMALMAP]->IsTexture() )
+			{
+				BindTexture( SHADER_SAMPLER1, NORMALMAP, BUMPFRAME );
+			}
+			else
+			{
+				pShaderAPI->BindStandardTexture( SHADER_SAMPLER1, TEXTURE_NORMALMAP_FLAT );
+			}
+
 			if( bRefraction && bBlend )
 			{
 				BindTexture( SHADER_SAMPLER2, REFRACTTEXTURE, -1 );
@@ -407,13 +423,13 @@ BEGIN_SHADER( Water_DX90,
 			};
 			pShaderAPI->SetPixelShaderConstant( 1, cheapWaterParams );
 
-			if( g_pConfig->bShowSpecular )
+			if( g_pConfig->bShowSpecular && params[ENVMAP]->IsTexture() )
 			{
 				SetPixelShaderConstantFromVar( pShaderAPI, params, 2, REFLECTTINT, REFLECTBLENDFACTOR );
 			}
 			else
 			{
-				float zero[4] = { 0.0f, 0.0f, 0.0f, params[REFLECTBLENDFACTOR]->GetFloatValue() };
+				float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 				pShaderAPI->SetPixelShaderConstant( 2, zero );
 			}
 
@@ -475,7 +491,9 @@ BEGIN_SHADER( Water_DX90,
 
 		// Use $decal to see if we are a decal or not. If we already drew reflection/refraction,
 		// we don't draw cheap water unless fallback is needed.
-		if( !bDrewSomething && params[ENVMAP]->IsTexture() && !IS_FLAG_SET( MATERIAL_VAR_DECAL ) )
+		// Underwater bottom materials (abovewater 0) do not define $envmap, but DrawCheapWater
+		// handles this cleanly by falling back to zero specular reflection.
+		if( !bDrewSomething && !IS_FLAG_SET( MATERIAL_VAR_DECAL ) )
 		{
 			bDrewSomething = true;
 			DrawCheapWater( params, pShaderShadow, pShaderAPI, !bForceCheap, bRefraction );
@@ -483,8 +501,17 @@ BEGIN_SHADER( Water_DX90,
 
 		if( !bDrewSomething )
 		{
-			// We are likely here because of the tools. . . draw something so that
-			// we won't go into wireframe-land.
+			// Safe fallback pass to ensure snapshot verification succeeds and avoids purple checkerboard
+			SHADOW_STATE
+			{
+				SetInitialShadowState();
+				pShaderShadow->SetVertexShader( "wiiu_sprite_vs", 1 );
+				pShaderShadow->SetPixelShader( "wiiu_sprite_ps", 1 );
+			}
+			DYNAMIC_STATE
+			{
+				pShaderAPI->SetDefaultState();
+			}
 			Draw();
 		}
 	}
