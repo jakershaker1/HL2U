@@ -256,6 +256,10 @@ void R_LevelInit( void )
 		ConDMsg( "Level unlit, setting 'mat_fullbright 1'\n" );
 		mat_fullbright.SetValue( 1 );
 	}
+	else if ( mat_fullbright.GetInt() == 1 )
+	{
+		mat_fullbright.SetValue( 0 );
+	}
 
 	UpdateMaterialSystemConfig();
 	

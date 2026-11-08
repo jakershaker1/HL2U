@@ -849,6 +849,10 @@ void UpdateMaterialSystemConfig( void )
 	{
 		mat_fullbright.SetValue( 1 );
 	}
+	else if ( host_state.worldbrush && host_state.worldbrush->lightdata && mat_fullbright.GetInt() == 1 )
+	{
+		mat_fullbright.SetValue( 0 );
+	}
 	
 	// apply the settings in the material system
 	bool bLightmapsNeedReloading = materials->UpdateConfig( false );

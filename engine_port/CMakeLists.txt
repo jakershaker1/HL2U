@@ -831,6 +831,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_eyeglint.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_eyes.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_eyerefract.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_refract.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_bufferclear.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_debugshaders.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_sprite.cpp

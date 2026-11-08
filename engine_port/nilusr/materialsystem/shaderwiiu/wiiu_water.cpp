@@ -273,7 +273,7 @@ BEGIN_SHADER( Water_DX90,
 							 | ( nMultitexture << 2 )
 							 | ( nAboveWater << 3 );
 
-			pShaderShadow->SetVertexShader( "wiiu_water_vs", nMultitexture );
+			pShaderShadow->SetVertexShader( "wiiu_water_vs", nStaticPixel );
 			pShaderShadow->SetPixelShader( "wiiu_water_ps", nStaticPixel );
 
 			FogToFogColor();

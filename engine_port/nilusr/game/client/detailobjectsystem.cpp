@@ -1490,14 +1490,14 @@ void CDetailObjectSystem::LevelInitPreEntity()
 		}
 	}
 
-	int detailPropLightingLump;
-	if( g_pMaterialSystemHardwareConfig->GetHDREnabled() )
+	int detailPropLightingLump = GAMELUMP_DETAIL_PROP_LIGHTING;
+	if ( g_pMaterialSystemHardwareConfig->GetHDREnabled() )
 	{
 		detailPropLightingLump = GAMELUMP_DETAIL_PROP_LIGHTING_HDR;
 	}
-	else
+	else if ( engine->GameLumpSize( GAMELUMP_DETAIL_PROP_LIGHTING ) == 0 && engine->GameLumpSize( GAMELUMP_DETAIL_PROP_LIGHTING_HDR ) > 0 )
 	{
-		detailPropLightingLump = GAMELUMP_DETAIL_PROP_LIGHTING;
+		detailPropLightingLump = GAMELUMP_DETAIL_PROP_LIGHTING_HDR;
 	}
 	size = engine->GameLumpSize( detailPropLightingLump );
 

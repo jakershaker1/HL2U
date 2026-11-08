@@ -419,7 +419,13 @@ void CAudioDeviceWiiU::PaintEnd( void )
 		uint64_t now = OSGetSystemTick();
 		if ( now > m_paintBeginTick )
 		{
-			m_nPaintTicks += ( now - m_paintBeginTick );
+			uint64_t elapsed = now - m_paintBeginTick;
+			// Sanity check: single mix paint should not exceed 50ms
+			// (handles stalls / interruptions across map loads)
+			if ( OSTicksToMilliseconds( elapsed ) < 50 )
+			{
+				m_nPaintTicks += elapsed;
+			}
 		}
 		m_paintBeginTick = 0;
 	}
