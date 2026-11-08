@@ -30,10 +30,15 @@ BEGIN_SHADER( TexturedWiiU,
               "Single-texture, unlit. Bring-up shader for the Wii U GX2 backend." )
 
     BEGIN_SHADER_PARAMS
+        SHADER_PARAM( ALPHATESTREFERENCE, SHADER_PARAM_TYPE_FLOAT, "0.5", "" )
     END_SHADER_PARAMS
 
     SHADER_INIT_PARAMS()
     {
+        if ( !params[ALPHATESTREFERENCE]->IsDefined() )
+        {
+            params[ALPHATESTREFERENCE]->SetFloatValue( 0.5f );
+        }
     }
 
     SHADER_INIT
@@ -109,6 +114,13 @@ BEGIN_SHADER( TexturedWiiU,
 
                 // A blended surface does not occlude what is behind it.
                 pShaderShadow->EnableDepthWrites( false );
+            }
+
+            if ( IS_FLAG_SET( MATERIAL_VAR_ALPHATEST ) )
+            {
+                pShaderShadow->EnableAlphaTest( true );
+                pShaderShadow->AlphaFunc( SHADER_ALPHAFUNC_GEQUAL,
+                                          params[ALPHATESTREFERENCE]->GetFloatValue() );
             }
 
             // The backend keys its program choice off this: a pass with no

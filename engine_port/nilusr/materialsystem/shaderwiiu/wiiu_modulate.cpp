@@ -150,6 +150,8 @@ DEFINE_FALLBACK_SHADER( Sky, UnlitGeneric )
 // Sampling $texture2 needs a Latte shader of its own. The two texture
 // transforms, fog, sRGB and the cloak pass are not done either.
 //-----------------------------------------------------------------------------
+#include "wiiu_shaderutil.h"
+
 BEGIN_SHADER( UnlitTwoTextureWiiU, "Help for UnlitTwoTexture" )
 
     BEGIN_SHADER_PARAMS
@@ -168,6 +170,10 @@ BEGIN_SHADER( UnlitTwoTextureWiiU, "Help for UnlitTwoTexture" )
         {
             LoadTexture( BASETEXTURE );
         }
+        if ( params[TEXTURE2]->IsDefined() )
+        {
+            LoadTexture( TEXTURE2 );
+        }
     }
 
     SHADER_DRAW
@@ -175,10 +181,12 @@ BEGIN_SHADER( UnlitTwoTextureWiiU, "Help for UnlitTwoTexture" )
         SHADOW_STATE
         {
             pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
+            pShaderShadow->EnableTexture( SHADER_SAMPLER1, true );
 
-            // Either a constant modulation or alpha in the texture. Valve also
-            // asks $texture2, which is not loaded here.
-            const bool bTranslucent = IsAlphaModulating() || TextureIsTranslucent( BASETEXTURE, true );
+            // Either a constant modulation or alpha in either texture.
+            const bool bTranslucent = IsAlphaModulating() ||
+                TextureIsTranslucent( BASETEXTURE, true ) ||
+                TextureIsTranslucent( TEXTURE2, true );
             if ( bTranslucent )
             {
                 if ( IS_FLAG_SET( MATERIAL_VAR_ADDITIVE ) )
@@ -209,8 +217,10 @@ BEGIN_SHADER( UnlitTwoTextureWiiU, "Help for UnlitTwoTexture" )
                 1, &nTexCoordDims, 0 );
 
             // Static 0 reads the vertex colour, static 1 substitutes white.
-            pShaderShadow->SetVertexShader( "wiiu_sprite_vs", bVertexColor ? 0 : 1 );
-            pShaderShadow->SetPixelShader( "wiiu_sprite_ps", bVertexColor ? 0 : 1 );
+            pShaderShadow->SetVertexShader( "wiiu_unlittwotexture_vs", bVertexColor ? 0 : 1 );
+            pShaderShadow->SetPixelShader( "wiiu_unlittwotexture_ps", bVertexColor ? 0 : 1 );
+
+            DefaultFog();
         }
 
         DYNAMIC_STATE
@@ -232,6 +242,20 @@ BEGIN_SHADER( UnlitTwoTextureWiiU, "Help for UnlitTwoTexture" )
             {
                 pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_WHITE );
             }
+
+            if ( params[TEXTURE2]->IsDefined() )
+            {
+                BindTexture( SHADER_SAMPLER1, TEXTURE2, FRAME2 );
+            }
+            else
+            {
+                pShaderAPI->BindStandardTexture( SHADER_SAMPLER1, TEXTURE_WHITE );
+            }
+
+            wiiu_shader::SetVertexShaderTextureTransform( pShaderAPI, params,
+                VERTEX_SHADER_SHADER_SPECIFIC_CONST_0, BASETEXTURETRANSFORM );
+            wiiu_shader::SetVertexShaderTextureTransform( pShaderAPI, params,
+                VERTEX_SHADER_SHADER_SPECIFIC_CONST_2, TEXTURE2TRANSFORM );
 
             // $color * $color2 and $alpha, the entity's modulation folded in:
             // SetModulationPixelShaderDynamicState. C1, because the backend

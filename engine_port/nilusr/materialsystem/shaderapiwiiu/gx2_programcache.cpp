@@ -687,6 +687,30 @@ namespace gx2
               kAttribsPosNrmUvTanST, 5 },
             { "wiiu_watercheap_vs", 3, kAnyDynamicIndex,
               BUILTIN_SHADER_WATERCHEAP_FRESNEL_MULTITEXTURE, kAttribsPosNrmUvTanST, 5 },
+
+            // HL2U: UnlitTwoTexture (wiiu_unlittwotexture_vs): static 0 with vertex colour, static 1 with white.
+            { "wiiu_unlittwotexture_vs", 0, kAnyDynamicIndex,
+              BUILTIN_SHADER_UNLITTWOTEXTURE, kAttribsPosUvCol, 3 },
+            { "wiiu_unlittwotexture_vs", 1, kAnyDynamicIndex,
+              BUILTIN_SHADER_UNLITTWOTEXTURE, kAttribsPosUvWhite, 3 },
+
+            // HL2U: full Water (wiiu_water_vs): 16 static combos.
+            { "wiiu_water_vs", 0, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R0_M0_T0_A0, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 1, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R1_M0_T0_A0, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 2, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R0_M1_T0_A0, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 3, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R1_M1_T0_A0, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 4, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R0_M0_T1_A0, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 5, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R1_M0_T1_A0, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 6, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R0_M1_T1_A0, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 7, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R1_M1_T1_A0, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 8, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R0_M0_T0_A1, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 9, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R1_M0_T0_A1, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 10, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R0_M1_T0_A1, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 11, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R1_M1_T0_A1, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 12, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R0_M0_T1_A1, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 13, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R1_M0_T1_A1, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 14, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R0_M1_T1_A1, kAttribsPosNrmUvTanST, 5 },
+            { "wiiu_water_vs", 15, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R1_M1_T1_A1, kAttribsPosNrmUvTanST, 5 },
             { "wiiu_vertexlit_vs", kAnyStaticIndex, 1,
               BUILTIN_SHADER_VERTEXLIT_SKINNED, kAttribsPosNrmUvColBone, 5 },
             // Two and three bones share one program: the weighted shader

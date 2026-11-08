@@ -480,6 +480,12 @@ static void ReadMaterialSystemConfigFromRegistry( MaterialSystem_Config_t &confi
 	int nValue = ReadVideoConfigInt( "DXLevel_V1", -1 );
 	if ( nValue != -1 )
 	{
+#if defined(__WIIU__)
+		if ( nValue < 60 || nValue > 95 )
+		{
+			nValue = 90;
+		}
+#endif
 		nValue = OverrideVideoConfigFromCommandLine( "mat_dxlevel", nValue );
 
 		ConVarRef conVar( "mat_dxlevel" );
@@ -671,8 +677,21 @@ static void OverrideMaterialSystemConfigFromCommandLine( MaterialSystem_Config_t
 	// Clamp the requested dimensions to the display resolution
 	MaterialVideoMode_t videoMode;
 	materials->GetDisplayMode( videoMode );
+#if defined(__WIIU__)
+	if ( config.m_VideoMode.m_Width <= 0 || config.m_VideoMode.m_Height <= 0 )
+	{
+		config.m_VideoMode.m_Width = ( videoMode.m_Width > 0 ) ? videoMode.m_Width : 1280;
+		config.m_VideoMode.m_Height = ( videoMode.m_Height > 0 ) ? videoMode.m_Height : 720;
+	}
+	else
+	{
+		config.m_VideoMode.m_Width = MIN( videoMode.m_Width, config.m_VideoMode.m_Width );
+		config.m_VideoMode.m_Height = MIN( videoMode.m_Height, config.m_VideoMode.m_Height );
+	}
+#else
 	config.m_VideoMode.m_Width = MIN( videoMode.m_Width, config.m_VideoMode.m_Width );
 	config.m_VideoMode.m_Height = MIN( videoMode.m_Height, config.m_VideoMode.m_Height );
+#endif
 
 	// safe mode
 	if ( CommandLine()->FindParm( "-safe" ) )
@@ -773,7 +792,7 @@ void InitMaterialSystemConfig( bool bInEditMode )
 
 	if ( autoConfigVersion != AUTOCONFIG_VERSION )
 	{
-		uint max_dxlevel, recommended_dxlevel;
+		uint max_dxlevel = 90, recommended_dxlevel = 90;
 		materials->GetDXLevelDefaults( max_dxlevel, recommended_dxlevel );
 		uint currentDXLevel = ReadVideoConfigInt( "DXLevel_V1", -1 );
 		if ((max_dxlevel != recommended_dxlevel) && (currentDXLevel != recommended_dxlevel))

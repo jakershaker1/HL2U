@@ -45,6 +45,7 @@
 #include "shaderlib/cshader.h"
 #include "mathlib/vmatrix.h"
 #include "convar.h"
+#include "wiiu_shaderutil.h"
 
 // memdbgon must be the last include file in a .cpp file
 #include "tier0/memdbgon.h"
@@ -136,12 +137,9 @@ BEGIN_SHADER( Water_DX90,
 			params[REFLECTBLENDFACTOR]->SetFloatValue( 1.0f );
 		}
 
-		// HL2U: stage 1 - the reflection/refraction pass is not ported, so
-		// every water material is drawn as Valve draws one with "$forcecheap"
-		// "1". Set here, before the $forceexpensive rule below clears that,
-		// and read by the client too (DetermineWaterRenderInfo), which then
-		// renders no reflection or refraction view for it.
-		params[FORCECHEAP]->SetIntValue( 1 );
+		// HL2U: Stage 2 implements full reflection and refraction via wiiu_water_vs
+		// and wiiu_water_ps. $forcecheap is no longer forced here, allowing full water
+		// rendering when reflections/refractions are available.
 
 		// By default, we're force expensive on dx9.  NO WE DON'T!!!!
 		if( !params[FORCEEXPENSIVE]->IsDefined() )
@@ -219,9 +217,136 @@ BEGIN_SHADER( Water_DX90,
 		pShaderAPI->SetPixelShaderConstant( nReg, val, 1 );
 	}
 
-	// HL2U: DrawReflectionRefraction (water_vs20 / water_ps2x, the
-	// _rt_WaterReflection / _rt_WaterRefraction pass) is stage 2 and not
-	// transcribed; SHADER_DRAW cannot reach it while $forcecheap is forced.
+	void SetPixelShaderConstantGammaToLinear( IShaderDynamicAPI *pShaderAPI, IMaterialVar **params,
+											  int nReg, int nVar, int nVarW = -1 )
+	{
+		float val[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+		IMaterialVar *pVar = params[nVar];
+		if ( pVar->GetType() == MATERIAL_VAR_TYPE_VECTOR )
+			pVar->GetVecValue( val, 4 );
+		else
+			val[0] = val[1] = val[2] = val[3] = pVar->GetFloatValue();
+		val[0] = val[0] > 1.0f ? val[0] : GammaToLinear( val[0] );
+		val[1] = val[1] > 1.0f ? val[1] : GammaToLinear( val[1] );
+		val[2] = val[2] > 1.0f ? val[2] : GammaToLinear( val[2] );
+		if ( nVarW >= 0 )
+			val[3] = params[nVarW]->GetFloatValue();
+		pShaderAPI->SetPixelShaderConstant( nReg, val, 1 );
+	}
+
+	// HL2U: DrawReflectionRefraction - Stage 2 full water shader.
+	// Samples _rt_WaterRefraction (s0), _rt_WaterReflection (s1), and normal map (s2).
+	inline void DrawReflectionRefraction( IMaterialVar **params, IShaderShadow* pShaderShadow,
+										  IShaderDynamicAPI* pShaderAPI, bool bReflection, bool bRefraction )
+	{
+		SHADOW_STATE
+		{
+			SetInitialShadowState();
+
+			if ( UsingEditor( params ) )
+			{
+				s_pShaderShadow->EnableCulling( false );
+			}
+
+			if ( bRefraction )
+			{
+				pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
+				pShaderShadow->EnableSRGBRead( SHADER_SAMPLER0, true );
+			}
+			if ( bReflection )
+			{
+				pShaderShadow->EnableTexture( SHADER_SAMPLER1, true );
+				pShaderShadow->EnableSRGBRead( SHADER_SAMPLER1, true );
+			}
+			pShaderShadow->EnableTexture( SHADER_SAMPLER2, true );
+
+			int fmt = VERTEX_POSITION | VERTEX_NORMAL | VERTEX_TANGENT_S | VERTEX_TANGENT_T;
+			pShaderShadow->VertexShaderVertexFormat( fmt, 1, 0, 0 );
+
+			Vector4D Scroll1;
+			params[SCROLL1]->GetVecValue( Scroll1.Base(), 4 );
+			const int nMultitexture = ( fabs( Scroll1.x ) > 0.0 ) ? 1 : 0;
+			const int nAboveWater = params[ABOVEWATER]->GetIntValue() ? 1 : 0;
+
+			int nStaticPixel = ( bRefraction ? 1 : 0 )
+							 | ( bReflection ? 2 : 0 )
+							 | ( nMultitexture << 2 )
+							 | ( nAboveWater << 3 );
+
+			pShaderShadow->SetVertexShader( "wiiu_water_vs", nMultitexture );
+			pShaderShadow->SetPixelShader( "wiiu_water_ps", nStaticPixel );
+
+			FogToFogColor();
+
+			pShaderShadow->EnableSRGBWrite( true );
+		}
+		DYNAMIC_STATE
+		{
+			pShaderAPI->SetDefaultState();
+
+			if ( bRefraction )
+			{
+				BindTexture( SHADER_SAMPLER0, REFRACTTEXTURE, -1 );
+			}
+			if ( bReflection )
+			{
+				BindTexture( SHADER_SAMPLER1, REFLECTTEXTURE, -1 );
+			}
+			BindTexture( SHADER_SAMPLER2, NORMALMAP, BUMPFRAME );
+
+			if ( bRefraction )
+			{
+				SetPixelShaderConstantGammaToLinear( pShaderAPI, params, 1, REFRACTTINT );
+			}
+
+			if ( bReflection )
+			{
+				SetPixelShaderConstantGammaToLinear( pShaderAPI, params, 2, REFLECTTINT );
+			}
+
+			SetPixelShaderConstantGammaToLinear( pShaderAPI, params, 4, FOGCOLOR );
+
+			float c5[4] =
+			{
+				params[REFLECTAMOUNT]->GetFloatValue(),
+				params[REFLECTAMOUNT]->GetFloatValue(),
+				params[REFRACTAMOUNT]->GetFloatValue(),
+				params[REFRACTAMOUNT]->GetFloatValue()
+			};
+			pShaderAPI->SetPixelShaderConstant( 5, c5, 1 );
+
+			float flFogStart = params[FOGSTART]->GetFloatValue();
+			float flFogEnd = params[FOGEND]->GetFloatValue();
+			float c7[4] =
+			{
+				flFogStart,
+				flFogEnd - flFogStart,
+				1.0f,
+				0.0f
+			};
+			pShaderAPI->SetPixelShaderConstant( 7, c7, 1 );
+
+			wiiu_shader::SetVertexShaderTextureTransform( pShaderAPI, params,
+				VERTEX_SHADER_SHADER_SPECIFIC_CONST_0, BUMPTRANSFORM );
+
+			if ( params[SCROLL1]->IsDefined() )
+			{
+				float curtime = pShaderAPI->CurrentTime();
+				float vc0[4];
+				float v0[4];
+				params[SCROLL1]->GetVecValue( v0, 4 );
+				vc0[0] = curtime * v0[0];
+				vc0[1] = curtime * v0[1];
+				params[SCROLL2]->GetVecValue( v0, 4 );
+				vc0[2] = curtime * v0[0];
+				vc0[3] = curtime * v0[1];
+				pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_3, vc0, 1 );
+			}
+
+			pShaderAPI->SetVertexShaderIndex( 0 );
+		}
+		Draw();
+	}
 
 	inline void DrawCheapWater( IMaterialVar **params, IShaderShadow* pShaderShadow,
 								IShaderDynamicAPI* pShaderAPI, bool bBlend, bool bRefraction )
@@ -352,17 +477,13 @@ BEGIN_SHADER( Water_DX90,
 		bool bDrewSomething = false;
 		if ( !bForceCheap && ( bReflection || bRefraction ) )
 		{
-			// HL2U: DrawReflectionRefraction - stage 2, not ported (and not
-			// reached: $forcecheap is forced in SHADER_INIT_PARAMS).
+			bDrewSomething = true;
+			DrawReflectionRefraction( params, pShaderShadow, pShaderAPI, bReflection, bRefraction );
 		}
 
-		// Use $decal to see if we are a decal or not. . if we are, then don't bother
-		// drawing the cheap version for now since we don't have access to env_cubemap
-#ifdef _X360
-		if( params[ENVMAP]->IsTexture() && !IS_FLAG_SET( MATERIAL_VAR_DECAL ) && !bForceExpensive )
-#else
-		if( !bReflection && params[ENVMAP]->IsTexture() && !IS_FLAG_SET( MATERIAL_VAR_DECAL ) )
-#endif
+		// Use $decal to see if we are a decal or not. If we already drew reflection/refraction,
+		// we don't draw cheap water unless fallback is needed.
+		if( !bDrewSomething && params[ENVMAP]->IsTexture() && !IS_FLAG_SET( MATERIAL_VAR_DECAL ) )
 		{
 			bDrewSomething = true;
 			DrawCheapWater( params, pShaderShadow, pShaderAPI, !bForceCheap, bRefraction );
@@ -397,8 +518,11 @@ END_INHERITED_SHADER
 // HL2U: Valve's DX6-DX8.1 water shaders (water_dx60/80/81.cpp) are not built
 // here. A material that names one directly gets the DX9 shader rather than
 // the error material.
-//-----------------------------------------------------------------------------
 DEFINE_FALLBACK_SHADER( Water_DX60, Water_DX90 )
 DEFINE_FALLBACK_SHADER( Water_DX70, Water_DX90 )
 DEFINE_FALLBACK_SHADER( Water_DX80, Water_DX90 )
 DEFINE_FALLBACK_SHADER( Water_DX81, Water_DX90 )
+DEFINE_FALLBACK_SHADER( Water_dudv, Water_DX90 )
+DEFINE_FALLBACK_SHADER( LightmappedReflective, Water_DX90 )
+DEFINE_FALLBACK_SHADER( LightmappedReflective_DX90, Water_DX90 )
+

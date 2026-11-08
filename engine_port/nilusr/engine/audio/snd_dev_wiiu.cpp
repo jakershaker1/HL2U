@@ -414,11 +414,19 @@ int CAudioDeviceWiiU::PaintBegin( float mixAheadTime, int soundtime, int painted
 
 void CAudioDeviceWiiU::PaintEnd( void )
 {
-	m_nPaintTicks += OSGetSystemTick() - m_paintBeginTick;
+	if ( m_paintBeginTick != 0 )
+	{
+		uint64_t now = OSGetSystemTick();
+		if ( now > m_paintBeginTick )
+		{
+			m_nPaintTicks += ( now - m_paintBeginTick );
+		}
+		m_paintBeginTick = 0;
+	}
 
 	if ( ++m_nPaints >= m_nReportEvery )
 	{
-		const int nUs = (int)OSTicksToMicroseconds( m_nPaintTicks / m_nPaints );
+		const int nUs = ( m_nPaints > 0 ) ? (int)OSTicksToMicroseconds( m_nPaintTicks / m_nPaints ) : 0;
 		Msg( "HL2U: snd: %d paints, %d pairs submitted (%.1f ms of audio), mixer %d us/frame, "
 			 "position polls %d, outpos %d, paintedtime %d, active channels %d\n",
 			 m_nPaints, m_nPairsPainted, 1000.0f * m_nPairsPainted / DeviceDmaSpeed(), nUs,

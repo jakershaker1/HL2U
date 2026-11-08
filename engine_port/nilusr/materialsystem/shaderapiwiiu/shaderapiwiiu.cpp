@@ -743,6 +743,11 @@ public:
 
     void SyncVSyncState(bool bWaitForVSync)
     {
+#if defined(__WIIU__)
+        // HL2U: On real Wii U hardware, swap interval 0 causes whole-console freezes
+        // within seconds to minutes. Force swap interval 1 unconditionally.
+        bWaitForVSync = true;
+#endif
         m_bWaitForVSync = bWaitForVSync;
         const uint32_t nInterval = bWaitForVSync ? 1u : 0u;
         if (m_nAppliedSwapInterval != (int)nInterval)
@@ -1142,7 +1147,7 @@ public:
         CommitViewProjection();
         CommitModelMatrix();
         CommitCameraPosition();
-        CommitFog();
+        CommitFog(pState && pState->m_bBlend != 0);
         CommitLights();
         m_bMatrixDirty[MATERIAL_MODEL] = false;
         m_bMatrixDirty[MATERIAL_VIEW] = false;
@@ -1331,6 +1336,118 @@ public:
         }
         m_Matrices[m_MatrixMode] = m_MatrixStack[m_MatrixMode][--nDepth];
         m_bMatrixDirty[m_MatrixMode] = true;
+    }
+
+    virtual double CurrentTime() const override
+    {
+        return Plat_FloatTime();
+    }
+
+    //--------------------------------------------------------------------------
+    // Fast-clip oblique near-plane projection (CShaderAPIDx8::EnableFastClip /
+    // SetFastClipPlane / CommitFastClipPlane).
+    //
+    // GX2 does not expose hardware user clip plane registers, and uses D3D9's
+    // [0, 1] clip-space Z convention. CMatRenderContext::ApplyCustomClipPlanes
+    // converts both SetHeightClipMode/SetHeightClipZ and PushCustomClipPlane
+    // into EnableFastClip + SetFastClipPlane when MaxUserClipPlanes() is 0.
+    //--------------------------------------------------------------------------
+    virtual void EnableFastClip(bool bEnable) override
+    {
+        if (m_bFastClipEnabled != bEnable)
+        {
+            m_bFastClipEnabled = bEnable;
+            m_bFastClipPlaneChanged = true;
+            m_bMatrixDirty[MATERIAL_PROJECTION] = true;
+        }
+    }
+
+    virtual void SetFastClipPlane(const float* pPlane) override
+    {
+        if (!pPlane)
+        {
+            return;
+        }
+        // CShaderAPIDx8::SetFastClipPlane: callers supply Ax + By + Cz = D,
+        // while the projection-space transform operates on Ax + By + Cz + Dw = 0.
+        const Vector4D plane(pPlane[0], pPlane[1], pPlane[2], -pPlane[3]);
+        if (plane != m_FastClipPlane)
+        {
+            m_FastClipPlane = plane;
+            m_bFastClipPlaneChanged = true;
+            m_bMatrixDirty[MATERIAL_PROJECTION] = true;
+        }
+    }
+
+    void UpdateFastClipUserClipPlane()
+    {
+        float plane[4];
+        switch (m_HeightClipMode)
+        {
+        case MATERIAL_HEIGHTCLIPMODE_DISABLE:
+        default:
+            EnableFastClip(false);
+            break;
+        case MATERIAL_HEIGHTCLIPMODE_RENDER_ABOVE_HEIGHT:
+            plane[0] = 0.0f;
+            plane[1] = 0.0f;
+            plane[2] = 1.0f;
+            plane[3] = m_flHeightClipZ;
+            EnableFastClip(true);
+            SetFastClipPlane(plane);
+            break;
+        case MATERIAL_HEIGHTCLIPMODE_RENDER_BELOW_HEIGHT:
+            plane[0] = 0.0f;
+            plane[1] = 0.0f;
+            plane[2] = -1.0f;
+            plane[3] = -m_flHeightClipZ;
+            EnableFastClip(true);
+            SetFastClipPlane(plane);
+            break;
+        }
+    }
+
+    virtual void SetHeightClipZ(float z) override
+    {
+        if (m_flHeightClipZ != z)
+        {
+            m_flHeightClipZ = z;
+            UpdateFastClipUserClipPlane();
+        }
+    }
+
+    virtual void SetHeightClipMode(MaterialHeightClipMode_t heightClipMode) override
+    {
+        if (m_HeightClipMode != heightClipMode)
+        {
+            m_HeightClipMode = heightClipMode;
+            UpdateFastClipUserClipPlane();
+        }
+    }
+
+    virtual void EnableUserClipTransformOverride(bool bEnable) override
+    {
+        if (m_bUserClipTransformOverride != bEnable)
+        {
+            m_bUserClipTransformOverride = bEnable;
+            m_bFastClipPlaneChanged = true;
+            m_bMatrixDirty[MATERIAL_PROJECTION] = true;
+        }
+    }
+
+    virtual void UserClipTransform(const VMatrix& worldToView) override
+    {
+        VMatrix transposed;
+        MatrixTranspose(worldToView, transposed);
+        if (memcmp(m_UserClipTransform.Base(), transposed.Base(), 16 * sizeof(float)) != 0)
+        {
+            m_UserClipTransform = transposed;
+            if (m_bUserClipTransformOverride)
+            {
+                m_bFastClipPlaneChanged = true;
+                m_bMatrixDirty[MATERIAL_PROJECTION] = true;
+            }
+        }
     }
 
     //--------------------------------------------------------------------------
@@ -2154,26 +2271,26 @@ private:
     // make the factor come out 1, beats two programs differing by three
     // instructions.
     //--------------------------------------------------------------------------
-    void CommitFog()
+    void CommitFog(bool bBlend)
     {
-        if (!m_bFogDirty && !m_bForceConstantUpload)
+        if (!m_bFogDirty && !m_bForceConstantUpload &&
+            m_FogMode != MATERIAL_FOG_LINEAR_BELOW_FOG_Z)
         {
             return;
         }
         float fogParams[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
-        // The world renderer sets LINEAR_BELOW_FOG_Z as well as LINEAR
-        // (gl_rsurf.cpp), and matching only LINEAR left those batches entirely
-        // unfogged rather than approximately fogged. Height fog proper - clear
-        // above a world Z, fogged below - needs the plane in the vertex shader;
-        // this is the linear part of it, which is right below the plane and
-        // wrong above it.
-        const bool bLinear = (m_FogMode == MATERIAL_FOG_LINEAR ||
-                              m_FogMode == MATERIAL_FOG_LINEAR_BELOW_FOG_Z);
-        if (bLinear && m_flFogEnd > m_flFogStart)
+        if (m_FogMode == MATERIAL_FOG_LINEAR && m_flFogEnd > m_flFogStart)
         {
             fogParams[0] = m_flFogEnd;
             fogParams[1] = 1.0f / (m_flFogEnd - m_flFogStart);
+            fogParams[2] = 0.0f;
+        }
+        else if (m_FogMode == MATERIAL_FOG_LINEAR_BELOW_FOG_Z && m_flFogEnd > m_flFogStart)
+        {
+            fogParams[0] = m_flFogEnd - m_flFogStart;
+            fogParams[1] = 1.0f / (m_flFogEnd - m_flFogStart);
+            fogParams[2] = 1.0f;
         }
         else
         {
@@ -2184,14 +2301,21 @@ private:
             // factor of 0 - every surface drawn in solid fog colour.
             fogParams[0] = 1.0e9f;
             fogParams[1] = 1.0e9f;
+            fogParams[2] = 0.0f;
         }
 
         SetVertexShaderConstant(VERTEX_SHADER_FOG_PARAMS, fogParams, 1,
                                 m_bForceConstantUpload);
 
+        // When rendering the underwater refraction view (LINEAR_BELOW_FOG_Z),
+        // opaque surfaces write waterFogDepthValue = (1 - fogFactor) into
+        // destination alpha so the water shader can scale UV distortion,
+        // shoreline Fresnel, and underwater fog blend by depth.
+        const float flWaterDestAlpha =
+            (m_FogMode == MATERIAL_FOG_LINEAR_BELOW_FOG_Z && !bBlend) ? 1.0f : 0.0f;
         const float fogColor[4] =
         {
-            m_flFogColor[0], m_flFogColor[1], m_flFogColor[2], 1.0f
+            m_flFogColor[0], m_flFogColor[1], m_flFogColor[2], flWaterDestAlpha
         };
         SetPixelShaderConstant(0, fogColor, 1, m_bForceConstantUpload);
     }
@@ -3123,6 +3247,7 @@ public:
     virtual int MaxTextureAspectRatio() const override { return 8192; }
     virtual int TextureMemorySize() const override { return 512 * 1024 * 1024; }
     virtual int MaxViewports() const override { return 1; }
+    virtual bool UseFastClipping() const override { return true; }
     // HL2U (R16-R): a render target may use the back buffer's larger
     // depth-stencil (MATERIAL_RT_DEPTH_SHARED), as on DX9. Answering false -
     // the old GL restriction, which CMaterialSystem applies to every POSIX
@@ -4247,6 +4372,78 @@ private:
     // Transposed on the way out: Source's shaders dot the position against
     // constant *rows* (dp4 oPos.x, v0, c4), which is what the port's Latte
     // shaders were authored to match, so the C++ side hands over rows.
+    void CommitFastClipPlane(bool bViewOrProjDirty)
+    {
+        if (!m_bFastClipEnabled || (!m_bFastClipPlaneChanged && !bViewOrProjDirty))
+        {
+            return;
+        }
+        m_bFastClipPlaneChanged = false;
+
+        MatrixSetIdentity(m_CachedFastClipProjectionMatrix);
+
+        VMatrix viewToProj = m_Matrices[MATERIAL_PROJECTION];
+        // Pull in zNear because the oblique shear moves it out (CShaderAPIDx8::CommitFastClipPlane).
+        viewToProj[3][2] *= 0.5f;
+
+        const float flNormalLenSq =
+            m_FastClipPlane.x * m_FastClipPlane.x +
+            m_FastClipPlane.y * m_FastClipPlane.y +
+            m_FastClipPlane.z * m_FastClipPlane.z;
+        if (!(flNormalLenSq > 1.0e-12f && flNormalLenSq < 1.0e30f))
+        {
+            m_CachedFastClipProjectionMatrix = viewToProj;
+            return;
+        }
+
+        const float flInvNormalLen = 1.0f / sqrtf(flNormalLenSq);
+        const Vector4D worldClipPlane(
+            m_FastClipPlane.x * flInvNormalLen,
+            m_FastClipPlane.y * flInvNormalLen,
+            m_FastClipPlane.z * flInvNormalLen,
+            m_FastClipPlane.w * flInvNormalLen);
+
+        const VMatrix& worldToView =
+            m_bUserClipTransformOverride ? m_UserClipTransform
+                                         : m_Matrices[MATERIAL_VIEW];
+
+        VMatrix worldToViewInv, viewToProjInv;
+        if (!MatrixInverseGeneral(worldToView, worldToViewInv) ||
+            !MatrixInverseGeneral(viewToProj, viewToProjInv))
+        {
+            m_CachedFastClipProjectionMatrix = viewToProj;
+            return;
+        }
+
+        // Because m_Matrices are stored in D3D's transposed row-vector layout,
+        // D3DXVec4Transform(v, Transpose(Inv)) is out_j = sum_i Inv[j][i] * v_i,
+        // which is Vector4DMultiply(Inv, v, out).
+        Vector4D viewClipPlane, projClipPlane;
+        Vector4DMultiply(worldToViewInv, worldClipPlane, viewClipPlane);
+        Vector4DMultiply(viewToProjInv, viewClipPlane, projClipPlane);
+
+        if ((projClipPlane.z * projClipPlane.w) <= -0.4f)
+        {
+            const float flPlane4DLenSq =
+                projClipPlane.x * projClipPlane.x +
+                projClipPlane.y * projClipPlane.y +
+                projClipPlane.z * projClipPlane.z +
+                projClipPlane.w * projClipPlane.w;
+            if (flPlane4DLenSq > 1.0e-12f)
+            {
+                const float flInvLen4D = 1.0f / sqrtf(flPlane4DLenSq);
+                m_CachedFastClipProjectionMatrix[0][2] = projClipPlane.x * flInvLen4D;
+                m_CachedFastClipProjectionMatrix[1][2] = projClipPlane.y * flInvLen4D;
+                m_CachedFastClipProjectionMatrix[2][2] = projClipPlane.z * flInvLen4D;
+                m_CachedFastClipProjectionMatrix[3][2] = projClipPlane.w * flInvLen4D;
+            }
+        }
+
+        VMatrix combined;
+        MatrixMultiply(viewToProj, m_CachedFastClipProjectionMatrix, combined);
+        m_CachedFastClipProjectionMatrix = combined;
+    }
+
     void CommitViewProjection()
     {
         const bool bViewOrProjDirty =
@@ -4260,14 +4457,35 @@ private:
             return;
         }
 
+        CommitFastClipPlane(bViewOrProjDirty);
+
         if (bViewOrProjDirty)
         {
             MatrixMultiply(m_Matrices[MATERIAL_VIEW], m_Matrices[MATERIAL_PROJECTION],
-                           m_CachedViewProj);
-            VMatrix viewProjT;
-            MatrixTranspose(m_CachedViewProj, viewProjT);
-            SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ, viewProjT.Base(), 4,
+                           m_CachedUnclippedViewProj);
+            VMatrix unclippedViewProjT;
+            MatrixTranspose(m_CachedUnclippedViewProj, unclippedViewProjT);
+            SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ_THIRD_ROW,
+                                    unclippedViewProjT[2], 1,
                                     m_bForceConstantUpload);
+
+            if (m_bFastClipEnabled)
+            {
+                MatrixMultiply(m_Matrices[MATERIAL_VIEW],
+                               m_CachedFastClipProjectionMatrix,
+                               m_CachedViewProj);
+                VMatrix viewProjT;
+                MatrixTranspose(m_CachedViewProj, viewProjT);
+                SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ, viewProjT.Base(), 4,
+                                        m_bForceConstantUpload);
+            }
+            else
+            {
+                m_CachedViewProj = m_CachedUnclippedViewProj;
+                SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ,
+                                        unclippedViewProjT.Base(), 4,
+                                        m_bForceConstantUpload);
+            }
         }
 
         VMatrix modelViewProj, transposed;
@@ -4278,6 +4496,23 @@ private:
         // interface's default parameters.
         SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ, transposed.Base(), 4,
                                 m_bForceConstantUpload);
+
+        if (m_bFastClipEnabled)
+        {
+            VMatrix unclippedModelViewProj, unclippedTransposed;
+            MatrixMultiply(m_Matrices[MATERIAL_MODEL], m_CachedUnclippedViewProj,
+                           unclippedModelViewProj);
+            MatrixTranspose(unclippedModelViewProj, unclippedTransposed);
+            SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ_THIRD_ROW,
+                                    unclippedTransposed[2], 1,
+                                    m_bForceConstantUpload);
+        }
+        else
+        {
+            SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ_THIRD_ROW,
+                                    transposed[2], 1,
+                                    m_bForceConstantUpload);
+        }
     }
 
     //--------------------------------------------------------------------------
@@ -4673,6 +4908,15 @@ private:
     bool m_bMatricesInitialised = false;
     VMatrix m_Matrices[NUM_MATRIX_MODES];
     VMatrix m_CachedViewProj;
+    VMatrix m_CachedUnclippedViewProj;
+    VMatrix m_CachedFastClipProjectionMatrix;
+    VMatrix m_UserClipTransform;
+    Vector4D m_FastClipPlane = Vector4D(0.0f, 0.0f, 1.0f, 0.0f);
+    bool m_bFastClipEnabled = false;
+    bool m_bFastClipPlaneChanged = true;
+    bool m_bUserClipTransformOverride = false;
+    MaterialHeightClipMode_t m_HeightClipMode = MATERIAL_HEIGHTCLIPMODE_DISABLE;
+    float m_flHeightClipZ = 0.0f;
     bool m_bMatrixDirty[NUM_MATRIX_MODES] = {
         true, true, true, true, true, true, true, true, true, true, true
     };
@@ -4689,6 +4933,7 @@ private:
         {
             m_bMatrixDirty[i] = true;
         }
+        m_bFastClipPlaneChanged = true;
         m_bFogDirty = true;
         m_bLightsDirty = true;
         m_bForceConstantUpload = true;

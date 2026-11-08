@@ -447,15 +447,15 @@ public:
 		// trilinear (no aniso), HDR / colour correction / shader detail have no
 		// effect, and water detail would only add reflection/refraction passes
 		// the GPU path does not draw. Multicore is pinned off: queued mode
-		// crashes (docs/ENGINE_BRINGUP.md 9.16). VSync is kept visible and drives
-		// mat_vsync -> GX2SetSwapInterval / WHBGfxBeginRender. Each control's
-		// caption is the label panel just above it; found by position because the
-		// stock resource/OptionsSubVideoAdvancedDlg.res gives two labels the same name.
+		// crashes (docs/ENGINE_BRINGUP.md 9.16). VSync is hidden and forced to 1:
+		// swap interval 0 freezes real Wii U hardware. Each control's caption is
+		// the label panel just above it; found by position because the stock
+		// resource/OptionsSubVideoAdvancedDlg.res gives two labels the same name.
 		{
 			static const char *const s_HL2UHidden[] =
 			{
 				"FilteringMode", "HDR", "ColorCorrection",
-				"ShaderDetail", "WaterDetail", "Multicore",
+				"ShaderDetail", "WaterDetail", "Multicore", "VSync",
 			};
 			for ( int i = 0; i < ARRAYSIZE( s_HL2UHidden ); i++ )
 			{
@@ -478,6 +478,7 @@ public:
 					}
 				}
 			}
+			m_pVSync->SetEnabled( false );
 			m_pHDR->SetEnabled( false );	// also drops the mat_hdr_level write and restart check
 		}
 #endif
@@ -833,7 +834,11 @@ public:
 			break;
 		}
 
+#ifdef __WIIU__
+		ApplyChangesToConVar( "mat_vsync", 1 );
+#else
 		ApplyChangesToConVar( "mat_vsync", m_pVSync->GetActiveItem() );	 
+#endif
 
 #ifdef __WIIU__
 		// HL2U: colour correction is hidden; multicore is pinned off

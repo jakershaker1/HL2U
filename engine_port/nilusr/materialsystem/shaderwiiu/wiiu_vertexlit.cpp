@@ -460,5 +460,15 @@ END_SHADER
 
 //-----------------------------------------------------------------------------
 // Every model material in the game names one of these.
-//-----------------------------------------------------------------------------
 DEFINE_FALLBACK_SHADER( VertexLitGeneric, VertexLitGenericWiiU )
+DEFINE_FALLBACK_SHADER( VertexLitGeneric_DX9, VertexLitGenericWiiU )
+DEFINE_FALLBACK_SHADER( VertexLitGeneric_DX8, VertexLitGenericWiiU )
+DEFINE_FALLBACK_SHADER( VertexLitGeneric_DX7, VertexLitGenericWiiU )
+DEFINE_FALLBACK_SHADER( VertexLitGeneric_DX6, VertexLitGenericWiiU )
+DEFINE_FALLBACK_SHADER( VortWarp, VertexLitGenericWiiU )
+DEFINE_FALLBACK_SHADER( VortWarp_DX9, VertexLitGenericWiiU )
+DEFINE_FALLBACK_SHADER( VortWarp_DX8, VertexLitGenericWiiU )
+DEFINE_FALLBACK_SHADER( VortWarp_DX7, VertexLitGenericWiiU )
+DEFINE_FALLBACK_SHADER( ParticleLitGeneric, VertexLitGenericWiiU )
+DEFINE_FALLBACK_SHADER( ParticleLitGeneric_DX9, VertexLitGenericWiiU )
+

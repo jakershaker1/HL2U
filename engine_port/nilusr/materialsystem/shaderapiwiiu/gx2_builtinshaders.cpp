@@ -105,6 +105,23 @@
 #include "shaders/watercheapf_gsh.h"
 #include "shaders/watercheapm_gsh.h"
 #include "shaders/watercheapfm_gsh.h"
+#include "shaders/unlittwotexture_gsh.h"
+#include "shaders/water_r0_m0_t0_a0_gsh.h"
+#include "shaders/water_r1_m0_t0_a0_gsh.h"
+#include "shaders/water_r0_m1_t0_a0_gsh.h"
+#include "shaders/water_r1_m1_t0_a0_gsh.h"
+#include "shaders/water_r0_m0_t1_a0_gsh.h"
+#include "shaders/water_r1_m0_t1_a0_gsh.h"
+#include "shaders/water_r0_m1_t1_a0_gsh.h"
+#include "shaders/water_r1_m1_t1_a0_gsh.h"
+#include "shaders/water_r0_m0_t0_a1_gsh.h"
+#include "shaders/water_r1_m0_t0_a1_gsh.h"
+#include "shaders/water_r0_m1_t0_a1_gsh.h"
+#include "shaders/water_r1_m1_t0_a1_gsh.h"
+#include "shaders/water_r0_m0_t1_a1_gsh.h"
+#include "shaders/water_r1_m0_t1_a1_gsh.h"
+#include "shaders/water_r0_m1_t1_a1_gsh.h"
+#include "shaders/water_r1_m1_t1_a1_gsh.h"
 
 #include <whb/log.h>
 
@@ -229,6 +246,23 @@ namespace gx2
             { "watercheapf", g_WaterCheapFShader, g_WaterCheapFShaderSize },
             { "watercheapm", g_WaterCheapMShader, g_WaterCheapMShaderSize },
             { "watercheapfm", g_WaterCheapFMShader, g_WaterCheapFMShaderSize },
+            { "unlittwotexture", g_UnlitTwoTextureShader, g_UnlitTwoTextureShaderSize },
+            { "water_r0_m0_t0_a0", g_Water_R0_M0_T0_A0Shader, g_Water_R0_M0_T0_A0ShaderSize },
+            { "water_r1_m0_t0_a0", g_Water_R1_M0_T0_A0Shader, g_Water_R1_M0_T0_A0ShaderSize },
+            { "water_r0_m1_t0_a0", g_Water_R0_M1_T0_A0Shader, g_Water_R0_M1_T0_A0ShaderSize },
+            { "water_r1_m1_t0_a0", g_Water_R1_M1_T0_A0Shader, g_Water_R1_M1_T0_A0ShaderSize },
+            { "water_r0_m0_t1_a0", g_Water_R0_M0_T1_A0Shader, g_Water_R0_M0_T1_A0ShaderSize },
+            { "water_r1_m0_t1_a0", g_Water_R1_M0_T1_A0Shader, g_Water_R1_M0_T1_A0ShaderSize },
+            { "water_r0_m1_t1_a0", g_Water_R0_M1_T1_A0Shader, g_Water_R0_M1_T1_A0ShaderSize },
+            { "water_r1_m1_t1_a0", g_Water_R1_M1_T1_A0Shader, g_Water_R1_M1_T1_A0ShaderSize },
+            { "water_r0_m0_t0_a1", g_Water_R0_M0_T0_A1Shader, g_Water_R0_M0_T0_A1ShaderSize },
+            { "water_r1_m0_t0_a1", g_Water_R1_M0_T0_A1Shader, g_Water_R1_M0_T0_A1ShaderSize },
+            { "water_r0_m1_t0_a1", g_Water_R0_M1_T0_A1Shader, g_Water_R0_M1_T0_A1ShaderSize },
+            { "water_r1_m1_t0_a1", g_Water_R1_M1_T0_A1Shader, g_Water_R1_M1_T0_A1ShaderSize },
+            { "water_r0_m0_t1_a1", g_Water_R0_M0_T1_A1Shader, g_Water_R0_M0_T1_A1ShaderSize },
+            { "water_r1_m0_t1_a1", g_Water_R1_M0_T1_A1Shader, g_Water_R1_M0_T1_A1ShaderSize },
+            { "water_r0_m1_t1_a1", g_Water_R0_M1_T1_A1Shader, g_Water_R0_M1_T1_A1ShaderSize },
+            { "water_r1_m1_t1_a1", g_Water_R1_M1_T1_A1Shader, g_Water_R1_M1_T1_A1ShaderSize },
         };
     }
 

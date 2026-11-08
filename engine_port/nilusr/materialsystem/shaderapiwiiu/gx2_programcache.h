@@ -59,7 +59,7 @@ namespace gx2
         // draw resolves is its own entry even when two keys share a blob, and
         // the model-side depth/shadow shaders add three skinning combos times
         // three pixel variants on top of VertexLitGeneric's eight.
-        static const int MAX_PROGRAMS = 112;  // HL2U (R20-E): was 64; Eyes and Teeth add up to eight keys, the bumped model shader eight more, the flashlight passes six
+        static const int MAX_PROGRAMS = 192;  // HL2U: bumped for full Water and UnlitTwoTexture combos
 
         // Distinct missing keys worth naming. Past this the log would be
         // reporting a systemic failure one line at a time.

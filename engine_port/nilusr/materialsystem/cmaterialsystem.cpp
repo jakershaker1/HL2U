@@ -1689,6 +1689,14 @@ void CMaterialSystem::GenerateConfigFromConfigKeyValues( MaterialSystem_Config_t
 	}
 #endif
 
+#if defined(__WIIU__)
+	if ( width == 0 || height == 0 )
+	{
+		width = 1280;
+		height = 720;
+	}
+#endif
+
 	pConfig->m_VideoMode.m_Width = width;
 	pConfig->m_VideoMode.m_Height = height;
 
@@ -1857,9 +1865,12 @@ static ConVar mat_compressedtextures(  "mat_compressedtextures", "1" );
 static ConVar mat_fastspecular(		"mat_fastspecular", "1", 0, "Enable/Disable specularity for visual testing.  Will not reload materials and will not affect perf." );
 static ConVar mat_fastnobump(		"mat_fastnobump", "0", FCVAR_CHEAT ); // Binds 1-texel normal map for quick internal testing
 
-// These are not controlled by the material system, but are limited by settings in the material system
 static ConVar r_shadowrendertotexture(		"r_shadowrendertotexture", "0", FCVAR_ARCHIVE );
+#if defined(__WIIU__)
+static ConVar r_flashlightdepthtexture(		"r_flashlightdepthtexture", "0" );
+#else
 static ConVar r_flashlightdepthtexture(		"r_flashlightdepthtexture", "1" );
+#endif
 #ifndef _X360
 static ConVar r_waterforceexpensive(		"r_waterforceexpensive", "0", FCVAR_ARCHIVE );
 #endif

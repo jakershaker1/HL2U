@@ -159,7 +159,7 @@ namespace gx2
         // flat array with a linear scan: it is written once per distinct
         // name at snapshot time and read only when something has already
         // gone wrong, so nothing here is on a hot path.
-        const int kMaxInternedNames = 64;
+        const int kMaxInternedNames = 128;
         const int kMaxNameLength = 32;
 
         char     s_InternedNames[kMaxInternedNames][kMaxNameLength];

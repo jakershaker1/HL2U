@@ -118,8 +118,11 @@ public:
     virtual void SetStencilReferenceValue(int ref) override { }
     virtual void SetStencilTestMask(uint32 msk) override { }
     virtual void SetStencilWriteMask(uint32 msk) override { }
-    virtual void ClearStencilBufferRectangle(int xmin, int ymin, int xmax, int ymax, int value) override { }
-    virtual void GetDXLevelDefaults(uint &max_dxlevel, uint &recommended_dxlevel) override { }
+    virtual void GetDXLevelDefaults(uint &max_dxlevel, uint &recommended_dxlevel) override
+    {
+        max_dxlevel = 90;
+        recommended_dxlevel = 90;
+    }
     virtual const FlashlightState_t & GetFlashlightStateEx(VMatrix &worldToTexture, ITexture **pFlashlightDepthTexture) const override { static const FlashlightState_t s_default = FlashlightState_t(); return s_default; }
     virtual float GetAmbientLightCubeLuminance() override { return 0.0f; }
     virtual void GetDX9LightState(LightState_t *state) const override { }

@@ -73,10 +73,24 @@
        y: DOT4 ____, R1.y, C7.y
        z: DOT4 ____, R1.z, C7.z
        w: DOT4 R5.w, R1.w, C7.w
-    4  x: ADD R6.x, C16.x, -R5.w
-    5  x: MUL R6.x, R6.x, C16.y
-    6  x: MAX R6.x, R6.x, 0.0f
-    7  z: MIN R3.z, R6.x, 1.0f
+    4  x: DOT4 R6.x, R1.x, C60.x
+       y: DOT4 ____, R1.y, C60.y
+       z: DOT4 ____, R1.z, C60.z
+       w: DOT4 ____, R1.w, C60.w
+    5  x: ADD R7.x, C2.w, -R6.x
+       y: ADD R7.y, C2.z, -R6.x
+    6  x: MAX R7.x, R7.x, 0.0f
+       y: MAX R7.y, R7.y, 0.001f
+    7  t: RECIP_IEEE R7.z, R7.y
+    8  w: MUL R7.w, R7.x, R7.z
+    9  w: MIN R7.w, R7.w, 1.0f
+    10 w: ADD R7.w, R7.w, -1.0f
+    11 w: MULADD R7.w, R7.w, C16.z, 1.0f
+    12 y: MUL R6.y, R5.w, R7.w
+    13 x: ADD R6.x, C16.x, -R6.y
+    14 x: MUL R6.x, R6.x, C16.y
+    15 x: MAX R6.x, R6.x, 0.0f
+    16 z: MIN R3.z, R6.x, 1.0f
 02 EXP_DONE: POS0, R5.xyzw
 03 EXP: PARAM0, R2.xyzw
 04 EXP: PARAM1, R3.xyzw

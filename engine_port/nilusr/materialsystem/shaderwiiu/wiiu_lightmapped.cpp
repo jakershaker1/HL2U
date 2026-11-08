@@ -219,5 +219,11 @@ END_SHADER
 // path to use. Blended world materials keep falling back to the unlit stand-in
 // for now: WorldVertexTransition blends two base textures by vertex alpha, and
 // getting the lightmap right first is worth more than getting both half right.
-//-----------------------------------------------------------------------------
 DEFINE_FALLBACK_SHADER( LightmappedGeneric, LightmappedGenericWiiU )
+DEFINE_FALLBACK_SHADER( LightmappedGeneric_DX9, LightmappedGenericWiiU )
+DEFINE_FALLBACK_SHADER( LightmappedGeneric_DX8, LightmappedGenericWiiU )
+DEFINE_FALLBACK_SHADER( LightmappedGeneric_DX6, LightmappedGenericWiiU )
+DEFINE_FALLBACK_SHADER( ShatteredGlass, LightmappedGenericWiiU )
+DEFINE_FALLBACK_SHADER( ShatteredGlass_DX8, LightmappedGenericWiiU )
+DEFINE_FALLBACK_SHADER( ShatteredGlass_DX7, LightmappedGenericWiiU )
+
