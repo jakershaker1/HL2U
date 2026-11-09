@@ -571,17 +571,18 @@ public:
     // D3DRS_STENCIL*). Applied by RenderPass on top of the snapshot's depth
     // state - see ApplyDynamicDepthStencil.
     //--------------------------------------------------------------------------
-    virtual void SetStencilEnable(bool onoff) override { m_Stencil.m_bEnable = onoff; }
-    virtual void SetStencilFailOperation(StencilOperation_t op) override { m_Stencil.m_Fail = op; }
-    virtual void SetStencilZFailOperation(StencilOperation_t op) override { m_Stencil.m_ZFail = op; }
-    virtual void SetStencilPassOperation(StencilOperation_t op) override { m_Stencil.m_Pass = op; }
+    virtual void SetStencilEnable(bool onoff) override { m_Stencil.m_bEnable = onoff; m_bStencilDirty = true; }
+    virtual void SetStencilFailOperation(StencilOperation_t op) override { m_Stencil.m_Fail = op; m_bStencilDirty = true; }
+    virtual void SetStencilZFailOperation(StencilOperation_t op) override { m_Stencil.m_ZFail = op; m_bStencilDirty = true; }
+    virtual void SetStencilPassOperation(StencilOperation_t op) override { m_Stencil.m_Pass = op; m_bStencilDirty = true; }
     virtual void SetStencilCompareFunction(StencilComparisonFunction_t cmpfn) override
     {
         m_Stencil.m_Func = cmpfn;
+        m_bStencilDirty = true;
     }
-    virtual void SetStencilReferenceValue(int ref) override { m_Stencil.m_nRef = ref; }
-    virtual void SetStencilTestMask(uint32 msk) override { m_Stencil.m_nTestMask = msk; }
-    virtual void SetStencilWriteMask(uint32 msk) override { m_Stencil.m_nWriteMask = msk; }
+    virtual void SetStencilReferenceValue(int ref) override { m_Stencil.m_nRef = ref; m_bStencilDirty = true; }
+    virtual void SetStencilTestMask(uint32 msk) override { m_Stencil.m_nTestMask = msk; m_bStencilDirty = true; }
+    virtual void SetStencilWriteMask(uint32 msk) override { m_Stencil.m_nWriteMask = msk; m_bStencilDirty = true; }
 
     virtual void ClearColor3ub(unsigned char r, unsigned char g, unsigned char b) override
     {
@@ -1116,8 +1117,13 @@ public:
         const gx2::ShadowState_t* pState = g_Snapshots.Get(m_nCurrentSnapshot);
         if (pState)
         {
-            pState->Apply();
-            ApplyDynamicDepthStencil(*pState);
+            if (m_nCurrentSnapshot != m_nLastAppliedSnapshot || m_bStencilDirty)
+            {
+                pState->Apply();
+                ApplyDynamicDepthStencil(*pState);
+                m_nLastAppliedSnapshot = m_nCurrentSnapshot;
+                m_bStencilDirty = false;
+            }
         }
 
         // The program comes from the name and static index the pass declared,
@@ -1138,7 +1144,11 @@ public:
         {
             return;
         }
-        pProgram->Apply();
+        if (pProgram != m_pLastAppliedProgram)
+        {
+            pProgram->Apply();
+            m_pLastAppliedProgram = pProgram;
+        }
 
         CommitTextures(pState);
 
@@ -1226,6 +1236,7 @@ public:
             {
                 memcpy(&m_VertexShaderConstants[reg][0], pSrc, 4 * sizeof(float));
                 m_VSConstDirtyMask[reg >> 5] |= (1u << (reg & 31));
+                m_nVSConstDirtySummary |= (1u << (reg >> 5));
             }
         }
     }
@@ -1248,6 +1259,7 @@ public:
             {
                 memcpy(&m_PixelShaderConstants[reg][0], pSrc, 4 * sizeof(float));
                 m_PSConstDirtyMask[reg >> 5] |= (1u << (reg & 31));
+                m_nPSConstDirtySummary |= (1u << (reg >> 5));
             }
         }
     }
@@ -2929,8 +2941,16 @@ private:
                 continue;
             }
 
-            GX2SetPixelTexture(pHandle->m_pTexture, (uint32_t)nSampler);
-            GX2SetPixelSampler(pSampler, (uint32_t)nSampler);
+            if (m_pLastBoundTexture[nSampler] != pHandle->m_pTexture)
+            {
+                GX2SetPixelTexture(pHandle->m_pTexture, (uint32_t)nSampler);
+                m_pLastBoundTexture[nSampler] = pHandle->m_pTexture;
+            }
+            if (m_pLastBoundSampler[nSampler] != pSampler)
+            {
+                GX2SetPixelSampler(pSampler, (uint32_t)nSampler);
+                m_pLastBoundSampler[nSampler] = pSampler;
+            }
         }
     }
 
@@ -3010,6 +3030,7 @@ public:
 
         m_hColorTarget = colorTextureHandle;
         m_pFramebuffer->SetTargets(pColor, pDepth);
+        InvalidateHardwareConstants();
 
         static int s_nLogged = 0;
         if (s_nLogged < 16 && colorTextureHandle !=
@@ -4612,9 +4633,16 @@ private:
     }
 
     static void FlushDirtyUniformRuns(uint32_t dirtyMask[8],
+                                      uint8_t& dirtySummary,
                                       const float constants[][4],
                                       bool bVertexStage)
     {
+        if (dirtySummary == 0)
+        {
+            return;
+        }
+        dirtySummary = 0;
+
         int nRunStart = -1;
         for (int w = 0; w < 8; ++w)
         {
@@ -4693,8 +4721,8 @@ private:
 
     void FlushConstants()
     {
-        FlushDirtyUniformRuns(m_VSConstDirtyMask, m_VertexShaderConstants, true);
-        FlushDirtyUniformRuns(m_PSConstDirtyMask, m_PixelShaderConstants, false);
+        FlushDirtyUniformRuns(m_VSConstDirtyMask, m_nVSConstDirtySummary, m_VertexShaderConstants, true);
+        FlushDirtyUniformRuns(m_PSConstDirtyMask, m_nPSConstDirtySummary, m_PixelShaderConstants, false);
     }
 
     //--------------------------------------------------------------------------
@@ -4857,6 +4885,14 @@ private:
     float m_PixelShaderConstants[MAX_SHADER_CONSTANTS][4] = {};
     uint32_t m_VSConstDirtyMask[8] = {};
     uint32_t m_PSConstDirtyMask[8] = {};
+    uint8_t m_nVSConstDirtySummary = 0xFF;
+    uint8_t m_nPSConstDirtySummary = 0xFF;
+
+    int m_nLastAppliedSnapshot = -1;
+    bool m_bStencilDirty = true;
+    const gx2::CGX2Program* m_pLastAppliedProgram = NULL;
+    const GX2Texture* m_pLastBoundTexture[MAX_SAMPLERS] = {};
+    const GX2Sampler* m_pLastBoundSampler[MAX_SAMPLERS] = {};
 
     MaterialMatrixMode_t m_MatrixMode = MATERIAL_MODEL;
     bool m_bMatricesInitialised = false;
@@ -4891,6 +4927,14 @@ private:
         m_bFogDirty = true;
         m_bLightsDirty = true;
         m_bForceConstantUpload = true;
+
+        m_nLastAppliedSnapshot = -1;
+        m_bStencilDirty = true;
+        m_pLastAppliedProgram = NULL;
+        memset(m_pLastBoundTexture, 0, sizeof(m_pLastBoundTexture));
+        memset(m_pLastBoundSampler, 0, sizeof(m_pLastBoundSampler));
+        m_nVSConstDirtySummary = 0xFF;
+        m_nPSConstDirtySummary = 0xFF;
     }
 
     // One level of push/pop per mode is all the material system uses at this

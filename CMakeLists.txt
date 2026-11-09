@@ -76,7 +76,11 @@ endif()
 # (threadtools.h, vmatrix.h, vector4d.h) pun the same way, so this applies to
 # every target, like upstream.
 if(WIIU_BUILD)
-    add_compile_options(-fno-strict-aliasing)
+    add_compile_options(-fno-strict-aliasing -fno-math-errno -fomit-frame-pointer)
+    string(REGEX REPLACE "-O2" "-O3" CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
+    string(REGEX REPLACE "-O2" "-O3" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+    set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}" CACHE STRING "" FORCE)
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}" CACHE STRING "" FORCE)
 endif()
 
 add_subdirectory(engine_port)

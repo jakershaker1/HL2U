@@ -980,9 +980,11 @@ namespace gx2
     }  // namespace
 
     CGX2ProgramCache::CGX2ProgramCache()
-        : m_nCount(0), m_bMarkerTried(false), m_nLoggedMisses(0)
+        : m_nCount(0), m_pLastEntry(NULL), m_bMarkerTried(false), m_nLoggedMisses(0)
     {
         memset(m_Entries, 0, sizeof(m_Entries));
+        memset(m_HashTable, 0xFF, sizeof(m_HashTable));
+        memset(m_HashChain, 0xFF, sizeof(m_HashChain));
     }
 
     CGX2ProgramCache::~CGX2ProgramCache()
@@ -998,6 +1000,9 @@ namespace gx2
             m_Entries[i].m_bLoaded = false;
         }
         m_nCount = 0;
+        m_pLastEntry = NULL;
+        memset(m_HashTable, 0xFF, sizeof(m_HashTable));
+        memset(m_HashChain, 0xFF, sizeof(m_HashChain));
 
         m_Marker.Destroy();
         m_bMarkerTried = false;
@@ -1008,13 +1013,24 @@ namespace gx2
                                                       int nStaticIndex,
                                                       int nDynamicIndex)
     {
-        for (int i = 0; i < m_nCount; ++i)
+        // 1-entry MRU check: identical shader combos drawn consecutively hit in 1 compare.
+        if (m_pLastEntry &&
+            m_pLastEntry->m_nNameHash == nNameHash &&
+            m_pLastEntry->m_nStaticIndex == nStaticIndex &&
+            m_pLastEntry->m_nDynamicIndex == nDynamicIndex)
         {
-            if (m_Entries[i].m_nNameHash == nNameHash &&
-                m_Entries[i].m_nStaticIndex == nStaticIndex &&
-                m_Entries[i].m_nDynamicIndex == nDynamicIndex)
+            return m_pLastEntry;
+        }
+
+        const uint32_t nBucket = ((nNameHash ^ ((uint32_t)nStaticIndex * 31u) ^ (uint32_t)nDynamicIndex) * 2654435761u) & (HASH_BUCKET_COUNT - 1);
+        for (int idx = m_HashTable[nBucket]; idx != -1; idx = m_HashChain[idx])
+        {
+            if (m_Entries[idx].m_nNameHash == nNameHash &&
+                m_Entries[idx].m_nStaticIndex == nStaticIndex &&
+                m_Entries[idx].m_nDynamicIndex == nDynamicIndex)
             {
-                return &m_Entries[i];
+                m_pLastEntry = &m_Entries[idx];
+                return m_pLastEntry;
             }
         }
         return NULL;
@@ -1088,12 +1104,18 @@ namespace gx2
             return MarkerProgram();
         }
 
-        Entry_t& entry = m_Entries[m_nCount++];
+        const int nNewIdx = m_nCount++;
+        Entry_t& entry = m_Entries[nNewIdx];
         entry.m_nNameHash = nNameHash;
         entry.m_nStaticIndex = nStaticIndex;
         entry.m_nDynamicIndex = nDynamicIndex;
         entry.m_bLoaded = LoadBuiltinProgram(entry.m_Program, pReg->m_Builtin,
                                              pReg->m_pAttribs, pReg->m_nAttribs);
+
+        const uint32_t nBucket = ((nNameHash ^ ((uint32_t)nStaticIndex * 31u) ^ (uint32_t)nDynamicIndex) * 2654435761u) & (HASH_BUCKET_COUNT - 1);
+        m_HashChain[nNewIdx] = m_HashTable[nBucket];
+        m_HashTable[nBucket] = (int16_t)nNewIdx;
+        m_pLastEntry = &entry;
 
         if (!entry.m_bLoaded)
         {

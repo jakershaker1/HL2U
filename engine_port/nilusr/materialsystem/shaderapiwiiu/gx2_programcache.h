@@ -74,12 +74,17 @@ namespace gx2
             CGX2Program m_Program;
         };
 
+        static const int HASH_BUCKET_COUNT = 256;
+
         Entry_t* Find(uint32_t nNameHash, int nStaticIndex, int nDynamicIndex);
         const CGX2Program* MarkerProgram();
         void NoteMiss(uint32_t nNameHash, int nStaticIndex);
 
-        Entry_t m_Entries[MAX_PROGRAMS];
-        int     m_nCount;
+        Entry_t     m_Entries[MAX_PROGRAMS];
+        int         m_nCount;
+        int16_t     m_HashTable[HASH_BUCKET_COUNT];
+        int16_t     m_HashChain[MAX_PROGRAMS];
+        Entry_t*    m_pLastEntry;
 
         CGX2Program m_Marker;
         bool        m_bMarkerTried;
