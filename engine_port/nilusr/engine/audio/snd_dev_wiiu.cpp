@@ -34,6 +34,7 @@
 #include <sndcore2/device.h>
 #include <coreinit/cache.h>
 #include <coreinit/memdefaultheap.h>
+#include <coreinit/thread.h>
 #include <coreinit/time.h>
 #ifdef HL2U_AUDIO_TAP
 #include <whb/sdcard.h>
@@ -158,7 +159,11 @@ CAudioDeviceWiiU::CAudioDeviceWiiU()
 
 CAudioDeviceWiiU::~CAudioDeviceWiiU()
 {
-	g_wiiuDev = NULL;
+	Shutdown();
+	if ( g_wiiuDev == this )
+	{
+		g_wiiuDev = NULL;
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -336,16 +341,28 @@ bool CAudioDeviceWiiU::Init( void )
 void CAudioDeviceWiiU::FrameCallback( void )
 {
 	// AX thread. Only counts; the voices do the reading.
-	if ( g_wiiuDev && !g_wiiuDev->m_bAXPaused )
-		g_wiiuDev->m_nAXFrames++;
+	CAudioDeviceWiiU *pDev = g_wiiuDev;
+	if ( pDev && !pDev->m_bAXPaused )
+	{
+		pDev->m_nAXFrames++;
+#if defined(__powerpc__) || defined(__PPC__)
+		__asm__ volatile("lwsync" ::: "memory");
+#endif
+	}
 }
 
 void CAudioDeviceWiiU::FreeAll( void )
 {
+	m_bAXPaused = true;
+#if defined(__powerpc__) || defined(__PPC__)
+	__asm__ volatile("sync" ::: "memory");
+#endif
 	if ( m_bCallbackUp )
 	{
 		AXDeregisterAppFrameCallback( FrameCallback );
 		m_bCallbackUp = false;
+		// Allow any in-flight 3ms AX frame callback on another core to finish
+		OSSleepTicks( OSMillisecondsToTicks( 6 ) );
 	}
 	for ( int i = 0; i < 2; ++i )
 	{
@@ -455,7 +472,11 @@ int CAudioDeviceWiiU::GetOutputPosition( void )
 	++m_nPolls;
 	// Source samples consumed so far: frames * (samples per frame at AX's rate)
 	// * (source rate / AX rate), kept exact in 64 bits.
-	const uint64_t nSamples = ( (uint64_t)m_nAXFrames * m_nAXFrameSamples * DeviceDmaSpeed() ) / m_nAXRate;
+	const uint32_t nFrames = *(volatile const uint32_t *)&m_nAXFrames;
+#if defined(__powerpc__) || defined(__PPC__)
+	__asm__ volatile("lwsync" ::: "memory");
+#endif
+	const uint64_t nSamples = ( (uint64_t)nFrames * m_nAXFrameSamples * DeviceDmaSpeed() ) / m_nAXRate;
 	m_lastPos = (int)( nSamples % WIIU_RING_PAIRS );
 	return m_lastPos;
 }

@@ -960,7 +960,11 @@ public:
 		}
 #endif
 
+#ifdef __WIIU__
+		m_pVSync->ActivateItem( 1 );
+#else
 		m_pVSync->ActivateItem( mat_vsync.GetInt() );
+#endif
 
 		int iMC = mat_queue_mode.GetInt();
 

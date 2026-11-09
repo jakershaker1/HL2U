@@ -115,6 +115,7 @@ uint32_t       g_nStreamHead = 0;        // bytes ever written (wraps)
 OSFastMutex    g_TapMutex;
 bool           g_bTapUp = false;
 volatile bool  g_bTapEmergency = false;
+volatile uint32_t g_bCrashing = 0;
 
 bool TapLock() {
     if (!g_bTapEmergency) {
@@ -155,6 +156,9 @@ void TapHandler(const char* pszMsg) {
     szLine[o] = '\0';
 
     const bool bLocked = TapLock();
+    if (!bLocked && !g_bCrashing) {
+        return;
+    }
     char* pRecent = g_Recent[g_nRecent % kRecentLines];
     const size_t nRecent = o - 1 < (size_t)kRecentLen - 1 ? o - 1 : (size_t)kRecentLen - 1;
     memcpy(pRecent, szLine, nRecent);
@@ -590,7 +594,6 @@ bool ServiceOutput(Client_t& c, bool& bBusy) {
                 iBest = i;
             }
         }
-        OSFastMutex_Unlock(&g_BlobMutex);
         if (iBest >= 0) {
             c.m_iBlob = iBest;
             c.m_nBlobSent = 0;
@@ -600,6 +603,7 @@ bool ServiceOutput(Client_t& c, bool& bBusy) {
                                                  g_Blobs[iBest].m_szName);
             bBusy = true;
         }
+        OSFastMutex_Unlock(&g_BlobMutex);
     }
     return true;
 }
@@ -917,16 +921,20 @@ int WatchdogThread(int, const char**) {
     for (;;) {
         OSSleepTicks(OSMillisecondsToTicks(250));
         const uint32_t nBeatMs = g_nBeatMs;
+#if defined(__powerpc__) || defined(__PPC__)
+        __asm__ volatile("lwsync" ::: "memory");
+#endif
+        const uint32_t nBeats = g_nBeats;
         if (nBeatMs == 0 || g_bPaused || g_bEmergencyExitStarted) {
             nLastBeatMs = nBeatMs;
-            nLastBeats = g_nBeats;
+            nLastBeats = nBeats;
             continue;
         }
         const uint32_t nNow = NowMs();
         const uint32_t nAge = nNow - nBeatMs;
-        if (g_nBeats != nLastBeats) {
+        if (nBeats != nLastBeats) {
             // The main thread moved. Record how long it was gone.
-            const uint32_t nGap = nBeatMs - nLastBeatMs;
+            const uint32_t nGap = (nBeatMs >= nLastBeatMs) ? (nBeatMs - nLastBeatMs) : 0u;
             if (nLastBeatMs && nGap > nLongestGap && nGap >= 2000) {
                 nLongestGap = nGap;
                 HL2U_LogPrintf("HL2U: watchdog: longest main-thread gap so far %u ms\n",
@@ -936,8 +944,9 @@ int WatchdogThread(int, const char**) {
                 HL2U_LogPrintf("HL2U: watchdog: main thread recovered after %u ms\n",
                                (unsigned)nGap);
                 bReported = false;
+                g_bTapEmergency = false;
             }
-            nLastBeats = g_nBeats;
+            nLastBeats = nBeats;
             nLastBeatMs = nBeatMs;
             continue;
         }
@@ -958,7 +967,6 @@ int WatchdogThread(int, const char**) {
 OSContext      g_CrashContext __attribute__((aligned(16)));
 OSThread*      g_pCrashThread = NULL;
 volatile int   g_nCrashType = 0;
-volatile uint32_t g_bCrashing = 0;
 uint8_t        g_CrashStack[64 * 1024] __attribute__((aligned(16)));
 Snapshot_t     g_CrashSnap;
 
@@ -1103,11 +1111,17 @@ void debugKitInit() {
 
 void debugHeartbeat() {
     g_nBeatMs = NowMs() | 1u;   // never 0 once armed
+#if defined(__powerpc__) || defined(__PPC__)
+    __asm__ volatile("lwsync" ::: "memory");
+#endif
     ++g_nBeats;
 }
 
 void debugFrameTick() {
     g_nLastFrameMs = NowMs() | 1u;
+#if defined(__powerpc__) || defined(__PPC__)
+    __asm__ volatile("lwsync" ::: "memory");
+#endif
     ++g_nFrames;
 }
 

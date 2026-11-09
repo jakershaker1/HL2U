@@ -306,6 +306,8 @@ PLATFORM_INTERFACE void ThreadSetAffinity( ThreadHandle_t hThread, int nAffinity
 
 #if defined( _X360 ) || defined( _PS3 )
 #define ThreadMemoryBarrier() __lwsync()
+#elif defined( __WIIU__ ) || defined( __powerpc__ ) || defined( __PPC__ )
+#define ThreadMemoryBarrier() __asm__ volatile("lwsync" ::: "memory")
 #elif defined(COMPILER_MSVC)
 // Prevent compiler reordering across this barrier. This is
 // sufficient for most purposes on x86/x64.
@@ -317,6 +319,10 @@ PLATFORM_INTERFACE void ThreadSetAffinity( ThreadHandle_t hThread, int nAffinity
 #define ThreadMemoryBarrier() asm volatile("" ::: "memory")
 #else
 #error Every platform needs to define ThreadMemoryBarrier to at least prevent compiler reordering
+#endif
+
+#if (defined( __WIIU__ ) || defined( __powerpc__ ) || defined( __PPC__ )) && !defined(__lwsync)
+#define __lwsync() __asm__ volatile("lwsync" ::: "memory")
 #endif
 
 #if defined( _LINUX ) || defined( _OSX ) || defined(PLATFORM_BSD)

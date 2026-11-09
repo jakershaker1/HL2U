@@ -227,7 +227,7 @@ public:
 		TSLHead_t oldHead;
 		TSLHead_t newHead;
 
-#if defined( PLATFORM_PS3 ) || defined( PLATFORM_X360 )
+#if defined( PLATFORM_PS3 ) || defined( PLATFORM_X360 ) || defined( __WIIU__ ) || defined( __PPC__ )
 		__lwsync(); // write-release barrier
 #endif
 
@@ -284,7 +284,7 @@ public:
 
 			if ( ThreadInterlockedAssignIf64x128( &m_Head.value64x128, newHead.value64x128, oldHead.value64x128 ) )
 			{
-#if defined( PLATFORM_PS3 ) || defined( PLATFORM_X360 )
+#if defined( PLATFORM_PS3 ) || defined( PLATFORM_X360 ) || defined( __WIIU__ ) || defined( __PPC__ )
 				__lwsync(); // read-acquire barrier
 #endif
 				break;
