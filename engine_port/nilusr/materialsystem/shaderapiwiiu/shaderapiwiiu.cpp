@@ -1723,6 +1723,19 @@ public:
             {
                 m_pFramebuffer->SetTargets(NULL, m_pFramebuffer->BackBufferDepth());
                 m_hColorTarget = (ShaderAPITextureHandle_t)SHADER_RENDERTARGET_BACKBUFFER;
+                InvalidateHardwareConstants();
+            }
+            for (int s = 0; s < MAX_SAMPLERS; ++s)
+            {
+                if (m_hBoundTexture[s] == textureHandle)
+                {
+                    m_hBoundTexture[s] = INVALID_SHADERAPI_TEXTURE_HANDLE;
+                    m_pLastBoundTexture[s] = NULL;
+                }
+                else if (p && p->m_pTexture && m_pLastBoundTexture[s] == p->m_pTexture)
+                {
+                    m_pLastBoundTexture[s] = NULL;
+                }
             }
             m_pTextureManager->FreeTextureByID((uint32_t)textureHandle);
         }
