@@ -30,6 +30,7 @@
 #include "mathlib/vector.h"
 #include "icvar.h"
 #include "platform_wiiu.h"
+#include "vphysics_interface.h"
 
 #include <coreinit/time.h>
 #include <string.h>
@@ -45,6 +46,8 @@ void getGX2Stats( uint32_t *pDraws, uint32_t *pPrims,
 
 extern IVEngineClient *engineClient;
 extern Vector g_MainViewOrigin;     // engine/render.h's MainViewOrigin()
+extern IPhysics *g_pPhysics;        // engine/sys_dll2.cpp
+extern IPhysicsCollision *physcollision;    // engine/cmodel_private.h
 
 static ConVar hl2u_debug_overlay( "hl2u_debug_overlay", "0", 0,
     "On-screen debug overlay on the TV: 0 = off, 1 = compact, 2 = full "
@@ -231,8 +234,59 @@ namespace
     }
 }
 
+// Leak hunt: one "HL2U: memlog:" line every 10 s of in-game frames, whatever
+// hl2u_debug_overlay is set to. Memory as the overlay reads it, the change
+// in malloc'd bytes since the previous line, and the physics side: objects
+// and active objects in each vphysics environment (server and client), and
+// vphysics' bbox collide cache. A leak shows as "used" or the object counts
+// climbing line after line; the last line before a freeze is the state then.
+static void HL2U_MemLog()
+{
+    static OSTime s_tLast = 0;
+    static uint32_t s_nPrevUsed = 0;
+    static uint32_t s_nSeq = 0;
+    const OSTime tNow = OSGetSystemTime();
+    if ( s_tLast && OSTicksToMilliseconds( tNow - s_tLast ) < 10000 )
+        return;
+    s_tLast = tNow;
+
+    wiiu::MemoryStats m;
+    wiiu::getMemoryStats( m );
+    const int nDelta = s_nPrevUsed ? (int)( m.mMallocUsed - s_nPrevUsed ) : 0;
+    s_nPrevUsed = m.mMallocUsed;
+
+    char szEnv[96] = "";
+    int nLen = 0;
+    if ( g_pPhysics )
+    {
+        for ( int i = 0; i < 4; ++i )
+        {
+            IPhysicsEnvironment *pEnv = g_pPhysics->GetActiveEnvironmentByIndex( i );
+            if ( !pEnv )
+                break;
+            int nObjects = 0;
+            pEnv->GetObjectList( &nObjects );
+            nLen += V_snprintf( szEnv + nLen, sizeof( szEnv ) - nLen, " env%d %d/%d", i,
+                                nObjects, pEnv->GetActiveObjectCount() );
+            if ( nLen >= (int)sizeof( szEnv ) - 1 )
+                break;
+        }
+    }
+    int nBBoxBytes = 0, nBBoxCount = 0;
+    if ( physcollision )
+        physcollision->GetBBoxCacheSize( &nBBoxBytes, &nBBoxCount );
+
+    Msg( "HL2U: memlog %u: MEM2 free %u KiB (largest %u), malloc used %u KiB (%+d KiB), arena %u KiB, "
+         "MEM1 free %u KiB, FG free %u KiB | phys objects/active:%s | bbox cache %d (%d KiB)\n",
+         s_nSeq++, m.mMem2Free >> 10, m.mMem2Largest >> 10, m.mMallocUsed >> 10, nDelta / 1024,
+         m.mMallocArena >> 10, m.mMem1Free >> 10, m.mFGFree >> 10,
+         szEnv[0] ? szEnv : " none", nBBoxCount, nBBoxBytes >> 10 );
+}
+
 void HL2U_DebugOverlay()
 {
+    HL2U_MemLog();
+
     const int nMode = hl2u_debug_overlay.GetInt();
     if ( !nMode )
     {
