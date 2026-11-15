@@ -174,6 +174,7 @@ public:
 	int					LumpSize( void );
 	int					LumpOffset( void );
 	int					LumpVersion() const;
+	int					LumpID() const { return m_nLumpID; }
 	const char			*GetMapName( void );
 	char				*GetLoadName( void );
 	struct worldbrushdata_t	*GetMap( void );

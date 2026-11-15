@@ -2862,7 +2862,7 @@ int CModelRender::DrawStaticPropArrayFast( StaticPropRenderInfo_t *pProps, int c
 		modelList[i].lodStart = lodStart;
 		modelList[i].lodCount = modelList[i].pStudioHWData ? modelList[i].pStudioHWData->m_NumLODs : 0;
 		bool bBumpMapped = (flags & MODELFLAG_STUDIOHDR_USES_BUMPMAPPING) != 0;
-		modelList[i].bStaticLighting = (( modelList[i].pStudioHdr->flags & STUDIOHDR_FLAGS_STATIC_PROP ) != 0) && !bBumpMapped;
+		modelList[i].bStaticLighting = g_pMaterialSystemHardwareConfig->SupportsColorOnSecondStream() && (( modelList[i].pStudioHdr->flags & STUDIOHDR_FLAGS_STATIC_PROP ) != 0) && !bBumpMapped;
 		modelList[i].bVertexLit = ( flags & MODELFLAG_VERTEXLIT ) != 0;
 		modelList[i].bNeedsCubemap = ( flags & MODELFLAG_STUDIOHDR_USES_ENV_CUBEMAP ) != 0;
 
@@ -3045,7 +3045,7 @@ int CModelRender::DrawStaticPropArrayFast( StaticPropRenderInfo_t *pProps, int c
 				if ( bVertexLit )
 				{
 					// if we have any real lighting state we need to save it for this object
-					if ( pState->numlights || pState->HasAmbientColors() )
+					if ( pState->numlights || pState->HasAmbientColors() || !bStaticLighting )
 					{
 						obj.lightIndex = lightStates.AddToTail(*pState);
 						lightObjects.AddToTail( i );
@@ -3637,11 +3637,17 @@ void CModelRender::ValidateStaticPropColorData( ModelInstanceHandle_t handle )
 	// fetch the header
 	CUtlBuffer utlBuf;
 	char fileName[MAX_PATH];
-	if ( !g_pMaterialSystemHardwareConfig->GetHDREnabled() || g_bBakedPropLightingNoSeparateHDR )
+	bool bUseHDR = ( g_pMaterialSystemHardwareConfig->GetHDREnabled() || ( CMapLoadHelper::LumpSize( LUMP_LIGHTING ) == 0 && CMapLoadHelper::LumpSize( LUMP_LIGHTING_HDR ) > 0 ) ) && !g_bBakedPropLightingNoSeparateHDR;
+	if ( !bUseHDR )
 	{
 		Q_snprintf( fileName, sizeof( fileName ), "sp_%d%s.vhv", StaticPropMgr()->GetStaticPropIndex( pProp ), GetPlatformExt() );
 	}
 	else
+	{
+		Q_snprintf( fileName, sizeof( fileName ), "sp_hdr_%d%s.vhv", StaticPropMgr()->GetStaticPropIndex( pProp ), GetPlatformExt() );
+	}
+
+	if ( !bUseHDR && !g_bBakedPropLightingNoSeparateHDR && !g_pFileSystem->FileExists( fileName, "GAME" ) )
 	{
 		Q_snprintf( fileName, sizeof( fileName ), "sp_hdr_%d%s.vhv", StaticPropMgr()->GetStaticPropIndex( pProp ), GetPlatformExt() );
 	}
@@ -3930,13 +3936,19 @@ bool CModelRender::LoadStaticPropColorData( IHandleEntity *pProp, DataCacheHandl
 
 	// each static prop has its own compiled color mesh
 	char fileName[MAX_PATH];
-	if ( !g_pMaterialSystemHardwareConfig->GetHDREnabled() || g_bBakedPropLightingNoSeparateHDR )
+	bool bUseHDR = ( g_pMaterialSystemHardwareConfig->GetHDREnabled() || ( CMapLoadHelper::LumpSize( LUMP_LIGHTING ) == 0 && CMapLoadHelper::LumpSize( LUMP_LIGHTING_HDR ) > 0 ) ) && !g_bBakedPropLightingNoSeparateHDR;
+	if ( !bUseHDR )
 	{
 	        Q_snprintf( fileName, sizeof( fileName ), "sp_%d%s.vhv", StaticPropMgr()->GetStaticPropIndex( pProp ), GetPlatformExt() );
 	}
 	else
 	{
         	Q_snprintf( fileName, sizeof( fileName ), "sp_hdr_%d%s.vhv", StaticPropMgr()->GetStaticPropIndex( pProp ), GetPlatformExt() );
+	}
+
+	if ( !bUseHDR && !g_bBakedPropLightingNoSeparateHDR && !g_pFileSystem->FileExists( fileName, "GAME" ) )
+	{
+		Q_snprintf( fileName, sizeof( fileName ), "sp_hdr_%d%s.vhv", StaticPropMgr()->GetStaticPropIndex( pProp ), GetPlatformExt() );
 	}
 
 	// mark as invalid, async callback will set upon completion

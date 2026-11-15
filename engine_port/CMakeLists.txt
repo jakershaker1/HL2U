@@ -946,6 +946,12 @@ if(HL2U_USE_VENDORED_NILUSR)
         # half is identical to the plain lightmapped one, so it is shared.
         hl2u_add_latte_shader(lightmapped_detail g_LightmappedDetailShader
                               lightmapped_detail lightmapped)
+        # ShatteredGlass (func_breakable_surf): dedicated vertex/pixel pair
+        # preserving TexCoord2 detail UVs, cutout alpha, unlit factor, and
+        # optional envmap/Fresnel reflection.
+        hl2u_add_latte_shader(shatteredglass g_ShatteredGlassShader)
+        hl2u_add_latte_shader(shatteredglass_envmap g_ShatteredGlassEnvMapShader
+                              shatteredglass_envmap shatteredglass)
         # Skinned variant; same pixel half, the vertex work differs.
         hl2u_add_latte_shader(vertexlitskinned g_VertexLitSkinnedShader
                               vertexlit)

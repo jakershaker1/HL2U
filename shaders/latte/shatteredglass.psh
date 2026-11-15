@@ -1,0 +1,81 @@
+; shatteredglass.psh - Valve's ShatteredGlass_ps2x.fxc (CUBEMAP 0).
+;
+; Interpolators:
+;   R0  (baseTexCoord.xy, detailTexCoord.xy)
+;   R1  (lightmapTexCoord.xy, fogFactor, 1.0)
+;   R2  vertexColor.rgba
+;   R3  worldVertToEyeVector.xyz0 (unused when CUBEMAP=0)
+;   R4  worldNormal.xyz0          (unused when CUBEMAP=0)
+;
+; Samplers:
+;   s0  $basetexture (pane/edge cutout mask from CBreakableSurfaceProxy)
+;   s1  TEXTURE_LIGHTMAP
+;   s3  $detail (cracked-glass window texture)
+;
+; Constants:
+;   C0  scene fog colour
+;   C1  g_DiffuseModulation (r, g, b, a)
+;   C2  g_OverbrightFactor (lightmapScale=2.0, unlitFactor, 1.0 - unlitFactor, 0)
+;   C5  g_BaseAlphaMaskSel: (0, 1, 1, 0) normal, (1, 0, 1, -1) if $basealphaenvmapmask
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 5
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[1].SEMANTIC = 1
+; $SPI_PS_INPUT_CNTL[1].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[2].SEMANTIC = 2
+; $SPI_PS_INPUT_CNTL[2].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[3].SEMANTIC = 3
+; $SPI_PS_INPUT_CNTL[3].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[4].SEMANTIC = 4
+; $SPI_PS_INPUT_CNTL[4].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "sBase"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+; $SAMPLER_VARS[1].name = "sLightmap"
+; $SAMPLER_VARS[1].type = "Sampler2D"
+; $SAMPLER_VARS[1].location = 1
+; $SAMPLER_VARS[2].name = "sDetail"
+; $SAMPLER_VARS[2].type = "Sampler2D"
+; $SAMPLER_VARS[2].location = 3
+
+00 TEX:
+    0  SAMPLE R5.xyzw, R0.xy0x, t0, s0
+    1  SAMPLE R6.xyzw, R1.xy0x, t1, s1
+    2  SAMPLE R7.xyzw, R0.zw0x, t3, s3
+01 ALU:
+    3  x: MUL R5.x, R5.x, R7.x
+       y: MUL R5.y, R5.y, R7.y
+       z: MUL R5.z, R5.z, R7.z
+       w: MULADD R5.w, R5.w, C5.y, C5.x
+    4  x: MUL R5.x, R5.x, R2.x
+       y: MUL R5.y, R5.y, R2.y
+       z: MUL R5.z, R5.z, R2.z
+       w: MUL R5.w, R5.w, R7.w
+    5  x: MUL R6.x, R6.x, C1.x
+       y: MUL R6.y, R6.y, C1.y
+       z: MUL R6.z, R6.z, C1.z
+       w: MUL R5.w, R5.w, C1.w
+    6  x: MUL R6.x, R6.x, C2.x
+       y: MUL R6.y, R6.y, C2.x
+       z: MUL R6.z, R6.z, C2.x
+       w: MUL R5.w, R5.w, R2.w
+    7  w: MAX R5.w, R5.w, 0.0f
+    8  w: MIN R5.w, R5.w, 1.0f
+    9  x: MULADD R6.x, R6.x, C2.z, C2.y
+       y: MULADD R6.y, R6.y, C2.z, C2.y
+       z: MULADD R6.z, R6.z, C2.z, C2.y
+    10 x: MUL R5.x, R5.x, R6.x
+       y: MUL R5.y, R5.y, R6.y
+       z: MUL R5.z, R5.z, R6.z
+    11 x: ADD R8.x, R5.x, -C0.x
+       y: ADD R8.y, R5.y, -C0.y
+       z: ADD R8.z, R5.z, -C0.z
+    12 x: MULADD R5.x, R8.x, R1.z, C0.x
+       y: MULADD R5.y, R8.y, R1.z, C0.y
+       z: MULADD R5.z, R8.z, R1.z, C0.z
+02 EXP_DONE: PIX0, R5.xyzw
+END_OF_PROGRAM

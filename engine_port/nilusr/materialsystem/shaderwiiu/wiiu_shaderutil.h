@@ -43,6 +43,28 @@ namespace wiiu_shader
     }
 
     //-------------------------------------------------------------------------
+    // Loads a uniform 2D scale into two vertex shader constant rows for a
+    // $detailscale-style float/vector parameter.
+    inline void SetVertexShaderTextureScale( IShaderDynamicAPI *pShaderAPI,
+                                             IMaterialVar **params,
+                                             int nVertexReg, int nScaleVar )
+    {
+        float scale[2] = { 1.0f, 1.0f };
+        IMaterialVar *pScaleVar = ( nScaleVar >= 0 ) ? params[nScaleVar] : NULL;
+        if ( pScaleVar )
+        {
+            if ( pScaleVar->GetType() == MATERIAL_VAR_TYPE_VECTOR )
+                pScaleVar->GetVecValue( scale, 2 );
+            else if ( pScaleVar->IsDefined() )
+                scale[0] = scale[1] = pScaleVar->GetFloatValue();
+        }
+        Vector4D scaleMatrix[2];
+        scaleMatrix[0].Init( scale[0], 0.0f, 0.0f, 0.0f );
+        scaleMatrix[1].Init( 0.0f, scale[1], 0.0f, 0.0f );
+        pShaderAPI->SetVertexShaderConstant( nVertexReg, scaleMatrix[0].Base(), 2 );
+    }
+
+    //-------------------------------------------------------------------------
     // Rows for no transform at all: what DepthWrite uses, because Valve's
     // depthwrite_vs20 passes its texture coordinate through untouched while
     // this port's shared vertex program (depthuv.vsh) always applies one.

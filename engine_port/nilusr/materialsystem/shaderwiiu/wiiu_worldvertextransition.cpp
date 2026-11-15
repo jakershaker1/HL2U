@@ -127,11 +127,14 @@ BEGIN_SHADER( WorldVertexTransitionWiiU,
 END_SHADER
 
 DEFINE_FALLBACK_SHADER( WorldVertexTransition, WorldVertexTransitionWiiU )
+DEFINE_FALLBACK_SHADER( WorldVertexTransition_DX9, WorldVertexTransitionWiiU )
 DEFINE_FALLBACK_SHADER( WorldVertexTransition_DX8, WorldVertexTransitionWiiU )
 DEFINE_FALLBACK_SHADER( WorldVertexTransition_DX6, WorldVertexTransitionWiiU )
 DEFINE_FALLBACK_SHADER( WorldVertexAlpha, WorldVertexTransitionWiiU )
+DEFINE_FALLBACK_SHADER( WorldVertexAlpha_DX9, WorldVertexTransitionWiiU )
 DEFINE_FALLBACK_SHADER( WorldVertexAlpha_DX8, WorldVertexTransitionWiiU )
 DEFINE_FALLBACK_SHADER( WorldTwoTextureBlend, WorldVertexTransitionWiiU )
+DEFINE_FALLBACK_SHADER( WorldTwoTextureBlend_DX9, WorldVertexTransitionWiiU )
 DEFINE_FALLBACK_SHADER( WorldTwoTextureBlend_DX8, WorldVertexTransitionWiiU )
 DEFINE_FALLBACK_SHADER( WorldTwoTextureBlend_DX6, WorldVertexTransitionWiiU )
 DEFINE_FALLBACK_SHADER( LightmappedTwoTexture, WorldVertexTransitionWiiU )
