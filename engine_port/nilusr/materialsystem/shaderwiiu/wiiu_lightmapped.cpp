@@ -25,6 +25,7 @@
 //=============================================================================
 
 #include "shaderlib/cshader.h"
+#include "materialsystem/itexture.h"
 #include "wiiu_shaderutil.h"   // HL2U: the flashlight pass's constants
 
 // memdbgon must be the last include file in a .cpp file
@@ -223,7 +224,269 @@ DEFINE_FALLBACK_SHADER( LightmappedGeneric, LightmappedGenericWiiU )
 DEFINE_FALLBACK_SHADER( LightmappedGeneric_DX9, LightmappedGenericWiiU )
 DEFINE_FALLBACK_SHADER( LightmappedGeneric_DX8, LightmappedGenericWiiU )
 DEFINE_FALLBACK_SHADER( LightmappedGeneric_DX6, LightmappedGenericWiiU )
-DEFINE_FALLBACK_SHADER( ShatteredGlass, LightmappedGenericWiiU )
-DEFINE_FALLBACK_SHADER( ShatteredGlass_DX8, LightmappedGenericWiiU )
-DEFINE_FALLBACK_SHADER( ShatteredGlass_DX7, LightmappedGenericWiiU )
+
+//-----------------------------------------------------------------------------
+// Breakable surface glass (func_breakable_surf).
+//
+// Samples the generated pane/edge cutout mask ($basetexture, TexCoord0) in RGB
+// and optionally alpha alongside the brush cracked-glass window texture
+// ($detail, TexCoord2 via DETAILSCALE), unlit-factor lightmap modulation, and
+// optional envmap + Fresnel reflections.
+//-----------------------------------------------------------------------------
+BEGIN_SHADER( ShatteredGlassWiiU,
+              "Help for ShatteredGlass" )
+
+    BEGIN_SHADER_PARAMS
+        SHADER_PARAM_OVERRIDE( BASETEXTURE, SHADER_PARAM_TYPE_TEXTURE, "Glass/glasswindowbreak070b", "unused", SHADER_PARAM_NOT_EDITABLE )
+        SHADER_PARAM( DETAIL, SHADER_PARAM_TYPE_TEXTURE, "Glass/glasswindowbreak070b", "detail" )
+        SHADER_PARAM( DETAILSCALE, SHADER_PARAM_TYPE_FLOAT, "1.0", "detail scale" )
+        SHADER_PARAM( ENVMAP, SHADER_PARAM_TYPE_TEXTURE, "shadertest/shadertest_env", "envmap" )
+        SHADER_PARAM( ENVMAPFRAME, SHADER_PARAM_TYPE_INTEGER, "0", "" )
+        SHADER_PARAM( ENVMAPMASK, SHADER_PARAM_TYPE_TEXTURE, "glass/glasswindowbreak070b_mask", "envmap mask" )
+        SHADER_PARAM( ENVMAPMASKFRAME, SHADER_PARAM_TYPE_INTEGER, "0", "" )
+        SHADER_PARAM( ENVMAPMASKTRANSFORM, SHADER_PARAM_TYPE_MATRIX, "center .5 .5 scale 1 1 rotate 0 translate 0 0", "$envmapmask texcoord transform" )
+        SHADER_PARAM( ENVMAPTINT, SHADER_PARAM_TYPE_COLOR, "[1 1 1]", "envmap tint" )
+        SHADER_PARAM( ENVMAPCONTRAST, SHADER_PARAM_TYPE_FLOAT, "0.0", "contrast 0 == normal 1 == color*color" )
+        SHADER_PARAM( ENVMAPSATURATION, SHADER_PARAM_TYPE_FLOAT, "1.0", "saturation 0 == greyscale 1 == normal" )
+        SHADER_PARAM( FRESNELREFLECTION, SHADER_PARAM_TYPE_FLOAT, "1.0", "1.0 == mirror, 0.0 == water" )
+        SHADER_PARAM( UNLITFACTOR, SHADER_PARAM_TYPE_FLOAT, "0.7", "0.0 == multiply by lightmap, 1.0 == multiply by 1" )
+        SHADER_PARAM( ALPHATESTREFERENCE, SHADER_PARAM_TYPE_FLOAT, "0.0", "" )
+    END_SHADER_PARAMS
+
+    SHADER_INIT_PARAMS()
+    {
+        SET_FLAGS2( MATERIAL_VAR2_LIGHTING_LIGHTMAP );
+
+        if ( !params[DETAILSCALE]->IsDefined() )
+            params[DETAILSCALE]->SetFloatValue( 1.0f );
+
+        if ( !params[ENVMAPTINT]->IsDefined() )
+            params[ENVMAPTINT]->SetVecValue( 1.0f, 1.0f, 1.0f );
+
+        if ( !params[ENVMAPCONTRAST]->IsDefined() )
+            params[ENVMAPCONTRAST]->SetFloatValue( 0.0f );
+
+        if ( !params[ENVMAPSATURATION]->IsDefined() )
+            params[ENVMAPSATURATION]->SetFloatValue( 1.0f );
+
+        if ( !params[UNLITFACTOR]->IsDefined() )
+            params[UNLITFACTOR]->SetFloatValue( 0.3f );
+
+        if ( !params[FRESNELREFLECTION]->IsDefined() )
+            params[FRESNELREFLECTION]->SetFloatValue( 1.0f );
+
+        if ( !params[ENVMAPMASKFRAME]->IsDefined() )
+            params[ENVMAPMASKFRAME]->SetIntValue( 0 );
+
+        if ( !params[ENVMAPFRAME]->IsDefined() )
+            params[ENVMAPFRAME]->SetIntValue( 0 );
+
+        if ( !params[BASETEXTURE]->IsDefined() )
+        {
+            CLEAR_FLAGS( MATERIAL_VAR_BASEALPHAENVMAPMASK );
+        }
+
+        if ( IS_FLAG_SET( MATERIAL_VAR_DECAL ) )
+        {
+            SET_FLAGS( MATERIAL_VAR_NO_DEBUG_OVERRIDE );
+        }
+    }
+
+    SHADER_INIT
+    {
+        if ( params[BASETEXTURE]->IsDefined() )
+        {
+            LoadTexture( BASETEXTURE );
+            if ( !params[BASETEXTURE]->GetTextureValue()->IsTranslucent() )
+            {
+                if ( IS_FLAG_SET( MATERIAL_VAR_BASEALPHAENVMAPMASK ) )
+                    CLEAR_FLAGS( MATERIAL_VAR_BASEALPHAENVMAPMASK );
+            }
+        }
+
+        if ( params[DETAIL]->IsDefined() )
+        {
+            LoadTexture( DETAIL );
+        }
+
+        if ( IS_FLAG_SET( MATERIAL_VAR_BASEALPHAENVMAPMASK ) )
+        {
+            CLEAR_FLAGS( MATERIAL_VAR_ALPHATEST );
+        }
+
+        if ( params[ENVMAP]->IsDefined() )
+        {
+            const char *pszEnvMap = params[ENVMAP]->GetStringValue();
+            if ( pszEnvMap && !Q_strnicmp( pszEnvMap, "env_cubemap", 11 ) )
+            {
+                params[ENVMAP]->SetUndefined();
+            }
+            else
+            {
+                LoadCubeMap( ENVMAP );
+                if ( !params[ENVMAP]->IsTexture() ||
+                     IsErrorTexture( params[ENVMAP]->GetTextureValue() ) ||
+                     !params[ENVMAP]->GetTextureValue()->IsCubeMap() )
+                {
+                    params[ENVMAP]->SetUndefined();
+                }
+            }
+
+            if ( params[ENVMAP]->IsTexture() && params[ENVMAPMASK]->IsDefined() )
+            {
+                LoadTexture( ENVMAPMASK );
+            }
+        }
+    }
+
+    SHADER_DRAW
+    {
+        const bool bHasEnvmap = params[ENVMAP]->IsTexture();
+        const bool bHasEnvmapMask = bHasEnvmap && params[ENVMAPMASK]->IsTexture();
+        const bool bHasVertexColor = IS_FLAG_SET( MATERIAL_VAR_VERTEXCOLOR );
+        const bool bHasBaseAlphaEnvmapMask = IS_FLAG_SET( MATERIAL_VAR_BASEALPHAENVMAPMASK );
+
+        SHADOW_STATE
+        {
+            pShaderShadow->EnableDepthTest( true );
+            pShaderShadow->DepthFunc( SHADER_DEPTHFUNC_NEAREROREQUAL );
+            pShaderShadow->EnableCulling( !IS_FLAG_SET( MATERIAL_VAR_NOCULL ) );
+
+            const bool bAlphaTest = IS_FLAG_SET( MATERIAL_VAR_ALPHATEST );
+            if ( bAlphaTest )
+            {
+                float flRef = params[ALPHATESTREFERENCE]->GetFloatValue();
+                if ( flRef <= 0.0f )
+                {
+                    flRef = 0.7f;
+                }
+                pShaderShadow->EnableAlphaTest( true );
+                pShaderShadow->AlphaFunc( SHADER_ALPHAFUNC_GEQUAL, flRef );
+            }
+            else
+            {
+                pShaderShadow->EnableAlphaTest( false );
+            }
+
+            if ( TextureIsTranslucent( DETAIL, false ) )
+            {
+                if ( IS_FLAG_SET( MATERIAL_VAR_ADDITIVE ) )
+                    EnableAlphaBlending( SHADER_BLEND_SRC_ALPHA, SHADER_BLEND_ONE );
+                else
+                    EnableAlphaBlending( SHADER_BLEND_SRC_ALPHA, SHADER_BLEND_ONE_MINUS_SRC_ALPHA );
+            }
+            else
+            {
+                SetDefaultBlendingShadowState( BASETEXTURE, true );
+            }
+
+            pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
+            pShaderShadow->EnableTexture( SHADER_SAMPLER1, true );
+            pShaderShadow->EnableTexture( SHADER_SAMPLER3, true );
+
+            unsigned int flags = VERTEX_POSITION | VERTEX_NORMAL;
+            if ( bHasEnvmap )
+            {
+                pShaderShadow->EnableTexture( SHADER_SAMPLER2, true );
+                pShaderShadow->EnableTexture( SHADER_SAMPLER4, true );
+            }
+            if ( bHasVertexColor )
+            {
+                flags |= VERTEX_COLOR;
+            }
+
+            int pTexCoordDims[3] = { 2, 2, 2 };
+            pShaderShadow->VertexShaderVertexFormat( flags, 3, pTexCoordDims, 0 );
+
+            const int nStaticIndex = ( bHasEnvmap ? 1 : 0 ) + ( bHasVertexColor ? 2 : 0 );
+            pShaderShadow->SetVertexShader( "wiiu_shatteredglass_vs", nStaticIndex );
+            pShaderShadow->SetPixelShader( "wiiu_shatteredglass_ps", nStaticIndex );
+
+            DefaultFog();
+        }
+
+        DYNAMIC_STATE
+        {
+            wiiu_shader::SetVertexShaderTextureTransform( pShaderAPI, params,
+                VERTEX_SHADER_SHADER_SPECIFIC_CONST_0, BASETEXTURETRANSFORM );
+            wiiu_shader::SetVertexShaderTextureScale( pShaderAPI, params,
+                VERTEX_SHADER_SHADER_SPECIFIC_CONST_2, DETAILSCALE );
+
+            if ( params[BASETEXTURE]->IsTexture() )
+            {
+                BindTexture( SHADER_SAMPLER0, BASETEXTURE, FRAME );
+            }
+            else
+            {
+                pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_WHITE );
+            }
+
+            pShaderAPI->BindStandardTexture( SHADER_SAMPLER1, TEXTURE_LIGHTMAP );
+
+            if ( params[DETAIL]->IsTexture() )
+            {
+                BindTexture( SHADER_SAMPLER3, DETAIL );
+            }
+            else
+            {
+                pShaderAPI->BindStandardTexture( SHADER_SAMPLER3, TEXTURE_WHITE );
+            }
+
+            if ( bHasEnvmap )
+            {
+                BindTexture( SHADER_SAMPLER2, ENVMAP, ENVMAPFRAME );
+                if ( bHasEnvmapMask )
+                {
+                    BindTexture( SHADER_SAMPLER4, ENVMAPMASK, ENVMAPMASKFRAME );
+                }
+                else
+                {
+                    pShaderAPI->BindStandardTexture( SHADER_SAMPLER4, TEXTURE_WHITE );
+                }
+            }
+
+            float modulation[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+            ComputeModulationColor( modulation );
+            pShaderAPI->SetPixelShaderConstant( 1, modulation, 1 );
+
+            float flUnlit = params[UNLITFACTOR]->GetFloatValue();
+            float overbright[4] = { 2.0f, flUnlit, 1.0f - flUnlit, 1.0f - flUnlit };
+            pShaderAPI->SetPixelShaderConstant( 2, overbright, 1 );
+
+            float baseAlphaSel[4] = {
+                bHasBaseAlphaEnvmapMask ? 1.0f : 0.0f,
+                bHasBaseAlphaEnvmapMask ? 0.0f : 1.0f,
+                1.0f,
+                bHasBaseAlphaEnvmapMask ? -1.0f : 0.0f
+            };
+            pShaderAPI->SetPixelShaderConstant( 5, baseAlphaSel, 1 );
+
+            if ( bHasEnvmap )
+            {
+                float envTint[4] = { 1.0f, 1.0f, 1.0f, 0.0f };
+                params[ENVMAPTINT]->GetVecValue( envTint, 3 );
+                envTint[3] = params[ENVMAPCONTRAST]->GetFloatValue();
+                pShaderAPI->SetPixelShaderConstant( 3, envTint, 1 );
+
+                float envSat[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+                if ( params[ENVMAPSATURATION]->GetType() == MATERIAL_VAR_TYPE_VECTOR )
+                    params[ENVMAPSATURATION]->GetVecValue( envSat, 3 );
+                else
+                    envSat[0] = envSat[1] = envSat[2] = params[ENVMAPSATURATION]->GetFloatValue();
+                pShaderAPI->SetPixelShaderConstant( 4, envSat, 1 );
+
+                float flFresnel = params[FRESNELREFLECTION]->GetFloatValue();
+                float fresnelConst[4] = { 0.0f, 0.0f, 1.0f - flFresnel, flFresnel };
+                pShaderAPI->SetPixelShaderConstant( 6, fresnelConst, 1 );
+            }
+        }
+
+        Draw();
+    }
+
+END_SHADER
+
+DEFINE_FALLBACK_SHADER( ShatteredGlass, ShatteredGlassWiiU )
+DEFINE_FALLBACK_SHADER( ShatteredGlass_DX8, ShatteredGlassWiiU )
+DEFINE_FALLBACK_SHADER( ShatteredGlass_DX7, ShatteredGlassWiiU )
 

@@ -92,6 +92,7 @@ static ConVar mod_dynamicunloadtextures( "mod_dynamicunloadtex", "1", FCVAR_HIDD
 static ConVar mod_dynamicloadpause( "mod_dynamicloadpause", "0", FCVAR_CHEAT | FCVAR_HIDDEN | FCVAR_DONTRECORD );
 static ConVar mod_dynamicloadthrottle( "mod_dynamicloadthrottle", "0", FCVAR_CHEAT | FCVAR_HIDDEN | FCVAR_DONTRECORD );
 static ConVar mod_dynamicloadspew( "mod_dynamicloadspew", "0", FCVAR_HIDDEN | FCVAR_DONTRECORD );
+static ConVar mat_hdr_fallback_lightscale( "mat_hdr_fallback_lightscale", "0.5", FCVAR_CHEAT, "Scale applied to HDR lightmap data when falling back on LDR path" );
 
 #define DynamicModelDebugMsg(...) ( mod_dynamicloadspew.GetBool() ? Msg(__VA_ARGS__) : (void)0 )
 
@@ -1398,6 +1399,34 @@ void Mod_LoadLighting( CMapLoadHelper &lh )
 	AllocateLightingData( lh.GetMap(), lh.LumpSize() );
 	memcpy( lh.GetMap()->lightdata, lh.LumpBase(), lh.LumpSize());
 
+	if ( !g_pMaterialSystemHardwareConfig->GetHDREnabled() && lh.LumpID() == LUMP_LIGHTING_HDR )
+	{
+		float flScale = mat_hdr_fallback_lightscale.GetFloat();
+		if ( flScale > 0.0f && flScale != 1.0f )
+		{
+			ColorRGBExp32 *pSamples = lh.GetMap()->lightdata;
+			int numSamples = lh.LumpSize() / sizeof( ColorRGBExp32 );
+			if ( flScale == 0.5f )
+			{
+				for ( int i = 0; i < numSamples; ++i )
+				{
+					if ( pSamples[i].exponent > -128 )
+						pSamples[i].exponent -= 1;
+				}
+			}
+			else
+			{
+				for ( int i = 0; i < numSamples; ++i )
+				{
+					Vector linear;
+					ColorRGBExp32ToVector( pSamples[i], linear );
+					linear *= flScale;
+					VectorToColorRGBExp32( linear, pSamples[i] );
+				}
+			}
+		}
+	}
+
 	if ( IsX360() )
 	{
 		// Free the lighting lump, to increase the amount of memory free during the rest of loading
@@ -2176,7 +2205,7 @@ void Mod_LoadFaces( void )
 	int			ti, di;
 
 	int face_lump_to_load = LUMP_FACES;
-	if ( ( g_pMaterialSystemHardwareConfig->GetHDREnabled() || CMapLoadHelper::LumpSize( LUMP_FACES ) == 0 ) && CMapLoadHelper::LumpSize( LUMP_FACES_HDR ) > 0 )
+	if ( ( g_pMaterialSystemHardwareConfig->GetHDREnabled() || CMapLoadHelper::LumpSize( LUMP_FACES ) == 0 || CMapLoadHelper::LumpSize( LUMP_LIGHTING ) == 0 ) && CMapLoadHelper::LumpSize( LUMP_FACES_HDR ) > 0 )
 	{
 		face_lump_to_load = LUMP_FACES_HDR;
 	}
@@ -2571,6 +2600,40 @@ void Mod_LoadLeafs_Version_1( CMapLoadHelper &lh, CMapLoadHelper &ambientLightin
 		lh.GetMap()->m_pAmbientSamples = (mleafambientlighting_t *)Hunk_AllocName( ambientLightingLump.LumpSize(), "LeafAmbientSamples" );
 		Q_memcpy( lh.GetMap()->m_pLeafAmbient, ambientLightingTable.LumpBase(), ambientLightingTable.LumpSize() );
 		Q_memcpy( lh.GetMap()->m_pAmbientSamples, ambientLightingLump.LumpBase(), ambientLightingLump.LumpSize() );
+
+		if ( ambientLightingLump.LumpID() == LUMP_LEAF_AMBIENT_LIGHTING_HDR && !g_pMaterialSystemHardwareConfig->GetHDREnabled() )
+		{
+			float flScale = mat_hdr_fallback_lightscale.GetFloat();
+			if ( flScale > 0.0f && flScale != 1.0f )
+			{
+				int sampleCount = ambientLightingLump.LumpSize() / sizeof( mleafambientlighting_t );
+				mleafambientlighting_t *pSamples = lh.GetMap()->m_pAmbientSamples;
+				if ( flScale == 0.5f )
+				{
+					for ( int s = 0; s < sampleCount; ++s )
+					{
+						for ( int j = 0; j < 6; ++j )
+						{
+							if ( pSamples[s].cube.m_Color[j].exponent > -128 )
+								pSamples[s].cube.m_Color[j].exponent -= 1;
+						}
+					}
+				}
+				else
+				{
+					for ( int s = 0; s < sampleCount; ++s )
+					{
+						for ( int j = 0; j < 6; ++j )
+						{
+							Vector linear;
+							ColorRGBExp32ToVector( pSamples[s].cube.m_Color[j], linear );
+							linear *= flScale;
+							VectorToColorRGBExp32( linear, pSamples[s].cube.m_Color[j] );
+						}
+					}
+				}
+			}
+		}
 	}
 
 
@@ -2615,7 +2678,7 @@ void Mod_LoadLeafs( void )
 		Mod_LoadLeafs_Version_0( lh );
 		break;
 	case 1:
-		if( ( g_pMaterialSystemHardwareConfig->GetHDREnabled() || CMapLoadHelper::LumpSize( LUMP_LEAF_AMBIENT_LIGHTING ) == 0 ) && CMapLoadHelper::LumpSize( LUMP_LEAF_AMBIENT_LIGHTING_HDR ) > 0 )
+		if( ( g_pMaterialSystemHardwareConfig->GetHDREnabled() || CMapLoadHelper::LumpSize( LUMP_LEAF_AMBIENT_LIGHTING ) == 0 || CMapLoadHelper::LumpSize( LUMP_LIGHTING ) == 0 ) && CMapLoadHelper::LumpSize( LUMP_LEAF_AMBIENT_LIGHTING_HDR ) > 0 )
 		{
 			CMapLoadHelper mlh( LUMP_LEAF_AMBIENT_LIGHTING_HDR );
 			CMapLoadHelper mlhTable( LUMP_LEAF_AMBIENT_INDEX_HDR );
@@ -2710,7 +2773,7 @@ void Mod_LoadCubemapSamples( void )
 	lh.GetMap()->m_pCubemapSamples = out;
 	lh.GetMap()->m_nCubemapSamples = count;
 
-	bool bHDR =  g_pMaterialSystemHardwareConfig->GetHDREnabled(); //g_pMaterialSystemHardwareConfig->GetHDRType() != HDR_TYPE_NONE;
+	bool bHDR =  g_pMaterialSystemHardwareConfig->GetHDREnabled() || ( CMapLoadHelper::LumpSize( LUMP_LIGHTING ) == 0 && CMapLoadHelper::LumpSize( LUMP_LIGHTING_HDR ) > 0 ); //g_pMaterialSystemHardwareConfig->GetHDRType() != HDR_TYPE_NONE;
 	int nCreateFlags = bHDR ? 0 : TEXTUREFLAGS_SRGB;
 
 	// We have separate HDR versions of the textures.  In order to deal with this,
@@ -4894,7 +4957,7 @@ void CModelLoader::Map_LoadModel( model_t *mod )
 		&m_worldBrushData.m_nAreas );
 
 	COM_TimestampedLog( "  Mod_LoadWorldlights" );
-	if ( ( g_pMaterialSystemHardwareConfig->GetHDREnabled() || CMapLoadHelper::LumpSize( LUMP_WORLDLIGHTS ) == 0 ) && CMapLoadHelper::LumpSize( LUMP_WORLDLIGHTS_HDR ) > 0 )
+	if ( ( g_pMaterialSystemHardwareConfig->GetHDREnabled() || CMapLoadHelper::LumpSize( LUMP_WORLDLIGHTS ) == 0 || CMapLoadHelper::LumpSize( LUMP_LIGHTING ) == 0 ) && CMapLoadHelper::LumpSize( LUMP_WORLDLIGHTS_HDR ) > 0 )
 	{
 		CMapLoadHelper mlh( LUMP_WORLDLIGHTS_HDR );
 		Mod_LoadWorldlights( mlh, true );

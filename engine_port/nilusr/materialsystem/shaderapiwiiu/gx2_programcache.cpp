@@ -155,6 +155,89 @@ namespace gx2
             },
         };
 
+        // ShatteredGlass: position, normal, 3 texcoord sets (base, lightmap,
+        // detail), and either packed vertex colour or constant white when
+        // $vertexcolor is off.
+        const ProgramAttrib_t kAttribsShatteredGlassCol[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord0", 0, VTX_OFFSET_TEXCOORD0,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aLightmapCoord", 0, VTX_OFFSET_TEXCOORD1,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aDetailCoord", 0, VTX_OFFSET_TEXCOORD2,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
+        const ProgramAttrib_t kAttribsShatteredGlassWhite[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord0", 0, VTX_OFFSET_TEXCOORD0,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aLightmapCoord", 0, VTX_OFFSET_TEXCOORD1,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aDetailCoord", 0, VTX_OFFSET_TEXCOORD2,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
         // Position, normal, one texture coordinate set, and colour.
         //
         // The normal is what model lighting is a function of, and this is the
@@ -918,6 +1001,16 @@ namespace gx2
               BUILTIN_SHADER_SC_DUALANIM, kAttribsSpriteCardDual, 9 },
             { "wiiu_spritecard_vs", 6, kAnyDynamicIndex,
               BUILTIN_SHADER_SC_DUALANIMSELF, kAttribsSpriteCardDual, 9 },
+            // HL2U: ShatteredGlass (wiiu_shatteredglass_vs): static index =
+            // CUBEMAP + 2 * VERTEXCOLOR.
+            { "wiiu_shatteredglass_vs", 0, kAnyDynamicIndex,
+              BUILTIN_SHADER_SHATTEREDGLASS, kAttribsShatteredGlassWhite, 6 },
+            { "wiiu_shatteredglass_vs", 1, kAnyDynamicIndex,
+              BUILTIN_SHADER_SHATTEREDGLASS_ENVMAP, kAttribsShatteredGlassWhite, 6 },
+            { "wiiu_shatteredglass_vs", 2, kAnyDynamicIndex,
+              BUILTIN_SHADER_SHATTEREDGLASS, kAttribsShatteredGlassCol, 6 },
+            { "wiiu_shatteredglass_vs", 3, kAnyDynamicIndex,
+              BUILTIN_SHADER_SHATTEREDGLASS_ENVMAP, kAttribsShatteredGlassCol, 6 },
         };
 
         const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));
