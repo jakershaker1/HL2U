@@ -3606,6 +3606,11 @@ IThreadPool *CMaterialSystem::CreateMatQueueThreadPool()
 		startParams.nStackSize = 256*1024;
 		startParams.fDistribute = TRS_TRUE;
 
+#if defined( __WIIU__ )
+		startParams.bUseAffinityTable = true;
+		startParams.iAffinityTable[0] = 1 << 2; // Pin MatQueue thread to Core 2
+#endif
+
 		// The rendering thread has the GL context and the main thread is coming in and
 		//  "helping" finish jobs - that breaks OpenGL, which requires TLS. This flag states 
         //  that only the threadpool threads should execute these jobs.

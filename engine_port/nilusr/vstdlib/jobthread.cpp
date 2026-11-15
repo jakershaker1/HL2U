@@ -23,6 +23,10 @@
 #include "xbox/xbox_win32stubs.h"
 #endif
 
+#if defined( __WIIU__ )
+#include <coreinit/thread.h>
+#endif
+
 #include "tier0/memdbgon.h"
 
 
@@ -336,8 +340,14 @@ public:
 	CJobThread( CThreadPool *pOwner, int iThread ) : 
 		m_SharedQueue( pOwner->m_SharedQueue ),
 		m_pOwner( pOwner ),
-		m_iThread( iThread )
+		m_iThread( iThread ),
+		m_nAffinityMask( 0 )
 	{
+	}
+
+	void SetAffinityMask( uint32_t mask )
+	{
+		m_nAffinityMask = mask;
 	}
 
 	CThreadEvent &GetIdleEvent()
@@ -403,7 +413,23 @@ private:
 
 	int Run()
 	{
-
+#ifdef __WIIU__
+		if ( m_nAffinityMask )
+		{
+			uint32_t affinity = 0;
+			if ( m_nAffinityMask & ( 1 << 0 ) ) affinity |= OS_THREAD_ATTRIB_AFFINITY_CPU0;
+			if ( m_nAffinityMask & ( 1 << 1 ) ) affinity |= OS_THREAD_ATTRIB_AFFINITY_CPU1;
+			if ( m_nAffinityMask & ( 1 << 2 ) ) affinity |= OS_THREAD_ATTRIB_AFFINITY_CPU2;
+			if ( affinity )
+				OSSetThreadAffinity( OSGetCurrentThread(), affinity );
+		}
+		else
+		{
+			// Worker 0 -> Core 2, Worker 1 -> Core 0
+			uint32_t affinity = ( m_iThread == 0 ) ? OS_THREAD_ATTRIB_AFFINITY_CPU2 : OS_THREAD_ATTRIB_AFFINITY_CPU0;
+			OSSetThreadAffinity( OSGetCurrentThread(), affinity );
+		}
+#endif
 
 		// Wait for either a call from the master thread, or an item in the queue...
 		unsigned waitResult;
@@ -494,6 +520,7 @@ private:
 	CThreadPool *		m_pOwner;
 	CThreadManualEvent	m_IdleEvent;
 	int					m_iThread;
+	uint32_t			m_nAffinityMask;
 };
 
 //-----------------------------------------------------------------------------
@@ -991,6 +1018,12 @@ bool CThreadPool::Start( const ThreadPoolStartParams_t &startParams, const char 
 		m_Threads[iThread] = new CJobThread( this, iThread );
 		m_IdleEvents[iThread] = &m_Threads[iThread]->GetIdleEvent();
 		m_Threads[iThread]->SetName( CFmtStr( "%s%d", pszName, iThread ) );
+#ifdef __WIIU__
+		if ( startParams.bUseAffinityTable )
+		{
+			m_Threads[iThread]->SetAffinityMask( startParams.iAffinityTable[iThread] );
+		}
+#endif
 		m_Threads[iThread]->Start( nStackSize );
 		m_Threads[iThread]->GetIdleEvent().Wait();
 #ifdef WIN32
@@ -1057,7 +1090,8 @@ void CThreadPool::Distribute( bool bDistribute, int *pAffinityTable )
 							iProc = ( iProc + 1 ) % nHwThreadsPer;
 						}
 					}
-#ifdef WIN32
+#if defined(WIN32) || defined(__WIIU__)
+					m_Threads[i]->SetAffinityMask( 1 << iProc );
 					ThreadSetAffinity( (ThreadHandle_t)m_Threads[i]->GetThreadHandle(), 1 << iProc );
 #endif
 				}
@@ -1068,7 +1102,8 @@ void CThreadPool::Distribute( bool bDistribute, int *pAffinityTable )
 				// distribution is from affinity table
 				for ( int i = 0; i < m_Threads.Count(); i++ )
 				{
-#ifdef WIN32
+#if defined(WIN32) || defined(__WIIU__)
+					m_Threads[i]->SetAffinityMask( pAffinityTable[i] );
 					ThreadSetAffinity( (ThreadHandle_t)m_Threads[i]->GetThreadHandle(), pAffinityTable[i] );
 #endif
 				}
@@ -1085,6 +1120,12 @@ void CThreadPool::Distribute( bool bDistribute, int *pAffinityTable )
 			{
 				ThreadSetAffinity( (ThreadHandle_t)m_Threads[i]->GetThreadHandle(), dwProcessAffinity );
 			}
+		}
+#elif defined(__WIIU__)
+		for ( int i = 0; i < m_Threads.Count(); i++ )
+		{
+			m_Threads[i]->SetAffinityMask( 0 );
+			ThreadSetAffinity( (ThreadHandle_t)m_Threads[i]->GetThreadHandle(), (1 << 0) | (1 << 1) | (1 << 2) );
 		}
 #endif
 	}
