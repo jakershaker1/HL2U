@@ -1,4 +1,24 @@
-# HL2U test report for Antigravity: 75afaa8 → b892725 (Cemu and real Wii U)
+# HL2U test report for Antigravity: 75afaa8 → 24e4faa (Cemu and real Wii U)
+
+## Update: 24e4faa — Highway 17 mostly fixed in Cemu
+
+- Builds cleanly. The `.wuhb` is 21.2 MB.
+- **Cemu, recompiler, `d2_coast_01`:** runs at 57–60 fps. The log has no crashes, hangs, missing programs or error-shader fallbacks. I compared it with PC Steam HL2 at the same `setpos`/`setang` as in the b892725 section.
+  - **Displacement blending is fixed.** Sand, grass and dirt now fade smoothly, as on PC. The hard seams and black blotches are gone.
+  - **The overexposure is fixed.** Brightness and colour of the sand, grass and cliffs are close to PC.
+  - **Static props are textured:** the crane, fences, crate, driftwood and pier. No white or black props in the views I checked.
+  - **Still different from PC: the sea is black.** On PC it's grey-blue with sky reflections.
+  - Lit and `mat_fullbright 1` differ in only 3.4% of pixels (more than 8 levels) at this spot. That's plausible for an open, sunlit beach, but worth one look at a shadowed area to confirm the lightmap is actually applied.
+- **Real Wii U: game-only freeze about 1 minute in.**
+  - The build booted into `d2_coast_01` and reached the game normally. The usual 10 s watchdog report during map load, with 5 frames, appears on every boot.
+  - A TV screenshot of the spawn view worked.
+  - I then sent `sv_cheats 1` and the same `setpos`/`setang` as above over the remote console, and a few seconds later asked for a second TV screenshot. The log stops at `screenshot: 'h24_blend' requested ... taken after this frame`. That frame never finished.
+  - No watchdog HANG report, in either the UDP log or `hl2u_log.txt`. The memlog lines up to then are flat: about 507 MiB malloc'd, 410 MiB MEM2 free.
+  - FTP and ping still work, so only the game stopped. The remote-console port no longer accepts connections.
+  - The same `setpos` plus screenshot worked repeatedly on b892725, and the same spot renders fine in Cemu on 24e4faa.
+  - **It did not reproduce.** After a restart and resend of the same build, I repeated the exact sequence (cheats, `setpos` to the spot, screenshot). Then I ran 3 fast cycles of teleporting between two spots with a TV screenshot about 3 s after each teleport. The game kept running every time.
+  - So the teleport and the screenshot are not a reliable trigger. Most likely this was the random freeze again, in its game-only form (FTP alive), like the one after the bloom toggle on b892725.
+- **Real Wii U: the Highway 17 fix is confirmed.** At the comparison spot the hardware matches Cemu and is close to PC: smooth displacement blending, no black blotches, normal brightness, textured props. The sea is still black, as in Cemu.
 
 ## Update: b892725 — the map-load crash is fixed in Cemu
 
