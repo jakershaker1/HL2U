@@ -4122,6 +4122,22 @@ void Host_Init( bool bDedicated )
 		startParams.iAffinityTable[1] = XBOX_PROCESSOR_4;
 		ThreadSetAffinity( NULL, 1 );
 	}
+#if defined( __WIIU__ )
+	else
+	{
+		// Wii U: 3 cores (PowerPC 750CL "Espresso").
+		// Core 1 (2MB L2): Main Thread (simulation, vphysics, client culling).
+		// Core 2 (1MB L2): Worker 0 (Render Queue, Bone Setup, Particle update).
+		// Core 0 (512KB L2): Worker 1 (Particle update, bone setup, IO/file load, OS tasks).
+		startParams.nThreads = 2;
+		startParams.nStackSize = 256*1024;
+		startParams.fDistribute = TRS_TRUE;
+		startParams.bUseAffinityTable = true;
+		startParams.iAffinityTable[0] = 1 << 2; // Core 2
+		startParams.iAffinityTable[1] = 1 << 0; // Core 0
+		ThreadSetAffinity( NULL, 1 << 1 );      // Core 1 (Main Thread)
+	}
+#endif
 	if ( g_pThreadPool )
 		g_pThreadPool->Start( startParams, "CmpJob" );
 

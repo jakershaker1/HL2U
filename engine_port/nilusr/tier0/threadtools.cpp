@@ -62,6 +62,7 @@
 #ifdef __WIIU__
 // HL2U: CThreadEvent is backed by a native OSEvent (see CThreadSyncObject::Wait).
 #include <coreinit/event.h>
+#include <coreinit/thread.h>
 #endif
 
 #ifdef _X360
@@ -616,6 +617,17 @@ void ThreadSetAffinity( ThreadHandle_t hThread, int nAffinityMask )
 
 #ifdef _WIN32
 	SetThreadAffinityMask( hThread, nAffinityMask );
+#elif defined(__WIIU__)
+	uint32_t affinity = 0;
+	if ( nAffinityMask & ( 1 << 0 ) ) affinity |= OS_THREAD_ATTRIB_AFFINITY_CPU0;
+	if ( nAffinityMask & ( 1 << 1 ) ) affinity |= OS_THREAD_ATTRIB_AFFINITY_CPU1;
+	if ( nAffinityMask & ( 1 << 2 ) ) affinity |= OS_THREAD_ATTRIB_AFFINITY_CPU2;
+	if ( !affinity ) affinity = OS_THREAD_ATTRIB_AFFINITY_ANY;
+	OSThread *pOSThread = (hThread == ThreadGetCurrentHandle()) ? OSGetCurrentThread() : (OSThread*)hThread;
+	if ( pOSThread )
+	{
+		OSSetThreadAffinity( pOSThread, affinity );
+	}
 #elif defined(POSIX)
 // 	cpu_set_t cpuSet;
 // 	CPU_ZERO( cpuSet );
@@ -634,6 +646,10 @@ ThreadId_t InitMainThread()
 {
 	ThreadSetDebugName( "MainThrd" );
 
+#ifdef __WIIU__
+	OSSetThreadAffinity( OSGetCurrentThread(), OS_THREAD_ATTRIB_AFFINITY_CPU1 );
+#endif
+
 	return ThreadGetCurrentId();
 }
 
@@ -647,6 +663,10 @@ bool ThreadInMainThread()
 void DeclareCurrentThreadIsMainThread()
 {
 	g_ThreadMainThreadID = ThreadGetCurrentId();
+
+#ifdef __WIIU__
+	OSSetThreadAffinity( OSGetCurrentThread(), OS_THREAD_ATTRIB_AFFINITY_CPU1 );
+#endif
 }
 
 #else
