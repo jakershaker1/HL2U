@@ -54,6 +54,8 @@ BEGIN_SHADER( Wireframe_DX9,
     {
         SHADOW_STATE
         {
+            SetInitialShadowState();
+
             // Depth test, culling and the line poly mode come from
             // SetInitialShadowState and the material's flags ($ignorez,
             // $nocull, WIREFRAME); nothing here overrides them.

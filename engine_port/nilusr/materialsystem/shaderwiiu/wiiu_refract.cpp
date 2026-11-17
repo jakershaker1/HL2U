@@ -73,6 +73,7 @@ BEGIN_SHADER( Refract_DX90, "Help for Refract" )
 		// white overlay when underwater or over refractive surfaces.
 		SHADOW_STATE
 		{
+			SetInitialShadowState();
 			pShaderShadow->EnableDepthWrites( false );
 			pShaderShadow->EnableAlphaWrites( false );
 			pShaderShadow->EnableColorWrites( false );
@@ -89,9 +90,8 @@ BEGIN_SHADER( Refract_DX90, "Help for Refract" )
 		DYNAMIC_STATE
 		{
 			pShaderAPI->SetDefaultState();
-			pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_WHITE );
 		}
 
-		Draw();
+		Draw( false );
 	}
 END_SHADER

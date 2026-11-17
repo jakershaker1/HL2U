@@ -137,15 +137,21 @@ BEGIN_SHADER( Water_DX90,
 			params[REFLECTBLENDFACTOR]->SetFloatValue( 1.0f );
 		}
 
-		// HL2U: on Wii U SHADER_INIT_PARAMS sets $forcecheap, so both sides
-		// take Valve's own forced-cheap route: the client renders no reflection
-		// or refraction view (and, the material being opaque, does not draw the
-		// world under the water in the main view either), and this shader draws
-		// DrawCheapWater with bBlend false - opaque, lerp( $fogcolor, envmap
-		// reflection, fresnel ). This avoids rendering extra views without
-		// clipping planes, avoids black top surfaces, and eliminates GPU hangs.
-		params[FORCECHEAP]->SetIntValue( 1 );
-		params[FORCEEXPENSIVE]->SetIntValue( 0 );
+		// HL2U: Enable full reflection and refraction via wiiu_water_vs and
+		// wiiu_water_ps (fast-clip plane and RestoreContextState are implemented).
+		// Materials with "$forcecheap" "1" still take DrawCheapWater.
+		if( !params[FORCEEXPENSIVE]->IsDefined() )
+		{
+#ifdef _X360
+			params[FORCEEXPENSIVE]->SetIntValue( 0 );
+#else
+			params[FORCEEXPENSIVE]->SetIntValue( 1 );
+#endif
+		}
+		if( params[FORCEEXPENSIVE]->GetIntValue() && params[FORCECHEAP]->GetIntValue() )
+		{
+			params[FORCEEXPENSIVE]->SetIntValue( 0 );
+		}
 
 		// Fallbacks for water need lightmaps usually
 		if ( !params[NOLOWENDLIGHTMAP]->GetIntValue() )
