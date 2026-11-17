@@ -437,6 +437,23 @@ BEGIN_BYTESWAP_DATADESC( StaticPropLumpV5_t )
 	DEFINE_FIELD( m_flForcedFadeScale, FIELD_FLOAT ),
 END_BYTESWAP_DATADESC()
 
+BEGIN_BYTESWAP_DATADESC( StaticPropLumpV6_t )
+	DEFINE_FIELD( m_Origin, FIELD_VECTOR ),
+	DEFINE_FIELD( m_Angles, FIELD_VECTOR ),	// QAngle
+	DEFINE_FIELD( m_PropType, FIELD_SHORT ),
+	DEFINE_FIELD( m_FirstLeaf, FIELD_SHORT ),
+	DEFINE_FIELD( m_LeafCount, FIELD_SHORT ),
+	DEFINE_FIELD( m_Solid, FIELD_CHARACTER ),
+	DEFINE_FIELD( m_Flags, FIELD_CHARACTER ),
+	DEFINE_FIELD( m_Skin, FIELD_INTEGER ),
+	DEFINE_FIELD( m_FadeMinDist, FIELD_FLOAT ),
+	DEFINE_FIELD( m_FadeMaxDist, FIELD_FLOAT ),
+	DEFINE_FIELD( m_LightingOrigin, FIELD_VECTOR ),
+	DEFINE_FIELD( m_flForcedFadeScale, FIELD_FLOAT ),
+	DEFINE_FIELD( m_nMinDXLevel, FIELD_SHORT ),
+	DEFINE_FIELD( m_nMaxDXLevel, FIELD_SHORT ),
+END_BYTESWAP_DATADESC()
+
 //-----------------------------------------------------------------------------
 // Not in bsplib.cpp at all: LUMP_WORLDLIGHTS version 0.
 //
@@ -842,14 +859,14 @@ int SwapGameLumpDirectory( void *pData, int nSize )
 //-----------------------------------------------------------------------------
 bool SwapStaticPropLump( void *pData, int nSize, int nVersion )
 {
-    // Versions 4 and 5 are what stock HL2 ships: background maps and the early
-    // chapters are v4, the later ones v5. The struct only grows, so a newer
-    // version would be readable as far as v5 and then wrong - which is why
+    // Versions 4 and 5 are what stock HL2 ships; version 6 adds min/max DX level
+    // shorts (written by current Steam vbsp.exe). The struct only grows, so a newer
+    // version would be readable as far as v6 and then wrong - which is why
     // this refuses rather than guessing.
-    if ( nVersion != 4 && nVersion != 5 )
+    if ( nVersion < 4 || nVersion > 6 )
     {
         Warning( "BSP: static prop lump version %d is not supported "
-                 "(4 and 5 are)\n", nVersion );
+                 "(4, 5 and 6 are)\n", nVersion );
         return false;
     }
 
@@ -885,7 +902,8 @@ bool SwapStaticPropLump( void *pData, int nSize, int nVersion )
     #undef SWAP_COUNT
 
     const int nStride = ( nVersion == 4 ) ? (int)sizeof( StaticPropLumpV4_t )
-                                          : (int)sizeof( StaticPropLumpV5_t );
+                      : ( nVersion == 5 ) ? (int)sizeof( StaticPropLumpV5_t )
+                                          : (int)sizeof( StaticPropLumpV6_t );
     if ( nRemaining < nProps * nStride )
     {
         Warning( "BSP: static prop lump has %d props at %d bytes but only %d "
@@ -898,10 +916,15 @@ bool SwapStaticPropLump( void *pData, int nSize, int nVersion )
         BspSwapper().SwapFieldsToTargetEndian< StaticPropLumpV4_t >(
             (StaticPropLumpV4_t *)p, (unsigned int)nProps );
     }
-    else
+    else if ( nVersion == 5 )
     {
         BspSwapper().SwapFieldsToTargetEndian< StaticPropLumpV5_t >(
             (StaticPropLumpV5_t *)p, (unsigned int)nProps );
+    }
+    else
+    {
+        BspSwapper().SwapFieldsToTargetEndian< StaticPropLumpV6_t >(
+            (StaticPropLumpV6_t *)p, (unsigned int)nProps );
     }
 
     return true;

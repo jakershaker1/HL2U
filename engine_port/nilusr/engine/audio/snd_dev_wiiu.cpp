@@ -407,7 +407,7 @@ void CAudioDeviceWiiU::Shutdown( void )
 //-----------------------------------------------------------------------------
 int CAudioDeviceWiiU::PaintBegin( float mixAheadTime, int soundtime, int paintedtime )
 {
-	m_paintBeginTick = OSGetSystemTick();
+	m_paintBeginTick = (uint64_t)OSGetSystemTime();
 
 	//  soundtime - total samples that have been played out to hardware at dmaspeed
 	//  paintedtime - total samples that have been mixed at speed
@@ -433,7 +433,7 @@ void CAudioDeviceWiiU::PaintEnd( void )
 {
 	if ( m_paintBeginTick != 0 )
 	{
-		uint64_t now = OSGetSystemTick();
+		uint64_t now = (uint64_t)OSGetSystemTime();
 		if ( now > m_paintBeginTick )
 		{
 			uint64_t elapsed = now - m_paintBeginTick;
