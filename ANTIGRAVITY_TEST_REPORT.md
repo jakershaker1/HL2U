@@ -1,4 +1,22 @@
-# HL2U test report for Antigravity: 75afaa8 → d2b3719 (Cemu and real Wii U)
+# HL2U test report for Antigravity: 75afaa8 → 6fd5c82 (Cemu and real Wii U)
+
+## Update: e09f37b + 6fd5c82 — static props v6 fixed; reload OK in Cemu; water and sea still black
+
+- Builds cleanly. The `.wuhb` is 21.2 MB. Cemu only so far; not yet run on the real Wii U.
+- **`d2_coast_01` (same 5-view tour as 24e4faa/d2b3719):** 56–60 fps, no crashes, hangs or error-shader fallbacks. Matches d2b3719 at all five views; 0.2–3.3% of pixels differ, mostly subtitles and NPCs.
+  - **The sea is still solid black.** The HDR cubemap byte-swap in `vtf.cpp` did not change it, so the black sea has another cause (water shader, its refraction/reflection render targets, or the env map it actually binds).
+- **`hl2u_testmap` (full 24-bay tour, then `map hl2u_testmap` at 206 s, then 50 s more):** 60 fps throughout.
+  - **Static props v6 is fixed.** The `static prop lump version 6 is not supported` warning is gone, and the props bay matches the PC shot prop for prop.
+  - **The in-session reload worked in Cemu.** malloc used was about 437 MiB before the reload and about 437 MiB after it, so nothing accumulated across the map change. The out-of-memory error was on hardware, so this still needs a console run to confirm.
+  - Note: Cemu reports about 435 MiB malloc'd on this map, while the real Wii U reported about 825 MiB for the same map on d2b3719. Worth knowing where the extra ~390 MiB on hardware goes.
+  - Audio ran without problems for about 4 minutes on each map. That is shorter than needed to prove the tick-wrap fix, but nothing regressed.
+- **Differences from the PC reference shots in `tools/testmap/pc_reference/`:**
+  - **`bay_waterexp` (expensive water):** flat dark brown, no reflection or refraction. PC shows the reflected walls and the refracted floor. `bay_watercheap` matches PC.
+  - **`bay_refract`:** a solid white quad plus pale translucent sheets. PC shows dark refracting panes with the wall visible through them.
+  - **`bay_monitors`:** the right-hand screen is solid white. PC shows a camera view on both screens. The left-hand screen and the blue panels match.
+  - **`bay_unsup`:** five solid white panels. PC shows one orange panel. The log names the unknown shaders (`Cloud`, `GooInGlass`, `Camo`, `BaseTimesLightmapWet`, `BaseTimesLightmapTimesDetail`, `BaseTimesMod2xEnvMap`, `predator`, `DecalBaseTimesLightmapAlphaBlendSelfIllum`). PC does not draw these as plain white quads.
+  - **Sky:** plain grey, PC shows clouds. Minor.
+  - Glass, props, faces (eyes and teeth), FX, decals, lights, flashlight and physics bays look like PC.
 
 ## Update: d2b3719 — threading/affinity change runs cleanly in Cemu
 
