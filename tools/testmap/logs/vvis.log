@@ -1,0 +1,16 @@
+Valve Software - vvis.exe (Nov 17 2022)
+16 threads
+reading c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.bsp
+reading c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.prt
+ 175 portalclusters
+ 441 numportals
+BasePortalVis:       0...1...2...3...4...5...6...7...8...9...10 (0)
+PortalFlow:          0...1...2...3...4...5...6...7...8...9...10 (0)
+Optimized: 47 visible clusters (0.25%)
+Total clusters visible: 18794
+Average clusters visible: 107
+Building PAS...
+Average clusters audible: 171
+visdatasize:9231  compressed from 8400
+writing c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.bsp
+0 seconds elapsed

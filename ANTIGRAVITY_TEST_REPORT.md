@@ -1,4 +1,38 @@
-# HL2U test report for Antigravity: 75afaa8 → 24e4faa (Cemu and real Wii U)
+# HL2U test report for Antigravity: 75afaa8 → d2b3719 (Cemu and real Wii U)
+
+## Update: d2b3719 — threading/affinity change runs cleanly in Cemu
+
+- Builds cleanly. The `.wuhb` is 21.2 MB.
+- **Cemu, recompiler, `d2_coast_01`:** two runs, about 30 s and 150 s in-game, including two `setpos` jumps across the map.
+  - Runs at 56–60 fps.
+  - No crashes, hangs, watchdog reports, missing programs or error-shader fallbacks.
+  - Memory is flat over the 150 s run: the memlog shows about 510 MiB malloc'd, varying by under 1 MiB.
+  - The rendering matches 24e4faa at all five comparison views. Under 0.5% of pixels differ, and those differences are from moving NPCs, subtitles and Cemu's notifications.
+- Cemu emulates the console's threading only loosely, so it can't show the speed effect of the new core affinity or catch races in the newly threaded bone setup and threaded renderables. That needs the real Wii U.
+
+### d2b3719 on the real Wii U, with the new feature test map
+
+There is now a feature test map in `tools/testmap/`; see its `README.md`. It has 16 bays covering every shader the port registers, including the specialty shaders: WorldVertexTransition, Water, Refract, ShatteredGlass, Eyes/EyeRefract/Teeth, SpriteCard, Cable, Sky and so on. It also has a bay of stock materials whose shaders the port doesn't implement.
+- It's compiled with LDR and HDR lighting, and has 19 LDR plus 19 HDR built cubemaps.
+- `camera_positions.txt` has 24 comparison cameras, `wiiu_cmdscript.txt` tours them on the console, and `pc_reference/` has the matching PC shots. Those shots were taken before the cubemaps were built.
+- Install: `hl2u_testmap.bsp` → `wiiu/hl2u/maps/`, and `hl2u_map.txt` = `hl2u_testmap engine debug`.
+
+Hardware results (build `09d0b65` = d2b3719 + this report):
+- **It boots into `hl2u_testmap` and renders.** In the spawn view, sun shadows, grass detail props and the sky are correct, at about 30 fps there.
+  - The load logs the expected errors: the 7 unknown shaders from bay S8, `MonitorScreen`, and the missing `WindowGlass` proxy on the cracked glass. PC also reports most of these.
+  - A fresh boot into the map ran 5+ min with steady memory and no hang report.
+- **Static props are dropped: `BSP: static prop lump version 6 is not supported (4 and 5 are)`.** That is followed by `game lump 'sprp' (version 6, 594 bytes) was not byte-swapped`.
+  - The vbsp shipped with the current Steam HL2 (`bin\vbsp.exe`) writes static prop lump version 6. Every static prop in maps built with current tools is lost on the Wii U.
+  - Version 6 is version 5 plus two shorts at the end of each prop (min and max DX level), so each prop record grows by 4 bytes. The loader and the byte-swapper both need it.
+  - Stock HL2 maps use older versions, so they're unaffected.
+- **Reloading the map in-session runs out of memory.** `map hl2u_testmap` sent over the remote console while already in `hl2u_testmap` died with `FATAL Sys_Error: Out of memory or address space. Texture quality setting may be too high.`
+  - The first load of this map leaves about 825–833 MiB malloc'd and only about 85–94 MiB of MEM2 free. Highway 17 uses about 510 MiB.
+  - The out-of-memory error came right after the static-prop step of the second load, so the first load's data isn't released before the second load allocates. A fresh boot into the map is fine.
+  - Worth checking what stays resident across a map change: textures, models, the materials of the unknown-shader bay.
+- **The remote console stopped accepting connections on one boot.** The log said `rcon: listening on TCP 4406 (private LAN peers only)` and the game kept logging memlog lines every 10 s, but TCP connects to 4406 timed out from the same PC that had used it on the previous boot. FTP on the same console worked.
+  - Possibly related: with only about 89 MiB of MEM2 free, the socket layer may be out of buffers.
+  - The log also shows `NET_OpenSocket: setsockopt SO_SNDBUF: Invalid argument` and `first recvfrom on socket 12 returned -1 (errno 22)` for the game's client socket on every boot. These look harmless.
+- No random freeze in these test-map boots. They were short, so this says little about the freeze.
 
 ## Update: 24e4faa — Highway 17 mostly fixed in Cemu
 
