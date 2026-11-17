@@ -748,6 +748,41 @@ retryCubemapLoad:
 				// printf("\n tex %p mip %i frame %i face %i  size %i  buf offset %i", this, iMip, iFrame, iFace, iMipSize, buf.TellGet() );
 				unsigned char *pMipBits = ImageData( iFrame, iFace, iMip );
 				buf.Get( pMipBits, iMipSize );
+				if ( m_Swap.IsSwappingBytes() )
+				{
+					switch ( m_Format )
+					{
+					case IMAGE_FORMAT_RGBA16161616:
+					case IMAGE_FORMAT_RGBA16161616F:
+						{
+							uint16 *p16 = reinterpret_cast<uint16 *>( pMipBits );
+							const int nCount16 = iMipSize / 2;
+							for ( int k = 0; k < nCount16; ++k )
+							{
+								const uint16 v = p16[k];
+								p16[k] = (uint16)( ( v >> 8 ) | ( v << 8 ) );
+							}
+						}
+						break;
+					case IMAGE_FORMAT_R32F:
+					case IMAGE_FORMAT_RGBA32323232F:
+						{
+							uint32 *p32 = reinterpret_cast<uint32 *>( pMipBits );
+							const int nCount32 = iMipSize / 4;
+							for ( int k = 0; k < nCount32; ++k )
+							{
+								const uint32 v = p32[k];
+								p32[k] = ( ( v & 0x000000FFu ) << 24 ) |
+								         ( ( v & 0x0000FF00u ) << 8 )  |
+								         ( ( v & 0x00FF0000u ) >> 8 )  |
+								         ( ( v & 0xFF000000u ) >> 24 );
+							}
+						}
+						break;
+					default:
+						break;
+					}
+				}
 			}
 
 			// Strip out the spheremap in older versions
