@@ -1008,6 +1008,13 @@ if(HL2U_USE_VENDORED_NILUSR)
                               depthwrite_color depthuvskinned)
         hl2u_add_latte_shader(depthwritecolorweighted g_DepthWriteColorWeightedShader
                               depthwrite_color depthuvweighted)
+        # Refract: screen-space refraction (uses depthuv* vertex halves).
+        hl2u_add_latte_shader(refract g_RefractShader
+                              refract depthuv)
+        hl2u_add_latte_shader(refractskinned g_RefractSkinnedShader
+                              refract depthuvskinned)
+        hl2u_add_latte_shader(refractweighted g_RefractWeightedShader
+                              refract depthuvweighted)
         # The mat_* diagnostic overlays. DebugLuxels reuses the textured pixel
         # half; Fillrate the transform vertex half.
         hl2u_add_latte_shader(debugluxel g_DebugLuxelShader

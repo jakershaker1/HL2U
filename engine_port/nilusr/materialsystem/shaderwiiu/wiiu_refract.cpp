@@ -9,6 +9,7 @@
 //=============================================================================
 
 #include "shaderlib/cshader.h"
+#include "wiiu_shaderutil.h"
 
 // memdbgon must be the last include file in a .cpp file
 #include "tier0/memdbgon.h"
@@ -51,7 +52,10 @@ BEGIN_SHADER( Refract_DX90, "Help for Refract" )
 
 	SHADER_INIT_PARAMS()
 	{
+		SET_FLAGS( MATERIAL_VAR_TRANSLUCENT );
+		SET_FLAGS2( MATERIAL_VAR2_NEEDS_POWER_OF_TWO_FRAME_BUFFER_TEXTURE );
 		SET_FLAGS2( MATERIAL_VAR2_NEEDS_TANGENT_SPACES );
+		SET_FLAGS2( MATERIAL_VAR2_SUPPORTS_HW_SKINNING );
 	}
 
 	SHADER_INIT
@@ -62,36 +66,77 @@ BEGIN_SHADER( Refract_DX90, "Help for Refract" )
 		}
 		if ( params[REFRACTTINTTEXTURE]->IsDefined() )
 		{
-			LoadTexture( REFRACTTINTTEXTURE );
+			LoadTexture( REFRACTTINTTEXTURE, TEXTUREFLAGS_SRGB );
 		}
 	}
 
 	SHADER_DRAW
 	{
-		// Stand-in: screen-space and world refraction distortion is skipped,
-		// preventing the missing-shader wireframe fallback from drawing a solid
-		// white overlay when underwater or over refractive surfaces.
 		SHADOW_STATE
 		{
 			SetInitialShadowState();
 			pShaderShadow->EnableDepthWrites( false );
 			pShaderShadow->EnableAlphaWrites( false );
-			pShaderShadow->EnableColorWrites( false );
-			pShaderShadow->EnableDepthTest( true );
-			pShaderShadow->DepthFunc( SHADER_DEPTHFUNC_NEAREROREQUAL );
+			pShaderShadow->EnableColorWrites( true );
+			EnableAlphaBlending( SHADER_BLEND_SRC_ALPHA, SHADER_BLEND_ONE_MINUS_SRC_ALPHA );
+
+			pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
+			pShaderShadow->EnableTexture( SHADER_SAMPLER1, true );
+			pShaderShadow->EnableTexture( SHADER_SAMPLER2, true );
 
 			int nTexCoordDims = 2;
-			pShaderShadow->VertexShaderVertexFormat( VERTEX_POSITION, 1, &nTexCoordDims, 0 );
+			pShaderShadow->VertexShaderVertexFormat(
+				VERTEX_POSITION | VERTEX_NORMAL | VERTEX_COLOR, 1, &nTexCoordDims, 0 );
 
-			pShaderShadow->SetVertexShader( "wiiu_textured_vs", 0 );
-			pShaderShadow->SetPixelShader( "wiiu_textured_ps", 0 );
+			pShaderShadow->SetVertexShader( "wiiu_refract_vs", 0 );
+			pShaderShadow->SetPixelShader( "wiiu_refract_ps", 0 );
 		}
 
 		DYNAMIC_STATE
 		{
 			pShaderAPI->SetDefaultState();
+
+			if ( params[NORMALMAP]->IsTexture() )
+			{
+				BindTexture( SHADER_SAMPLER0, NORMALMAP, BUMPFRAME );
+			}
+			else
+			{
+				pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_NORMALMAP_FLAT );
+			}
+
+			pShaderAPI->BindStandardTexture( SHADER_SAMPLER1, TEXTURE_FRAME_BUFFER_FULL_TEXTURE_0 );
+
+			if ( params[REFRACTTINTTEXTURE]->IsTexture() )
+			{
+				BindTexture( SHADER_SAMPLER2, REFRACTTINTTEXTURE, REFRACTTINTTEXTUREFRAME );
+			}
+			else
+			{
+				pShaderAPI->BindStandardTexture( SHADER_SAMPLER2, TEXTURE_WHITE );
+			}
+
+			wiiu_shader::SetVertexShaderTextureTransform( pShaderAPI, params,
+				VERTEX_SHADER_SHADER_SPECIFIC_CONST_0, BUMPTRANSFORM );
+
+			SetModulationDynamicState();
+
+			float flRefractAmount = params[REFRACTAMOUNT]->GetFloatValue();
+			if ( flRefractAmount > 0.25f ) flRefractAmount = 0.05f;
+			if ( flRefractAmount < -0.25f ) flRefractAmount = -0.05f;
+			float c1[4] = { flRefractAmount, flRefractAmount, 0.0f, 0.0f };
+			pShaderAPI->SetPixelShaderConstant( 1, c1, 1 );
+
+			float c2[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+			if ( params[REFRACTTINT]->IsDefined() )
+			{
+				params[REFRACTTINT]->GetVecValue( c2, 3 );
+			}
+			pShaderAPI->SetPixelShaderConstant( 2, c2, 1 );
+
+			pShaderAPI->SetVertexShaderIndex( wiiu_shader::SkinningCombo( pShaderAPI ) );
 		}
 
-		Draw( false );
+		Draw();
 	}
 END_SHADER

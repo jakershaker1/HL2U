@@ -124,6 +124,9 @@
 #include "shaders/water_r1_m1_t1_a1_gsh.h"
 #include "shaders/shatteredglass_gsh.h"
 #include "shaders/shatteredglass_envmap_gsh.h"
+#include "shaders/refract_gsh.h"
+#include "shaders/refractskinned_gsh.h"
+#include "shaders/refractweighted_gsh.h"
 
 #include <whb/log.h>
 
@@ -267,6 +270,9 @@ namespace gx2
             { "water_r1_m1_t1_a1", g_Water_R1_M1_T1_A1Shader, g_Water_R1_M1_T1_A1ShaderSize },
             { "shatteredglass", g_ShatteredGlassShader, g_ShatteredGlassShaderSize },
             { "shatteredglass_envmap", g_ShatteredGlassEnvMapShader, g_ShatteredGlassEnvMapShaderSize },
+            { "refract", g_RefractShader, g_RefractShaderSize },
+            { "refractskinned", g_RefractSkinnedShader, g_RefractSkinnedShaderSize },
+            { "refractweighted", g_RefractWeightedShader, g_RefractWeightedShaderSize },
         };
     }
 

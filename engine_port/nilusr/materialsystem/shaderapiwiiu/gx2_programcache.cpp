@@ -1011,6 +1011,17 @@ namespace gx2
               BUILTIN_SHADER_SHATTEREDGLASS, kAttribsShatteredGlassCol, 6 },
             { "wiiu_shatteredglass_vs", 3, kAnyDynamicIndex,
               BUILTIN_SHADER_SHATTEREDGLASS_ENVMAP, kAttribsShatteredGlassCol, 6 },
+
+            // HL2U: Refract (wiiu_refract_vs / wiiu_refract_ps):
+            // screen-space refraction with skinning combos 0..3.
+            { "wiiu_refract_vs", kAnyStaticIndex, 0,
+              BUILTIN_SHADER_REFRACT, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_refract_vs", kAnyStaticIndex, 1,
+              BUILTIN_SHADER_REFRACT_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_refract_vs", kAnyStaticIndex, 2,
+              BUILTIN_SHADER_REFRACT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_refract_vs", kAnyStaticIndex, 3,
+              BUILTIN_SHADER_REFRACT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
         };
 
         const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));
