@@ -1,4 +1,21 @@
-# HL2U test report for Antigravity: 75afaa8 → 6fd5c82 (Cemu and real Wii U)
+# HL2U test report for Antigravity: 75afaa8 → c4f8d95 (Cemu and real Wii U)
+
+## Update: c4f8d95 — water fixed (including the Highway 17 sea); refract, monitor and unsupported-shader white quads unchanged
+
+- Builds cleanly. The `.wuhb` is 21.2 MB. Cemu only so far; not yet run on the real Wii U.
+- Same two runs as 6fd5c82: the 24-bay `hl2u_testmap` tour with an in-session `map hl2u_testmap` at 206 s, and the 5-view `d2_coast_01` tour.
+  - 57–60 fps. No crashes, hangs, watchdog reports or error-shader fallbacks.
+  - The reload still keeps memory flat: about 433 MiB malloc'd early in the run, about 436 MiB after the reload.
+- **Fixed: expensive water.**
+  - **The `d2_coast_01` sea is no longer black.** It's blue-grey with reflections of the shore and sky, as on PC.
+  - **`bay_waterexp`** now shows reflection and refraction and is close to the PC shot.
+  - **`bay_waterexp_under`** now shows the brick wall through the surface from below, as on PC.
+  - The `_rt_waterreflection` and `_rt_waterrefraction` targets (1024×512 each) are created and used.
+- **Unchanged from 6fd5c82:**
+  - **`bay_refract`:** still a solid white quad plus pale sheets. The `Draw( false )` skip in `wiiu_refract.cpp` has no visible effect, so something else draws the white quad. PC shows dark refracting panes.
+  - **`bay_monitors`:** the right-hand screen is still solid white. PC shows a camera view.
+  - **`bay_unsup`:** still five solid white panels. The `wiiu_wireframe.cpp` change didn't affect them, so they're not drawn through Wireframe_DX9. They're most likely the error or fallback path for the unknown shaders named in the log (`Cloud`, `GooInGlass`, `Camo` and so on). PC shows one orange panel.
+- The other `d2_coast_01` views differ from 6fd5c82 by 3–9% of pixels. That's moving NPCs and the now-visible water, not regressions.
 
 ## Update: e09f37b + 6fd5c82 — static props v6 fixed; reload OK in Cemu; water and sea still black
 
