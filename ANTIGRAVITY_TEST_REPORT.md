@@ -1,4 +1,26 @@
-# HL2U test report for Antigravity: 75afaa8 → c4f8d95 (Cemu and real Wii U)
+# HL2U test report for Antigravity: 75afaa8 → 9289cbf (Cemu and real Wii U)
+
+## Update: 9289cbf — monitor fixed; refract panes now invisible; hardware memory halved and map reload fixed
+
+- Builds cleanly. The `.wuhb` is 21.2 MB. Tested in Cemu and on the real Wii U.
+- **Cemu:** same two runs as before, the 24-bay `hl2u_testmap` tour with an in-session reload and the 5-view `d2_coast_01` tour.
+  - 57–60 fps. No crashes, hangs, watchdog reports or error-shader fallbacks.
+  - The reload keeps memory flat at about 433 MiB.
+  - Every bay except refract and monitors matches c4f8d95; the few larger differences are moving NPCs, FX and water. The `d2_coast_01` views match c4f8d95, and the sea still renders properly.
+- **Fixed: `bay_monitors`.** The right-hand MonitorScreen now shows the live camera feed, matching PC, in Cemu and on hardware.
+- **Half fixed: `bay_refract`.** The solid white quad and the pale sheets are gone, in Cemu and on hardware. But the Refract surfaces now draw nothing at all: you see straight through to the brick wall. PC shows a dark refracting pane. The small prop on the right draws as a bare black frame, where PC shows a solid monitor with a green screen.
+- **`bay_unsup` differs between Cemu and hardware.**
+  - **Hardware:** thin white wireframe outlines of the panels, so the `wiiu_wireframe.cpp` line-mode fix from c4f8d95 works on the console.
+  - **Cemu:** still five solid white panels. Cemu apparently doesn't emulate line polygon mode here, so judge this bay on hardware.
+  - **PC:** one orange panel, so the materials with unknown shaders still go through Wireframe_DX9 instead of whatever PC uses for them.
+- **Real Wii U (sent with wiiload; boots into `hl2u_testmap`):**
+  - **Static props load.** The `static prop lump version 6 is not supported` warning is gone.
+  - **Memory is about half what it was.** About 432 MiB malloc'd after loading the test map, where d2b3719 had about 825 MiB with only about 85–94 MiB of MEM2 free. Hardware now matches Cemu.
+  - **The in-session reload is fixed.** `map hl2u_testmap` sent over the remote console while already in the map completed with no out-of-memory error. Memory stayed flat at about 434 MiB afterwards.
+  - **Expensive water** reflects and refracts on hardware, as in Cemu.
+  - **The remote console answered every time this session.**
+  - The only watchdog report is the usual 10 s report during map load (frames 5).
+  - Short session; it says nothing new about the random freeze.
 
 ## Update: c4f8d95 — water fixed (including the Highway 17 sea); refract, monitor and unsupported-shader white quads unchanged
 
