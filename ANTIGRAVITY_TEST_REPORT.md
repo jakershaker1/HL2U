@@ -1,4 +1,32 @@
-# HL2U test report for Antigravity: 75afaa8 → 9289cbf (Cemu and real Wii U)
+# HL2U test report for Antigravity: 75afaa8 → e09d983 (Cemu and real Wii U)
+
+## Update: e09d983 — refract shader runs but no warp effect renders (all four refract elements missing); one console reset on launch
+
+- Builds cleanly. The `.wuhb` is 21.2 MB. The `refract`, `refractskinned` and `refractweighted` Latte shaders assemble.
+- **Cemu:** same two runs as before, the 24-bay `hl2u_testmap` tour with an in-session reload and the 5-view `d2_coast_01` tour.
+  - 57–60 fps. No crashes, hangs, watchdog reports or error-shader fallbacks.
+  - The reload keeps memory flat at about 433 MiB.
+  - Every bay and every `d2_coast_01` view matches 9289cbf. The few larger differences are moving smoke and NPCs. Water and the Highway 17 sea are unchanged.
+- **`bay_refract`: none of the refraction (warp) effects render, in Cemu or on hardware.** The bay has four refracting elements. On PC each one visibly warps the world behind it. Here each draws as nothing, or as a barely visible trace:
+  - **Glass-brick brush** (`shadertest/glassbrick`, left): on PC, a large dark studded pane refracting the wall behind it. Here: absent, and the wall shows straight through. On c4f8d95 this was the big solid white quad.
+  - **Heatwave sprite** (`sprites/heatwave`, env_sprite, centre): on PC, a large warp that bends the brick courses into a starburst pattern. Here: only a tiny faint smudge near the middle of the wall. On c4f8d95 these were the pale translucent rotating sheets.
+  - **Fire heatwave particles** (`fire_medium_heatwave`, right): on PC, an orange warping column. Here: a barely visible faint yellow strip.
+  - **Model refraction** (`tank_glass001` in the generator tube, `xencrystal_sheet`, `frostedglass_01a`, `com_shield001a`): on PC the tube glass renders with the warped green contents behind it. Here: an empty black frame. On c4f8d95 it was pale cyan.
+  - **Earlier builds:** c4f8d95 drew these surfaces as solid or pale white, and 9289cbf skipped them entirely. e09d983 draws them (the bay's draw count went from 49 to 70) but they come out almost fully transparent.
+  - The new code is running: the log shows `built-in shader 'refract' ready` and `'refractskinned' ready`, `program 'wiiu_refract_vs' ... resolved`, and `_rt_poweroftwofb` (1024×512) created.
+  - Things to check:
+    - The output alpha is `normal.a * modulation.a` with translucent blending; if that is near 0 the surface fades out. Stock Refract writes the perturbed, tinted framebuffer opaquely.
+    - Whether `_rt_PowerOfTwoFB` actually holds the scene when it's sampled: an empty or black copy plus low alpha would look exactly like this.
+    - Whether the normal-map perturbation (`$refractamount`, `$bumpframe`) reaches the shader, since PC's warp is large and obvious.
+  - Cropped side-by-side of c4f8d95, e09d983 (Cemu and hardware) and PC: `tools/testmap/compare/refract_e09d983.png`.
+- **Real Wii U (sent with wiiload):** it took three sends to get a working launch.
+  - **Send 1:** wiiload reported done, but the game never started; no `hl2u_log.txt` was written. The console had just quit a play session about 30 s earlier, which may be related.
+  - **Send 2: the whole console reset just after reaching the map.** It loaded `hl2u_testmap`, wrote `memlog 0`, drew frames 7–11 normally (`gpu: f11 194 draws ... retired=586`), loaded the `particlesphere` program, then the UDP log goes straight to the Aroma payload loader (`main@L0056: Hello!`). No crash-handler output, no watchdog HANG report, no Sys_Error. The SD `hl2u_log.txt` also ends at frame 11. The player was still at the spawn, far from the refract bay, so the cause isn't clear. It may be the random freeze in a harder form.
+  - **Send 3: ran normally for about an hour.**
+    - Memory crept from about 432 MiB malloc'd at load to about 456 MiB after about an hour. It swings about ±2.7 MiB every 10 s, but there's no runaway.
+    - Expensive water, the two monitor screens, the unsupported-shader bay (wireframe outlines) and the FX bay look the same as on 9289cbf.
+    - The remote console answered throughout.
+  - I didn't repeat the in-session reload test on this build; 9289cbf passed it, and this commit doesn't touch that path.
 
 ## Update: 9289cbf — monitor fixed; refract panes now invisible; hardware memory halved and map reload fixed
 
