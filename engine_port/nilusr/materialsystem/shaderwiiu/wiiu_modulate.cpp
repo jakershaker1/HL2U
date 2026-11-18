@@ -271,3 +271,8 @@ BEGIN_SHADER( UnlitTwoTextureWiiU, "Help for UnlitTwoTexture" )
 END_SHADER
 
 DEFINE_FALLBACK_SHADER( UnlitTwoTexture, UnlitTwoTextureWiiU )
+DEFINE_FALLBACK_SHADER( MonitorScreen, UnlitTwoTextureWiiU )
+DEFINE_FALLBACK_SHADER( MonitorScreen_DX9, UnlitTwoTextureWiiU )
+DEFINE_FALLBACK_SHADER( MonitorScreen_DX8, UnlitTwoTextureWiiU )
+DEFINE_FALLBACK_SHADER( MonitorScreen_DX7, UnlitTwoTextureWiiU )
+DEFINE_FALLBACK_SHADER( MonitorScreen_DX6, UnlitTwoTextureWiiU )

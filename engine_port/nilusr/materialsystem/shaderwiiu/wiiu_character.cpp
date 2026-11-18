@@ -85,13 +85,4 @@ DEFINE_FALLBACK_SHADER( Eyeball, VertexLitGenericWiiU )
 //-----------------------------------------------------------------------------
 // HL2U (R20-E): Eyes_DX8 is defined in wiiu_eyes.cpp, as the real Eyes shader.
 // HL2U (R20-E): EyeRefract is a real shader now (wiiu_eyerefract.cpp).
-
-//-----------------------------------------------------------------------------
-// Refraction needs a copy of the frame behind the surface, which this backend
-// has no render-target path for. The content's own DX60 fallback is the route:
-// Refract_DX60 blocks carry $fallbackmaterial and the material system follows
-// it to a wholly different VMT. The registration below only catches the ones
-// that do not.
-//-----------------------------------------------------------------------------
-DEFINE_FALLBACK_SHADER( Refract, Refract_DX60 )
-DEFINE_FALLBACK_SHADER( Refract_DX60, UnlitGeneric )
+// HL2U: Refract / Refract_DX60 are defined in wiiu_refract.cpp.
