@@ -69,6 +69,7 @@ namespace wiiu { void onFrameComplete(); }              // HL2U: debug kit (plat
 #include "shaders/dbg_cube_gsh.h"
 #endif
 #include "tier0/icommandline.h"                         // -hl2u_gputest
+#include "tier0/vprof.h"                                // HL2U: hl2u_vprof scope in RenderPass
 #include <gx2/mem.h>                                    // GX2Invalidate
 #include <whb/gfx.h>                                    // WHBGfxFinishRender, for Present
 #include "gx2_frame.h"                                  // HL2U: frame timing, hl2u_gpu_pipeline
@@ -1126,6 +1127,9 @@ public:
 
     virtual void RenderPass(int nPass, int nPassCount) override
     {
+        // HL2U: hl2u_vprof - the backend's per-pass state commit and GX2 draw
+        // (public/tier0/vprof.h, "VPROF lite"; nothing when it is off).
+        VPROF_BUDGET("CWiiUShaderAPI::RenderPass", "GX2_Backend_Pass");
         GX2_CHECK_OWNER("draw/state commit (RenderPass)");
         (void)nPass;
         (void)nPassCount;

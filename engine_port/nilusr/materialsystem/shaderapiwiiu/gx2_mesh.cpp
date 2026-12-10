@@ -12,6 +12,7 @@
 #include "gx2_stateshadow.h"   // HL2U (perf): attribute buffer filter
 #include "materialsystem_global.h"      // ShaderUtil()
 #include "shaderapi/ishaderutil.h"      // IShaderUtil::OnDrawMesh
+#include "tier0/vprof.h"                // HL2U: hl2u_vprof scope in Draw
 #include <gx2/draw.h>
 #include <gx2/enum.h>
 #include <gx2/mem.h>
@@ -984,6 +985,10 @@ namespace gx2
         GX2_TRACE("HL2U: CGX2Mesh::Draw(first=%d count=%d prim=%d)",
                   m_nDrawFirstIndex, m_nDrawIndexCount, (int)m_PrimitiveType);
 
+        // HL2U: hl2u_vprof - the material system's draw (the shader's
+        // per-pass C++ and dynamic state); the backend's own part is
+        // CWiiUShaderAPI::RenderPass's scope inside it.
+        VPROF_BUDGET("CGX2Mesh::Draw", "Mesh_Draw_Shader");
         ShaderAPIDrawMesh(this);
     }
 
