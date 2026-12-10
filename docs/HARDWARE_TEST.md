@@ -279,3 +279,36 @@ copy `sd:/wiiu/hl2u/hl2u_log.txt` afterwards (long perf lines are whole there).
 
 Send back: the two tour logs, the filter A/B log, the qms log and the
 `perf_summary.py` output.
+
+### 10.1 Main-thread CPU profile (`hl2u_vprof`, 2026-12-10)
+
+`tools/bench/prof_tour_v1.txt` / `prof_tour_v0.txt` (the 8 maps under 60 fps
+with pipelining; tools/bench/README.md "The VPROF log"), build_hw
+6c0c366e..5d5f1eaf, `hl2u_gpu_pipeline 1`. Main thread ms/frame over the tour,
+exclusive time by budget-group family (`vprof_summary.py`; d2_prison_06 from
+the run without the backend scopes):
+
+| map | frame | world | models | anim | view | fx | shadow | vgui | sound | server sim | net | client sim | shader C++ | GX2 backend | swap/vsync |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| d2_coast_01 | 32.0 | 7.2 | 3.5 | 0.8 | 3.0 | 1.5 | 0.6 | 1.6 | 1.7 | 5.0 | 1.7 | 1.3 | 1.6 | 1.0 | 0.7 |
+| d3_breen_01 | 25.0 | 3.6 | 3.3 | 1.5 | 1.3 | 0.3 | 0.4 | 1.0 | 2.3 | 5.0 | 2.8 | 1.1 | 0.7 | 0.5 | 0.3 |
+| d1_eli_01 | 24.3 | 3.6 | 1.5 | 0.4 | 2.5 | 1.3 | 0.3 | 1.5 | 2.0 | 3.2 | 2.0 | 1.3 | 1.3 | 0.8 | 1.9 |
+| d3_c17_01 | 22.0 | 2.0 | 3.0 | 1.4 | 1.1 | 0.5 | 0.4 | 1.6 | 2.4 | 3.5 | 1.4 | 1.6 | 0.7 | 0.5 | 1.0 |
+| d1_town_01 | 22.0 | 3.5 | 2.2 | 0.4 | 1.0 | 0.4 | 0.5 | 1.5 | 1.0 | 4.2 | 2.5 | 1.2 | 0.9 | 0.6 | 1.1 |
+| d1_canals_11 | 19.9 | 2.7 | 1.3 | 0.4 | 1.1 | 0.3 | 0.7 | 1.5 | 1.4 | 2.6 | 1.7 | 0.8 | 0.9 | 0.6 | 3.2 |
+| d3_c17_10b | 18.3 | 1.8 | 1.4 | 0.6 | 1.1 | 0.3 | 0.2 | 1.5 | 1.9 | 2.8 | 1.8 | 0.9 | 0.9 | 0.5 | 1.9 |
+| d2_prison_06 | 18.6 | 1.3 | 1.1 | 0.9 | 0.9 | 0.1 | 0.0 | 2.0 | 1.1 | 3.1 | 2.0 | 0.7 | - | - | 2.9 |
+
+(world = World/Displacement/Overlays/3D Skybox/Brush; models = Other_Model/
+Static_Prop/Detail_Prop/Light_Cache; view = CViewRender::Render and the
+renderable-list groups; server sim = Game/NPCs/Physics/Player/Server
+Animation; net = Networking/ComputeClientPacks/CheckTransmit; plus about
+0.6-0.9 ms "Unaccounted" and 0.7-0.9 ms of CEngine::Frame itself.) Job
+threads: ParallelProcess costs the main thread 0.2-1.2 ms of its own share
+and at most 0.17 ms of join wait; the workers on cores 0 and 2 are busy
+0.04-1.6 ms per frame each - they are almost idle. Profiler cost: fps with
+`hl2u_vprof 1` within 0.2-0.8 of `hl2u_vprof 0` on every map.
+
+The fifth run (prof_tour_v1, build 5d5f1eaf) froze the console while
+loading d2_prison_06 (vsync on): UDP log silent, no watchdog report, FTP
+dead, ping answering. The same map loaded fine in the four runs before it.
