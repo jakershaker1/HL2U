@@ -63,6 +63,8 @@ static ConVar hl2u_state_filter( "hl2u_state_filter", "1", 0,
     "1 = the GX2 backend skips render-state registers, shaders and the vertex buffer "
     "that are already set (gx2_stateshadow.h); 0 = re-issue them at every snapshot/program "
     "change, as before. For hardware A/B; read once per frame", true, 0, true, 1 );
+static ConVar hl2u_mesh_primlist_batch( "hl2u_mesh_primlist_batch", "1", 0,
+    "1 = IMesh::Draw( CPrimList*, n ) is one material draw whose passes issue every list, as on PC (meshdx8); 0 = one material draw per list, as before (gx2_mesh.cpp). For hardware A/B", true, 0, true, 1 );
 
 // Main-thread CPU profile by the engine's VPROF budget scopes, plus job-thread
 // joins and worker busy time (platform/wiiu/vprof_lite_wiiu.cpp,

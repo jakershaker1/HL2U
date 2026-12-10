@@ -13,6 +13,7 @@
 #include "materialsystem_global.h"      // ShaderUtil()
 #include "shaderapi/ishaderutil.h"      // IShaderUtil::OnDrawMesh
 #include "tier0/vprof.h"                // HL2U: hl2u_vprof scope in Draw
+#include "tier1/convar.h"               // HL2U: hl2u_mesh_primlist_batch
 #include <gx2/draw.h>
 #include <gx2/enum.h>
 #include <gx2/mem.h>
@@ -152,7 +153,9 @@ namespace gx2
           m_nVertexUseSerial(0),
           m_nIndexUseSerial(0),
           m_pDrawVertexOwner(NULL),
-          m_pDrawIndexOwner(NULL)
+          m_pDrawIndexOwner(NULL),
+          m_pDrawPrimLists(NULL),
+          m_nDrawPrimLists(0)
     {
         memset(m_SliceUseSerial, 0, sizeof(m_SliceUseSerial));
         // A dynamic mesh owns several frames' worth so slices can rotate; a
@@ -922,6 +925,25 @@ namespace gx2
             return;
         }
 
+        m_pDrawPrimLists = NULL;
+        m_nDrawPrimLists = 0;
+        if (!LatchDraw(nFirstIndex, nIndexCount))
+        {
+            return;
+        }
+
+        GX2_TRACE("HL2U: CGX2Mesh::Draw(first=%d count=%d prim=%d)",
+                  m_nDrawFirstIndex, m_nDrawIndexCount, (int)m_PrimitiveType);
+
+        // HL2U: hl2u_vprof - the material system's draw (the shader's
+        // per-pass C++ and dynamic state); the backend's own part is
+        // CWiiUShaderAPI::RenderPass's scope inside it.
+        VPROF_BUDGET("CGX2Mesh::Draw", "Mesh_Draw_Shader");
+        ShaderAPIDrawMesh(this);
+    }
+
+    bool CGX2Mesh::LatchDraw(int nFirstIndex, int nIndexCount)
+    {
         // Latched now, not read at RenderPass time: the next lock moves the
         // bump allocator on, and a multipass material renders after that.
         //
@@ -976,20 +998,8 @@ namespace gx2
             m_nDrawIndexCount = nIndexCount;
         }
 
-        if (m_nDrawIndexCount <= 0 || !m_pDrawVertices || !m_pDrawIndices ||
-            m_nDrawVertexCount == 0)
-        {
-            return;
-        }
-
-        GX2_TRACE("HL2U: CGX2Mesh::Draw(first=%d count=%d prim=%d)",
-                  m_nDrawFirstIndex, m_nDrawIndexCount, (int)m_PrimitiveType);
-
-        // HL2U: hl2u_vprof - the material system's draw (the shader's
-        // per-pass C++ and dynamic state); the backend's own part is
-        // CWiiUShaderAPI::RenderPass's scope inside it.
-        VPROF_BUDGET("CGX2Mesh::Draw", "Mesh_Draw_Shader");
-        ShaderAPIDrawMesh(this);
+        return !(m_nDrawIndexCount <= 0 || !m_pDrawVertices || !m_pDrawIndices ||
+                 m_nDrawVertexCount == 0);
     }
 
     void* CGX2Mesh::VertexData() const
@@ -1096,19 +1106,60 @@ namespace gx2
             }
         }
 
-        const uint16_t* pIndices = m_pDrawIndices + m_nDrawFirstIndex;
+        // HL2U (perf): a primitive-list draw issues every list in this pass
+        // (meshdx8's CMeshDX8::RenderPass loops s_pPrims the same way).
+        if (m_pDrawPrimLists)
+        {
+            for (int i = 0; i < m_nDrawPrimLists; ++i)
+            {
+                if (m_pDrawPrimLists[i].m_NumIndices > 0)
+                {
+                    SubmitIndexed(m_pDrawPrimLists[i].m_FirstIndex, m_pDrawPrimLists[i].m_NumIndices);
+                }
+            }
+            return;
+        }
+
+        SubmitIndexed(m_nDrawFirstIndex, m_nDrawIndexCount);
+    }
+
+    void CGX2Mesh::SubmitIndexed(int nFirstIndex, int nIndexCount)
+    {
+        const uint16_t* pIndices = m_pDrawIndices + nFirstIndex;
 
         // GX2_INDEX_TYPE_U16, not U16_LE: these were written by a big-endian
         // CPU and are read back in native order.
-        CountDraw(ToGX2Primitive(m_PrimitiveType), (uint32_t)m_nDrawIndexCount);
+        CountDraw(ToGX2Primitive(m_PrimitiveType), (uint32_t)nIndexCount);
         GX2DrawIndexedEx(ToGX2Primitive(m_PrimitiveType),
-                         (uint32_t)m_nDrawIndexCount,
+                         (uint32_t)nIndexCount,
                          GX2_INDEX_TYPE_U16,
                          pIndices,
                          0,
                          1);
         GpuDebugAfterDraw("mesh", (uint32_t)ToGX2Primitive(m_PrimitiveType),
-                          (uint32_t)m_nDrawIndexCount);
+                          (uint32_t)nIndexCount);
+    }
+
+    // HL2U (perf): hl2u_mesh_primlist_batch (engine_port/src/engine/
+    // debug_overlay.cpp, with the other backend switches). Read by name; 1
+    // until the engine's ConVar exists.
+    static bool PrimListBatchEnabled()
+    {
+        static ConVarRef s_Ref("hl2u_mesh_primlist_batch", true);
+        static uint32_t s_nRetry = 0;
+        if (!s_Ref.IsValid())
+        {
+            if ((s_nRetry++ & 63) != 0)
+            {
+                return true;
+            }
+            s_Ref.Init("hl2u_mesh_primlist_batch", true);
+            if (!s_Ref.IsValid())
+            {
+                return true;
+            }
+        }
+        return s_Ref.GetBool();
     }
 
     void CGX2Mesh::Draw(CPrimList* pLists, int nLists)
@@ -1118,10 +1169,44 @@ namespace gx2
             return;
         }
 
+        if (nLists == 1 || !PrimListBatchEnabled())
+        {
+            for (int i = 0; i < nLists; ++i)
+            {
+                Draw(pLists[i].m_FirstIndex, pLists[i].m_NumIndices);
+            }
+            return;
+        }
+
+        // HL2U (perf): as meshdx8's CMeshDX8::Draw( CPrimList*, int ) - the
+        // material system sees one draw (queued rendering records the lists:
+        // CMatQueuedRenderContext::DeferredDrawPrimList), the shader runs its
+        // passes once, and RenderPass issues each list per pass. The GX2
+        // draws are the same ones in pass-major order, as on PC.
+        if (!ShaderUtil()->OnDrawMesh(this, pLists, nLists))
+        {
+            MarkAsDrawn();
+            return;
+        }
+
+        int nFirst = pLists[0].m_FirstIndex;
+        int nLast = nFirst;
         for (int i = 0; i < nLists; ++i)
         {
-            Draw(pLists[i].m_FirstIndex, pLists[i].m_NumIndices);
+            nFirst = MIN(nFirst, pLists[i].m_FirstIndex);
+            nLast = MAX(nLast, pLists[i].m_FirstIndex + pLists[i].m_NumIndices);
         }
+        if (nLast <= nFirst || !LatchDraw(nFirst, nLast - nFirst))
+        {
+            return;
+        }
+        m_pDrawPrimLists = pLists;
+        m_nDrawPrimLists = nLists;
+
+        VPROF_BUDGET("CGX2Mesh::Draw", "Mesh_Draw_Shader");
+        ShaderAPIDrawMesh(this);
+        m_pDrawPrimLists = NULL;
+        m_nDrawPrimLists = 0;
     }
 
 }  // namespace gx2

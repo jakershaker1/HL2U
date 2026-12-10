@@ -393,6 +393,19 @@ namespace gx2
         uint32_t m_SliceUseSerial[DYNAMIC_FRAME_SLICES];   // dynamic slices: last lock
         CGX2Mesh* m_pDrawVertexOwner;    // whose buffers the pending Draw() reads
         CGX2Mesh* m_pDrawIndexOwner;
+
+        // HL2U (perf): Draw(CPrimList*) as meshdx8's CMeshDX8::DrawInternal
+        // does it - one material draw (shader C++, state commit) whose passes
+        // each issue every list, instead of one material draw per list.
+        // NULL/0 for a plain Draw(first, count). hl2u_mesh_primlist_batch 0
+        // restores the per-list draws.
+        const CPrimList* m_pDrawPrimLists;
+        int m_nDrawPrimLists;
+
+        // Latches the buffers a draw reads (shared by both Draw overloads).
+        // False when there is nothing to draw.
+        bool LatchDraw(int nFirstIndex, int nIndexCount);
+        void SubmitIndexed(int nFirstIndex, int nIndexCount);
     };
 
 }  // namespace gx2
