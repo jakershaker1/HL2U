@@ -48,6 +48,20 @@ many seconds of what the mixer submitted and rewrites it as a WAV (16-bit
 stereo, 44.1 kHz) to `wiiu/hl2u/r17a_tap.wav` on the card every 15 seconds.
 It is off in a normal build.
 
+### Threaded mixing (`snd_mix_async`, 2026-12-10)
+
+The Wii U takes Valve's console path in `S_Update_` (`snd_dma.cpp`, the one
+the 360 shipped with): `MIX_PaintChannels` runs on its own thread
+(`S_Update_Thread`, a paint every 33 ms, `snd_mixahead` ahead) instead of in
+the main thread's sound frame. The main thread keeps the spatialisation
+(`S_Update` under `g_SndMutex`); the mixer takes the same lock around its
+paint, as on the 360. The thread pins itself to `hl2u_snd_mix_core` (default
+0; read when the thread starts). `snd_mix_async 0` (default 1 on Wii U)
+stops the thread and mixes on the main thread again, at once. The census line
+then counts 33 ms paints instead of per-frame ones. The device side is
+unchanged: only the mixer thread writes the rings (`TransferSamples` runs
+inside the locked paint), and the AX frame callback only counts frames.
+
 ## Faults found getting here
 
 Two of them are not audio faults and cost most of the time. **Cemu 2.6 hangs

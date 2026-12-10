@@ -56,6 +56,10 @@ extern IVideoServices *g_pVideo;
 #include "server_class.h"
 */
 
+#if defined( __WIIU__ )
+#include <coreinit/thread.h>	// HL2U: OSSetThreadAffinity for the mixer thread
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -462,7 +466,15 @@ static ConVar volume( "volume", "1.0", FCVAR_ARCHIVE | FCVAR_ARCHIVE_XBOX, "Soun
 ConVar snd_musicvolume( "snd_musicvolume", "1.0", FCVAR_ARCHIVE | FCVAR_ARCHIVE_XBOX, "Music volume", true, 0.0f, true, 1.0f );	
 
 ConVar snd_mixahead( "snd_mixahead", "0.1", FCVAR_ARCHIVE );
+#if defined( __WIIU__ )
+// HL2U: the Wii U takes the 360's threaded-mix path (S_Update_ below): the
+// mixer runs on its own thread on an otherwise idle core instead of inside
+// the main thread's sound frame. 0 = mix on the main thread, as on PC.
+ConVar snd_mix_async( "snd_mix_async", "1" );
+ConVar hl2u_snd_mix_core( "hl2u_snd_mix_core", "0", 0, "HL2U: core (0-2) the snd_mix_async mixer thread runs on; read when the thread starts", true, 0, true, 2 );
+#else
 ConVar snd_mix_async( "snd_mix_async", "0" );
+#endif
 #ifdef _DEBUG
 static ConCommand snd_mixvol("snd_mixvol", MXR_DebugSetMixGroupVolume, "Set named Mixgroup to mix volume.");
 #endif
@@ -6561,6 +6573,17 @@ void S_Update_Thread()
 	float frameTime = THREADED_MIX_TIME * 0.001f;
 	double lastFrameTime = Plat_FloatTime();
 
+#if defined( __WIIU__ )
+	// HL2U: the 360 pins this thread to hardware thread 5 from S_Update_;
+	// here the thread pins itself (as the job threads do, vstdlib/jobthread.cpp).
+	// Default core 0: the job workers there and on core 2 are nearly idle, and
+	// core 1 is the main/render thread's.
+	{
+		static const uint32 s_CoreAffinity[3] = { OS_THREAD_ATTRIB_AFFINITY_CPU0, OS_THREAD_ATTRIB_AFFINITY_CPU1, OS_THREAD_ATTRIB_AFFINITY_CPU2 };
+		OSSetThreadAffinity( OSGetCurrentThread(), s_CoreAffinity[ clamp( hl2u_snd_mix_core.GetInt(), 0, 2 ) ] );
+	}
+#endif
+
 	while ( !g_bMixThreadExit )
 	{
 		// mixing (for 360) needs to be updated at a steady rate
@@ -6602,7 +6625,13 @@ void S_ShutdownMixThread()
 
 void S_Update_( float mixAheadTime )
 {
+#if defined( __WIIU__ )
+	// HL2U: IsConsole() is false on the Wii U (PC code paths elsewhere), but
+	// the threaded mixer is the console path we want.
+	if ( !snd_mix_async.GetBool() )
+#else
 	if ( !IsConsole() || !snd_mix_async.GetBool() )
+#endif
 	{
 		S_ShutdownMixThread();
 		S_Update_Guts( mixAheadTime );
