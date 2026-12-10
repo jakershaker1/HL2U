@@ -1621,8 +1621,14 @@ flipped (at most 10 waits), then `GX2SetContextState(TV)`. The `GX2DrawDone`
 means the CPU idles until the GPU has finished the whole frame, and the GPU
 idles while the CPU builds the next one: frame time = CPU + GPU (+ vsync).
 
-The ConVar `hl2u_gpu_pipeline` (default 0, defined in
-`src/engine/debug_overlay.cpp`, read per Present by `gx2_frame.cpp`) selects:
+The ConVar `hl2u_gpu_pipeline` (default **1** since 2026-12-10, defined in
+`src/engine/debug_overlay.cpp`, read per Present by `gx2_frame.cpp`) selects
+the mode below. The default was 0 until the console had run it: on the real
+Wii U (build_hw d9df86f2) all 15 bench-tour maps ran with mode 1 without a
+hang, Cemu picture comparisons matched mode 0, and 7 of the 15 maps went from
+21-52 fps to ~60. `hl2u_gpu_pipeline 0` stays as the off switch (and runs
+until the engine has registered the ConVar, during the first Presents of
+startup):
 
 - **0** - exactly the old calls (`WHBGfxFinishRender`/`WHBGfxBeginRender`).
   With `hl2u_perflog 0` as well the GX2 call sequence is byte-for-byte the

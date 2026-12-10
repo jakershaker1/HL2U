@@ -56,9 +56,9 @@ extern IPhysicsCollision *physcollision;    // engine/cmodel_private.h
 static ConVar hl2u_perflog( "hl2u_perflog", "1", 0,
     "Frame timing log: 1 = an 'HL2U: perf:' line every 2 s in a map and an "
     "'HL2U: perf spike' line for frames over 50 ms (also GPU timestamps); 0 = off" );
-static ConVar hl2u_gpu_pipeline( "hl2u_gpu_pipeline", "0", 0,
-    "0 = the CPU waits for the GPU at every Present (WHBGfxFinishRender); "
-    "1 = the CPU may build the next frame while the GPU draws this one", true, 0, true, 1 );
+static ConVar hl2u_gpu_pipeline( "hl2u_gpu_pipeline", "1", 0,
+    "1 (default) = the CPU may build the next frame while the GPU draws this one; "
+    "0 = the CPU waits for the GPU at every Present (WHBGfxFinishRender), the old path", true, 0, true, 1 );
 static ConVar hl2u_state_filter( "hl2u_state_filter", "1", 0,
     "1 = the GX2 backend skips render-state registers, shaders and the vertex buffer "
     "that are already set (gx2_stateshadow.h); 0 = re-issue them at every snapshot/program "

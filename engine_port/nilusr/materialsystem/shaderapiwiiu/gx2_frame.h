@@ -17,9 +17,12 @@
 // ConVars (defined engine-side in debug_overlay.cpp, read here by name):
 //   hl2u_perflog       1 (default) = timing + GPU timestamps + log lines;
 //                      0 = none of it, and no extra GX2 call at all.
-//   hl2u_gpu_pipeline  0 (default) = WHBGfxFinishRender/WHBGfxBeginRender,
-//                      the CPU waits for the GPU every frame (as before);
-//                      1 = the CPU may run one frame ahead of the GPU.
+//   hl2u_gpu_pipeline  1 (default since 2026-12-10) = the CPU may run one
+//                      frame ahead of the GPU; 0 = WHBGfxFinishRender/
+//                      WHBGfxBeginRender, the CPU waits for the GPU every
+//                      frame (the old path, kept as the off switch). Until
+//                      the engine has registered the ConVar (the first
+//                      Presents of startup) the old path runs.
 //
 // Threads: Present - and so every gx2:: hook below - runs on whichever thread
 // owns the GX2 device: the main thread with mat_queue_mode 0, the MatQueue
