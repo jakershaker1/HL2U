@@ -1985,3 +1985,29 @@ render window, see TESTING.md) at every stop, compared per stop against a
 second baseline run for animation noise; logs compared for new warnings. Not
 checked: the console (cache non-coherence and stricter register state are
 exactly what Cemu does not model).
+
+### Primitive-list draws (`hl2u_mesh_primlist_batch`, 2026-12-10)
+
+`CGX2Mesh::Draw( CPrimList*, n )` used to call `Draw( first, count )` once
+per list, so a displacement group with 20 visible displacements ran the
+material's shader C++ and the backend's state commit 20 times. It now does
+what meshdx8's `CMeshDX8::Draw( CPrimList* )` does: one `OnDrawMesh` (queued
+rendering records the lists, `DeferredDrawPrimList`), one material draw, and
+`RenderPass` issues every list in each pass. Same GX2 draws, in pass-major
+order as on PC. `hl2u_mesh_primlist_batch 0` restores the per-list draws.
+Cemu, d2_coast_01 / d1_eli_01: `CGX2Mesh::Draw` calls per frame 320 -> 226 /
+290 -> 210, `Shader_DrawDispChain` inclusive time down 40-60% (host time).
+
+### Overlay static meshes (`hl2u_overlay_static`, 2026-12-10)
+
+`COverlayMgr::RenderOverlays` (engine/Overlay.cpp) rebuilt every overlay
+fragment's vertices in a dynamic mesh at every draw (6-17 calls a frame on
+the coast: one per sort group and view). With `hl2u_overlay_static 1` (Wii U
+default) each render queue (material + lightmap page) gets one static vertex
+mesh, built at the first render after load or `ReSortMaterials`, with the
+vertices written exactly as the dynamic path writes them; a run of fragments
+is then drawn as dynamic indices over it, the way gl_rsurf draws the world
+over `g_WorldStaticMeshes`. A run containing a fading fragment (per-overlay
+fade distances or `r_overlayfadeenable`), a queue over 65535 vertices, and
+`r_overlaywireframe` keep Valve's path. Same fragments, order, material and
+lightmap binds. Cost: 128 bytes of MEM2 per overlay vertex for the map's life.

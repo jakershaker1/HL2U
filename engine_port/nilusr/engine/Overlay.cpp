@@ -33,6 +33,19 @@ static ConVar r_overlaywireframe( "r_overlaywireframe", "0" );
 static ConVar r_overlayfadeenable( "r_overlayfadeenable", "0" );
 static ConVar r_overlayfademin( "r_overlayfademin", "1750.0f" );
 static ConVar r_overlayfademax( "r_overlayfademax", "2000.0f" );
+// HL2U (perf): overlay vertices in one static mesh per material + lightmap page,
+// built once per map; RenderOverlays then writes only indices for a run of
+// fragments, over that mesh - the way gl_rsurf draws the world (dynamic indices
+// over g_WorldStaticMeshes). Fragments that fade (per-overlay fade distances or
+// r_overlayfadeenable) change alpha per frame and keep Valve's dynamic path.
+// 0 = Valve's path for everything (vertices rebuilt every draw).
+static ConVar hl2u_overlay_static( "hl2u_overlay_static",
+#ifdef __WIIU__
+	"1",
+#else
+	"0",
+#endif
+	0, "HL2U: 1 = draw non-fading overlay fragments from per-material static vertex meshes; 0 = rebuild their vertices every draw (Valve)" );
 
 //-----------------------------------------------------------------------------
 // Structures used to represent the overlay
@@ -76,6 +89,7 @@ struct moverlayfragment_t
 	int						m_iOverlay;			// Overlay Id
 	OverlayFragmentHandle_t	m_hNextRender;
 	unsigned short			m_nMaterialSortID;
+	unsigned short			m_nHL2UStaticVert;	// HL2U: first vertex in the render queue's static mesh, 0xFFFF = none
 	CUtlVector<overlayvert_t>	m_aPrimVerts;
 };
 
@@ -143,6 +157,15 @@ public:
 	virtual void	SetOverlayBindProxy( int iOverlayID, void *pBindProxy );
 
 private:
+	// HL2U (perf): hl2u_overlay_static (see the ConVar).
+	void				HL2U_BuildStaticMeshes();
+	void				HL2U_DestroyStaticMeshes();
+	bool				HL2U_ScanStaticRun( OverlayFragmentHandle_t hStart, void *pBindProxy, int iRenderOrder,
+											int &iHighestRenderOrder, OverlayFragmentHandle_t &hNextStart, int &nIndices );
+	void				HL2U_DrawStaticRun( IMatRenderContext *pRenderContext, unsigned short nQueue, OverlayFragmentHandle_t hStart,
+											void *pBindProxy, int iRenderOrder, int nIndices, int nMaxIndices );
+	bool				m_bHL2UStaticBuilt;
+
 	// Create, destroy material sort order ids...
 	int					GetMaterialSortID( IMaterial* pMaterial, int nLightmapPage );
 	void				CleanupMaterial( unsigned short nSortOrder );
@@ -203,6 +226,8 @@ private:
 		RenderQueueInfo_t m_Queue[MAX_MAT_SORT_GROUPS];
 
 		unsigned short m_nRefCount;
+
+		IMesh *m_pHL2UStaticMesh;	// HL2U: hl2u_overlay_static; NULL = none
 	};
 
 	// First render queue to render
@@ -249,6 +274,7 @@ COverlayMgr::COverlayMgr()
 	m_flFadeMin2 = 0.0f;
 	m_flFadeMax2 = 0.0f;
 	m_flFadeDelta2 = 0.0f;
+	m_bHL2UStaticBuilt = false;
 }
 
 //-----------------------------------------------------------------------------
@@ -282,6 +308,8 @@ inline moverlayfragment_t *COverlayMgr::GetOverlayFragment( OverlayFragmentHandl
 //-----------------------------------------------------------------------------
 void COverlayMgr::UnloadOverlays( )
 {
+	HL2U_DestroyStaticMeshes();
+
 	FOR_EACH_LL( m_RenderQueue, i )
 	{
 		m_RenderQueue[i].m_pMaterial->DecrementReferenceCount();
@@ -337,6 +365,7 @@ int COverlayMgr::GetMaterialSortID( IMaterial* pMaterial, int nLightmapPage )
 	renderQueue.m_pMaterial = pMaterial;
 	renderQueue.m_nLightmapPage = nLightmapPage;
 	renderQueue.m_nRefCount = 1;
+	renderQueue.m_pHL2UStaticMesh = NULL;
 
 	for ( int j = 0; j < MAX_MAT_SORT_GROUPS; ++j )
 	{
@@ -369,6 +398,14 @@ void COverlayMgr::CleanupMaterial( unsigned short nSortOrder )
 	if (--renderQueue.m_nRefCount <= 0)
 	{
 		renderQueue.m_pMaterial->DecrementReferenceCount();
+
+		// HL2U: hl2u_overlay_static
+		if ( renderQueue.m_pHL2UStaticMesh )
+		{
+			CMatRenderContextPtr pRenderContext( materials );
+			pRenderContext->DestroyStaticMesh( renderQueue.m_pHL2UStaticMesh );
+			renderQueue.m_pHL2UStaticMesh = NULL;
+		}
 
 		// No one referencing the sort order number?
 		// Then lets clean up the sort order id
@@ -592,6 +629,13 @@ void COverlayMgr::RenderOverlays( int nSortGroup )
 		pRenderContext->Bind( g_materialWorldWireframe );
 	}
 
+	// HL2U (perf): hl2u_overlay_static
+	const bool bHL2UStatic = hl2u_overlay_static.GetBool() && !bWireframeFragments;
+	if ( bHL2UStatic && !m_bHL2UStaticBuilt )
+	{
+		HL2U_BuildStaticMeshes();
+	}
+
 	// Render sorted by material + lightmap...
 	// Render them in order of their m_nRenderOrder parameter (set in the entity).
 	int iCurrentRenderOrder = 0;
@@ -618,6 +662,24 @@ void COverlayMgr::RenderOverlays( int nSortGroup )
 			while ( hStartFragment != OVERLAY_FRAGMENT_INVALID )
 			{
 				void *pCurrentBindProxy = m_aOverlays[ m_aFragments[ hStartFragment ].m_iOverlay ].m_pBindProxy;
+
+				// HL2U (perf): this bind proxy's run from the static mesh when
+				// every fragment in it is there and does not fade. Same
+				// fragments, same order, same material and lightmap binds.
+				if ( bHL2UStatic && renderQueueHead.m_pHL2UStaticMesh )
+				{
+					OverlayFragmentHandle_t hNextStart;
+					int nRunIndices;
+					if ( HL2U_ScanStaticRun( hStartFragment, pCurrentBindProxy, iCurrentRenderOrder, iHighestRenderOrder, hNextStart, nRunIndices ) )
+					{
+						if ( nRunIndices > 0 )
+						{
+							HL2U_DrawStaticRun( pRenderContext, (unsigned short)i, hStartFragment, pCurrentBindProxy, iCurrentRenderOrder, nRunIndices, nMaxIndices );
+						}
+						hStartFragment = hNextStart;
+						continue;
+					}
+				}
 
 				IMesh* pMesh = 0;								// only init when we actually have something
 				CMeshBuilder meshBuilder;
@@ -738,6 +800,218 @@ void COverlayMgr::RenderOverlays( int nSortGroup )
 		++iCurrentRenderOrder;
 	}
 #endif
+}
+
+//-----------------------------------------------------------------------------
+// HL2U (perf): hl2u_overlay_static. One static vertex mesh per render queue
+// (material + lightmap page) holding every fragment of it, vertices written
+// exactly as RenderOverlays writes them into its dynamic mesh.
+//-----------------------------------------------------------------------------
+void COverlayMgr::HL2U_DestroyStaticMeshes()
+{
+	m_bHL2UStaticBuilt = false;
+	FOR_EACH_LL( m_RenderQueue, i )
+	{
+		if ( m_RenderQueue[i].m_pHL2UStaticMesh )
+		{
+			// Only touches the material system when there is a mesh (not at
+			// static destruction after the map is unloaded).
+			CMatRenderContextPtr pRenderContext( materials );
+			pRenderContext->DestroyStaticMesh( m_RenderQueue[i].m_pHL2UStaticMesh );
+			m_RenderQueue[i].m_pHL2UStaticMesh = NULL;
+		}
+	}
+}
+
+void COverlayMgr::HL2U_BuildStaticMeshes()
+{
+#ifndef SWDS
+	HL2U_DestroyStaticMeshes();
+	m_bHL2UStaticBuilt = true;
+
+	CMatRenderContextPtr pRenderContext( materials );
+	int nQueues = 0, nBuilt = 0, nTotalVerts = 0;
+	const int nOverlayCount = m_aOverlays.Count();
+
+	// No fragment is in a static mesh until its queue's is built.
+	for ( int iOverlay = 0; iOverlay < nOverlayCount; ++iOverlay )
+	{
+		for ( int hFrag = m_aOverlays[iOverlay].m_hFirstFragment; hFrag != OVERLAY_FRAGMENT_INVALID; hFrag = m_OverlayFragments.Next( hFrag ) )
+		{
+			m_aFragments[ m_OverlayFragments[hFrag] ].m_nHL2UStaticVert = 0xFFFF;
+		}
+	}
+
+	FOR_EACH_LL( m_RenderQueue, iQueue )
+	{
+		++nQueues;
+		RenderQueueHead_t &head = m_RenderQueue[iQueue];
+
+		int nVerts = 0;
+		for ( int iOverlay = 0; iOverlay < nOverlayCount; ++iOverlay )
+		{
+			for ( int hFrag = m_aOverlays[iOverlay].m_hFirstFragment; hFrag != OVERLAY_FRAGMENT_INVALID; hFrag = m_OverlayFragments.Next( hFrag ) )
+			{
+				const moverlayfragment_t &frag = m_aFragments[ m_OverlayFragments[hFrag] ];
+				if ( frag.m_nMaterialSortID == iQueue && frag.m_aPrimVerts.Count() >= 3 )
+				{
+					nVerts += frag.m_aPrimVerts.Count();
+				}
+			}
+		}
+		// 16-bit indices address the whole mesh.
+		if ( nVerts == 0 || nVerts > 65535 || !head.m_pMaterial )
+			continue;
+
+		IMaterial *pMaterial = head.m_pMaterial;
+		const bool bLightmappedMaterial = pMaterial->GetPropertyFlag( MATERIAL_PROPERTY_NEEDS_LIGHTMAP ) ||
+			pMaterial->GetPropertyFlag( MATERIAL_PROPERTY_NEEDS_BUMPED_LIGHTMAPS );
+		IMesh *pMesh = pRenderContext->CreateStaticMesh( pMaterial->GetVertexFormat() & ~VERTEX_FORMAT_COMPRESSED,
+			TEXTURE_GROUP_STATIC_VERTEX_BUFFER_WORLD, pMaterial );
+		if ( !pMesh )
+			continue;
+
+		CMeshBuilder meshBuilder;
+		meshBuilder.Begin( pMesh, MATERIAL_TRIANGLES, nVerts, 0 );
+		int nVert = 0;
+		for ( int iOverlay = 0; iOverlay < nOverlayCount; ++iOverlay )
+		{
+			for ( int hFrag = m_aOverlays[iOverlay].m_hFirstFragment; hFrag != OVERLAY_FRAGMENT_INVALID; hFrag = m_OverlayFragments.Next( hFrag ) )
+			{
+				moverlayfragment_t *pFragment = &m_aFragments[ m_OverlayFragments[hFrag] ];
+				const int nVertCount = pFragment->m_aPrimVerts.Count();
+				if ( pFragment->m_nMaterialSortID != iQueue || nVertCount < 3 )
+					continue;
+
+				pFragment->m_nHL2UStaticVert = (unsigned short)nVert;
+				nVert += nVertCount;
+
+				// As RenderOverlays.
+				const overlayvert_t *pVert = &(pFragment->m_aPrimVerts[0]);
+				if ( bLightmappedMaterial )
+				{
+					float flOffset = ComputeDecalLightmapOffset( pFragment->m_SurfId );
+					for ( int iVert = 0; iVert < nVertCount; ++iVert, ++pVert )
+					{
+						unsigned char nAlpha = FastFToC( pVert->flAlpha );
+						meshBuilder.Position3fv( pVert->pos.Base() );
+						meshBuilder.Normal3fv( pVert->normal.Base() );
+						meshBuilder.Color4ub( 255, 255, 255, nAlpha );
+						meshBuilder.TexCoord2fv( 0, pVert->texCoord[0].Base() );
+						meshBuilder.TexCoord2fv( 1, pVert->lightCoord );
+						meshBuilder.TexCoord1f( 2, flOffset );
+						meshBuilder.AdvanceVertex();
+					}
+				}
+				else
+				{
+					for ( int iVert = 0; iVert < nVertCount; ++iVert, ++pVert )
+					{
+						unsigned char nAlpha = FastFToC( pVert->flAlpha );
+						meshBuilder.Position3fv( pVert->pos.Base() );
+						meshBuilder.Normal3fv( pVert->normal.Base() );
+						meshBuilder.Color4ub( 255, 255, 255, nAlpha );
+						meshBuilder.TexCoord2fv( 0, pVert->texCoord[0].Base() );
+						meshBuilder.TexCoord2fv( 1, pVert->lightCoord );
+						meshBuilder.TexCoord2fv( 2, pVert->texCoord[1].Base() );
+						meshBuilder.AdvanceVertex();
+					}
+				}
+			}
+		}
+		meshBuilder.End();
+		Assert( nVert == nVerts );
+
+		head.m_pHL2UStaticMesh = pMesh;
+		++nBuilt;
+		nTotalVerts += nVerts;
+	}
+
+	DevMsg( "HL2U: overlays: static meshes for %d of %d materials, %d vertices\n", nBuilt, nQueues, nTotalVerts );
+#endif
+}
+
+// Walks a bind proxy's run the way RenderOverlays does. True when every
+// fragment of the current render order in it is in the static mesh and does
+// not fade; hNextStart is the next run, nIndices the run's index count.
+bool COverlayMgr::HL2U_ScanStaticRun( OverlayFragmentHandle_t hStart, void *pBindProxy, int iRenderOrder,
+	int &iHighestRenderOrder, OverlayFragmentHandle_t &hNextStart, int &nIndices )
+{
+	const bool bGlobalFade = r_overlayfadeenable.GetBool();
+	bool bAllStatic = true;
+	hNextStart = OVERLAY_FRAGMENT_INVALID;
+	nIndices = 0;
+	for ( OverlayFragmentHandle_t hFragment = hStart; hFragment != OVERLAY_FRAGMENT_INVALID; hFragment = m_aFragments[hFragment].m_hNextRender )
+	{
+		const moverlayfragment_t *pFragment = &m_aFragments[hFragment];
+		const moverlay_t *pOverlay = &m_aOverlays[pFragment->m_iOverlay];
+		if ( pOverlay->m_pBindProxy != pBindProxy )
+		{
+			if ( hNextStart == OVERLAY_FRAGMENT_INVALID )
+			{
+				hNextStart = hFragment;
+			}
+			continue;
+		}
+
+		iHighestRenderOrder = max( (int)pOverlay->m_nRenderOrder, iHighestRenderOrder );
+		if ( pOverlay->m_nRenderOrder != iRenderOrder )
+			continue;
+
+		if ( pFragment->m_nHL2UStaticVert == 0xFFFF || bGlobalFade || pOverlay->m_flFadeDistMaxSq > 0 )
+		{
+			bAllStatic = false;
+		}
+		nIndices += 3 * ( pFragment->m_aPrimVerts.Count() - 2 );
+	}
+	return bAllStatic;
+}
+
+void COverlayMgr::HL2U_DrawStaticRun( IMatRenderContext *pRenderContext, unsigned short nQueue, OverlayFragmentHandle_t hStart,
+	void *pBindProxy, int iRenderOrder, int nIndices, int nMaxIndices )
+{
+	RenderQueueHead_t &head = m_RenderQueue[nQueue];
+	pRenderContext->Bind( head.m_pMaterial, pBindProxy );
+	pRenderContext->BindLightmapPage( head.m_nLightmapPage );
+
+	IMesh *pMesh = pRenderContext->GetDynamicMesh( false, head.m_pHL2UStaticMesh );
+	CMeshBuilder meshBuilder;
+	int nLeft = nIndices;
+	int nChunk = MIN( nLeft, nMaxIndices );
+	int nCurr = 0;
+	meshBuilder.Begin( pMesh, MATERIAL_TRIANGLES, 0, nChunk );
+	for ( OverlayFragmentHandle_t hFragment = hStart; hFragment != OVERLAY_FRAGMENT_INVALID; hFragment = m_aFragments[hFragment].m_hNextRender )
+	{
+		const moverlayfragment_t *pFragment = &m_aFragments[hFragment];
+		const moverlay_t *pOverlay = &m_aOverlays[pFragment->m_iOverlay];
+		if ( pOverlay->m_pBindProxy != pBindProxy || pOverlay->m_nRenderOrder != iRenderOrder )
+			continue;
+
+		const int nVertCount = pFragment->m_aPrimVerts.Count();
+		const int nIndexCount = 3 * ( nVertCount - 2 );
+		if ( nCurr + nIndexCount > nChunk )
+		{
+			// The same flush the dynamic path makes at its index limit.
+			meshBuilder.End();
+			pMesh->Draw();
+			nLeft -= nCurr;
+			nCurr = 0;
+			nChunk = MIN( nLeft, nMaxIndices );
+			meshBuilder.Begin( pMesh, MATERIAL_TRIANGLES, 0, nChunk );
+		}
+
+		// The fan FastPolygonList writes, from the fragment's first vertex.
+		const unsigned short nBase = pFragment->m_nHL2UStaticVert;
+		for ( int v = 0; v < nVertCount - 2; ++v )
+		{
+			meshBuilder.FastIndex( nBase );
+			meshBuilder.FastIndex( nBase + v + 1 );
+			meshBuilder.FastIndex( nBase + v + 2 );
+		}
+		nCurr += nIndexCount;
+	}
+	meshBuilder.End();
+	pMesh->Draw();
 }
 
 void COverlayMgr::SetOverlayBindProxy( int iOverlayID, void *pBindProxy )
@@ -1061,6 +1335,9 @@ void COverlayMgr::CreateFragments( void )
 void COverlayMgr::ReSortMaterials( void )
 {
 #ifndef SWDS
+	// HL2U: the lightmap coordinates change below; rebuilt at the next render.
+	HL2U_DestroyStaticMeshes();
+
 	// Clear the old render queue.
 	m_RenderQueue.Purge();
 	for ( int iSort = 0; iSort < MAX_MAT_SORT_GROUPS; ++iSort )
@@ -1704,6 +1981,7 @@ OverlayFragmentHandle_t COverlayMgr::AddFragmentToFragmentList( int nSize )
 	frag.m_iOverlay = -1;
 	frag.m_nRenderFrameID = -1;
 	frag.m_nMaterialSortID = 0xFFFF;
+	frag.m_nHL2UStaticVert = 0xFFFF;
 	frag.m_hNextRender = OVERLAY_FRAGMENT_INVALID;
 
 	if ( nSize > 0 )
