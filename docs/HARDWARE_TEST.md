@@ -228,3 +228,54 @@ watchdog reports) and no system menu (the exit ends the process after 5 s).
 `tools/hw_symbolize.py` resolves the report with the build's `.elf`; it
 corrects for an image loaded away from its link address using the report's
 `HL2U: dbg: anchor` line. Use the `.elf` of the build that ran.
+
+## 10. 60 fps measurement session (plan, 2026-12-10)
+
+Everything below has only been run on Cemu so far. Cemu caps at 60 fps and
+does not model the console's CPU, caches or threads, so these runs are the
+first real numbers. Do them in order; each step says what to keep.
+
+Build: the hardware profile (`build_hw`, `-DHL2U_HW_RELEASE=ON`, docs/BUILD.md
+"Hardware build profile"). Keep vsync on (`mat_vsync 0` freezes the console).
+Never use d1_trainstation_01 for timing. Capture the UDP log for every run and
+copy `sd:/wiiu/hl2u/hl2u_log.txt` afterwards (long perf lines are whole there).
+
+1. **Smoke test.** `hw_run.sh --file build_hw/engine_port/hl2u.wuhb --map
+   "hl2u_testmap engine debug cmdscript agtm.txt"`. Needs no crash, no
+   `VIOLATION`, no new error lines compared with a Cemu log of the same build.
+   If the hardware build misbehaves, repeat with the Cemu image (`build/`) to
+   split "HW profile" from "console".
+2. **GPU clock.** In the first map's perf line, the `gclk <stated>/<measured>`
+   pair should agree within 10%, and `gpu` must not read `n/a`. Without
+   it the CPU-vs-GPU split below means nothing.
+3. **Baseline tour.** `bench_tour_p0.txt`, then `bench_tour_p1.txt`
+   (tools/bench/README.md "Running the tour"). Then
+   `perf_summary.py <p0> <p1>`. Keep the per-map rows: fps, cpu, wait, gpu,
+   host split, gx counts.
+4. **State filter A/B.** Re-run `bench_short_p1.txt` once with
+   `hl2u_state_filter 0` (add it to the script) and compare cpu ms per map.
+   Look at the screen during the filter-on runs for wrong blending, depth or
+   culling: those would mean a missed invalidation site (RENDERER.md §14).
+   Also watch d2_coast_01 for a distant city skyline appearing or missing; Cemu
+   showed it once in 13 runs, cause unknown.
+5. **Queued mode.** Add `qms` to the map line and re-run `bench_short_p1.txt`.
+   It is not expected to be faster yet: the main thread still shares core 1
+   with the render thread. It must show no `VIOLATION` and no hang. Press HOME
+   and come back once on each map.
+6. **Decide the next step from step 3's numbers**, per map under 60 fps:
+   - `gpu` near or over 16.7 ms: GPU-bound. Look at draws/prims and fill (post
+     effects, water, refract), not CPU work.
+   - `cpu` over 16.7 ms with `host sv` (server: AI, physics) large: the
+     simulation alone is the floor. That is the evidence for the "cannot be
+     done" case if it stays over 16.7 ms.
+   - `cpu` over 16.7 ms with `rend`/`cldll` large: client/render CPU. The
+     main-thread move off core 1 (RENDERER.md §13 plan) is the next lever,
+     then more backend work.
+   - `wait` large while `cpu` + `gpu` < 16.7 ms: pipelining (`p1`) should
+     close it. If it doesn't, the flip timing needs a look.
+7. **Core probe** (only after steps 1-5 pass): the main thread on core 2 in
+   qms mode, per RENDERER.md §13 step 1. The owner checks list every GX2 call
+   left on the wrong core.
+
+Send back: the two tour logs, the filter A/B log, the qms log and the
+`perf_summary.py` output.
