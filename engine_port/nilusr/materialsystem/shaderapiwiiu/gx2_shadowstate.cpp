@@ -3,6 +3,8 @@
 //=============================================================================
 
 #include "gx2_shadowstate.h"
+#include "gx2_stateshadow.h"   // HL2U (perf): register shadow
+#include "gx2_stats.h"
 
 #include "materialsystem/imesh.h"
 #include "materialsystem/imaterial.h"
@@ -214,16 +216,61 @@ namespace gx2
     //------------------------------------------------------------------------
     // ShadowState_t
     //------------------------------------------------------------------------
+    // HL2U (perf): each register is issued only when it differs from what
+    // was last issued (gx2_stateshadow.h, which lists every place that must
+    // invalidate the shadow). hl2u_state_filter 0 issues all seven, as before.
+    StateShadow_t g_StateShadow = { true, 0 };
+
+    void StateShadowSetEnabled(bool bEnabled)
+    {
+        if (g_StateShadow.m_bEnabled != bEnabled)
+        {
+            g_StateShadow.m_bEnabled = bEnabled;
+            StateShadowInvalidate();
+        }
+    }
+
+#define HL2U_FILTERED_SET(bit, field, setter, value)                             \
+        if (!sh.m_bEnabled || !(sh.m_nValidRegs & (bit)) ||                     \
+            !StateRegEqual(sh.field, (value)))                                  \
+        {                                                                       \
+            setter(&(value));                                                   \
+            sh.field = (value);                                                 \
+            sh.m_nValidRegs |= (bit);                                           \
+            ++nIssued;                                                          \
+        }
+
+    void SetDepthStencilControlRegFiltered(const GX2DepthStencilControlReg* pReg)
+    {
+        StateShadow_t& sh = g_StateShadow;
+        uint32_t nIssued = 0;
+        HL2U_FILTERED_SET(StateShadow_t::REG_DEPTH_STENCIL, m_DepthStencil,
+                          GX2SetDepthStencilControlReg, *pReg)
+        g_Stats.m_nStateRegs += nIssued;
+    }
+
     void ShadowState_t::Apply() const
     {
-        GX2SetDepthStencilControlReg(&m_DepthStencil);
-        GX2SetBlendControlReg(&m_Blend);
-        GX2SetColorControlReg(&m_ColorControl);
-        GX2SetPolygonControlReg(&m_PolyControl);
-        GX2SetPolygonOffsetReg(&m_PolyOffset);
-        GX2SetTargetChannelMasksReg(&m_ChannelMask);
-        GX2SetAlphaTestReg(&m_AlphaTest);
+        StateShadow_t& sh = g_StateShadow;
+        uint32_t nIssued = 0;
+        HL2U_FILTERED_SET(StateShadow_t::REG_DEPTH_STENCIL, m_DepthStencil,
+                          GX2SetDepthStencilControlReg, m_DepthStencil)
+        HL2U_FILTERED_SET(StateShadow_t::REG_BLEND, m_Blend,
+                          GX2SetBlendControlReg, m_Blend)
+        HL2U_FILTERED_SET(StateShadow_t::REG_COLOR_CONTROL, m_ColorControl,
+                          GX2SetColorControlReg, m_ColorControl)
+        HL2U_FILTERED_SET(StateShadow_t::REG_POLY_CONTROL, m_PolyControl,
+                          GX2SetPolygonControlReg, m_PolyControl)
+        HL2U_FILTERED_SET(StateShadow_t::REG_POLY_OFFSET, m_PolyOffset,
+                          GX2SetPolygonOffsetReg, m_PolyOffset)
+        HL2U_FILTERED_SET(StateShadow_t::REG_CHANNEL_MASK, m_ChannelMask,
+                          GX2SetTargetChannelMasksReg, m_ChannelMask)
+        HL2U_FILTERED_SET(StateShadow_t::REG_ALPHA_TEST, m_AlphaTest,
+                          GX2SetAlphaTestReg, m_AlphaTest)
+        ++g_Stats.m_nSnapApplies;
+        g_Stats.m_nStateRegs += nIssued;
     }
+#undef HL2U_FILTERED_SET
 
     //------------------------------------------------------------------------
     // CShadowStateBuilder

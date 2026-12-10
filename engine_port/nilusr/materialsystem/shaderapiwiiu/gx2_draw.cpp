@@ -3,6 +3,7 @@
 //=============================================================================
 
 #include "gx2_draw.h"
+#include "gx2_stateshadow.h"   // HL2U (perf)
 #include <gx2/draw.h>
 #include <gx2/clear.h>
 #include <gx2/context.h>
@@ -71,6 +72,7 @@ namespace gx2
         {
             GX2SetContextState(pContext);
         }
+        StateShadowInvalidate();    // HL2U (perf): gx2_stateshadow.h
 
         GX2_TRACE("HL2U: ClearScreen(%.2f, %.2f, %.2f, %.2f)", r, g, b, a);
     }

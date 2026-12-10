@@ -41,6 +41,8 @@
 #include "gx2_sampler.h"
 #include "gx2_shader.h"
 #include "gx2_shadowstate.h"
+#include "gx2_stats.h"                                  // HL2U: perf-line counters
+#include "gx2_stateshadow.h"                            // HL2U (perf): GX2 state filter
 #include "gx2_texture.h"
 #include "imaterialinternal.h"
 #include "materialsystem/ishadersystem_declarations.h"   // VERTEX_SHADER_MODELVIEWPROJ
@@ -297,6 +299,7 @@ public:
             for (int i = 0; i < NUM_MATRIX_MODES; ++i)
             {
                 MatrixSetIdentity(m_Matrices[i]);
+                m_bMatrixIdentity[i] = true;
             }
             m_bMatricesInitialised = true;
         }
@@ -1269,20 +1272,8 @@ public:
         {
             return;
         }
-
-        const bool bForceUpload = bForce || m_bForceConstantUpload;
-        for (int i = 0; i < numConst; ++i)
-        {
-            const int reg = var + i;
-            const float* pSrc = pVec + i * 4;
-            if (bForceUpload ||
-                memcmp(&m_VertexShaderConstants[reg][0], pSrc, 4 * sizeof(float)) != 0)
-            {
-                memcpy(&m_VertexShaderConstants[reg][0], pSrc, 4 * sizeof(float));
-                m_VSConstDirtyMask[reg >> 5] |= (1u << (reg & 31));
-                m_nVSConstDirtySummary |= (1u << (reg >> 5));
-            }
-        }
+        StoreConstants(m_VertexShaderConstants, m_VSConstDirtyMask, m_nVSConstDirtySummary,
+                       var, pVec, numConst, bForce || m_bForceConstantUpload);
     }
 
     virtual void SetPixelShaderConstant(int var, float const* pVec, int numConst,
@@ -1292,18 +1283,46 @@ public:
         {
             return;
         }
+        StoreConstants(m_PixelShaderConstants, m_PSConstDirtyMask, m_nPSConstDirtySummary,
+                       var, pVec, numConst, bForce || m_bForceConstantUpload);
+    }
 
-        const bool bForceUpload = bForce || m_bForceConstantUpload;
-        for (int i = 0; i < numConst; ++i)
+    // HL2U (perf): the per-register compare-and-copy, as four word compares
+    // and copies instead of libc memcmp + memcpy per register (two calls, and
+    // memcmp works byte by byte). A bit-exact compare, as memcmp was: -0.0
+    // differs from 0.0 and a NaN equals the same NaN. The force branch is
+    // hoisted out of the loop.
+    typedef uint32_t __attribute__((__may_alias__)) AliasU32_t;
+
+    static inline void MarkConstantDirty(uint32_t dirtyMask[8], uint8_t& dirtySummary, int reg)
+    {
+        dirtyMask[reg >> 5] |= (1u << (reg & 31));
+        dirtySummary |= (uint8_t)(1u << (reg >> 5));
+    }
+
+    static void StoreConstants(float constants[][4], uint32_t dirtyMask[8],
+                               uint8_t& dirtySummary, int var, const float* pVec,
+                               int numConst, bool bForceUpload)
+    {
+        const AliasU32_t* pSrc = reinterpret_cast<const AliasU32_t*>(pVec);
+        AliasU32_t* pDst = reinterpret_cast<AliasU32_t*>(&constants[var][0]);
+        if (bForceUpload)
         {
-            const int reg = var + i;
-            const float* pSrc = pVec + i * 4;
-            if (bForceUpload ||
-                memcmp(&m_PixelShaderConstants[reg][0], pSrc, 4 * sizeof(float)) != 0)
+            for (int i = 0; i < numConst; ++i, pSrc += 4, pDst += 4)
             {
-                memcpy(&m_PixelShaderConstants[reg][0], pSrc, 4 * sizeof(float));
-                m_PSConstDirtyMask[reg >> 5] |= (1u << (reg & 31));
-                m_nPSConstDirtySummary |= (1u << (reg >> 5));
+                pDst[0] = pSrc[0]; pDst[1] = pSrc[1];
+                pDst[2] = pSrc[2]; pDst[3] = pSrc[3];
+                MarkConstantDirty(dirtyMask, dirtySummary, var + i);
+            }
+            return;
+        }
+        for (int i = 0; i < numConst; ++i, pSrc += 4, pDst += 4)
+        {
+            const uint32_t a = pSrc[0], b = pSrc[1], c = pSrc[2], d = pSrc[3];
+            if (((a ^ pDst[0]) | (b ^ pDst[1]) | (c ^ pDst[2]) | (d ^ pDst[3])) != 0)
+            {
+                pDst[0] = a; pDst[1] = b; pDst[2] = c; pDst[3] = d;
+                MarkConstantDirty(dirtyMask, dirtySummary, var + i);
             }
         }
     }
@@ -1325,6 +1344,7 @@ public:
     virtual void LoadIdentity() override
     {
         MatrixSetIdentity(m_Matrices[m_MatrixMode]);
+        m_bMatrixIdentity[m_MatrixMode] = true;
         m_bMatrixDirty[m_MatrixMode] = true;
     }
 
@@ -1333,6 +1353,7 @@ public:
         if (m)
         {
             memcpy(m_Matrices[m_MatrixMode].Base(), m, 16 * sizeof(float));
+            m_bMatrixIdentity[m_MatrixMode] = IsIdentityBits(m_Matrices[m_MatrixMode]);
             m_bMatrixDirty[m_MatrixMode] = true;
         }
     }
@@ -1347,6 +1368,7 @@ public:
         memcpy(rhs.Base(), m, 16 * sizeof(float));
         MatrixMultiply(m_Matrices[m_MatrixMode], rhs, result);
         m_Matrices[m_MatrixMode] = result;
+        m_bMatrixIdentity[m_MatrixMode] = IsIdentityBits(result);
         m_bMatrixDirty[m_MatrixMode] = true;
     }
 
@@ -1360,6 +1382,7 @@ public:
         memcpy(lhs.Base(), m, 16 * sizeof(float));
         MatrixMultiply(lhs, m_Matrices[m_MatrixMode], result);
         m_Matrices[m_MatrixMode] = result;
+        m_bMatrixIdentity[m_MatrixMode] = IsIdentityBits(result);
         m_bMatrixDirty[m_MatrixMode] = true;
     }
 
@@ -1379,6 +1402,7 @@ public:
             WHBLogPrintf("HL2U: matrix stack overflow in mode %d", (int)m_MatrixMode);
             return;
         }
+        m_MatrixStackIdentity[m_MatrixMode][nDepth] = m_bMatrixIdentity[m_MatrixMode];
         m_MatrixStack[m_MatrixMode][nDepth++] = m_Matrices[m_MatrixMode];
     }
 
@@ -1391,6 +1415,7 @@ public:
             return;
         }
         m_Matrices[m_MatrixMode] = m_MatrixStack[m_MatrixMode][--nDepth];
+        m_bMatrixIdentity[m_MatrixMode] = m_MatrixStackIdentity[m_MatrixMode][nDepth];
         m_bMatrixDirty[m_MatrixMode] = true;
     }
 
@@ -2410,18 +2435,23 @@ public:
         SetVertexShaderConstant(VERTEX_SHADER_AMBIENT_LIGHT,
                                 cube[0].Base(), 6, false);
 
-        // HL2U (R20-E): kept for GetAmbientLightCubeLuminance (Eyes' glint).
-        const Vector4D lum(0.3f, 0.59f, 0.11f, 0.0f);
-        float sum = 0.0f;
-        for (int i = 0; i < 6; ++i)
-        {
-            sum += lum.Dot(cube[i]);
-        }
-        m_flAmbientCubeLuminance = sum / 6.0f;
-
         // HL2U: kept for SetPixelShaderStateAmbientLightCube, as
         // CShaderAPIDx8 keeps m_DynamicState.m_AmbientLightCube.
-        memcpy(m_AmbientLightCube, cube, sizeof(m_AmbientLightCube));
+        // HL2U (perf): only when it changed; the luminance
+        // (GetAmbientLightCubeLuminance, read by Eyes' glint only) is
+        // computed when asked for.
+        const AliasU32_t* pNew = reinterpret_cast<const AliasU32_t*>(cube[0].Base());
+        const AliasU32_t* pOld = reinterpret_cast<const AliasU32_t*>(m_AmbientLightCube[0].Base());
+        uint32_t diff = 0;
+        for (int i = 0; i < 24; ++i)
+        {
+            diff |= pNew[i] ^ pOld[i];
+        }
+        if (diff != 0)
+        {
+            memcpy(m_AmbientLightCube, cube, sizeof(m_AmbientLightCube));
+            m_bAmbientLuminanceDirty = true;
+        }
     }
 
     //--------------------------------------------------------------------------
@@ -2447,7 +2477,12 @@ public:
 
     virtual void SetLightingOrigin(Vector vLightingOrigin) override
     {
-        m_vLightingOrigin = vLightingOrigin;
+        if (vLightingOrigin.x != m_vLightingOrigin.x || vLightingOrigin.y != m_vLightingOrigin.y ||
+            vLightingOrigin.z != m_vLightingOrigin.z)
+        {
+            m_vLightingOrigin = vLightingOrigin;
+            m_bPSLightStateValid = false;
+        }
     }
 
     // Valve's packing, PixelShaderLightInfo cLightInfo[3] with the fourth
@@ -2460,6 +2495,16 @@ public:
     // origin) so normalize( pos - worldPos ) can never be 0/0.
     virtual void CommitPixelShaderLighting(int pshReg) override
     {
+        // HL2U (perf): the six registers only depend on m_Lights and the
+        // lighting origin; rebuilt when either changed (SetLight,
+        // DisableAllLocalLights, SetLightingOrigin clear the flag), uploaded
+        // through SetPixelShaderConstant every time as before.
+        if (m_bPSLightStateValid)
+        {
+            SetPixelShaderConstant(pshReg, m_PSLightState[0].Base(), 6, false);
+            return;
+        }
+
         // Offset to create a point light from directional
         const float fFarAway = 10000.0f;
 
@@ -2486,13 +2531,14 @@ public:
             }
         }
 
-        Vector4D lightState[6];
+        Vector4D* lightState = m_PSLightState;
         lightState[0].Init(vColor[0].x, vColor[0].y, vColor[0].z, vColor[3].x);
         lightState[1].Init(vPos[0].x, vPos[0].y, vPos[0].z, vColor[3].y);
         lightState[2].Init(vColor[1].x, vColor[1].y, vColor[1].z, vColor[3].z);
         lightState[3].Init(vPos[1].x, vPos[1].y, vPos[1].z, vPos[3].x);
         lightState[4].Init(vColor[2].x, vColor[2].y, vColor[2].z, vPos[3].y);
         lightState[5].Init(vPos[2].x, vPos[2].y, vPos[2].z, vPos[3].z);
+        m_bPSLightStateValid = true;
 
         SetPixelShaderConstant(pshReg, lightState[0].Base(), 6, false);
     }
@@ -2577,6 +2623,17 @@ public:
     // HL2U (R20-E): as CShaderAPIDx8::GetAmbientLightCubeLuminance.
     virtual float GetAmbientLightCubeLuminance() override
     {
+        if (m_bAmbientLuminanceDirty)
+        {
+            const Vector4D lum(0.3f, 0.59f, 0.11f, 0.0f);
+            float sum = 0.0f;
+            for (int i = 0; i < 6; ++i)
+            {
+                sum += lum.Dot(m_AmbientLightCube[i]);
+            }
+            m_flAmbientCubeLuminance = sum / 6.0f;
+            m_bAmbientLuminanceDirty = false;
+        }
         return m_flAmbientCubeLuminance;
     }
 
@@ -2614,8 +2671,15 @@ public:
         {
             return;
         }
-        m_Lights[nLight] = desc;
-        m_bLightsDirty = true;
+        // HL2U (perf): dirty only on a change. The engine sets all four
+        // lights per model even when they are what the previous model had.
+        // LightDesc_t is 19 four-byte fields, no padding.
+        if (memcmp(&m_Lights[nLight], &desc, sizeof(LightDesc_t)) != 0)
+        {
+            m_Lights[nLight] = desc;
+            m_bLightsDirty = true;
+            m_bPSLightStateValid = false;
+        }
     }
 
     virtual void DisableAllLocalLights() override
@@ -2626,6 +2690,7 @@ public:
             {
                 m_Lights[i].m_Type = MATERIAL_LIGHT_DISABLE;
                 m_bLightsDirty = true;
+                m_bPSLightStateValid = false;
             }
         }
     }
@@ -2781,6 +2846,7 @@ public:
             VMatrix m;
             m.Init(*(const matrix3x4_t*)pMatrix);
             MatrixTranspose(m, m_Matrices[MATERIAL_MODEL]);
+            m_bMatrixIdentity[MATERIAL_MODEL] = IsIdentityBits(m_Matrices[MATERIAL_MODEL]);
             m_bMatrixDirty[MATERIAL_MODEL] = true;
         }
     }
@@ -2940,6 +3006,12 @@ private:
             return;
         }
 
+        // HL2U (perf): a unit whose bound ID and the texture manager's state
+        // epoch are what they were at its last resolution re-uses that
+        // resolution (texture handle and sampler). The stamping and the
+        // redundant-bind checks below run either way.
+        const uint32_t nEpoch = m_pTextureManager->StateEpoch();
+        const uint32_t nSerial = gx2::PipeSerial();
         uint32_t nMask = pState->m_nSamplerEnableMask;
         for (int nSampler = 0; nMask != 0 && nSampler < MAX_SAMPLERS; ++nSampler, nMask >>= 1)
         {
@@ -2949,6 +3021,13 @@ private:
             }
 
             const ShaderAPITextureHandle_t hTexture = m_hBoundTexture[nSampler];
+            ResolvedUnit_t& cached = m_ResolvedUnit[nSampler];
+            if (cached.m_pHandle && cached.m_hTexture == hTexture && cached.m_nEpoch == nEpoch)
+            {
+                BindResolved(nSampler, cached.m_pHandle, cached.m_pSampler, nSerial);
+                continue;
+            }
+
             const gx2::TextureHandle* pHandle =
                 (hTexture != INVALID_SHADERAPI_TEXTURE_HANDLE)
                     ? m_pTextureManager->FindTexture((uint32_t)hTexture)
@@ -3008,21 +3087,45 @@ private:
                 continue;
             }
 
-            // HL2U: sampled in this frame (pipelining guard, gx2_frame.h) -
-            // also when the bind itself is skipped as redundant.
-            pHandle->m_nGpuUseSerial = gx2::PipeSerial();
-            if (m_pLastBoundTexture[nSampler] != pHandle->m_pTexture)
-            {
-                GX2SetPixelTexture(pHandle->m_pTexture, (uint32_t)nSampler);
-                m_pLastBoundTexture[nSampler] = pHandle->m_pTexture;
-            }
-            if (m_pLastBoundSampler[nSampler] != pSampler)
-            {
-                GX2SetPixelSampler(pSampler, (uint32_t)nSampler);
-                m_pLastBoundSampler[nSampler] = pSampler;
-            }
+            // The white fallback is created above when first needed, and
+            // that bumps the epoch, so it is read again here.
+            cached.m_hTexture = hTexture;
+            cached.m_nEpoch = m_pTextureManager->StateEpoch();
+            cached.m_pHandle = pHandle;
+            cached.m_pSampler = pSampler;
+            BindResolved(nSampler, pHandle, pSampler, nSerial);
         }
     }
+
+    void BindResolved(int nSampler, const gx2::TextureHandle* pHandle,
+                      const GX2Sampler* pSampler, uint32_t nSerial)
+    {
+        // HL2U: sampled in this frame (pipelining guard, gx2_frame.h) -
+        // also when the bind itself is skipped as redundant.
+        pHandle->m_nGpuUseSerial = nSerial;
+        if (m_pLastBoundTexture[nSampler] != pHandle->m_pTexture)
+        {
+            GX2SetPixelTexture(pHandle->m_pTexture, (uint32_t)nSampler);
+            m_pLastBoundTexture[nSampler] = pHandle->m_pTexture;
+            ++gx2::g_Stats.m_nTexBinds;
+        }
+        if (m_pLastBoundSampler[nSampler] != pSampler)
+        {
+            GX2SetPixelSampler(pSampler, (uint32_t)nSampler);
+            m_pLastBoundSampler[nSampler] = pSampler;
+            ++gx2::g_Stats.m_nTexBinds;
+        }
+    }
+
+    // HL2U (perf): CommitTextures' last resolution per sampler unit.
+    struct ResolvedUnit_t
+    {
+        ShaderAPITextureHandle_t m_hTexture;
+        uint32_t m_nEpoch;
+        const gx2::TextureHandle* m_pHandle;    // NULL = nothing cached
+        const GX2Sampler* m_pSampler;
+    };
+    ResolvedUnit_t m_ResolvedUnit[16] = {};
 
 public:
 
@@ -3656,6 +3759,7 @@ private:
             if (pContext)
             {
                 GX2SetContextState(pContext);
+                gx2::StateShadowInvalidate();   // HL2U (perf)
             }
             GX2SetColorBuffer(pCB, GX2_RENDER_TARGET_0);
             if (test.m_nDepth == DEPTH_OWN)
@@ -3665,6 +3769,7 @@ private:
                 if (pContext)
                 {
                     GX2SetContextState(pContext);
+                    gx2::StateShadowInvalidate();   // HL2U (perf)
                 }
                 GX2SetColorBuffer(pCB, GX2_RENDER_TARGET_0);
                 GX2SetDepthBuffer(pOwnDepth);
@@ -3681,6 +3786,7 @@ private:
             {
                 if (test.m_bSnapshot0)
                 {
+                    gx2::StateShadowInvalidate();   // HL2U (perf): raw state between tests
                     snap0.Apply();
                 }
                 else
@@ -3696,6 +3802,7 @@ private:
                     GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
                     GX2SetCullOnlyControl(GX2_FRONT_FACE_CW, FALSE, FALSE);
                 }
+                gx2::StateShadowInvalidate();   // HL2U (perf)
                 test.m_pProgram->Apply();
                 GX2SetVertexUniformReg(0, 256 * 4, &s_VS[0][0]);
                 GX2SetPixelUniformReg(0, 256 * 4, &s_PS[0][0]);
@@ -3751,6 +3858,7 @@ private:
         if (pContext)
         {
             GX2SetContextState(pContext);
+            gx2::StateShadowInvalidate();   // HL2U (perf)
         }
         if (m_pFramebuffer)
         {
@@ -4309,6 +4417,7 @@ private:
             if (pContext)
             {
                 GX2SetContextState(pContext);
+                gx2::StateShadowInvalidate();   // HL2U (perf)
             }
             GX2SetColorBuffer(&target, GX2_RENDER_TARGET_0);
             GX2SetViewport(0.0f, 0.0f, (float)target.surface.width, (float)target.surface.height,
@@ -4321,6 +4430,7 @@ private:
                                      (GX2ChannelMask)0, (GX2ChannelMask)0);
             GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
             GX2SetCullOnlyControl(GX2_FRONT_FACE_CW, FALSE, FALSE);
+            gx2::StateShadowInvalidate();   // HL2U (perf)
             tc.m_pProgram->Apply();
             GX2SetVertexUniformReg(0, 256 * 4, &s_VS[0][0]);
             GX2SetPixelUniformReg(0, 256 * 4, tc.m_nPS == PS_ENV ? &s_PSEnv[0][0] : &s_PSLit[0][0]);
@@ -4531,6 +4641,78 @@ private:
         m_CachedFastClipProjectionMatrix = combined;
     }
 
+    // HL2U (perf): the same constants as before - c[VIEWPROJ] = (V x P)^T,
+    // c[MODELVIEWPROJ] = (M x V x P)^T - with less arithmetic per draw:
+    //  - (V x P)^T is cached; V x P is only rebuilt when V or P changed;
+    //  - an identity model matrix (tracked through every matrix-stack
+    //    mutation: LoadIdentity, LoadMatrix, Mult*, Push/Pop, bone 0) uploads
+    //    the cached (V x P)^T as it is - M x VP is VP;
+    //  - a model matrix equal (bit for bit) to the one of the last commit,
+    //    with V and P unchanged, re-uses the cached (M x V x P)^T: the
+    //    studiorender path reloads bone 0 per mesh with the same matrix;
+    //  - otherwise the product is written straight into transposed form,
+    //    dropping the M[i][3] terms when M is affine (its column 3 is
+    //    0,0,0,1 in this transposed layout), which are exact zeros.
+    // The upload still goes through SetVertexShaderConstant every time, so
+    // a register overwritten in between is restored exactly as before.
+    // Results equal the full multiply bit for bit, except that a product
+    // the old code would have written as +0.0 can come out as -0.0 (and
+    // 0 x inf/NaN terms are not formed) - which no transform can see.
+    static bool IsIdentityBits(const VMatrix& m)
+    {
+        const AliasU32_t* p = reinterpret_cast<const AliasU32_t*>(m.Base());
+        const uint32_t kOne = 0x3F800000u;
+        return p[0] == kOne && p[1] == 0 && p[2] == 0 && p[3] == 0 &&
+               p[4] == 0 && p[5] == kOne && p[6] == 0 && p[7] == 0 &&
+               p[8] == 0 && p[9] == 0 && p[10] == kOne && p[11] == 0 &&
+               p[12] == 0 && p[13] == 0 && p[14] == 0 && p[15] == kOne;
+    }
+
+    static bool MatrixBitsEqual(const float* a, const float* b)
+    {
+        const AliasU32_t* pa = reinterpret_cast<const AliasU32_t*>(a);
+        const AliasU32_t* pb = reinterpret_cast<const AliasU32_t*>(b);
+        uint32_t diff = 0;
+        for (int i = 0; i < 16; ++i)
+        {
+            diff |= pa[i] ^ pb[i];
+        }
+        return diff == 0;
+    }
+
+    // out = (a x b)^T, i.e. out[j][i] = sum_k a[i][k] * b[k][j], summed in
+    // MatrixMultiply's order. bAffine: a[i][3] is 0 for i < 3 and a[3][3]
+    // is 1, so those terms are skipped (rows 0-2) or exact (row 3).
+    static void MultiplyTransposed(const VMatrix& a, const VMatrix& b, float out[4][4],
+                                   bool bAffine)
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            const float a0 = a[i][0], a1 = a[i][1], a2 = a[i][2];
+            if (bAffine && i < 3)
+            {
+                for (int j = 0; j < 4; ++j)
+                {
+                    out[j][i] = a0 * b[0][j] + a1 * b[1][j] + a2 * b[2][j];
+                }
+            }
+            else
+            {
+                const float a3 = a[i][3];
+                for (int j = 0; j < 4; ++j)
+                {
+                    out[j][i] = a0 * b[0][j] + a1 * b[1][j] + a2 * b[2][j] + a3 * b[3][j];
+                }
+            }
+        }
+    }
+
+    static bool IsAffineBits(const VMatrix& m)
+    {
+        const AliasU32_t* p = reinterpret_cast<const AliasU32_t*>(m.Base());
+        return p[3] == 0 && p[7] == 0 && p[11] == 0 && p[15] == 0x3F800000u;
+    }
+
     void CommitViewProjection()
     {
         const bool bViewOrProjDirty =
@@ -4548,19 +4730,28 @@ private:
         {
             MatrixMultiply(m_Matrices[MATERIAL_VIEW], m_Matrices[MATERIAL_PROJECTION],
                            m_CachedViewProj);
-            VMatrix viewProjT;
-            MatrixTranspose(m_CachedViewProj, viewProjT);
-            SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ, viewProjT.Base(), 4,
+            MatrixTranspose(m_CachedViewProj, m_CachedViewProjT);
+            m_bCachedMVPValid = false;
+            SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ, m_CachedViewProjT.Base(), 4,
                                     m_bForceConstantUpload);
         }
 
-        VMatrix modelViewProj, transposed;
-        MatrixMultiply(m_Matrices[MATERIAL_MODEL], m_CachedViewProj, modelViewProj);
-        MatrixTranspose(modelViewProj, transposed);
-
         // Explicit final argument: the override does not inherit the
         // interface's default parameters.
-        SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ, transposed.Base(), 4,
+        const VMatrix& model = m_Matrices[MATERIAL_MODEL];
+        if (m_bMatrixIdentity[MATERIAL_MODEL])
+        {
+            SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ, m_CachedViewProjT.Base(), 4,
+                                    m_bForceConstantUpload);
+            return;
+        }
+        if (!m_bCachedMVPValid || !MatrixBitsEqual(model.Base(), m_CachedMVPModel.Base()))
+        {
+            MultiplyTransposed(model, m_CachedViewProj, m_CachedMVPT, IsAffineBits(model));
+            m_CachedMVPModel = model;
+            m_bCachedMVPValid = true;
+        }
+        SetVertexShaderConstant(VERTEX_SHADER_MODELVIEWPROJ, &m_CachedMVPT[0][0], 4,
                                 m_bForceConstantUpload);
     }
 
@@ -4620,9 +4811,30 @@ private:
         // combo, because the reset was per model and not per batch. That is
         // what the per-batch else branch in DrawModelMeshes closed, and it is
         // bounded to one model rather than to the rest of the frame.
-        VMatrix transposed;
-        MatrixTranspose(m_Matrices[MATERIAL_MODEL], transposed);
-        SetVertexShaderConstant(VERTEX_SHADER_MODEL, transposed.Base(), 3,
+        // HL2U (perf): only the three rows uploaded are transposed, and an
+        // identity model matrix uploads constant rows.
+        static const float kIdentityRows[3][4] =
+        {
+            { 1.0f, 0.0f, 0.0f, 0.0f },
+            { 0.0f, 1.0f, 0.0f, 0.0f },
+            { 0.0f, 0.0f, 1.0f, 0.0f },
+        };
+        if (m_bMatrixIdentity[MATERIAL_MODEL])
+        {
+            SetVertexShaderConstant(VERTEX_SHADER_MODEL, &kIdentityRows[0][0], 3,
+                                    m_bForceConstantUpload);
+            return;
+        }
+        const VMatrix& model = m_Matrices[MATERIAL_MODEL];
+        float rows[3][4];
+        for (int r = 0; r < 3; ++r)
+        {
+            rows[r][0] = model[0][r];
+            rows[r][1] = model[1][r];
+            rows[r][2] = model[2][r];
+            rows[r][3] = model[3][r];
+        }
+        SetVertexShaderConstant(VERTEX_SHADER_MODEL, &rows[0][0], 3,
                                 m_bForceConstantUpload);
     }
 
@@ -4693,7 +4905,7 @@ private:
             bStencil ? TRUE : FALSE, bStencil ? TRUE : FALSE,
             func, pass, zfail, fail,
             func, pass, zfail, fail);
-        GX2SetDepthStencilControlReg(&reg);
+        gx2::SetDepthStencilControlRegFiltered(&reg);   // HL2U (perf): keeps the shadow right
 
         if (bStencil)
         {
@@ -4703,6 +4915,28 @@ private:
             GX2StencilMaskReg mask;
             GX2InitStencilMaskReg(&mask, nMask, nWrite, nRef, nMask, nWrite, nRef);
             GX2SetStencilMaskReg(&mask);
+        }
+    }
+
+    // HL2U (perf): one GX2Set*UniformReg per run, as before, with the run
+    // edges found by count-trailing-zeros on the mask and its complement
+    // instead of testing 256 bits one at a time. Runs still join across word
+    // boundaries, so the calls issued are exactly the old ones.
+    static void UploadUniformRun(const float constants[][4], bool bVertexStage,
+                                 int nRunStart, int nCount)
+    {
+        ++gx2::g_Stats.m_nUniformUploads;
+        if (bVertexStage)
+        {
+            GX2SetVertexUniformReg(gx2::UniformRegOffset(nRunStart),
+                                   gx2::UniformRegCount(nCount),
+                                   &constants[nRunStart][0]);
+        }
+        else
+        {
+            GX2SetPixelUniformReg(gx2::UniformRegOffset(nRunStart),
+                                  gx2::UniformRegCount(nCount),
+                                  &constants[nRunStart][0]);
         }
     }
 
@@ -4720,76 +4954,41 @@ private:
         int nRunStart = -1;
         for (int w = 0; w < 8; ++w)
         {
-            uint32_t bits = dirtyMask[w];
+            const uint32_t bits = dirtyMask[w];
             dirtyMask[w] = 0;
-            if (bits == 0)
+            const int nBase = w * 32;
+            int pos = 0;    // next bit of this word to look at, always < 32
+            for (;;)
             {
-                if (nRunStart >= 0)
+                if (nRunStart < 0)
                 {
-                    const int nRunEnd = w * 32;
-                    const int nCount = nRunEnd - nRunStart;
-                    if (bVertexStage)
+                    const uint32_t rem = bits >> pos;
+                    if (rem == 0)
                     {
-                        GX2SetVertexUniformReg(gx2::UniformRegOffset(nRunStart),
-                                               gx2::UniformRegCount(nCount),
-                                               &constants[nRunStart][0]);
+                        break;              // no run starts in the rest of the word
                     }
-                    else
-                    {
-                        GX2SetPixelUniformReg(gx2::UniformRegOffset(nRunStart),
-                                              gx2::UniformRegCount(nCount),
-                                              &constants[nRunStart][0]);
-                    }
-                    nRunStart = -1;
+                    pos += __builtin_ctz(rem);
+                    nRunStart = nBase + pos;
                 }
-                continue;
-            }
-
-            for (int b = 0; b < 32; ++b)
-            {
-                const int reg = w * 32 + b;
-                if (bits & (1u << b))
+                const uint32_t clear = ~bits >> pos;
+                if (clear == 0)
                 {
-                    if (nRunStart < 0)
-                    {
-                        nRunStart = reg;
-                    }
+                    break;                  // the run goes on into the next word
                 }
-                else if (nRunStart >= 0)
+                pos += __builtin_ctz(clear);
+                UploadUniformRun(constants, bVertexStage, nRunStart, nBase + pos - nRunStart);
+                nRunStart = -1;
+                if (pos >= 32)
                 {
-                    const int nCount = reg - nRunStart;
-                    if (bVertexStage)
-                    {
-                        GX2SetVertexUniformReg(gx2::UniformRegOffset(nRunStart),
-                                               gx2::UniformRegCount(nCount),
-                                               &constants[nRunStart][0]);
-                    }
-                    else
-                    {
-                        GX2SetPixelUniformReg(gx2::UniformRegOffset(nRunStart),
-                                              gx2::UniformRegCount(nCount),
-                                              &constants[nRunStart][0]);
-                    }
-                    nRunStart = -1;
+                    break;
                 }
             }
         }
 
         if (nRunStart >= 0)
         {
-            const int nCount = MAX_SHADER_CONSTANTS - nRunStart;
-            if (bVertexStage)
-            {
-                GX2SetVertexUniformReg(gx2::UniformRegOffset(nRunStart),
-                                       gx2::UniformRegCount(nCount),
-                                       &constants[nRunStart][0]);
-            }
-            else
-            {
-                GX2SetPixelUniformReg(gx2::UniformRegOffset(nRunStart),
-                                      gx2::UniformRegCount(nCount),
-                                      &constants[nRunStart][0]);
-            }
+            UploadUniformRun(constants, bVertexStage, nRunStart,
+                             MAX_SHADER_CONSTANTS - nRunStart);
         }
     }
 
@@ -4883,7 +5082,10 @@ private:
     // Fog, as the render context last set it.
     MaterialFogMode_t m_FogMode = MATERIAL_FOG_NONE;
     float m_flAmbientCubeLuminance = 0.0f;   // HL2U (R20-E)
+    bool m_bAmbientLuminanceDirty = true;    // HL2U (perf): recompute on demand
     Vector4D m_AmbientLightCube[6];          // HL2U: for the pixel-shader copy
+    Vector4D m_PSLightState[6];              // HL2U (perf): CommitPixelShaderLighting's last result
+    bool m_bPSLightStateValid = false;
     Vector m_vLightingOrigin = Vector(0.0f, 0.0f, 0.0f);   // HL2U: SetLightingOrigin
     // HL2U: SetFlashlightStateEx (CShaderAPIDx8 m_FlashlightState & co).
     FlashlightState_t m_FlashlightState;
@@ -4971,7 +5173,13 @@ private:
     MaterialMatrixMode_t m_MatrixMode = MATERIAL_MODEL;
     bool m_bMatricesInitialised = false;
     VMatrix m_Matrices[NUM_MATRIX_MODES];
+    // HL2U (perf): m_Matrices[i] is exactly the identity (see IsIdentityBits).
+    bool m_bMatrixIdentity[NUM_MATRIX_MODES] = {};
     VMatrix m_CachedViewProj;
+    VMatrix m_CachedViewProjT;          // transposed, as uploaded
+    VMatrix m_CachedMVPModel;           // the model matrix m_CachedMVPT was built from
+    float m_CachedMVPT[4][4];           // (model x viewproj)^T, as uploaded
+    bool m_bCachedMVPValid = false;     // false whenever m_CachedViewProj changes
     VMatrix m_CachedUnclippedViewProj;
     VMatrix m_CachedFastClipProjectionMatrix;
     VMatrix m_UserClipTransform;
@@ -5005,8 +5213,10 @@ private:
         m_nLastAppliedSnapshot = -1;
         m_bStencilDirty = true;
         m_pLastAppliedProgram = NULL;
+        gx2::StateShadowInvalidate();   // HL2U (perf): registers, shaders, vertex buffer
         memset(m_pLastBoundTexture, 0, sizeof(m_pLastBoundTexture));
         memset(m_pLastBoundSampler, 0, sizeof(m_pLastBoundSampler));
+        memset(m_ResolvedUnit, 0, sizeof(m_ResolvedUnit));      // HL2U (perf)
         m_nVSConstDirtySummary = 0xFF;
         m_nPSConstDirtySummary = 0xFF;
     }
@@ -5015,6 +5225,7 @@ private:
     // stage; deeper nesting logs rather than corrupting the stack silently.
     static const int MATRIX_STACK_DEPTH = 8;
     VMatrix m_MatrixStack[NUM_MATRIX_MODES][MATRIX_STACK_DEPTH];
+    bool m_MatrixStackIdentity[NUM_MATRIX_MODES][MATRIX_STACK_DEPTH] = {};
     int m_nMatrixStackDepth[NUM_MATRIX_MODES] = {};
 
     bool m_bWaitForVSync = true;

@@ -48,6 +48,16 @@ All times in milliseconds, over the frames of the last 2 s spent in the map
 - **pipe** - `hl2u_gpu_pipeline` at the end of the window; **gw** - write-guard
   stalls (a CPU write that had to wait for the frame still on the GPU);
   **df** - frees the pipeline deferred. Both are 0 with pipe 0.
+- **gx** - `| gx sh <n> snap <n> reg <n> ufm <n> tex <n> vb <n>`, per frame
+  (averaged over the window): shader stages set (`GX2SetFetchShader` /
+  `SetVertexShader` / `SetPixelShader` calls), snapshot applies, state
+  registers issued by them (out of 7 each), uniform-register uploads
+  (`GX2Set*UniformReg` calls), texture+sampler binds, and
+  `GX2SetAttribBuffer` calls from meshes. With `hl2u_state_filter 1` (the
+  default) a register, shader or vertex buffer equal to the last one issued is
+  skipped; `hl2u_state_filter 0` issues them all, as before - an A/B of CPU
+  time for the console (docs/RENDERER.md section 14). `perf_summary.py`
+  prints the per-map averages as a `gx per frame:` line.
 - `| gclk <stated>/<measured> MHz` is appended when the timestamp rate could
   be measured (see "GPU clock" below).
 - `| qms main <ms> wait <ms> rt busy <ms> (<main frames>/<queued frames>)`
@@ -93,6 +103,21 @@ byte-swapped; logged once as `HL2U: perf: GPU timestamps read back ...`).
 A pair that is not positive and under half a second counts as missing. The
 CPU never waits for a timestamp: it reads samples two frames old, after the
 frame has retired in either mode.
+
+### Hardware builds
+
+Measure the console with the hardware profile, not the Cemu image: a second
+build directory configured with `-DHL2U_HW_RELEASE=ON` (no Cemu codegen
+workarounds, `HL2U_GPU_DEBUG=0`; docs/BUILD.md "Hardware build profile"):
+
+```bash
+mkdir -p build_hw && cd build_hw
+cmake .. -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/WiiU.cmake -DWIIU_BUILD=ON -DHL2U_HW_RELEASE=ON
+cmake --build . -j8
+```
+
+and deploy `build_hw/engine_port/hl2u.rpx`. That image is not for Cemu's
+recompiler.
 
 ## Running the tour
 

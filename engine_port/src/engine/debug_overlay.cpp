@@ -59,6 +59,10 @@ static ConVar hl2u_perflog( "hl2u_perflog", "1", 0,
 static ConVar hl2u_gpu_pipeline( "hl2u_gpu_pipeline", "0", 0,
     "0 = the CPU waits for the GPU at every Present (WHBGfxFinishRender); "
     "1 = the CPU may build the next frame while the GPU draws this one", true, 0, true, 1 );
+static ConVar hl2u_state_filter( "hl2u_state_filter", "1", 0,
+    "1 = the GX2 backend skips render-state registers, shaders and the vertex buffer "
+    "that are already set (gx2_stateshadow.h); 0 = re-issue them at every snapshot/program "
+    "change, as before. For hardware A/B; read once per frame", true, 0, true, 1 );
 
 // host_speeds' per-segment times (engine/host.cpp, CFrameTimer::MarkFrame,
 // "// HL2U:"), summed every frame for the perf log.
@@ -388,13 +392,15 @@ static void HL2U_PerfLog()
     Msg( "HL2U: perf: %s pos %d %d %d | fps %.1f | frame avg %.1f p95 %.1f max %.1f | "
          "cpu avg %.1f max %.1f | wait avg %.1f | %s | draws %u prims %uk | "
          "host in/sv/cl/rend/snd/cldll/exec %.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f | "
-         "pipe %d gw %u df %u | n %u%s%s\n",
+         "pipe %d gw %u df %u | n %u | gx sh %u snap %u reg %u ufm %u tex %u vb %u%s%s\n",
          szMap[0] ? szMap : "(none)", (int)g_MainViewOrigin.x, (int)g_MainViewOrigin.y,
          (int)g_MainViewOrigin.z, w.m_flFrameAvg > 0.0f ? 1000.0f / w.m_flFrameAvg : 0.0f,
          w.m_flFrameAvg, w.m_flFrameP95, w.m_flFrameMax, w.m_flCpuAvg, w.m_flCpuMax,
          w.m_flWaitAvg, szGpu, w.m_nDraws, ( w.m_nPrims + 500 ) / 1000,
          flHost[0], flHost[1], flHost[2], flHost[3], flHost[4], flHost[5], flHost[6],
-         w.m_nPipe, w.m_nGuardWaits, w.m_nDeferredFrees, w.m_nFrames, szClock, szQueue );
+         w.m_nPipe, w.m_nGuardWaits, w.m_nDeferredFrees, w.m_nFrames,
+         w.m_nShaderSets, w.m_nSnapApplies, w.m_nStateRegs, w.m_nUniformUploads, w.m_nTexBinds,
+         w.m_nAttribSets, szClock, szQueue );
 }
 
 void HL2U_DebugOverlay()

@@ -48,6 +48,11 @@ namespace wiiu
         uint32_t m_nGpuSamples;
         float m_flGpuAvg, m_flGpuMax;
         uint32_t m_nDraws, m_nPrims;    // per frame, averaged
+        // HL2U (perf): GX2 state calls per frame, averaged (gx2_stats.h):
+        // shader stage sets, snapshot applies, state registers issued,
+        // uniform uploads, texture+sampler binds, vertex-buffer sets.
+        uint32_t m_nShaderSets, m_nSnapApplies, m_nStateRegs;
+        uint32_t m_nUniformUploads, m_nTexBinds, m_nAttribSets;
         uint32_t m_nGuardWaits;     // pipeline write-guard stalls in the window
         uint32_t m_nDeferredFrees;  // frees the pipeline deferred in the window
         int m_nPipe;                // hl2u_gpu_pipeline at the last frame
@@ -91,7 +96,11 @@ namespace gx2
     // still be executing while the CPU builds N+1 - so the only frame a CPU
     // write can race is PipeSerial() - 1.
     //------------------------------------------------------------------------
-    uint32_t PipeSerial();
+    // HL2U (perf): inline - it is read per draw (texture and buffer use
+    // stamps). Written only by FrameBegin (gx2_frame.cpp), on the thread
+    // that runs Present, which is also the thread that draws.
+    extern uint32_t g_nPipeSerial;
+    inline uint32_t PipeSerial() { return g_nPipeSerial; }
 
     // Call before the CPU writes memory the GPU read in frame nUseSerial
     // (0 = never used). Waits for that frame to retire if, and only if, it

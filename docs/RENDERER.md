@@ -1893,3 +1893,89 @@ GX2 on core 1. What it takes, in order:
 6. **Verify on hardware first** - this file's Â§12 note applies doubly:
    Cemu runs every PPC core on its own host thread with loose ordering, so
    only the console can show a missing barrier.
+
+---
+
+## 14. Per-draw CPU work in the backend (2026-12-10)
+
+Refactors of `shaderapiwiiu`'s draw path, meant to issue the same GX2 state
+with less CPU per draw (the console's 1.24 GHz Espresso is the 60 fps
+bottleneck; Cemu's frame times say nothing about it). Rendering is meant to be
+identical; how that was checked is at the end.
+
+| # | What | Where |
+|---|---|---|
+| 1 | `Set{Vertex,Pixel}ShaderConstant`: per register, four word compares and copies instead of libc `memcmp` + `memcpy`; the force branch hoisted out of the loop (`StoreConstants`). Still bit-exact (memcmp semantics) | shaderapiwiiu.cpp `StoreConstants` |
+| 2 | Matrices: `(V x P)^T` cached; an identity model matrix (tracked in `LoadIdentity`, `LoadMatrix`, `MultMatrix[Local]`, `Push/PopMatrix`, `LoadBoneMatrix(0)`, init) uploads it as `c[MODELVIEWPROJ]` directly; a model matrix bit-equal to the last commit's re-uses the cached `(M x VP)^T`; otherwise the product is written straight in transposed form, skipping the exact-zero `M[i][3]` terms of an affine M. `c[MODEL]` transposes only the three rows it uploads. Every upload still goes through `SetVertexShaderConstant`, so a clobbered register is restored as before. Results equal the full multiply except that a `+0.0` may come out `-0.0` | `CommitViewProjection`, `CommitModelMatrix`, `IsIdentityBits` |
+| 3 | Lighting: `SetLight` marks dirty only when the `LightDesc_t` differs (memcmp, 19 four-byte fields); `CommitPixelShaderLighting`'s six registers are cached until a light or the lighting origin changes; `SetAmbientLightCube` copies only on change and the luminance (Eyes' glint only) is computed on demand | `SetLight`, `DisableAllLocalLights`, `SetLightingOrigin`, `CommitPixelShaderLighting`, `GetAmbientLightCubeLuminance` |
+| 4 | `CommitTextures`: per sampler unit, the resolved texture handle and sampler are kept while the bound ID and the texture manager's `StateEpoch()` are unchanged (the epoch moves on register/free/sampler state/component map/Shutdown; `InvalidateHardwareConstants` clears the cache too). The use-serial stamp (§12) and the redundant-bind checks run on every commit. `CGX2SamplerCache::Get` compares one packed word per entry, most recent hit first. `PipeSerial()` is an inline read of `gx2::g_nPipeSerial` | `CommitTextures`, `BindResolved`, gx2_sampler.cpp, gx2_texture.h, gx2_frame.h |
+| 5 | `FlushDirtyUniformRuns`: run edges by count-trailing-zeros on the mask and its complement; the same runs (joined across words), so the same `GX2Set*UniformReg` calls. Checked against the old loop on 2 million random masks | `FlushDirtyUniformRuns` |
+| 6 | Programs: the program cache gives an entry the already-loaded program of an earlier entry with the same built-in shader and attribute table (wildcard registrations used to load one copy per static/dynamic index seen), so the "same program as last draw" compare hits; `CGX2Program::Apply` sets the fetch, vertex and pixel shader each only when it differs from the one last set. Shared programs are owned by the first entry and freed by `Shutdown` through `Destroy`/`PipeFree`; `Destroy` drops a shader from the shadow before its memory goes | gx2_programcache.cpp `Resolve`, gx2_program.cpp `Apply`/`Destroy` |
+| 7 | `CGX2Mesh::RenderPass`: `GX2SetAttribBuffer(0, ...)` skipped when (address, size, stride) is what buffer 0 already holds | gx2_mesh.cpp `RenderPass` |
+| 8 | `ShadowState_t::Apply`: each of the seven registers issued only when it differs from the last value issued; `ApplyDynamicDepthStencil` goes through the same shadow | gx2_shadowstate.cpp, gx2_stateshadow.h |
+| 9 | *Tried and reverted:* skipping `Lock`'s per-vertex white colour fill when the format has `VERTEX_COLOR`. A sentinel-fill check (fill a marker, report vertices still holding it at `Unlock`) found whole meshes locked with `VERTEX_COLOR` whose colour is never written (8-690 vertices, formats `0x40107`, `0x51087`, `0x240107`, on hl2u_testmap), so the fill stays. Per-format `VertexDesc` caching was not done: the per-format work is inline bit extracts | gx2_mesh.cpp `Lock` (unchanged) |
+| 10 | Counters: `| gx sh <n> snap <n> reg <n> ufm <n> tex <n> vb <n>` on the perf line (per frame: shader stage sets, snapshot applies, state registers issued, uniform uploads, texture+sampler binds, vertex-buffer sets); `tools/bench/perf_summary.py` prints them | gx2_stats.h, gx2_frame.cpp, debug_overlay.cpp |
+
+### The state filter and its invalidation sites (`hl2u_state_filter`)
+
+Items 6 (per-stage), 7 and 8 keep a shadow of what was last issued
+(`gx2::g_StateShadow`, gx2_stateshadow.h). Cemu is lenient about register
+state and the console is not, so they are behind the ConVar
+`hl2u_state_filter` (default 1; read once per Present in `gx2::FrameBegin`;
+0 = every snapshot change issues all seven registers and every program change
+all three shaders, as before - for a hardware A/B). The whole-program pointer
+compare (`m_pLastAppliedProgram`) and the snapshot-index compare predate this
+and are not switched.
+
+The shadow is right only while nothing else writes those registers. Every
+place that does calls `gx2::StateShadowInvalidate()` (the list is also at the
+top of gx2_stateshadow.h):
+
+- `CWiiUShaderAPI::InvalidateHardwareConstants` - the existing reset point,
+  everywhere `m_nLastAppliedSnapshot` is reset: end of every `Present` (after
+  the WHB or pipelined swap, the DRC pass and its blit, screenshots), clears,
+  `ClearRect`, unbinding a render target being deleted, render-target copies,
+  `SetMode`, `RestoreAfterGX2Op` (texture uploads using `GX2CopySurface`);
+- `CGX2Framebuffer::BeginFrame` (after `WHBGfxBeginRenderTV`),
+  `RestoreContextState` (`GX2SetContextState` after a clear),
+  `SetInternalDrawState`, and after the internal clear/blit draws'
+  `GX2SetAttribBuffer`;
+- `gx2_draw.cpp`'s clear (`GX2SetContextState`);
+- `gx2::PipeBeginRender` (`GX2SetContextState`, pipelined Present);
+- `gx2_debugdraw.cpp` (port path; before and after its raw state);
+- the GPU self-tests (`HL2U_GPU_DEBUG` builds): after every
+  `GX2SetContextState` and before every program/snapshot apply;
+- `CGX2Program::Destroy` (and so `Load`) when the shadow holds one of its
+  shaders.
+
+The port's own render loop (`platform_wiiu.cpp`, `main.cpp`'s debug draw)
+never runs with the engine backend and is not covered. Anything added later
+that sets one of the seven registers, a shader or attribute buffer 0 outside
+these paths must invalidate.
+
+### Effect (Cemu, counts per frame)
+
+`bench_short_p0`, same image, `hl2u_state_filter 1` vs `0` (the `gx` field,
+per-map averages from perf_summary.py):
+
+| map | draws | state regs issued | vertex-buffer sets | shader stages set |
+|---|---|---|---|---|
+| d1_trainstation_02 | 61 | 78 (184 unfiltered) | 40 (60) | 45 (45) |
+| d1_canals_01 | 75 | 111 (188) | 66 (74) | 23 (23) |
+| d2_coast_01 | 420 | 297 (851) | 211 (417) | 240 (242) |
+
+The per-stage shader filter rarely fires (consecutive programs seldom share a
+stage); the register and vertex-buffer filters remove 40-65% of those calls.
+Items 1-5 do not change any GX2 call count; their saving is CPU work per
+constant/matrix/texture commit, which Cemu cannot measure (its CPU ms are the
+host's). The hardware A/B is `hl2u_state_filter 0` vs `1` in one session,
+and the `build_hw` image (docs/BUILD.md) for absolute numbers.
+
+### How it was checked (Cemu 2.6 only)
+
+hl2u_testmap tour and `bench_short_p0` (mode 0, `qms`, `hl2u_gpu_pipeline 1`)
+before and after (and the state filter off), pictures taken with Cemu's own F12 screenshot (posted to its
+render window, see TESTING.md) at every stop, compared per stop against a
+second baseline run for animation noise; logs compared for new warnings. Not
+checked: the console (cache non-coherence and stricter register state are
+exactly what Cemu does not model).

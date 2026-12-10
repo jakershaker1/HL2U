@@ -73,7 +73,13 @@ namespace gx2
         // combinations; the cap exists so a bug cannot grow it without bound.
         static const int MAX_SAMPLERS = 32;
 
+        // HL2U (perf): each key packed into one word (PackKey), so a lookup
+        // is one compare per entry, most recent hit first.
+        static uint32_t PackKey(const SamplerKey_t& key);
+
         SamplerKey_t m_Keys[MAX_SAMPLERS];
+        uint32_t m_PackedKeys[MAX_SAMPLERS];
+        int m_nLastHit = 0;
         GX2Sampler m_Samplers[MAX_SAMPLERS];
         int m_nCount;
     };

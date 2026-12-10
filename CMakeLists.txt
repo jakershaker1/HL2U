@@ -18,6 +18,23 @@ option(HL2U_CEMU_WORKAROUNDS
        "Enable GCC codegen workarounds (-fno-gcse, etc.) for Cemu JIT bugs; set OFF for real Wii U hardware"
        ON)
 
+# HL2U: the real-hardware image (docs/BUILD.md "Hardware build profile").
+# One switch for everything that only exists for Cemu or for debugging and
+# costs time on the console: the Cemu codegen workarounds below are dropped
+# (HL2U_CEMU_WORKAROUNDS forced OFF for this configure) and the GPU debug
+# kit's per-draw hooks and self-test code are compiled out
+# (HL2U_GPU_DEBUG=0, gx2_gpudebug.h). Meant for a second build directory,
+# build_hw. Such an image cannot be checked on Cemu's recompiler (it is the
+# code the workarounds exist for); use Cemu's interpreter or the console.
+option(HL2U_HW_RELEASE
+       "Real Wii U hardware image: HL2U_CEMU_WORKAROUNDS=OFF and HL2U_GPU_DEBUG=0"
+       OFF)
+if(HL2U_HW_RELEASE)
+    set(HL2U_CEMU_WORKAROUNDS OFF CACHE BOOL "Forced OFF by HL2U_HW_RELEASE" FORCE)
+    add_definitions(-DHL2U_GPU_DEBUG=0)
+    message(STATUS "HL2U: hardware release profile (no Cemu workarounds, HL2U_GPU_DEBUG=0)")
+endif()
+
 # HL2U: keep GCC from holding a compare result across a call.
 #
 # Cemu's PPC recompiler (2.5 and 2.6) loses a volatile CR field that is set in

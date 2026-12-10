@@ -207,6 +207,7 @@ namespace gx2
             {
                 m_SamplerStates[nSlot] = key;
                 m_bHasSamplerState[nSlot] = true;
+                ++m_nStateEpoch;
             }
         }
 
@@ -228,6 +229,13 @@ namespace gx2
 
         // Number of live textures, for diagnostics.
         int TextureCount() const { return m_nTextureCount; }
+
+        // HL2U (perf): changes whenever what a texture ID resolves to may
+        // have changed - a texture registered or freed, its sampler state or
+        // component map set, Shutdown. CWiiUShaderAPI::CommitTextures keeps
+        // each sampler unit's resolved texture and sampler while this and
+        // the bound ID are unchanged.
+        uint32_t StateEpoch() const { return m_nStateEpoch; }
 
     private:
 
@@ -301,6 +309,8 @@ namespace gx2
                                GX2ColorBuffer* pColorBuffer, GX2DepthBuffer* pDepthBuffer);
 
         uint32_t m_nRenderTargetBytes;
+
+        uint32_t m_nStateEpoch = 1;
 
         static const int MAX_BATCH_STAGING = 32;
         bool m_bBatchUpload = false;

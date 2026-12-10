@@ -21,6 +21,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "gx2_stateshadow.h"   // HL2U (perf)
+
 // In libgx2 (wut's import stubs carry them) but not declared by wut's
 // headers. Signatures as decaf-emu implements them (gx2_query.cpp, gx2_
 // state.cpp): each Sample call queues a PM4 packet that makes the GPU write a
@@ -33,6 +35,11 @@ extern "C"
     void GX2SampleTopGPUCycle(uint64_t* pResult);
     void GX2SampleBottomGPUCycle(uint64_t* pResult);
     uint32_t GX2GetGPUSystemClock(void);
+}
+
+namespace gx2
+{
+    uint32_t g_nPipeSerial = 1;     // PipeSerial(): the frame the CPU is building
 }
 
 namespace
@@ -96,13 +103,19 @@ namespace
         static ConVarRef s_Ref("hl2u_gpu_pipeline", true);
         return s_Ref;
     }
+    ConVarRef& StateFilterRef()
+    {
+        static ConVarRef s_Ref("hl2u_state_filter", true);
+        return s_Ref;
+    }
     uint32_t s_nPerfLogRetry = 0;
     uint32_t s_nPipelineRetry = 0;
+    uint32_t s_nStateFilterRetry = 0;
 
     //------------------------------------------------------------------------
     // Pipelining state.
     //------------------------------------------------------------------------
-    uint32_t s_nSerial = 1;             // frame being built
+    uint32_t& s_nSerial = gx2::g_nPipeSerial;   // frame being built (gx2_frame.h)
     OSTime s_FrameTimestamp[4];         // [serial & 3]: last submitted at its swap; 0 = retired by DrawDone
     bool s_bPipeActive = false;         // last Present was pipelined, and nothing has drained since
     bool s_bThisFramePipelined = false; // mode chosen at FramePresentEnter
@@ -308,6 +321,7 @@ namespace
         uint32_t m_nGpu;
         uint64_t m_nSumGpu, m_nMaxGpu;
         uint32_t m_nDraws0, m_nPrims0;
+        gx2::Stats_t m_Stats0;      // HL2U (perf): counters at the window start
         uint32_t m_nGuard0, m_nDeferred0;
         uint32_t m_nPresents;
         // First and last decoded top-of-frame samples, for the clock check.
@@ -342,6 +356,7 @@ namespace
         s_Window.m_tStart = tNow;
         s_Window.m_nDraws0 = gx2::g_Stats.m_nDraws;
         s_Window.m_nPrims0 = gx2::g_Stats.m_nPrims;
+        s_Window.m_Stats0 = gx2::g_Stats;
         s_Window.m_nGuard0 = s_nGuardWaits;
         s_Window.m_nDeferred0 = s_nDeferredFrees;
     }
@@ -475,6 +490,12 @@ namespace wiiu
         const uint32_t nPresents = w.m_nPresents ? w.m_nPresents : 1;
         out.m_nDraws = (gx2::g_Stats.m_nDraws - w.m_nDraws0) / nPresents;
         out.m_nPrims = (gx2::g_Stats.m_nPrims - w.m_nPrims0) / nPresents;
+        out.m_nShaderSets = (gx2::g_Stats.m_nShaderSets - w.m_Stats0.m_nShaderSets) / nPresents;
+        out.m_nSnapApplies = (gx2::g_Stats.m_nSnapApplies - w.m_Stats0.m_nSnapApplies) / nPresents;
+        out.m_nStateRegs = (gx2::g_Stats.m_nStateRegs - w.m_Stats0.m_nStateRegs) / nPresents;
+        out.m_nUniformUploads = (gx2::g_Stats.m_nUniformUploads - w.m_Stats0.m_nUniformUploads) / nPresents;
+        out.m_nTexBinds = (gx2::g_Stats.m_nTexBinds - w.m_Stats0.m_nTexBinds) / nPresents;
+        out.m_nAttribSets = (gx2::g_Stats.m_nAttribSets - w.m_Stats0.m_nAttribSets) / nPresents;
         out.m_nGuardWaits = s_nGuardWaits - w.m_nGuard0;
         out.m_nDeferredFrees = s_nDeferredFrees - w.m_nDeferred0;
         out.m_nPipe = s_bThisFramePipelined ? 1 : 0;
@@ -567,10 +588,6 @@ namespace wiiu
 //============================================================================
 namespace gx2
 {
-    uint32_t PipeSerial()
-    {
-        return s_nSerial;
-    }
 
     void PipeGuardWrite(uint32_t nUseSerial)
     {
@@ -716,10 +733,15 @@ namespace gx2
         // WHBGfxBeginRender's flip wait ran at FramePresentEnter; what is
         // left of it is restoring WHB's TV context state.
         GX2SetContextState(WHBGfxGetTVContextState());
+        StateShadowInvalidate();    // HL2U (perf): gx2_stateshadow.h
     }
 
     void FrameBegin()
     {
+        // HL2U (perf): hl2u_state_filter, once per frame (gx2_stateshadow.h).
+        StateShadowSetEnabled(ReadConVar(StateFilterRef(), "hl2u_state_filter", 1,
+                                         s_nStateFilterRetry) != 0);
+
         FrameLock_t lock;
         const OSTime tNow = OSGetSystemTime();
         if (!s_nTicksPerSecond)

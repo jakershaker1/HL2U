@@ -6,6 +6,8 @@
 #include "gx2_frame.h"   // HL2U: PipeFree (hl2u_gpu_pipeline)
 #include "gx2_cpuflush.h"
 #include "gx2_shader.h"
+#include "gx2_stateshadow.h"   // HL2U (perf): per-stage shader filter
+#include "gx2_stats.h"
 
 #include <gx2/mem.h>
 #include <gx2/registers.h>
@@ -180,6 +182,14 @@ namespace gx2
 
     void CGX2Program::Destroy()
     {
+        // HL2U (perf): a shader whose memory is going must not match the
+        // shadow if something new is later allocated at the same address.
+        if (g_StateShadow.m_pFetchShader == &m_FetchShader ||
+            (m_pVertexShader && g_StateShadow.m_pVertexShader == m_pVertexShader) ||
+            (m_pPixelShader && g_StateShadow.m_pPixelShader == m_pPixelShader))
+        {
+            StateShadowInvalidate();
+        }
         // HL2U: the GPU fetches shader programs from this memory, and a
         // pipelined previous frame may still be running them (gx2_frame.h).
         if (m_pVertexShader)
@@ -207,9 +217,29 @@ namespace gx2
             return;
         }
 
-        GX2SetFetchShader(&m_FetchShader);
-        GX2SetVertexShader(m_pVertexShader);
-        GX2SetPixelShader(m_pPixelShader);
+        // HL2U (perf): each stage only when it differs from the one last
+        // set (gx2_stateshadow.h). Programs the cache dedupes share all
+        // three; hl2u_state_filter 0 sets all three, as before.
+        StateShadow_t& sh = g_StateShadow;
+        const bool bFilter = sh.m_bEnabled;
+        if (!bFilter || sh.m_pFetchShader != &m_FetchShader)
+        {
+            GX2SetFetchShader(&m_FetchShader);
+            sh.m_pFetchShader = &m_FetchShader;
+            ++g_Stats.m_nShaderSets;
+        }
+        if (!bFilter || sh.m_pVertexShader != m_pVertexShader)
+        {
+            GX2SetVertexShader(m_pVertexShader);
+            sh.m_pVertexShader = m_pVertexShader;
+            ++g_Stats.m_nShaderSets;
+        }
+        if (!bFilter || sh.m_pPixelShader != m_pPixelShader)
+        {
+            GX2SetPixelShader(m_pPixelShader);
+            sh.m_pPixelShader = m_pPixelShader;
+            ++g_Stats.m_nShaderSets;
+        }
     }
 
 }  // namespace gx2

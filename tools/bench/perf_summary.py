@@ -24,6 +24,11 @@ PERF = re.compile(
     r"draws (?P<draws>\d+) prims (?P<prims>\d+)k \| "
     r"host in/sv/cl/rend/snd/cldll/exec (?P<host>[\d./]+) \| "
     r"pipe (?P<pipe>\d+) gw (?P<gw>\d+) df (?P<df>\d+) \| n (?P<n>\d+)")
+# Optional (builds from the per-draw CPU work, docs/RENDERER.md section 14 on):
+# GX2 state calls per frame.
+GX = re.compile(r"\| gx sh (?P<sh>\d+) snap (?P<snap>\d+) reg (?P<reg>\d+) ufm (?P<ufm>\d+) "
+                r"tex (?P<tex>\d+) vb (?P<vb>\d+)")
+GX_NAMES = ["sh", "snap", "reg", "ufm", "tex", "vb"]
 SPIKE = re.compile(r"HL2U: perf spike: frame \d+ (?P<ms>[\d.]+) ms")
 HOST_NAMES = ["in", "sv", "cl", "rend", "snd", "cldll", "exec"]
 
@@ -59,7 +64,8 @@ def main():
                         continue
                     r = rows.setdefault(key, {k: [] for k in
                                               ("fps", "favg", "fp95", "fmax", "cavg", "cmax", "wavg",
-                                               "gavg", "gmax", "draws", "prims", "host", "gw", "frames")})
+                                               "gavg", "gmax", "draws", "prims", "host", "gw", "frames",
+                                               "gx")})
                     r["fps"].append(float(m.group("fps")))
                     r["favg"].append(float(m.group("favg")))
                     r["fp95"].append(float(m.group("fp95")))
@@ -75,6 +81,9 @@ def main():
                     r["host"].append([float(x) for x in m.group("host").split("/")])
                     r["gw"].append(int(m.group("gw")))
                     r["frames"].append(int(m.group("n")))
+                    g = GX.search(line)
+                    if g:
+                        r["gx"].append([int(g.group(k)) for k in GX_NAMES])
                     continue
                 s = SPIKE.search(line)
                 if s and last_key is not None:
@@ -103,6 +112,9 @@ def main():
                mean(r["cavg"]), max(r["cmax"]), mean(r["wavg"]), gavg, gmax,
                int(mean(r["draws"])), int(mean(r["prims"])), spikes.get((pipe, mp), 0),
                "/".join("%.1f" % h for h in host)))
+        if r["gx"]:
+            gx = [mean([x[i] for x in r["gx"]]) for i in range(len(GX_NAMES))]
+            print("      %-20s gx per frame: %s" % ("", "  ".join("%s %d" % (n, v) for n, v in zip(GX_NAMES, gx))))
         if sum(r["gw"]):
             print("      %-20s pipeline write-guard waits: %d" % ("", sum(r["gw"])))
         if fps_avg < args.target_fps:

@@ -72,6 +72,17 @@ namespace gx2
             int32_t     m_nDynamicIndex;
             bool        m_bLoaded;
             CGX2Program m_Program;
+            // HL2U (perf): what Resolve returns - m_Program, or the program
+            // of an earlier entry loaded from the same built-in shader with
+            // the same attribute table (identical code and fetch shader), so
+            // the backend's "same program as last draw" pointer compare and
+            // the per-stage filter hit. Such an entry's own m_Program stays
+            // empty; the owner frees the shared one (Shutdown, through
+            // CGX2Program::Destroy and PipeFree).
+            const CGX2Program* m_pProgram;
+            int32_t     m_nBuiltin;
+            const void* m_pAttribs;
+            int32_t     m_nAttribs;
         };
 
         static const int HASH_BUCKET_COUNT = 256;

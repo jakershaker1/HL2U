@@ -6,6 +6,7 @@
 #include "gx2_cpuflush.h"
 #include "gx2_builtinshaders.h"
 #include "gx2_program.h"
+#include "gx2_stateshadow.h"   // HL2U (perf)
 #include "gx2_sampler.h"
 #include "gx2_texture.h"
 #include "gx2_trace.h"
@@ -384,6 +385,7 @@ namespace gx2
                                  kNoChannels, kNoChannels, kNoChannels,
                                  kNoChannels);
 
+        StateShadowInvalidate();    // HL2U (perf): raw state, own program/buffer (gx2_stateshadow.h)
         s_TexturedProgram.Apply();
 
         // The same rotation the triangle uses, so the two move together and a
@@ -416,6 +418,7 @@ namespace gx2
         GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, kTexturedIndexCount,
                          GX2_INDEX_TYPE_U16, s_pTexturedIndices, 0, 1);
 
+        StateShadowInvalidate();    // HL2U (perf)
         GX2_TRACE("HL2U: textured quad submitted");
     }
 
@@ -491,6 +494,7 @@ namespace gx2
             GX2SetScissor(0, 0, pColour->surface.width, pColour->surface.height);
         }
 
+        StateShadowInvalidate();    // HL2U (perf): raw state, own program/buffer (gx2_stateshadow.h)
         s_Program.Apply();
 
         if (s_bTransforms)
@@ -529,6 +533,7 @@ namespace gx2
         CountDraw(GX2_PRIMITIVE_MODE_TRIANGLES, kDebugVertexCount);
         GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLES, kDebugVertexCount, 0, 1);
 
+        StateShadowInvalidate();    // HL2U (perf)
         GX2_TRACE("HL2U: bring-up triangle submitted");
     }
 

@@ -21,13 +21,46 @@ namespace gx2
         }
     }
 
+    // Eight bits per enum (GX2's clamp and filter enums are all below 8),
+    // and the mip flag. A value that does not fit gets a code no packed key
+    // can equal, so it always takes the full compare below.
+    uint32_t CGX2SamplerCache::PackKey(const SamplerKey_t& key)
+    {
+        const uint32_t u = (uint32_t)key.m_ClampU, v = (uint32_t)key.m_ClampV;
+        const uint32_t mn = (uint32_t)key.m_MinFilter, mg = (uint32_t)key.m_MagFilter;
+        if ((u | v | mn | mg) > 0x7Fu)
+        {
+            return 0xFFFFFFFFu;
+        }
+        return u | (v << 7) | (mn << 14) | (mg << 21) | ((key.m_bMipmapped ? 1u : 0u) << 28);
+    }
+
     const GX2Sampler* CGX2SamplerCache::Get(const SamplerKey_t& key)
     {
-        for (int i = 0; i < m_nCount; ++i)
+        const uint32_t nPacked = PackKey(key);
+        if (nPacked != 0xFFFFFFFFu)
         {
-            if (KeysEqual(m_Keys[i], key))
+            if (m_nLastHit < m_nCount && m_PackedKeys[m_nLastHit] == nPacked)
             {
-                return &m_Samplers[i];
+                return &m_Samplers[m_nLastHit];
+            }
+            for (int i = 0; i < m_nCount; ++i)
+            {
+                if (m_PackedKeys[i] == nPacked)
+                {
+                    m_nLastHit = i;
+                    return &m_Samplers[i];
+                }
+            }
+        }
+        else
+        {
+            for (int i = 0; i < m_nCount; ++i)
+            {
+                if (KeysEqual(m_Keys[i], key))
+                {
+                    return &m_Samplers[i];
+                }
             }
         }
 
@@ -55,6 +88,7 @@ namespace gx2
                                                 : GX2_TEX_MIP_FILTER_MODE_NONE);
 
         m_Keys[m_nCount] = key;
+        m_PackedKeys[m_nCount] = nPacked;
         return &m_Samplers[m_nCount++];
     }
 

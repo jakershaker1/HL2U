@@ -1190,7 +1190,7 @@ namespace gx2
         {
             // A failed load is cached as well as a successful one: retrying it
             // per draw would re-run the whole GFD path every frame.
-            return pEntry->m_bLoaded ? &pEntry->m_Program : MarkerProgram();
+            return pEntry->m_bLoaded ? pEntry->m_pProgram : MarkerProgram();
         }
 
         const Registration_t* pReg = FindRegistration(nNameHash, nStaticIndex,
@@ -1213,8 +1213,32 @@ namespace gx2
         entry.m_nNameHash = nNameHash;
         entry.m_nStaticIndex = nStaticIndex;
         entry.m_nDynamicIndex = nDynamicIndex;
-        entry.m_bLoaded = LoadBuiltinProgram(entry.m_Program, pReg->m_Builtin,
-                                             pReg->m_pAttribs, pReg->m_nAttribs);
+        entry.m_nBuiltin = (int32_t)pReg->m_Builtin;
+        entry.m_pAttribs = pReg->m_pAttribs;
+        entry.m_nAttribs = pReg->m_nAttribs;
+        entry.m_pProgram = NULL;
+        bool bShared = false;
+        for (int i = 0; i < nNewIdx; ++i)
+        {
+            const Entry_t& other = m_Entries[i];
+            if (other.m_bLoaded && other.m_nBuiltin == entry.m_nBuiltin &&
+                other.m_pAttribs == entry.m_pAttribs && other.m_nAttribs == entry.m_nAttribs)
+            {
+                entry.m_pProgram = other.m_pProgram;
+                bShared = true;
+                break;
+            }
+        }
+        if (bShared)
+        {
+            entry.m_bLoaded = true;
+        }
+        else
+        {
+            entry.m_bLoaded = LoadBuiltinProgram(entry.m_Program, pReg->m_Builtin,
+                                                 pReg->m_pAttribs, pReg->m_nAttribs);
+            entry.m_pProgram = &entry.m_Program;
+        }
 
         const uint32_t nBucket = ((nNameHash ^ ((uint32_t)nStaticIndex * 31u) ^ (uint32_t)nDynamicIndex) * 2654435761u) & (HASH_BUCKET_COUNT - 1);
         m_HashChain[nNewIdx] = m_HashTable[nBucket];
@@ -1228,9 +1252,10 @@ namespace gx2
             return MarkerProgram();
         }
 
-        WHBLogPrintf("HL2U: program '%s' (static %d, dynamic %d) resolved, %d resident",
-                     pReg->m_pszName, nStaticIndex, nDynamicIndex, m_nCount);
-        return &entry.m_Program;
+        WHBLogPrintf("HL2U: program '%s' (static %d, dynamic %d) resolved, %d resident%s",
+                     pReg->m_pszName, nStaticIndex, nDynamicIndex, m_nCount,
+                     bShared ? " (shares an identical loaded program)" : "");
+        return entry.m_pProgram;
     }
 
 }  // namespace gx2

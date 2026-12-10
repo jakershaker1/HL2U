@@ -10,6 +10,7 @@
 #include "gx2_texture.h"
 #include "gx2_stats.h"   // HL2U: debug overlay counters
 #include "gx2_frame.h"   // HL2U: PipeFree / PipeGuardWrite (hl2u_gpu_pipeline)
+#include "gx2_stateshadow.h"   // HL2U (perf): invalidated wherever this file sets state
 #include <gx2/clear.h>
 #include <gx2/context.h>
 #include <gx2/draw.h>
@@ -457,6 +458,7 @@ namespace gx2
         {
             GX2SetContextState(pContext);
         }
+        StateShadowInvalidate();    // HL2U (perf)
     }
 
     void CGX2Framebuffer::Clear(bool bColor, bool bDepth, bool bStencil)
@@ -621,6 +623,7 @@ namespace gx2
     void CGX2Framebuffer::SetInternalDrawState(bool bColor, bool bAlpha, bool bDepth,
                                                bool bStencil, uint8_t nStencilRef)
     {
+        StateShadowInvalidate();    // HL2U (perf): the registers below bypass the shadow
         GX2DepthStencilControlReg ds;
         GX2InitDepthStencilControlReg(
             &ds,
@@ -747,6 +750,7 @@ namespace gx2
         SetInternalDrawState(bColor, bAlpha, bDepth, bStencil, nStencil);
         m_pClearProgram->Apply();
         GX2SetAttribBuffer(0, 4 * sizeof(ClearVertex_t), sizeof(ClearVertex_t), pVerts);
+        g_StateShadow.m_pAttribBuffer = NULL;   // HL2U (perf)
         CountDraw(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4);
         GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4, 0, 1);
         GpuDebugAfterDraw("clear-rect", GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4);
@@ -868,6 +872,7 @@ namespace gx2
         GX2SetPixelTexture(&m_BlitTexture, 0);
         GX2SetPixelSampler(bOneToOne ? &m_PointSampler : &m_LinearSampler, 0);
         GX2SetAttribBuffer(0, 4 * sizeof(BlitVertex_t), sizeof(BlitVertex_t), pVerts);
+        g_StateShadow.m_pAttribBuffer = NULL;   // HL2U (perf)
         CountDraw(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4);
         GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4, 0, 1);
         GpuDebugAfterDraw("blit", GX2_PRIMITIVE_MODE_TRIANGLE_STRIP, 4);
@@ -909,6 +914,7 @@ namespace gx2
         }
 
         WHBGfxBeginRenderTV();
+        StateShadowInvalidate();    // HL2U (perf): the TV context state was restored
         m_bInFrame = true;
         ApplyTargetState();
     }

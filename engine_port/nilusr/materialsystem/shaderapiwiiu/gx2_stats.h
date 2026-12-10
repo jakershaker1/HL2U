@@ -22,6 +22,15 @@ namespace gx2
         uint32_t m_nPrims;          // primitives those calls assemble
         uint32_t m_nTextureBytes;   // live surface bytes, textures and RTs
         uint32_t m_nRenderTargetBytes;  // of which: render targets
+        // HL2U (perf): GX2 state traffic, for the perf line's "gx" field
+        // (tools/bench/README.md). Counted where the call is issued, so a
+        // call a filter skips is not counted.
+        uint32_t m_nShaderSets;     // GX2SetFetchShader/VertexShader/PixelShader
+        uint32_t m_nSnapApplies;    // ShadowState_t::Apply calls (snapshot changes)
+        uint32_t m_nStateRegs;      // GX2Set*Reg calls those applies issued
+        uint32_t m_nUniformUploads; // GX2Set{Vertex,Pixel}UniformReg runs
+        uint32_t m_nTexBinds;       // GX2SetPixelTexture + GX2SetPixelSampler
+        uint32_t m_nAttribSets;     // GX2SetAttribBuffer from CGX2Mesh::RenderPass
     };
 
     extern Stats_t g_Stats;

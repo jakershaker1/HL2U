@@ -96,6 +96,8 @@ run time by the word `engine` in `hl2u_map.txt`) and the port's own
 | `WIIU_BUILD` | OFF | Wii U build settings. Required (`-DWIIU_BUILD=ON`); the compiler flags below are conditional on it |
 | `HL2U_USE_VENDORED_NILUSR` | ON | Use `engine_port/nilusr` |
 | `HL2U_FULL_ENGINE` | OFF | **Only** adds the `hl2u_linkprobe` measurement target and `nilusr_soundsystem` on top of what `hl2u` already links (`engine_port/CMakeLists.txt`, comment above the option). It does *not* switch the real engine on: `hl2u` links the engine in every configuration since ENGINE_BRINGUP §9.13. You do not need it to run the engine path |
+| `HL2U_HW_RELEASE` | OFF | The real-hardware image: forces `HL2U_CEMU_WORKAROUNDS` OFF for this configure (none of the Cemu codegen flags below) and compiles with `HL2U_GPU_DEBUG=0` (the GPU debug kit's per-draw hooks, the startup GPU self-test and its readback probe shaders compiled out, `gx2_gpudebug.h`). Use a separate build directory - "Hardware build profile" below |
+| `HL2U_CEMU_WORKAROUNDS` | ON | The Cemu codegen workarounds in the next table. OFF for hardware; `HL2U_HW_RELEASE` implies OFF |
 
 `HL2U_RENDER_HEIGHT` (default 720) is not a CMake option: it is a
 preprocessor define read by `include/platform_wiiu.h` (override with
@@ -120,6 +122,43 @@ around a Cemu emulator fault; real hardware does not need them.
 Changing either of the first two rows needs a **full rebuild**: they alter code
 generation in every object, and the engine path fails at the player's spawn
 under Cemu's default recompiler without the first (ENGINE_BRINGUP §9.15).
+
+### Hardware build profile (`build_hw`)
+
+The default `build/` is the **Cemu** image: it carries the codegen workarounds
+above (without them the engine path crashes at the player's spawn under Cemu's
+recompiler) and the GPU debug kit. Neither is needed on the console, and both
+cost CPU time there. For hardware runs - and for any measurement meant to say
+something about the console's frame time - build a second tree:
+
+```bash
+mkdir -p build_hw && cd build_hw
+cmake .. -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/WiiU.cmake -DWIIU_BUILD=ON -DHL2U_HW_RELEASE=ON
+cmake --build . -j8
+```
+
+From plain Windows:
+`"/c/devkitPro/msys2/usr/bin/bash.exe" -lc 'cd <repo>/build_hw && cmake --build . -j8'`
+after the configure above. If CMake reports "Could NOT find Python3", pass
+the interpreter `build/` uses: `-DPython3_EXECUTABLE=/c/Python314/python.exe`
+(see `Python3_EXECUTABLE` in `build/CMakeCache.txt`). The option writes
+`HL2U_CEMU_WORKAROUNDS=OFF` into that tree's cache; keep the tree for hardware
+builds only rather than switching it back. The configure prints
+`HL2U: hardware release profile (no Cemu workarounds, HL2U_GPU_DEBUG=0)`.
+Output is `build_hw/engine_port/hl2u.{rpx,wuhb}` as usual; deploy it as in
+[HARDWARE_TEST.md](HARDWARE_TEST.md). A from-scratch build of this tree is a
+full rebuild (every object's code generation differs) and needs about 4 GB of
+disk, like `build/`.
+
+What it does **not** change: `-Wl,--wrap=realloc` stays (correct on hardware,
+costs one copy per moving realloc), `-fno-strict-aliasing` and the other
+correctness flags stay, and so do the always-on logs (`hl2u_perflog`, the
+debug kit's watchdog and remote console - those are run-time switches).
+
+**It cannot be smoke-tested on Cemu's recompiler**: dropping the workarounds
+brings back exactly the code shapes Cemu miscompiles (CEMU_RECOMPILER_CR_BUG.md).
+Check it under Cemu's interpreter (`--force-interpreter`, TESTING.md section 4;
+slow, about 50 s to the first map frame) or on the console.
 
 ## Shaders
 

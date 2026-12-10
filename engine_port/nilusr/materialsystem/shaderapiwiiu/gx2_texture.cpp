@@ -176,6 +176,7 @@ namespace gx2
         m_nTextureCount = 0;
         m_nRenderTargetBytes = 0;
         g_Stats.m_nRenderTargetBytes = 0;
+        ++m_nStateEpoch;   // HL2U (perf)
     }
 
     uint32_t SurfaceLevelSize(const GX2Texture* pTexture)
@@ -638,6 +639,7 @@ namespace gx2
         m_NextFreeSlot[nSlot] = m_nFirstFreeSlot;
         m_nFirstFreeSlot = nSlot;
         --m_nTextureCount;
+        ++m_nStateEpoch;   // HL2U (perf)
         return true;
     }
 
@@ -1039,6 +1041,7 @@ namespace gx2
         }
 
         pHandle->m_pTexture->compMap = nCompMap;
+        ++m_nStateEpoch;   // HL2U (perf)
 
         // The descriptor the texture unit reads is built from the surface, so
         // changing a selector means rebuilding it.
@@ -1070,6 +1073,7 @@ namespace gx2
         result.m_pColorBuffer = pColorBuffer;
         result.m_pDepthBuffer = pDepthBuffer;
         m_Textures[nSlot] = result;
+        ++m_nStateEpoch;   // HL2U (perf)
         m_nFirstFreeSlot = m_NextFreeSlot[nSlot];
         m_NextFreeSlot[nSlot] = -1;
         ++m_nTextureCount;

@@ -9,6 +9,7 @@
 #include "gx2_trace.h"
 #include "gx2_stats.h"   // HL2U: debug overlay counters
 #include "gx2_frame.h"   // HL2U: PipeFree / PipeGuardWrite (hl2u_gpu_pipeline)
+#include "gx2_stateshadow.h"   // HL2U (perf): attribute buffer filter
 #include "materialsystem_global.h"      // ShaderUtil()
 #include "shaderapi/ishaderutil.h"      // IShaderUtil::OnDrawMesh
 #include <gx2/draw.h>
@@ -1072,10 +1073,23 @@ namespace gx2
             m_pDrawIndexOwner->m_nIndexUseSerial = PipeSerial();
         }
 
-        GX2SetAttribBuffer(0,
-                           m_nDrawVertexCount * GX2_VERTEX_STRIDE,
-                           GX2_VERTEX_STRIDE,
-                           m_pDrawVertices);
+        // HL2U (perf): not re-issued when buffer 0 already points at this
+        // region (a static mesh drawn as several primitive lists, or several
+        // passes of one draw). The register holds only address, size and
+        // stride; the CPU-cache flush for the data is Unlock's, separate.
+        {
+            StateShadow_t& sh = g_StateShadow;
+            const uint32_t nSize = m_nDrawVertexCount * GX2_VERTEX_STRIDE;
+            if (!sh.m_bEnabled || sh.m_pAttribBuffer != m_pDrawVertices ||
+                sh.m_nAttribSize != nSize || sh.m_nAttribStride != GX2_VERTEX_STRIDE)
+            {
+                GX2SetAttribBuffer(0, nSize, GX2_VERTEX_STRIDE, m_pDrawVertices);
+                sh.m_pAttribBuffer = m_pDrawVertices;
+                sh.m_nAttribSize = nSize;
+                sh.m_nAttribStride = GX2_VERTEX_STRIDE;
+                ++g_Stats.m_nAttribSets;
+            }
+        }
 
         const uint16_t* pIndices = m_pDrawIndices + m_nDrawFirstIndex;
 
