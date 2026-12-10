@@ -158,7 +158,10 @@ debug kit's watchdog and remote console - those are run-time switches).
 **It cannot be smoke-tested on Cemu's recompiler**: dropping the workarounds
 brings back exactly the code shapes Cemu miscompiles (CEMU_RECOMPILER_CR_BUG.md).
 Check it under Cemu's interpreter (`--force-interpreter`, TESTING.md section 4;
-slow, about 50 s to the first map frame) or on the console.
+slow, about 50 s to the first map frame; put `nowatchdog` in `hl2u_map.txt`,
+or the debug kit's 10 s watchdog calls the slow load a hang) or on the console.
+Checked that way on 2026-12-10: hl2u_testmap's first eleven bays under the
+interpreter, no crash, pictures as the Cemu image's.
 
 ## Shaders
 
