@@ -203,6 +203,10 @@ namespace gx2
         bool m_bInternalDrawTried;
         uint8_t* m_pVertexRing;
         uint32_t m_nVertexRingOffset;
+        // HL2U: frame serial each ring slot was last written in, so a wrap
+        // onto a slot the previous frame may still read waits for it when
+        // hl2u_gpu_pipeline is 1 (gx2_frame.h).
+        uint32_t* m_pRingUseSerial;
         GX2Sampler m_PointSampler;
         GX2Sampler m_LinearSampler;
         GX2Texture m_BlitTexture;

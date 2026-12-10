@@ -3,6 +3,7 @@
 //=============================================================================
 
 #include "gx2_program.h"
+#include "gx2_frame.h"   // HL2U: PipeFree (hl2u_gpu_pipeline)
 #include "gx2_cpuflush.h"
 #include "gx2_shader.h"
 
@@ -171,21 +172,29 @@ namespace gx2
         return true;
     }
 
+    namespace
+    {
+        void FreeVertexShader(void* p) { WHBGfxFreeVertexShader(static_cast<GX2VertexShader*>(p)); }
+        void FreePixelShader(void* p) { WHBGfxFreePixelShader(static_cast<GX2PixelShader*>(p)); }
+    }
+
     void CGX2Program::Destroy()
     {
+        // HL2U: the GPU fetches shader programs from this memory, and a
+        // pipelined previous frame may still be running them (gx2_frame.h).
         if (m_pVertexShader)
         {
-            WHBGfxFreeVertexShader(m_pVertexShader);
+            PipeFreeWith(&FreeVertexShader, m_pVertexShader);
             m_pVertexShader = NULL;
         }
         if (m_pPixelShader)
         {
-            WHBGfxFreePixelShader(m_pPixelShader);
+            PipeFreeWith(&FreePixelShader, m_pPixelShader);
             m_pPixelShader = NULL;
         }
         if (m_pFetchShaderProgram)
         {
-            free(m_pFetchShaderProgram);
+            PipeFree(m_pFetchShaderProgram);
             m_pFetchShaderProgram = NULL;
         }
         memset(&m_FetchShader, 0, sizeof(m_FetchShader));

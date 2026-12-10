@@ -61,11 +61,13 @@ namespace gx2
 
     // Around WHBGfxFinishRender in Present.
     void GpuDebugBeforeSwap();
-    void GpuDebugAfterSwap();
+    // bPipelined: hl2u_gpu_pipeline 1, where the frame is expected to be
+    // still on the GPU after the swap (gx2_frame.h).
+    void GpuDebugAfterSwap(bool bPipelined = false);
 #else
     inline void GpuDebugSetContext(const char*, uint32_t, int, int) {}
     inline void GpuDebugAfterDraw(const char*, uint32_t, uint32_t) {}
     inline void GpuDebugBeforeSwap() {}
-    inline void GpuDebugAfterSwap() {}
+    inline void GpuDebugAfterSwap(bool = false) {}
 #endif
 }

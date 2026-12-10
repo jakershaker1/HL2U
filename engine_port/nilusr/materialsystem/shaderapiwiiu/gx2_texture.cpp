@@ -4,6 +4,7 @@
 
 #include "gx2_texture.h"
 #include "gx2_cpuflush.h"
+#include "gx2_frame.h"   // HL2U: PipeFree / PipeGuardWrite (hl2u_gpu_pipeline)
 #include "gx2_trace.h"
 #include "gx2_stats.h"   // HL2U: debug overlay counters
 #include "gx2_gpudebug.h"
@@ -61,13 +62,13 @@ namespace gx2
             if (pTexture->surface.image)
             {
                 SubBytes(pTexture->surface.imageSize);
-                free(pTexture->surface.image);
+                PipeFree(pTexture->surface.image);   // HL2U: may still be sampled
                 pTexture->surface.image = NULL;
             }
             if (pTexture->surface.mipmaps)
             {
                 SubBytes(pTexture->surface.mipmapSize);
-                free(pTexture->surface.mipmaps);
+                PipeFree(pTexture->surface.mipmaps);  // HL2U: may still be sampled
                 pTexture->surface.mipmaps = NULL;
             }
             free(pTexture);
@@ -801,6 +802,7 @@ namespace gx2
             return;
         }
 
+        PipeGuardWrite(pHandle->m_nGpuUseSerial);   // HL2U: still sampled by the previous frame?
         CopyLevelIntoSurface(pDst, face, pData, nDataSize);
 
         // The GPU does not see the CPU's cache.
@@ -1014,6 +1016,7 @@ namespace gx2
             return;
         }
 
+        PipeGuardWrite(pHandle->m_nGpuUseSerial);   // HL2U: still sampled by the previous frame?
         for (uint32_t y = 0; y < nHeight; ++y)
         {
             memcpy(pImage + (nY + y) * nDstStride + nX * nBytesPerTexel,
@@ -1050,6 +1053,7 @@ namespace gx2
             return;
         }
 
+        pHandle->m_nGpuUseSerial = PipeSerial();   // HL2U
         GX2SetPixelTexture(pHandle->m_pTexture, nSamplerUnit);
     }
 

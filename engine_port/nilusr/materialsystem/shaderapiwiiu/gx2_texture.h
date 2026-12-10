@@ -48,7 +48,14 @@ namespace gx2
         GX2ColorBuffer* m_pColorBuffer;
         GX2DepthBuffer* m_pDepthBuffer;
 
-        TextureHandle() : m_nID(0), m_pTexture(NULL), m_pColorBuffer(NULL), m_pDepthBuffer(NULL) {}
+        // HL2U: the frame serial the texture was last bound in (gx2_frame.h),
+        // so a CPU write into its image can wait for a frame still on the
+        // GPU when hl2u_gpu_pipeline is 1. Mutable: set through the const
+        // handle FindTexture returns.
+        mutable uint32_t m_nGpuUseSerial;
+
+        TextureHandle() : m_nID(0), m_pTexture(NULL), m_pColorBuffer(NULL), m_pDepthBuffer(NULL),
+                          m_nGpuUseSerial(0) {}
         bool IsValid() const { return m_nID != 0 && m_pTexture != NULL; }
         bool IsRenderTarget() const { return m_pColorBuffer != NULL || m_pDepthBuffer != NULL; }
     };

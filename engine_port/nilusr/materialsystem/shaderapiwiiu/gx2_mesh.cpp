@@ -8,6 +8,7 @@
 #include "gx2_internal.h"
 #include "gx2_trace.h"
 #include "gx2_stats.h"   // HL2U: debug overlay counters
+#include "gx2_frame.h"   // HL2U: PipeFree / PipeGuardWrite (hl2u_gpu_pipeline)
 #include "materialsystem_global.h"      // ShaderUtil()
 #include "shaderapi/ishaderutil.h"      // IShaderUtil::OnDrawMesh
 #include <gx2/draw.h>
@@ -84,7 +85,7 @@ namespace gx2
     {
         if (m_pData)
         {
-            free(m_pData);
+            PipeFree(m_pData);   // HL2U: the GPU may still be reading it
             m_pData = NULL;
         }
     }
@@ -110,7 +111,7 @@ namespace gx2
     {
         if (m_pData)
         {
-            free(m_pData);
+            PipeFree(m_pData);   // HL2U: the GPU may still be reading it
             m_pData = NULL;
         }
     }
@@ -145,8 +146,13 @@ namespace gx2
           m_nModifyIndexCount(0),
           m_pDrawVertices(NULL),
           m_pDrawIndices(NULL),
-          m_nDrawVertexCount(0)
+          m_nDrawVertexCount(0),
+          m_nVertexUseSerial(0),
+          m_nIndexUseSerial(0),
+          m_pDrawVertexOwner(NULL),
+          m_pDrawIndexOwner(NULL)
     {
+        memset(m_SliceUseSerial, 0, sizeof(m_SliceUseSerial));
         // A dynamic mesh owns several frames' worth so slices can rotate; a
         // static one is written once and read until it is destroyed.
         const uint32_t nSlices = bIsDynamic ? (uint32_t)DYNAMIC_FRAME_SLICES : 1u;
@@ -209,11 +215,11 @@ namespace gx2
         {
             for (int j = 0; m_pVertexChains && j < m_pVertexChains[i].m_nPages; ++j)
             {
-                free(m_pVertexChains[i].m_Pages[j].m_pData);
+                PipeFree(m_pVertexChains[i].m_Pages[j].m_pData);   // HL2U
             }
             for (int j = 0; m_pIndexChains && j < m_pIndexChains[i].m_nPages; ++j)
             {
-                free(m_pIndexChains[i].m_Pages[j].m_pData);
+                PipeFree(m_pIndexChains[i].m_Pages[j].m_pData);    // HL2U
             }
         }
         delete[] m_pVertexChains;
@@ -524,6 +530,7 @@ namespace gx2
             m_pVertexBuffer = new CGX2VertexBuffer((uint32_t)nVertexCount, m_Format);
             m_nFrameVertexCapacity = (uint32_t)nVertexCount;
             m_nVertexBump = 0;
+            m_nVertexUseSerial = 0;     // HL2U: new memory, never drawn
         }
 
         // A lock of nothing - a static mesh asked for zero vertices, before
@@ -547,10 +554,13 @@ namespace gx2
                     m_pVertexChains[m_nFrameSlice], m_nVertexPage, m_nVertexBump,
                     (uint32_t)nVertexCount, m_nFrameVertexCapacity,
                     GX2_VERTEX_STRIDE, GX2_VERTEX_BUFFER_ALIGNMENT, "vertex"));
+                m_SliceUseSerial[m_nFrameSlice] = PipeSerial();   // HL2U
             }
             else if (m_pVertexBuffer && m_pVertexBuffer->IsValid() &&
                      (uint32_t)nVertexCount <= m_nFrameVertexCapacity)
             {
+                // HL2U: rewriting a static buffer the previous frame drew.
+                PipeGuardWrite(m_nVertexUseSerial);
                 pBase = static_cast<unsigned char*>(m_pVertexBuffer->GetBuffer());
             }
         }
@@ -672,6 +682,7 @@ namespace gx2
             m_pIndexBuffer = new CGX2IndexBuffer((uint32_t)nMaxIndexCount);
             m_nFrameIndexCapacity = (uint32_t)nMaxIndexCount;
             m_nIndexBump = 0;
+            m_nIndexUseSerial = 0;      // HL2U: new memory, never drawn
         }
 
         // As on the vertex side: a lock of nothing succeeds and writes nowhere.
@@ -691,10 +702,13 @@ namespace gx2
                     m_pIndexChains[m_nFrameSlice], m_nIndexPage, m_nIndexBump,
                     (uint32_t)nMaxIndexCount, m_nFrameIndexCapacity * INDEX_PAGE_LOCKS,
                     sizeof(uint16_t), GX2_INDEX_BUFFER_ALIGNMENT, "index"));
+                m_SliceUseSerial[m_nFrameSlice] = PipeSerial();   // HL2U
             }
             else if (m_pIndexBuffer && m_pIndexBuffer->IsValid() &&
                      (uint32_t)nMaxIndexCount <= m_nFrameIndexCapacity)
             {
+                // HL2U: rewriting a static buffer the previous frame drew.
+                PipeGuardWrite(m_nIndexUseSerial);
                 pBase = static_cast<uint16_t*>(m_pIndexBuffer->GetBuffer());
             }
         }
@@ -772,6 +786,7 @@ namespace gx2
         if (!bReadOnly && !m_bIsDynamic && bValid && nIndexCount > 0)
         {
             m_nModifyIndexCount = nIndexCount;
+            PipeGuardWrite(m_nIndexUseSerial);   // HL2U
         }
         BuildIndexDesc(desc, bValid);
     }
@@ -854,10 +869,12 @@ namespace gx2
             if (bValidVerts && nVertexCount > 0)
             {
                 m_nModifyVertexCount = nVertexCount;
+                PipeGuardWrite(m_nVertexUseSerial);   // HL2U
             }
             if (bValidIndices && nIndexCount > 0)
             {
                 m_nModifyIndexCount = nIndexCount;
+                PipeGuardWrite(m_nIndexUseSerial);    // HL2U
             }
         }
 
@@ -908,6 +925,10 @@ namespace gx2
         //
         // An override's vertices or indices are the static mesh's whole
         // buffer, from its first element; the dynamic half is the last lock.
+        // HL2U: whose buffers this draw reads, for the pipelining guard.
+        m_pDrawVertexOwner = m_pVertexOverride ? m_pVertexOverride : this;
+        m_pDrawIndexOwner = m_pIndexOverride ? m_pIndexOverride : this;
+
         if (m_pVertexOverride)
         {
             m_pDrawVertices = static_cast<unsigned char*>(m_pVertexOverride->VertexData());
@@ -1003,6 +1024,26 @@ namespace gx2
         }
 
         m_nFrameSlice = (m_nFrameSlice + 1) % DYNAMIC_FRAME_SLICES;
+
+        // HL2U: the slice about to be refilled was last locked in frame
+        // m_SliceUseSerial. With one BeginFrame per Present that is three
+        // frames back and long retired; if BeginFrame ever runs more often,
+        // PipeGuardWrite waits for a frame still on the GPU (pipelined
+        // only). A slice reused inside the frame being built is the same
+        // with or without pipelining - said once, not changed.
+        PipeGuardWrite(m_SliceUseSerial[m_nFrameSlice]);
+        if (m_SliceUseSerial[m_nFrameSlice] != 0 && m_SliceUseSerial[m_nFrameSlice] == PipeSerial())
+        {
+            static bool s_bLogged = false;
+            if (!s_bLogged)
+            {
+                s_bLogged = true;
+                WHBLogPrintf("HL2U: dynamic mesh: slice %d reused within one frame "
+                             "(more than %d BeginFrames per Present)",
+                             m_nFrameSlice, (int)DYNAMIC_FRAME_SLICES);
+            }
+        }
+
         m_nVertexPage = 0;
         m_nIndexPage = 0;
         m_nVertexBump = 0;
@@ -1021,6 +1062,16 @@ namespace gx2
         // CMeshBuilder wrote - which count from zero within its own lock, or
         // from the first vertex of an override's static mesh - address it
         // directly.
+        // HL2U: these buffers are on the GPU in this frame now.
+        if (m_pDrawVertexOwner)
+        {
+            m_pDrawVertexOwner->m_nVertexUseSerial = PipeSerial();
+        }
+        if (m_pDrawIndexOwner)
+        {
+            m_pDrawIndexOwner->m_nIndexUseSerial = PipeSerial();
+        }
+
         GX2SetAttribBuffer(0,
                            m_nDrawVertexCount * GX2_VERTEX_STRIDE,
                            GX2_VERTEX_STRIDE,

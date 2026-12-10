@@ -1608,3 +1608,98 @@ Two notes that cost time to establish, so they are written down:
    recommended: Valve's where it compiles clean, bespoke behind
    `DEFINE_FALLBACK_SHADER` where it does not (§5.6).
 5. **DRC: blit, black, or off** — recommended blit (§3.4).
+
+---
+
+## 12. CPU/GPU pipelining (`hl2u_gpu_pipeline`, 2026-12-10)
+
+**What it changes.** `Present()` (shaderapiwiiu.cpp) used to end every frame
+with `WHBGfxFinishRender()` + `WHBGfxBeginRender()`. In wut's libwhb those are
+`GX2SwapScanBuffers; GX2Flush; GX2DrawDone; GX2SetTVEnable; GX2SetDRCEnable`
+and then a loop of `GX2GetSwapStatus`/`GX2WaitForVsync` until the swap has
+flipped (at most 10 waits), then `GX2SetContextState(TV)`. The `GX2DrawDone`
+means the CPU idles until the GPU has finished the whole frame, and the GPU
+idles while the CPU builds the next one: frame time = CPU + GPU (+ vsync).
+
+The ConVar `hl2u_gpu_pipeline` (default 0, defined in
+`src/engine/debug_overlay.cpp`, read per Present by `gx2_frame.cpp`) selects:
+
+- **0** - exactly the old calls (`WHBGfxFinishRender`/`WHBGfxBeginRender`).
+  With `hl2u_perflog 0` as well the GX2 call sequence is byte-for-byte the
+  old one; with `hl2u_perflog 1` (default) the only addition is two
+  `GX2Sample{Top,Bottom}GPUCycle` packets per frame writing into a private
+  buffer (tools/bench/README.md).
+- **1** - `gx2::PipeFinishRender` / `gx2::PipeBeginRender` (gx2_frame.cpp):
+  `GX2SwapScanBuffers; GX2Flush;` record `GX2GetLastSubmittedTimeStamp()` as
+  this frame's timestamp; `GX2WaitTimeStamp(previous frame's timestamp)`
+  (instead of `GX2DrawDone`); `GX2SetTVEnable(TRUE); GX2SetDRCEnable(TRUE)`;
+  `GX2SetContextState(WHBGfxGetTVContextState())` - WHB exposes its TV
+  context, so BeginRender's restore is reproduced exactly. WHB's flip-wait
+  loop (same condition `flip >= swap`, same 10-vsync limit) moves to the
+  **entry** of the next `Present` (`gx2::FramePresentEnter`), before anything
+  is copied to a scan buffer: the previous swap has flipped before GX2 copies
+  this frame into the buffer it will show next. Vsync stays forced on
+  (`SyncVSyncState`, unchanged).
+
+So when `Present N` returns, every frame up to N-1 has retired and frame N may
+still be executing while the CPU builds N+1. At most one frame is in flight.
+Switching at run time is safe in both directions: 1 -> 0 goes back to
+`GX2DrawDone`, which retires everything; 0 -> 1 starts with nothing in flight.
+
+**The machinery** (gx2_frame.h): frame serials (`PipeSerial()`, the frame the
+CPU is building); `PipeGuardWrite(serial)` - called before a CPU write into
+memory last used by frame `serial`; waits on that frame's timestamp only if it
+is the one frame that can still be in flight (`PipeSerial() - 1`) and has not
+retired; counted as `gw` in the perf line; `PipeFree` / `PipeFreeWith` - a
+free that, while pipelined, is queued with the current serial and done once
+that frame has retired (`gx2::FrameBegin`, at Present); `df` in the perf line.
+If a free comes more than 100 ms after the last Present (level load or
+shutdown) the queue would hold a whole level's memory, so it does one
+`GX2DrawDone`, drains the queue and frees at once until the next pipelined
+Present - i.e. mode-0 behaviour. A full queue (8192) does the same. With
+`hl2u_gpu_pipeline 0` every guard returns at once and every free is
+immediate, as before.
+
+**Not changed, on purpose:** a CPU write into memory the GPU read *earlier in
+the same frame* (not yet flushed or executed) is the same race with or without
+pipelining; the guards ignore it rather than add a stall mode 0 never had.
+Two places would show it: a dynamic-mesh slice reused within one frame (logged
+once: `HL2U: dynamic mesh: slice N reused within one frame`) and a font glyph
+written into a page drawn earlier in the frame (different texels, harmless).
+
+### Hazard audit
+
+Everything in the engine path that hands the GPU a pointer to CPU-writable
+memory, and what mode 1 does about it. "In flight" = frame N on the GPU while
+the CPU builds N+1. Line numbers as of this commit.
+
+| # | Item | Where | Hazard with one frame in flight | Handling |
+|---|---|---|---|---|
+| 1 | Dynamic mesh slices | gx2_mesh.cpp `CGX2Mesh::BeginFrame` (~1020), `Lock` (~555, ~700) | Slice rotates once per `IShaderAPI::BeginFrame`; 3 slices = frame in flight + frame being built + 1 spare, so a slice is refilled 3 frames after use. Only unsafe if BeginFrame ran more than once per Present | Each slice records the serial of its last lock; `BeginFrame` calls `PipeGuardWrite` on the slice it re-enters (a no-op in steady state). Same-frame reuse logged once (pre-existing, unchanged) |
+| 2 | Static mesh re-lock / modify | gx2_mesh.cpp `Lock` vertex 563, index 711; `ModifyBegin` 789; `ModifyBeginEx` 872/877 | CPU rewrites a static VB/IB the previous frame drew | `RenderPass` (1068/1072) stamps the vertex/index owner (incl. a static mesh borrowed through `SetOverrides`) with the serial; the write paths call `PipeGuardWrite` |
+| 3 | Static mesh grow (realloc in `Lock`) | gx2_mesh.cpp `Lock` (`delete m_pVertexBuffer` / `m_pIndexBuffer`) | Old buffer freed while the previous frame reads it | Buffer destructors use `PipeFree` (88, 114); the new buffer starts with serial 0 |
+| 4 | Mesh destruction (`DestroyStaticMesh`, dynamic mesh teardown) | gx2_mesh.cpp 88, 114, 218, 222 | Freed memory reused by a new allocation while the GPU reads it | `PipeFree` |
+| 5 | Texture upload into an existing texture (`TexImage2D`, `TexImageFromVTF`, procedural regeneration, `UploadTextureLevel` linear path) | gx2_texture.cpp 805 | CPU overwrites texels the previous frame samples (visual only, no crash) | `TextureHandle::m_nGpuUseSerial`, stamped at every bind (shaderapiwiiu.cpp 2984 - also when the bind is skipped as redundant - and gx2_texture.cpp 1056); `PipeGuardWrite` before the copy |
+| 6 | `TexSubImage2D` (font glyphs, partial updates) | gx2_texture.cpp 1019 (`UploadTextureSubRect`) | As 5 | `PipeGuardWrite`. A glyph added to a page drawn last frame waits for that frame (rare) |
+| 7 | `TexLock` / `TexUnlock` (lightmap updates via CPixelWriter) | shaderapiwiiu.cpp 2051 | As 5: dynamic-light lightmap pages are rewritten while the previous frame samples them | `PipeGuardWrite` at the lock. Cost: while dynamic lightmaps change every frame (muzzle flashes), each such lock waits for the previous frame - those frames lose the overlap |
+| 8 | Block-compressed upload (`UploadTiledLevel`) and batch uploads (`FlushBatchUpload`) | gx2_texture.cpp 856, 952 | Staging memory read by `GX2CopySurface` | Already `GX2DrawDone` before freeing the staging; the destination is written by the GPU in stream order. Unchanged |
+| 9 | Texture / render target destruction | gx2_texture.cpp `DestroyTexture` 65, 71 | Image/mip memory freed while sampled or rendered to | `PipeFree` on `surface.image` / `surface.mipmaps`. The `GX2Texture`/`GX2ColorBuffer`/`GX2DepthBuffer` structs are freed at once: `GX2Set*Texture/ColorBuffer/DepthBuffer` copy their registers into the command buffer, the GPU never reads the structs |
+| 10 | Internal-draw vertex ring (rect clears, blits, the DRC mirror blit) | gx2_framebuffer.cpp `AllocInternalVertices` 606 | 1024 slots reused round-robin regardless of frames: unsafe only beyond 1024 internal draws per two frames | Per-slot serial + `PipeGuardWrite` on reuse |
+| 11 | Framebuffer re-init (`SetMode` -> `CGX2Framebuffer::Shutdown`) | gx2_framebuffer.cpp 242, 251 | Ring and owned back-depth image freed while the previous frame uses them | `PipeFree`; the clear/blit programs go through item 12 |
+| 12 | Shader programs (`CGX2Program::Destroy`: WHB vertex/pixel shaders, fetch shader) | gx2_program.cpp 187, 192, 197 | GPU fetches program code from this memory | `PipeFreeWith(WHBGfxFree*Shader)` / `PipeFree`. (The program cache only destroys at shutdown.) |
+| 13 | Shader blobs (`CGX2ShaderManager`) | gx2_shader.cpp | None: the copied D3D/GFD blob is never given to the GPU | Unchanged |
+| 14 | Shader constants | `GX2Set{Vertex,Pixel}UniformReg` | None: values are copied into the command buffer | Unchanged |
+| 15 | `m_BlitTexture`, samplers, render-state structs reused per draw | gx2_framebuffer.cpp `Blit`, gx2_sampler.cpp | None: register copies | Unchanged |
+| 16 | Render-target copies (`CopyRenderTargetToTexture[Ex]`, `CopyTextureToRenderTargetEx`) | shaderapiwiiu.cpp ~3110-3200 | None on the CPU side: `GX2CopySurface` / internal blit, GPU-ordered | Unchanged |
+| 17 | CPU readbacks: screenshots (`wiiu::onFrameComplete`), GPU self-tests | platform/wiiu/screenshot_wiiu.cpp 133; shaderapiwiiu.cpp self-test (`GX2DrawDone`) | Must see a finished frame | Already `GX2DrawDone` + `DCInvalidateRange` - which also waits for the frame in flight. Unchanged |
+| 18 | Scan-buffer copies (TV in `CGX2Framebuffer::EndFrame`, DRC in `Present`) | shaderapiwiiu.cpp `Present` | Copying into the scan buffer that is still being shown | The flip wait runs at `Present` entry, before both copies (see above) |
+| 19 | GPU debug hooks | gx2_gpudebug.cpp `GpuDebugAfterSwap` | Its "done" check assumed `GX2DrawDone` | Skipped when pipelined (`GpuDebugAfterSwap(true)`); per-draw checks (first 90 frames, `WaitRetired`) still drain the GPU and stay correct |
+| 20 | Perf timestamps | gx2_frame.cpp | GPU writes behind the CPU's back | One 64-byte line per sample; read 2 frames late after `DCInvalidateRange`; never waited for |
+| 21 | Port's old loop (`main.cpp` debug draw, `platform_wiiu.cpp` `WHBGfxFinishRender`) and `gx2_debugdraw.cpp` | not the engine path | - | Untouched: that path never calls `Present` |
+
+**Not covered / to watch on hardware:** no occlusion queries, Bink video or
+GX2 display lists exist in the engine path today (checked: no `GX2Query*`,
+no video service), so none is audited; anything added later that hands the
+GPU CPU memory needs a guard or `PipeFree`. Mode 1 is verified only under
+Cemu, which models neither the cache non-coherence nor the GPU running
+asynchronously the way Latte does, so a clean Cemu run proves little.

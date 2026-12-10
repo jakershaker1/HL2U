@@ -28,6 +28,7 @@
 #include "tier2/tier2.h"
 #include "tier0/dbg.h"
 #include "tier1/convar.h"
+#include "tier1/strtools.h"     // V_strncpy, V_stricmp (cmdscript @waitload)
 #include "cdll_int.h"
 // Valve's button and axis names (nilusr/inputsystem/key_translation.cpp,
 // compiled into this library): "JOY1", "A_BUTTON", "Z AXIS POS", "X AXIS".
@@ -900,6 +901,15 @@ bool HL2U_LoadPadScript( const char *pszName )
 // A line is held back while the client is not in the game (a level is
 // loading), and issued at the first poll after it is.
 //
+// HL2U (benchmark tour, tools/bench/README.md): a line whose command is
+// "@waitload" is not sent to the engine. When it comes due the script waits
+// for the client to leave the game (the level change a preceding "map" line
+// started) and enter it again, then restarts the clock at zero: the lines
+// after it are timed from the moment the new level is in the game, however
+// long it took to load. Times may start again from 0 after it. If the client
+// has not left the game within 60 s (the level change failed) the clock is
+// restarted anyway, with a warning.
+//
 // The commands go through IVEngineClient::ClientCmd_Unrestricted, i.e. into
 // the engine's own command buffer exactly as if typed at the console. Cheat-
 // protected commands need "sv_cheats 1" first, and that only takes once a map
@@ -911,6 +921,7 @@ namespace
     {
         float m_flTime;
         char  m_szCmd[200];
+        bool  m_bWaitLoad;      // "@waitload" (see above)
     };
 
     const int        kMaxCmdScriptSteps = 256;
@@ -919,10 +930,13 @@ namespace
     int              s_iCmdScriptNext = 0;
     double           s_flCmdScriptStart = -1.0;
     IVEngineClient  *s_pCmdScriptEngine = NULL;
+    int              s_nCmdScriptWaitPhase = 0;    // @waitload: 1 = until out of the game, 2 = until back in
+    double           s_flCmdScriptWaitStart = 0.0;
+    char             s_szCmdScriptWaitLevel[64];   // level name when @waitload began
 
     void RunCmdScript()
     {
-        if ( s_iCmdScriptNext >= s_nCmdScriptSteps )
+        if ( s_iCmdScriptNext >= s_nCmdScriptSteps && s_nCmdScriptWaitPhase == 0 )
             return;
 
         if ( !s_pCmdScriptEngine )
@@ -930,7 +944,59 @@ namespace
             s_pCmdScriptEngine = (IVEngineClient *)CreateInterface(
                 VENGINE_CLIENT_INTERFACE_VERSION, NULL );
         }
-        if ( !s_pCmdScriptEngine || !s_pCmdScriptEngine->IsInGame() )
+        if ( !s_pCmdScriptEngine )
+            return;
+
+        // "@waitload" comes due even while a level is loading (the "map"
+        // line before it may already have taken the client out of the game).
+        if ( s_nCmdScriptWaitPhase == 0 && s_flCmdScriptStart >= 0.0 &&
+             s_iCmdScriptNext < s_nCmdScriptSteps && s_CmdScript[s_iCmdScriptNext].m_bWaitLoad &&
+             s_CmdScript[s_iCmdScriptNext].m_flTime <= (float)( Plat_FloatTime() - s_flCmdScriptStart ) )
+        {
+            ++s_iCmdScriptNext;
+            const bool bInGame = s_pCmdScriptEngine->IsInGame();
+            Msg( "HL2U: cmdscript: %.2f s, line %d of %d: @waitload (%s)\n",
+                 (float)( Plat_FloatTime() - s_flCmdScriptStart ), s_iCmdScriptNext,
+                 s_nCmdScriptSteps, bInGame ? "still in the old level" : "loading" );
+            s_nCmdScriptWaitPhase = bInGame ? 1 : 2;
+            s_flCmdScriptWaitStart = Plat_FloatTime();
+            const char *pszLevel = bInGame ? s_pCmdScriptEngine->GetLevelName() : NULL;
+            V_strncpy( s_szCmdScriptWaitLevel, pszLevel ? pszLevel : "", sizeof( s_szCmdScriptWaitLevel ) );
+            return;
+        }
+
+        // "@waitload": out of the game, then back in, then the clock restarts.
+        // The input poll may not run while a level loads, so a different
+        // level name counts as having been out of the game.
+        if ( s_nCmdScriptWaitPhase == 1 )
+        {
+            const char *pszLevel = s_pCmdScriptEngine->IsInGame() ? s_pCmdScriptEngine->GetLevelName() : NULL;
+            if ( !s_pCmdScriptEngine->IsInGame() ||
+                 ( pszLevel && V_stricmp( pszLevel, s_szCmdScriptWaitLevel ) != 0 ) )
+            {
+                s_nCmdScriptWaitPhase = 2;
+            }
+            else if ( Plat_FloatTime() - s_flCmdScriptWaitStart > 60.0 )
+            {
+                Warning( "HL2U: cmdscript: @waitload - the client never left the game in 60 s "
+                         "(level change failed?), clock restarted anyway\n" );
+                s_nCmdScriptWaitPhase = 0;
+                s_flCmdScriptStart = Plat_FloatTime();
+            }
+            return;
+        }
+        if ( s_nCmdScriptWaitPhase == 2 )
+        {
+            if ( !s_pCmdScriptEngine->IsInGame() )
+                return;
+            s_nCmdScriptWaitPhase = 0;
+            s_flCmdScriptStart = Plat_FloatTime();
+            Msg( "HL2U: cmdscript: level loaded after %.1f s, clock restarted\n",
+                 (float)( s_flCmdScriptStart - s_flCmdScriptWaitStart ) );
+            return;
+        }
+
+        if ( s_iCmdScriptNext >= s_nCmdScriptSteps || !s_pCmdScriptEngine->IsInGame() )
             return;
 
         if ( s_flCmdScriptStart < 0.0 )
@@ -943,7 +1009,7 @@ namespace
         // followed in the same buffer by lines meant for the next map.
         const float flNow = (float)( Plat_FloatTime() - s_flCmdScriptStart );
         const CmdScriptStep_t &step = s_CmdScript[s_iCmdScriptNext];
-        if ( step.m_flTime > flNow )
+        if ( step.m_flTime > flNow || step.m_bWaitLoad )   // @waitload: handled above, next poll
             return;
 
         ++s_iCmdScriptNext;
@@ -1009,7 +1075,8 @@ bool HL2U_LoadCmdScript( const char *pszName )
             ++nBad;
             continue;
         }
-        if ( s_nCmdScriptSteps > 0 && flTime < s_CmdScript[s_nCmdScriptSteps - 1].m_flTime )
+        if ( s_nCmdScriptSteps > 0 && flTime < s_CmdScript[s_nCmdScriptSteps - 1].m_flTime &&
+             !s_CmdScript[s_nCmdScriptSteps - 1].m_bWaitLoad )   // times restart after @waitload
         {
             Warning( "HL2U: cmdscript: %s line %d: time goes backwards, line ignored\n", pszName, nLine );
             ++nBad;
@@ -1017,12 +1084,14 @@ bool HL2U_LoadCmdScript( const char *pszName )
         }
         step.m_flTime = flTime;
         memcpy( step.m_szCmd, psz, nLen + 1 );
+        step.m_bWaitLoad = !strcmp( step.m_szCmd, "@waitload" );
         ++s_nCmdScriptSteps;
     }
     fclose( fp );
 
     s_iCmdScriptNext = 0;
     s_flCmdScriptStart = -1.0;
+    s_nCmdScriptWaitPhase = 0;
     Msg( "HL2U: cmdscript: %s - %d command(s), %d line(s) refused, last at %.2f s\n", szPath,
          s_nCmdScriptSteps, nBad,
          s_nCmdScriptSteps ? s_CmdScript[s_nCmdScriptSteps - 1].m_flTime : 0.0f );

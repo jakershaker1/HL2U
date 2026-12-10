@@ -2315,6 +2315,22 @@ void CFrameTimer::MarkFrame()
 	float fs_cldll = (deltas[FRAME_SEGMENT_CLDLL])*1000.0;
 	float fs_exec = (deltas[FRAME_SEGMENT_CMD_EXECUTE])*1000.0;
 
+	// HL2U: the same split, summed for the perf log (src/engine/debug_overlay.cpp).
+	// The segments are timed every frame whatever host_speeds is, so this
+	// costs seven adds.
+	{
+		extern float g_HL2UHostSegMs[7];
+		extern unsigned int g_nHL2UHostSegFrames;
+		g_HL2UHostSegMs[0] += fs_input;
+		g_HL2UHostSegMs[1] += fs_server;
+		g_HL2UHostSegMs[2] += fs_client;
+		g_HL2UHostSegMs[3] += fs_render;
+		g_HL2UHostSegMs[4] += fs_sound;
+		g_HL2UHostSegMs[5] += fs_cldll;
+		g_HL2UHostSegMs[6] += fs_exec;
+		++g_nHL2UHostSegFrames;
+	}
+
 	ResetDeltas();
 
 	frameTime = host_frametime;

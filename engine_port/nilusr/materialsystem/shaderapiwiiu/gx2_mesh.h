@@ -382,6 +382,17 @@ namespace gx2
         unsigned char* m_pDrawVertices;
         uint16_t* m_pDrawIndices;
         uint32_t m_nDrawVertexCount;
+
+        //--------------------------------------------------------------------
+        // HL2U: CPU/GPU pipelining (gx2_frame.h, docs/RENDERER.md). The frame
+        // serial each buffer was last drawn in, so a CPU write can wait for a
+        // frame still on the GPU (hl2u_gpu_pipeline 1 only).
+        //--------------------------------------------------------------------
+        uint32_t m_nVertexUseSerial;     // static buffers
+        uint32_t m_nIndexUseSerial;
+        uint32_t m_SliceUseSerial[DYNAMIC_FRAME_SLICES];   // dynamic slices: last lock
+        CGX2Mesh* m_pDrawVertexOwner;    // whose buffers the pending Draw() reads
+        CGX2Mesh* m_pDrawIndexOwner;
     };
 
 }  // namespace gx2

@@ -1,0 +1,109 @@
+//=============================================================================
+// gx2_frame.h - frame timing (the perf log) and CPU/GPU pipelining for the
+// engine path's Present (shaderapiwiiu.cpp). docs/RENDERER.md, section
+// "CPU/GPU pipelining", and tools/bench/README.md.
+//
+// Two halves:
+//
+//   wiiu::  - what the engine side reads (src/engine/debug_overlay.cpp): a
+//             2-second window of frame, CPU, wait and GPU times, and the
+//             overlay's short average. Plain types only, so the engine can
+//             include this header without the backend's.
+//
+//   gx2::   - what the backend uses: frame serials, the write guard and the
+//             deferred-free queue that make hl2u_gpu_pipeline 1 safe, and the
+//             Present hooks.
+//
+// ConVars (defined engine-side in debug_overlay.cpp, read here by name):
+//   hl2u_perflog       1 (default) = timing + GPU timestamps + log lines;
+//                      0 = none of it, and no extra GX2 call at all.
+//   hl2u_gpu_pipeline  0 (default) = WHBGfxFinishRender/WHBGfxBeginRender,
+//                      the CPU waits for the GPU every frame (as before);
+//                      1 = the CPU may run one frame ahead of the GPU.
+//=============================================================================
+
+#pragma once
+
+#include <stdint.h>
+
+namespace wiiu
+{
+    // Everything is milliseconds unless named otherwise. A GPU figure with
+    // m_nGpuSamples == 0 means "not available" (no timestamps came back -
+    // Cemu, or hl2u_perflog 0).
+    struct PerfWindow_t
+    {
+        uint32_t m_nFrames;         // in-game frames in the window
+        float m_flSeconds;          // wall time the window covers
+        float m_flFrameAvg, m_flFrameP95, m_flFrameMax;
+        float m_flCpuAvg, m_flCpuMax;
+        float m_flWaitAvg, m_flWaitMax;
+        uint32_t m_nGpuSamples;
+        float m_flGpuAvg, m_flGpuMax;
+        uint32_t m_nDraws, m_nPrims;    // per frame, averaged
+        uint32_t m_nGuardWaits;     // pipeline write-guard stalls in the window
+        uint32_t m_nDeferredFrees;  // frees the pipeline deferred in the window
+        int m_nPipe;                // hl2u_gpu_pipeline at the last frame
+        uint32_t m_nGpuClockHz;     // GX2GetGPUSystemClock()
+        uint32_t m_nGpuClockMeasHz; // timestamp rate measured against OSTime (0 = n/a)
+    };
+
+    // Fills out with the window since the previous call and starts a new one.
+    // False when the window holds no frame.
+    bool getPerfWindow(PerfWindow_t& out);
+
+    // The engine says whether the local client is in a map; frames outside
+    // one (loading, menus) are neither counted nor reported as spikes.
+    void perfSetInGame(bool bInGame);
+
+    // The overlay's figures: averages since the previous call.
+    void perfGetRecent(float* pflCpu, float* pflWait, float* pflGpu, bool* pbGpuValid);
+}
+
+namespace gx2
+{
+    //------------------------------------------------------------------------
+    // Frame serials. Serial N is the frame the CPU is building between
+    // Present N-1 and Present N. With hl2u_gpu_pipeline 1, once Present N
+    // returns every frame up to N-1 has retired on the GPU and frame N may
+    // still be executing while the CPU builds N+1 - so the only frame a CPU
+    // write can race is PipeSerial() - 1.
+    //------------------------------------------------------------------------
+    uint32_t PipeSerial();
+
+    // Call before the CPU writes memory the GPU read in frame nUseSerial
+    // (0 = never used). Waits for that frame to retire if, and only if, it
+    // may still be on the GPU. A no-op unless the last Present was pipelined.
+    // A use in the frame being built (nUseSerial == PipeSerial()) is not
+    // waited for: that ordering is the same with or without pipelining.
+    void PipeGuardWrite(uint32_t nUseSerial);
+
+    // free() for memory the GPU may still read: immediate unless the last
+    // Present was pipelined, otherwise held until the frame being built
+    // retires. PipeFreeWith takes the function that frees it (WHB's shader
+    // frees, for instance).
+    void PipeFree(void* p);
+    void PipeFreeWith(void (*pfnFree)(void*), void* p);
+
+    //------------------------------------------------------------------------
+    // Present hooks, in call order (shaderapiwiiu.cpp, Present).
+    //------------------------------------------------------------------------
+    // First thing in Present: ends the frame's CPU time, decides this frame's
+    // mode, and in mode 1 waits for the previous swap's flip before anything
+    // is copied to a scan buffer.
+    void FramePresentEnter();
+
+    // Just before the swap: bottom-of-pipe GPU timestamp, swap clock start.
+    void FrameBeforeSwap();
+
+    // True when this Present uses the pipelined sequence.
+    bool FramePipelined();
+
+    // Mode 1 replacements for WHBGfxFinishRender / WHBGfxBeginRender.
+    void PipeFinishRender();
+    void PipeBeginRender();
+
+    // Last thing in Present: frame totals, the log, the deferred frees that
+    // have retired, the next frame's top-of-pipe GPU timestamp.
+    void FrameBegin();
+}

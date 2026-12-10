@@ -186,9 +186,12 @@ namespace gx2
         }
     }
 
-    void GpuDebugAfterSwap()
+    void GpuDebugAfterSwap(bool bPipelined)
     {
-        const bool bDrawDone =
+        // HL2U: pipelined, the frame just swapped is allowed to be still
+        // running - only "done" in the sense of the old DrawDone is checked
+        // with hl2u_gpu_pipeline 0.
+        const bool bDrawDone = bPipelined ||
             GX2GetRetiredTimeStamp() >= GX2GetLastSubmittedTimeStamp();
         const bool bVerbose = s_nFrame < kVerboseFrames;
         if (bVerbose || (!bDrawDone && s_nDrawDoneFailures < kMaxDrawDoneFailures))

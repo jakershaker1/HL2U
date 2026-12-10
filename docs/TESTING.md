@@ -407,6 +407,13 @@ issued once when the time is reached.
 - One command is issued per frame, in file order. `#` starts a comment, so
   a command cannot contain one. Times must not go backwards; at most 256
   lines of up to 199 characters.
+- `@waitload` as the command (not sent to the engine): wait until the level
+  change a preceding `map`/`changelevel` line started is complete - the client
+  out of the game (or on a different level) and back in - then restart the
+  clock at 0, so the following lines are timed from the new level whatever
+  the load took; times may start again from 0 after it. Gives up after 60 s
+  in the old level with a warning. Used by the benchmark tour
+  (tools/bench/README.md).
 - Map line: `d1_trainstation_01 engine cmdscript cmd_goto.txt`.
 - Implemented beside `padscript` in `platform/wiiu/inputsystem_wiiu.cpp`
   (`RunCmdScript`, called from `PollInputState`).

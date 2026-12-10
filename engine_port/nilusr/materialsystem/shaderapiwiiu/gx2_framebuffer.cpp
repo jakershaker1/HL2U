@@ -9,6 +9,7 @@
 #include "gx2_program.h"
 #include "gx2_texture.h"
 #include "gx2_stats.h"   // HL2U: debug overlay counters
+#include "gx2_frame.h"   // HL2U: PipeFree / PipeGuardWrite (hl2u_gpu_pipeline)
 #include <gx2/clear.h>
 #include <gx2/context.h>
 #include <gx2/draw.h>
@@ -78,7 +79,8 @@ namespace gx2
           m_pBlitProgram(NULL),
           m_bInternalDrawTried(false),
           m_pVertexRing(NULL),
-          m_nVertexRingOffset(0)
+          m_nVertexRingOffset(0),
+          m_pRingUseSerial(NULL)
     {
         m_ClearColor[0] = 0.0f;
         m_ClearColor[1] = 0.0f;
@@ -237,14 +239,16 @@ namespace gx2
         m_pBlitProgram = NULL;
         if (m_pVertexRing)
         {
-            free(m_pVertexRing);
+            PipeFree(m_pVertexRing);    // HL2U: the GPU may still be reading it
             m_pVertexRing = NULL;
         }
+        delete[] m_pRingUseSerial;
+        m_pRingUseSerial = NULL;
         m_bInternalDrawTried = false;
 
         if (m_pBackDepthOwnedImage)
         {
-            free(m_pBackDepthOwnedImage);
+            PipeFree(m_pBackDepthOwnedImage);   // HL2U: as above
             m_pBackDepthOwnedImage = NULL;
         }
 
@@ -562,6 +566,8 @@ namespace gx2
         m_pVertexRing = static_cast<uint8_t*>(
             memalign(GX2_VERTEX_BUFFER_ALIGNMENT, kRingSlotBytes * kRingSlots));
         m_nVertexRingOffset = 0;
+        delete[] m_pRingUseSerial;
+        m_pRingUseSerial = new uint32_t[kRingSlots]();
 
         if (!bClear || !bBlit || !m_pVertexRing)
         {
@@ -592,6 +598,14 @@ namespace gx2
             return NULL;
         }
         void* p = m_pVertexRing + m_nVertexRingOffset;
+        if (m_pRingUseSerial)
+        {
+            // HL2U: more than kRingSlots internal draws since the previous
+            // frame began would land here on a slot it may still read.
+            uint32_t& nUse = m_pRingUseSerial[m_nVertexRingOffset / kRingSlotBytes];
+            PipeGuardWrite(nUse);
+            nUse = PipeSerial();
+        }
         m_nVertexRingOffset += kRingSlotBytes;
         if (m_nVertexRingOffset >= kRingSlotBytes * kRingSlots)
         {

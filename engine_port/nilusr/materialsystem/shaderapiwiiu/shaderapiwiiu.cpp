@@ -69,6 +69,7 @@ namespace wiiu { void onFrameComplete(); }              // HL2U: debug kit (plat
 #include "tier0/icommandline.h"                         // -hl2u_gputest
 #include <gx2/mem.h>                                    // GX2Invalidate
 #include <whb/gfx.h>                                    // WHBGfxFinishRender, for Present
+#include "gx2_frame.h"                                  // HL2U: frame timing, hl2u_gpu_pipeline
 #include <gx2/registers.h>
 #include <gx2/shaders.h>
 #include <gx2/utils.h>
@@ -679,6 +680,11 @@ public:
     // already closed (docs/ENGINE_BRINGUP.md section 9.23).
     virtual void Present() override
     {
+        // HL2U: frame timing, and with hl2u_gpu_pipeline 1 the wait for the
+        // previous swap's flip that WHBGfxBeginRender used to do after it
+        // (gx2_frame.h; docs/RENDERER.md "CPU/GPU pipelining").
+        gx2::FramePresentEnter();
+
         // GamePad step 2: mirror the TV image onto the DRC. The TV colour buffer
         // is complete here, and the port's own textured-quad Blit (bilinear when
         // stretching) scales 1280x720 into WHBGfx's 854x480 DRC buffer. It has
@@ -728,9 +734,24 @@ public:
         }
 
         gx2::GpuDebugBeforeSwap();
-        WHBGfxFinishRender();
-        gx2::GpuDebugAfterSwap();
-        WHBGfxBeginRender();
+        gx2::FrameBeforeSwap();
+        if (!gx2::FramePipelined())
+        {
+            // hl2u_gpu_pipeline 0: the CPU waits for the GPU (GX2DrawDone in
+            // WHBGfxFinishRender) and for the flip, every frame.
+            WHBGfxFinishRender();
+            gx2::GpuDebugAfterSwap(false);
+            WHBGfxBeginRender();
+        }
+        else
+        {
+            // hl2u_gpu_pipeline 1: the same calls minus the DrawDone, which
+            // becomes a wait for the previous frame (gx2_frame.cpp).
+            gx2::PipeFinishRender();
+            gx2::GpuDebugAfterSwap(true);
+            gx2::PipeBeginRender();
+        }
+        gx2::FrameBegin();
         InvalidateHardwareConstants();
     }
     virtual void SetHardwareGammaRamp(float fGamma, float fGammaTVRangeMin,
@@ -2025,6 +2046,10 @@ public:
                          (size_t)yOffset * nStride +
                          (size_t)xOffset * nBytesPerTexel;
 
+        // HL2U: the caller writes straight into the image (lightmaps): wait
+        // if the previous frame may still be sampling it (gx2_frame.h).
+        gx2::PipeGuardWrite(pHandle->m_nGpuUseSerial);
+
         // The base is already offset to the rectangle, so the caller's
         // Seek( 0, y ) addresses the region rather than the surface.
         writer.SetPixelMemory(fmt, pBase, (int)nStride);
@@ -2954,6 +2979,9 @@ private:
                 continue;
             }
 
+            // HL2U: sampled in this frame (pipelining guard, gx2_frame.h) -
+            // also when the bind itself is skipped as redundant.
+            pHandle->m_nGpuUseSerial = gx2::PipeSerial();
             if (m_pLastBoundTexture[nSampler] != pHandle->m_pTexture)
             {
                 GX2SetPixelTexture(pHandle->m_pTexture, (uint32_t)nSampler);
