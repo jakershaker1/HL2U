@@ -19,6 +19,7 @@ from collections import OrderedDict, defaultdict
 
 HEAD = re.compile(r"HL2U: vprof: (?P<map>\S+) n (?P<n>\d+) \| frame (?P<frame>[\d.]+) "
                   r"scoped (?P<scoped>[\d.]+) unscoped (?P<unscoped>-?[\d.]+) \| groups excl:(?P<groups>.*)$")
+GROUPS2 = re.compile(r"HL2U: vprof groups2: (?P<map>\S+) \|(?P<groups>.*)$")
 GROUP = re.compile(r" (?P<name>.+?) (?P<ms>\d+\.\d\d)(?= |$)")
 NODES = re.compile(r"HL2U: vprof nodes\d: (?P<map>\S+) \(incl/excl ms, calls per frame\):(?P<rest>.*)$")
 NODE = re.compile(r" (?P<name>.+?) (?P<incl>\d+\.\d\d)/(?P<excl>\d+\.\d\d) x(?P<calls>[\d.]+)(?= |$)")
@@ -77,6 +78,12 @@ def main():
                         st.groups[g.group("name")] += float(g.group("ms")) * n
                     continue
                 if not keep:
+                    continue
+                m = GROUPS2.search(line)
+                if m and m.group("map") in maps:
+                    st = maps[m.group("map")]
+                    for g in GROUP.finditer(m.group("groups")):
+                        st.groups[g.group("name")] += float(g.group("ms")) * cur_n
                     continue
                 m = NODES.search(line)
                 if m and m.group("map") in maps:

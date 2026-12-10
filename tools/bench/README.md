@@ -89,7 +89,7 @@ packets per frame - the GX2 call sequence is then exactly the old one.
 
 Where the main thread's CPU time goes, by the engine's own VPROF budget
 scopes. Off by default (`hl2u_vprof 0`); with `hl2u_vprof 1` (and
-`hl2u_perflog 1`) three or four lines follow each perf line:
+`hl2u_perflog 1`) four or five lines follow each perf line:
 
 ```
 HL2U: vprof: d2_coast_01 n 62 | frame 32.10 scoped 27.40 unscoped 4.70 | groups excl: World Rendering 5.20 Client_Animation 3.10 ...
@@ -107,7 +107,8 @@ frames, main thread only.
 - **groups excl** - per budget group (`VPROF_BUDGETGROUP_*` in
   public/tier0/vprof.h, or the string a scope names), the scopes' exclusive
   time: a scope's time minus the time of scopes nested in it, as VPROF's
-  budget panel counts it. Largest first, up to 16, under 0.05 ms left out.
+  budget panel counts it. Largest first; the first 18 on this line, the
+  rest on an `HL2U: vprof groups2: <map> | ...` line; under 0.01 ms left out.
 - **nodes1/nodes2** - the 24 scopes with the most inclusive time:
   `name incl/excl xcalls`. Names are the engine's, cut to their last 44
   characters.

@@ -294,14 +294,29 @@ void HL2U_VProfReport( const char *pszMap )
     char sz[1200];
     int n = snprintf( sz, sizeof( sz ), "HL2U: vprof: %s n %u | frame %.2f scoped %.2f unscoped %.2f | groups excl:",
                       pszMap, nFrames, flWall, flScoped, flWall - flScoped );
-    for ( int g = 0; g < nGroups && g < 16; ++g )
+    // Every group of 0.01 ms or more: the first 18 on this line, the rest on
+    // a "groups2" line (so the small ones are not lost - they add up).
+    int g = 0;
+    for ( ; g < nGroups && g < 18; ++g )
     {
         const float flMs = TicksToMs( s_Groups[g].m_n ) * flPer;
-        if ( flMs < 0.05f )
+        if ( flMs < 0.01f )
             break;
         n += snprintf( sz + n, n < (int)sizeof( sz ) ? sizeof( sz ) - n : 0, " %s %.2f", s_Groups[g].m_psz, flMs );
     }
     Msg( "%s\n", sz );
+    if ( g < nGroups && TicksToMs( s_Groups[g].m_n ) * flPer >= 0.01f )
+    {
+        n = snprintf( sz, sizeof( sz ), "HL2U: vprof groups2: %s |", pszMap );
+        for ( ; g < nGroups; ++g )
+        {
+            const float flMs = TicksToMs( s_Groups[g].m_n ) * flPer;
+            if ( flMs < 0.01f || n > (int)sizeof( sz ) - 64 )
+                break;
+            n += snprintf( sz + n, sizeof( sz ) - n, " %s %.2f", s_Groups[g].m_psz, flMs );
+        }
+        Msg( "%s\n", sz );
+    }
 
     // Nodes: inclusive and exclusive per site, the 24 largest inclusive, in
     // two lines. Sites with the same name (one per module copy of an inline
