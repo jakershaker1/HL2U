@@ -37,6 +37,17 @@
 
 #include "vstdlib/vstdlib.h"
 
+#if defined( __WIIU__ )
+// HL2U: hl2u_vprof's job-thread figures (engine_port/platform/wiiu/
+// vprof_lite_wiiu.cpp): the main thread's own share of a ParallelProcess and
+// its wait for the workers at the join, and each worker's busy time. Only
+// read when g_bHL2UVProf is set (ConVar hl2u_vprof, default 0).
+extern bool g_bHL2UVProf;
+unsigned long long HL2U_VProfTicks();
+void HL2U_VProfAddParallel( const char *pszDescription, unsigned long long nWorkTicks, unsigned long long nJoinTicks, unsigned nItems );
+void HL2U_VProfAddWorkerBusy( unsigned long long nTicks );
+#endif
+
 #ifndef JOBTHREAD_H
 #define JOBTHREAD_H
 
@@ -901,17 +912,37 @@ public:
 				jobs[i]->SetDescription( m_szDescription );
 			}
 
+#if defined( __WIIU__ )
+			// HL2U: hl2u_vprof - this thread's own share, then the join.
+			const bool bHL2UProf = g_bHL2UVProf;
+			const unsigned long long nHL2UT0 = bHL2UProf ? HL2U_VProfTicks() : 0;
+#endif
 			DoExecute();
+#if defined( __WIIU__ )
+			const unsigned long long nHL2UT1 = bHL2UProf ? HL2U_VProfTicks() : 0;
+#endif
 
 			for ( i = 0; i < nJobs; i++ )
 			{
 				jobs[i]->Abort(); // will either abort ones that never got a thread, or noop on ones that did
 				jobs[i]->Release();
 			}
+#if defined( __WIIU__ )
+			if ( bHL2UProf )
+				HL2U_VProfAddParallel( m_szDescription, nHL2UT1 - nHL2UT0, HL2U_VProfTicks() - nHL2UT1, nItems );
+#endif
 		}
 		else
 		{
+#if defined( __WIIU__ )
+			const bool bHL2UProf = g_bHL2UVProf;
+			const unsigned long long nHL2UT0 = bHL2UProf ? HL2U_VProfTicks() : 0;
+#endif
 			DoExecute();
+#if defined( __WIIU__ )
+			if ( bHL2UProf )
+				HL2U_VProfAddParallel( m_szDescription, HL2U_VProfTicks() - nHL2UT0, 0, nItems );
+#endif
 		}
 	}
 

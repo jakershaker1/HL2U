@@ -259,6 +259,10 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/tier0/threadtools.cpp
             nilusr/tier0/tier0_strtools.cpp
             nilusr/tier0/vcrmode_posix.cpp
+            # HL2U: the backend of public/tier0/vprof.h's Wii U budget
+            # scopes (ConVar hl2u_vprof). Port-owned; in tier0 because every
+            # library that has a VPROF_BUDGET references it.
+            platform/wiiu/vprof_lite_wiiu.cpp
         )
         add_library(nilusr_tier0 STATIC ${HL2U_NILUSR_TIER0_SOURCES})
         target_include_directories(nilusr_tier0 PUBLIC

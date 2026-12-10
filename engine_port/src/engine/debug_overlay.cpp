@@ -64,6 +64,17 @@ static ConVar hl2u_state_filter( "hl2u_state_filter", "1", 0,
     "that are already set (gx2_stateshadow.h); 0 = re-issue them at every snapshot/program "
     "change, as before. For hardware A/B; read once per frame", true, 0, true, 1 );
 
+// Main-thread CPU profile by the engine's VPROF budget scopes, plus job-thread
+// joins and worker busy time (platform/wiiu/vprof_lite_wiiu.cpp,
+// tools/bench/README.md "The VPROF log"). Printed with the perf log's 2 s
+// window, so it needs hl2u_perflog 1 too.
+static ConVar hl2u_vprof( "hl2u_vprof", "0", 0,
+    "1 = log 'HL2U: vprof' lines every 2 s in a map: main-thread ms/frame per VPROF budget "
+    "group and per scope, ParallelProcess join waits, job-worker busy time (needs hl2u_perflog 1); "
+    "0 = off (each scope then costs one load and a branch)", true, 0, true, 1 );
+void HL2U_VProfFrame( bool bOn );           // platform/wiiu/vprof_lite_wiiu.cpp
+void HL2U_VProfReport( const char *pszMap );
+
 // host_speeds' per-segment times (engine/host.cpp, CFrameTimer::MarkFrame,
 // "// HL2U:"), summed every frame for the perf log.
 float g_HL2UHostSegMs[7];
@@ -328,6 +339,7 @@ static void HL2U_PerfLog()
     const bool bOn = hl2u_perflog.GetBool();
     const bool bInGame = bOn && engineClient && engineClient->IsInGame();
     wiiu::perfSetInGame( bInGame );
+    HL2U_VProfFrame( bInGame && hl2u_vprof.GetBool() );
     const OSTime tNow = OSGetSystemTime();
     if ( !bInGame )
     {
@@ -401,6 +413,7 @@ static void HL2U_PerfLog()
          w.m_nPipe, w.m_nGuardWaits, w.m_nDeferredFrees, w.m_nFrames,
          w.m_nShaderSets, w.m_nSnapApplies, w.m_nStateRegs, w.m_nUniformUploads, w.m_nTexBinds,
          w.m_nAttribSets, szClock, szQueue );
+    HL2U_VProfReport( szMap[0] ? szMap : "(none)" );
 }
 
 void HL2U_DebugOverlay()

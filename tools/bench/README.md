@@ -10,6 +10,8 @@ A/B-tests the CPU/GPU pipelining switch (`hl2u_gpu_pipeline`, docs/RENDERER.md
 | `bench_short_p0.txt`, `bench_short_p1.txt` | Three maps (d1_trainstation_02, d1_canals_01, d2_coast_01), for a quick check |
 | `make_tours.py` | Writes the four `.txt` files. Edit the map list and timings there |
 | `perf_summary.py` | Reads a log, prints one row per map and the maps under 60 fps |
+| `prof_tour_v0.txt`, `prof_tour_v1.txt` | The 8 maps under 60 fps with pipelining, `hl2u_vprof` 0 / 1 (main-thread CPU profile, and its A/B for the profiler's cost) |
+| `vprof_summary.py` | Reads the `HL2U: vprof` lines of a log, prints per map the ms/frame by budget group, the largest scopes, and the job-thread figures |
 
 ## The perf log
 
@@ -82,6 +84,56 @@ one line: `cpu 18.0  wait 14.0  gpu 13.5 ms  pipe 0`.
 
 `hl2u_perflog 0` turns all of it off, including the two GPU timestamp
 packets per frame - the GX2 call sequence is then exactly the old one.
+
+## The VPROF log (`hl2u_vprof`)
+
+Where the main thread's CPU time goes, by the engine's own VPROF budget
+scopes. Off by default (`hl2u_vprof 0`); with `hl2u_vprof 1` (and
+`hl2u_perflog 1`) three or four lines follow each perf line:
+
+```
+HL2U: vprof: d2_coast_01 n 62 | frame 32.10 scoped 27.40 unscoped 4.70 | groups excl: World Rendering 5.20 Client_Animation 3.10 ...
+HL2U: vprof nodes1: d2_coast_01 (incl/excl ms, calls per frame): CViewRender::Render 20.10/0.40 x1.0 ...
+HL2U: vprof nodes2: d2_coast_01 (incl/excl ms, calls per frame): ...
+HL2U: vprof jobs: d2_coast_01 | pp main work 1.20 join wait 0.80 | worker busy core0 1.10 (6.0 jobs) core2 1.30 (7.0 jobs) core1 0.00 | scopes 900 overflow 0 | C_BaseAnimating::ThreadedBoneSetup 1.00+0.70 x1.0 items 12.0 ...
+```
+
+All figures are ms per frame (or counts per frame) over the window's `n`
+frames, main thread only.
+
+- **frame** - wall time per frame on the main thread; **scoped** - the part
+  spent inside any VPROF budget scope; **unscoped** - the rest (code with no
+  budget scope above it, e.g. the swap and parts of the host frame).
+- **groups excl** - per budget group (`VPROF_BUDGETGROUP_*` in
+  public/tier0/vprof.h, or the string a scope names), the scopes' exclusive
+  time: a scope's time minus the time of scopes nested in it, as VPROF's
+  budget panel counts it. Largest first, up to 16, under 0.05 ms left out.
+- **nodes1/nodes2** - the 24 scopes with the most inclusive time:
+  `name incl/excl xcalls`. Names are the engine's, cut to their last 44
+  characters.
+- **jobs** - `pp main work` / `join wait`: inside `ParallelProcess`
+  (public/vstdlib/jobthread.h, `CParallelProcessor::Run`), the main thread's
+  own share of the items and its wait for the workers at the join (the
+  `Abort()` loop blocks while a worker runs its job); per description after
+  the last `|` as `work+wait xcalls items`. A call with one job or none runs
+  serially on the main thread and counts as work with no wait. `worker busy`:
+  time the job threads (vstdlib/jobthread.cpp; on cores 2 and 0) spent
+  running jobs, by core, and jobs run. `scopes` - scope entries per frame;
+  `overflow` - scopes refused because the stack (96 deep) was full.
+
+How it works: Wii U builds do not define `VPROF_ENABLED` (no CVProfile, no
+budget panels). `public/tier0/vprof.h` ("// HL2U:") instead turns the scopes
+a retail PC build keeps (`VPROF_BUDGET`, `VPROF_BUDGET_FLAGS`, detail-0
+`VPROF_`; detail 1-4 stay compiled out) into calls to
+`engine_port/platform/wiiu/vprof_lite_wiiu.cpp`: a zeroed static site record
+per scope and a stack for exclusive times, timed with `OSGetSystemTime`.
+Scopes entered on other threads are ignored. Off, each scope costs one load
+and one branch and nothing is recorded; no GX2 call changes either way. On,
+the cost is two clock reads and a few stores per scope entry - compare fps of
+`prof_tour_v1` against `prof_tour_v0` for the figure on the console.
+
+Read a log with `python tools/bench/vprof_summary.py hl2u_log.txt` (the SD
+log: the lines are long).
 
 ### GPU clock
 

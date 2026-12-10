@@ -77,6 +77,9 @@
 
 #define VPROF_BUDGET_GROUP_ID_UNACCOUNTED 0
 
+#endif // VPROF_ENABLED
+// HL2U: the budget flags and group names are needed by VPROF lite (below) too.
+#if defined( VPROF_ENABLED ) || ( defined( __WIIU__ ) && !defined( HL2U_NO_VPROF_LITE ) )
 
 // Budgetgroup flags. These are used with VPROF_BUDGET_FLAGS.
 // These control which budget panels the groups show up in.
@@ -139,6 +142,8 @@
 #define VPROF_BUDGETGROUP_ATTRIBUTES				_T("Attributes")
 #define VPROF_BUDGETGROUP_FINDATTRIBUTE				_T("FindAttribute")
 #define VPROF_BUDGETGROUP_FINDATTRIBUTEUNSAFE		_T("FindAttributeUnsafe")
+#endif // HL2U: VPROF_ENABLED || VPROF lite
+#ifdef VPROF_ENABLED
 	
 #ifdef _X360
 // update flags
@@ -218,9 +223,55 @@
 
 #define	VPROF( name )									((void)0)
 #define	VPROF_ASSERT_ACCOUNTED( name )					((void)0)
+#if defined( __WIIU__ ) && !defined( HL2U_NO_VPROF_LITE )
+// HL2U: "VPROF lite" - the engine's own budget scopes (VPROF_BUDGET,
+// VPROF_BUDGET_FLAGS and detail-0 VPROF_, the ones a retail PC build with
+// VPROF_LEVEL 0 keeps) feed a small main-thread-only profiler instead of
+// compiling to nothing: engine_port/platform/wiiu/vprof_lite_wiiu.cpp,
+// switched by the ConVar hl2u_vprof (default 0; tools/bench/README.md).
+// Off, a scope costs one load and a branch; the site record is a zeroed
+// function-local static (no guard). Full VPROF (VPROF_ENABLED: CVProfile,
+// tier0/vprof.cpp, the vgui budget panels) is not built for Wii U. Detail
+// levels 1-4 stay compiled out, as in a stock build.
+struct HL2UVProfSite_t
+{
+	const char *m_pszName;		// first name seen at this site
+	const char *m_pszGroup;		// budget group (a string, as VPROF uses it)
+	unsigned long long m_nInclTicks;	// time inside the scope, this window
+	unsigned long long m_nExclTicks;	// minus time in nested scopes
+	unsigned int m_nCalls;
+	int m_nIndex;				// 1 + position in the site table, 0 = not registered
+};
+extern bool g_bHL2UVProf;
+HL2UVProfSite_t *HL2U_VProfEnter( HL2UVProfSite_t *pSite, const char *pszName, const char *pszGroup );
+void HL2U_VProfExit();
+class CHL2UVProfScope
+{
+public:
+	explicit CHL2UVProfScope( HL2UVProfSite_t *pSite ) : m_pSite( pSite ) {}
+	~CHL2UVProfScope() { if ( m_pSite ) HL2U_VProfExit(); }
+private:
+	HL2UVProfSite_t *m_pSite;
+};
+#define HL2U_VPROF_CAT_( a, b )		a##b
+#define HL2U_VPROF_CAT( a, b )		HL2U_VPROF_CAT_( a, b )
+#define HL2U_VPROF_SCOPE( name, group ) \
+	static HL2UVProfSite_t HL2U_VPROF_CAT( HL2UVProfSite_, __LINE__ ); \
+	CHL2UVProfScope HL2U_VPROF_CAT( HL2UVProfScope_, __LINE__ )( g_bHL2UVProf ? \
+		HL2U_VProfEnter( &HL2U_VPROF_CAT( HL2UVProfSite_, __LINE__ ), ( name ), ( group ) ) : (HL2UVProfSite_t *)0 )
+#define HL2U_VPROF_D0( name, group )	HL2U_VPROF_SCOPE( name, group )
+#define HL2U_VPROF_D1( name, group )	((void)0)
+#define HL2U_VPROF_D2( name, group )	((void)0)
+#define HL2U_VPROF_D3( name, group )	((void)0)
+#define HL2U_VPROF_D4( name, group )	((void)0)
+#define	VPROF_( name, detail, group, bAssertAccounted, budgetFlags )	HL2U_VPROF_D##detail( name, group )
+#define VPROF_BUDGET( name, group )						HL2U_VPROF_SCOPE( name, group )
+#define VPROF_BUDGET_FLAGS( name, group, flags )		HL2U_VPROF_SCOPE( name, group )
+#else
 #define	VPROF_( name, detail, group, bAssertAccounted, budgetFlags )	((void)0)
 #define VPROF_BUDGET( name, group )						((void)0)
 #define VPROF_BUDGET_FLAGS( name, group, flags )		((void)0)
+#endif
 
 #define VPROF_SCOPE_BEGIN( tag )	do {
 #define VPROF_SCOPE_END()			} while (0)

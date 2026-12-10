@@ -499,6 +499,16 @@ private:
 						m_pOwner->m_nIdleThreads--;
 						bTookJob = true;
 					}
+#ifdef __WIIU__
+					// HL2U: hl2u_vprof - this worker's busy time.
+					if ( g_bHL2UVProf )
+					{
+						const unsigned long long nT0 = HL2U_VProfTicks();
+						ServiceJobAndRelease( pJob, m_iThread );
+						HL2U_VProfAddWorkerBusy( HL2U_VProfTicks() - nT0 );
+					}
+					else
+#endif
 					ServiceJobAndRelease( pJob, m_iThread );
 					m_pOwner->m_nJobs--;
 				} while ( !PeekCall() );
