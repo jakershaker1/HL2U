@@ -643,6 +643,9 @@ void C_ClientRagdoll::Release( void )
 // was last time they setup their bones to determine if they need to re-setup their bones.
 static unsigned long	g_iModelBoneCounter = 0;
 CUtlVector<C_BaseAnimating *> g_PreviousBoneSetups;
+#ifdef __WIIU__
+static CThreadMutex g_PreviousBoneSetupsMutex;	// HL2U: see C_BaseAnimating::SetupBones
+#endif
 static unsigned long	g_iPreviousBoneCounter = (unsigned)-1;
 
 class C_BaseAnimatingGameSystem : public CAutoGameSystem
@@ -2806,9 +2809,32 @@ bool C_BaseAnimating::SetupBones( matrix3x4_t *pBoneToWorldOut, int nMaxBones, i
 	int nBoneCount = m_CachedBoneData.Count();
 	if ( g_bDoThreadedBoneSetup && !g_bInThreadedBoneSetup && ( nBoneCount >= 16 ) && !GetMoveParent() && m_iMostRecentBoneSetupRequest != g_iPreviousBoneCounter )
 	{
-		m_iMostRecentBoneSetupRequest = g_iPreviousBoneCounter;
-		Assert( g_PreviousBoneSetups.Find( this ) == -1 );
-		g_PreviousBoneSetups.AddToTail( this );
+#ifdef __WIIU__
+		// HL2U: with r_threaded_renderables 1 (the Wii U default,
+		// viewrender.cpp) the "BoneSetupNpcsLast" ParallelProcess runs this
+		// on the CmpJob workers too, outside ThreadedBoneSetup - so several
+		// threads append here at once. Unlocked, two of them growing the
+		// vector at the same time realloc/free its buffer twice: heap
+		// corruption, seen as a DSI in _free_r on core 2 and as
+		// ThreadedBoneSetup calling through a garbage entity pointer, in the
+		// first frames of a map with many animating entities (d1_town_01).
+		// Valve never ran both convars on (both default 0 off the Wii U).
+		AUTO_LOCK( g_PreviousBoneSetupsMutex );
+		if ( m_iMostRecentBoneSetupRequest != g_iPreviousBoneCounter )
+#endif
+		{
+			m_iMostRecentBoneSetupRequest = g_iPreviousBoneCounter;
+			Assert( g_PreviousBoneSetups.Find( this ) == -1 );
+			g_PreviousBoneSetups.AddToTail( this );
+#ifdef __WIIU__
+			static bool s_bLoggedWorker = false;
+			if ( !s_bLoggedWorker && !ThreadInMainThread() )
+			{
+				s_bLoggedWorker = true;
+				Msg( "HL2U: bone setup: first append to the threaded-bone-setup list from a worker thread (serialised)\n" );
+			}
+#endif
+		}
 	}
 
 	// Keep track of everthing asked for over the entire frame
