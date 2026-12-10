@@ -436,20 +436,66 @@ extern "C" void HL2U_EngineQuitToSystemMenu( void )
     HL2U_ExitToSystemMenu( "quit" );
 }
 
+//-----------------------------------------------------------------------------
+// HL2U: HOME with mat_queue_mode 2. The release callbacks run inside the
+// main thread's ProcUI pump, between main-thread frames - but the MatQueue
+// thread may still be playing the previous frame into GX2, and WHBGfx's own
+// release callback frees the TV/DRC buffers that frame draws into. So the
+// release hook takes the material system's lock first: CMaterialSystem::
+// Lock waits for the queued frame to finish and moves the device to this
+// thread (ThreadRelease), and nothing renders while the app is in the
+// background; the acquire hook gives it back. This relies on ProcUI calling
+// release callbacks in descending priority (ours is 200, WHBGfx's 100;
+// platform_wiiu.cpp RegisterProcCallbacks). Mode 0: just the audio, as
+// before.
+//-----------------------------------------------------------------------------
+static MaterialLock_t s_hForegroundLock = NULL;
+static bool s_bForegroundLocked = false;
+
+static void HL2U_ForegroundRelease( void )
+{
+    S_BlockSound();
+    if ( materials && !s_bForegroundLocked && materials->GetThreadMode() != MATERIAL_SINGLE_THREADED )
+    {
+        s_hForegroundLock = materials->Lock();
+        s_bForegroundLocked = true;
+        HL2U_LogPrintf( "HL2U: procui: material system locked for the background (queued mode)\n" );
+    }
+}
+
+static void HL2U_ForegroundAcquire( void )
+{
+    if ( s_bForegroundLocked )
+    {
+        s_bForegroundLocked = false;
+        materials->Unlock( s_hForegroundLock );
+        s_hForegroundLock = NULL;
+        HL2U_LogPrintf( "HL2U: procui: material system unlocked\n" );
+    }
+    S_UnblockSound();
+}
+
 int HL2U_RunEngine( bool bParkAfterHostInit, const char *pszMap )
 {
     g_bParkAfterHostInit = bParkAfterHostInit;
-    wiiu::setForegroundHooks( S_BlockSound, S_UnblockSound, S_BlockSound );
-    // The material system on one thread. With more than one core the engine
-    // asks for MATERIAL_QUEUED_THREADED once a map is active, and the GX2
-    // backend cannot serve that yet: a queued mesh builds its vertices in
-    // memory described by IShaderAPI::ComputeVertexDescription, which is an
-    // empty stub in shaderapiwiiu (a CMeshBuilder then writes through null
-    // pointers - the first particle batch did, seven frames into the map),
-    // and the queue is played back on a pool thread while the GX2 context
-    // belongs to this one. mat_queue_mode >= 0 overrides the engine's choice
-    // (CMaterialSystem::EndFrame). docs/ENGINE_BRINGUP.md section 9.16.
-    CommandLine()->AppendParm( "+mat_queue_mode", "0" );
+    wiiu::setForegroundHooks( HL2U_ForegroundRelease, HL2U_ForegroundAcquire, S_BlockSound );
+    // The material system's thread mode. mat_queue_mode >= 0 overrides the
+    // engine's own choice (CMaterialSystem::EndFrame), which with more than
+    // one core is MATERIAL_QUEUED_THREADED once a map is active.
+    //
+    // Default: 0, one thread, as every release so far. The word "qms" in
+    // hl2u_map.txt (main.cpp, "-hl2u_qms") sets 2 instead: the queue is
+    // played back on the MatQueue thread, which runs on core 1 beside this
+    // one because GX2 belongs to the core that called GX2Init; the backend
+    // tracks which thread owns the device (shaderapiwiiu gx2_thread.h).
+    // Opt-in until it has been run on hardware. "mat_queue_mode 0" / "2"
+    // switch at run time either way. (The old reason for forcing 0 - an
+    // empty ComputeVertexDescription - is gone: it is implemented.)
+    // docs/RENDERER.md "Queued material system", ENGINE_BRINGUP section 9.16.
+    const bool bQueued = CommandLine()->FindParm( "-hl2u_qms" ) != 0;
+    CommandLine()->AppendParm( "+mat_queue_mode", bQueued ? "2" : "0" );
+    Msg( "HL2U: engine: mat_queue_mode %d (%s)\n", bQueued ? 2 : 0,
+         bQueued ? "hl2u_map.txt 'qms'" : "default; 'qms' in hl2u_map.txt for 2" );
     // The pad is the only input there is. "joystick" is an archived cvar that
     // defaults to 0 on the PC; with it off CInput never reads the sticks and
     // never executes 360controller.cfg (in_joystick.cpp).

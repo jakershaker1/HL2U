@@ -32,12 +32,45 @@ public:
 		MEM_ALLOC_CREDIT_( "CMatCallQueue.m_Allocator" );
 #ifdef SWDS
 		m_Allocator.Init( 2*1024, 0, 0, 16 );
+#elif defined( __WIIU__ )
+		// HL2U: nothing here. CMemoryStack has no reserve/commit off Win32
+		// (tier1/memstack.cpp allocates the whole size at Init), and this
+		// queue only exists inside the two CMatQueuedRenderContexts, which
+		// are only used in mat_queue_mode 2. AllocateMemory() is called on
+		// the first switch into a queued mode (CMaterialSystem::EndFrame).
 #else
 		m_Allocator.Init( IsX360() ? 2*1024*1024 : 8*1024*1024, 64*1024, 256*1024, 16 );
 #endif
 		m_FunctorFactory.SetAllocator( &m_Allocator );
 		m_pHead = m_pTail = NULL;
 	}
+
+#if defined( __WIIU__ )
+	// HL2U: the lazily allocated queue memory (see the constructor).
+	bool AllocateMemory( unsigned nBytes )
+	{
+		if ( m_Allocator.GetBase() )
+			return true;
+		MEM_ALLOC_CREDIT_( "CMatCallQueue.m_Allocator" );
+		return m_Allocator.Init( nBytes, 64*1024, 256*1024, 16 );
+	}
+
+	void FreeMemory()
+	{
+		Assert( !m_pHead );
+		m_Allocator.Term();
+	}
+
+	bool HasMemory()
+	{
+		return m_Allocator.GetBase() != NULL;
+	}
+
+	size_t GetMemorySize()
+	{
+		return m_Allocator.GetBase() ? (size_t)m_Allocator.GetMaxSize() : 0;
+	}
+#endif
 
 	size_t GetMemoryUsed()
 	{

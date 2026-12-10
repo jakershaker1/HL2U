@@ -705,6 +705,10 @@ bool CMatQueuedRenderContext::Init( CMaterialSystem *pMaterialSystem, CMatRender
 
 	MEM_ALLOC_CREDIT();
 
+#if defined( __WIIU__ )
+	// HL2U: nothing allocated here - see AllocateQueueMemory.
+	return true;
+#else
 	int nSize = 16 * 1024 * 1024;
 	int nCommitSize = 128 * 1024;
 #if defined(DEDICATED)
@@ -721,7 +725,106 @@ bool CMatQueuedRenderContext::Init( CMaterialSystem *pMaterialSystem, CMatRender
 	}
 
 	return true;
+#endif
 }
+
+#if defined( __WIIU__ )
+//-----------------------------------------------------------------------------
+// HL2U: the queue's memory, allocated on the first switch into a queued mode.
+//
+// Off Win32 a CMemoryStack has no reserve/commit split: Init allocates the
+// whole size (tier1/memstack.cpp). Valve's sizes - 16 MB of vertices and 16
+// MB of indices per context, plus an 8 MB call queue each (2 MB on the 360)
+// - cost ~80 MB for the two contexts, and Init used to run whatever
+// mat_queue_mode was, so mode 0 paid for memory it never touched. The sizes
+// (cmatqueuedrendercontext.h) are what the queued contexts actually used on
+// retail maps under Cemu (the "HL2U: matqueue: peak" log line, CallQueued
+// below) with 4x headroom or more; an overflow is not survivable
+// (CMemoryStack::Alloc returns NULL to callers that do not check), so the
+// peak line says when a window used over half of one.
+//-----------------------------------------------------------------------------
+static const int kQueueVertexBytes = HL2U_MATQUEUE_VERTEX_BYTES;
+static const int kQueueIndexBytes = HL2U_MATQUEUE_INDEX_BYTES;
+static const int kQueueCallBytes = HL2U_MATQUEUE_CALL_BYTES;
+
+bool CMatQueuedRenderContext::AllocateQueueMemory()
+{
+	if ( HasQueueMemory() )
+		return true;
+	MEM_ALLOC_CREDIT();
+	const bool bVertices = m_Vertices.GetBase() || m_Vertices.Init( kQueueVertexBytes, 128 * 1024 );
+	const bool bIndices = bVertices && ( m_Indices.GetBase() || m_Indices.Init( kQueueIndexBytes, 128 * 1024 ) );
+	const bool bCalls = bIndices && m_queue.AllocateMemory( kQueueCallBytes );
+	if ( !bCalls )
+	{
+		FreeQueueMemory();
+		return false;
+	}
+	return true;
+}
+
+void CMatQueuedRenderContext::FreeQueueMemory()
+{
+	m_Vertices.Term();
+	m_Indices.Term();
+	m_queue.FreeMemory();
+}
+
+bool CMatQueuedRenderContext::HasQueueMemory()
+{
+	return m_Vertices.GetBase() && m_Indices.GetBase() && m_queue.HasMemory();
+}
+
+int CMatQueuedRenderContext::GetQueueMemorySize()
+{
+	return ( m_Vertices.GetBase() ? m_Vertices.GetMaxSize() : 0 ) +
+		   ( m_Indices.GetBase() ? m_Indices.GetMaxSize() : 0 ) +
+		   (int)m_queue.GetMemorySize();
+}
+
+//-----------------------------------------------------------------------------
+// HL2U: the queued contexts' use per frame, logged so the sizes above can be
+// tuned: the peak of each stack over the last kPeakLogFrames queued frames
+// and over the session, against its size. CallQueued runs on whichever
+// thread plays the queue back (the MatQueue thread, or the main thread when
+// a mode switch flushes it); the two never run at once.
+//-----------------------------------------------------------------------------
+namespace
+{
+	const int kPeakLogFrames = 600;
+	struct QueuePeak_t
+	{
+		int m_nFrames;
+		int m_nCalls, m_nVerts, m_nIndices;			// window
+		int m_nCallsAll, m_nVertsAll, m_nIndicesAll;	// session
+	};
+	QueuePeak_t s_QueuePeak;
+
+	void NoteQueuePeak( int nCalls, int nVerts, int nIndices, int nCallSize, int nVertSize, int nIndexSize )
+	{
+		QueuePeak_t &p = s_QueuePeak;
+		if ( nCalls == 0 && nVerts == 0 && nIndices == 0 )
+			return;	// an empty flush (mode switch), not a frame
+		p.m_nCalls = MAX( p.m_nCalls, nCalls );
+		p.m_nVerts = MAX( p.m_nVerts, nVerts );
+		p.m_nIndices = MAX( p.m_nIndices, nIndices );
+		p.m_nCallsAll = MAX( p.m_nCallsAll, nCalls );
+		p.m_nVertsAll = MAX( p.m_nVertsAll, nVerts );
+		p.m_nIndicesAll = MAX( p.m_nIndicesAll, nIndices );
+		if ( ++p.m_nFrames < kPeakLogFrames )
+			return;
+		const bool bTight = p.m_nCalls * 2 > nCallSize || p.m_nVerts * 2 > nVertSize || p.m_nIndices * 2 > nIndexSize;
+		Msg( "HL2U: matqueue: peak per frame (last %d / session), KiB: calls %d / %d of %d, "
+			 "verts %d / %d of %d, indices %d / %d of %d%s\n", p.m_nFrames,
+			 p.m_nCalls >> 10, p.m_nCallsAll >> 10, nCallSize >> 10,
+			 p.m_nVerts >> 10, p.m_nVertsAll >> 10, nVertSize >> 10,
+			 p.m_nIndices >> 10, p.m_nIndicesAll >> 10, nIndexSize >> 10,
+			 bTight ? " - OVER HALF: raise HL2U_MATQUEUE_*_BYTES (cmatqueuedrendercontext.h)" : "" );
+		p.m_nFrames = 0;
+		p.m_nCalls = p.m_nVerts = p.m_nIndices = 0;
+	}
+}
+#endif
 
 
 //-----------------------------------------------------------------------------
@@ -893,6 +996,11 @@ void CMatQueuedRenderContext::CallQueued( bool bTermAfterCall )
 		Msg( "%d calls queued for %llu bytes in parameters and overhead, %d bytes verts, %d bytes indices, %d bytes other\n", m_queue.Count(), (uint64)(m_queue.GetMemoryUsed()), m_Vertices.GetUsed(), m_Indices.GetUsed(), RenderDataSizeUsed() );
 	}
 
+#if defined( __WIIU__ )
+	NoteQueuePeak( (int)m_queue.GetMemoryUsed(), m_Vertices.GetUsed(), m_Indices.GetUsed(),
+				   (int)m_queue.GetMemorySize(), m_Vertices.GetBase() ? m_Vertices.GetMaxSize() : 0,
+				   m_Indices.GetBase() ? m_Indices.GetMaxSize() : 0 );
+#endif
 	m_queue.CallQueued();
 
 	m_Vertices.FreeAll( false );

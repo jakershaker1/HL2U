@@ -20,6 +20,13 @@
 //   hl2u_gpu_pipeline  0 (default) = WHBGfxFinishRender/WHBGfxBeginRender,
 //                      the CPU waits for the GPU every frame (as before);
 //                      1 = the CPU may run one frame ahead of the GPU.
+//
+// Threads: Present - and so every gx2:: hook below - runs on whichever thread
+// owns the GX2 device: the main thread with mat_queue_mode 0, the MatQueue
+// thread with mat_queue_mode 2 (docs/RENDERER.md "Queued material system").
+// The wiiu:: readers run on the main thread. The window, the overlay average
+// and the deferred-free queue are shared between the two and guarded by one
+// mutex (gx2_frame.cpp); the rest is touched by the device's owner only.
 //=============================================================================
 
 #pragma once
@@ -46,6 +53,14 @@ namespace wiiu
         int m_nPipe;                // hl2u_gpu_pipeline at the last frame
         uint32_t m_nGpuClockHz;     // GX2GetGPUSystemClock()
         uint32_t m_nGpuClockMeasHz; // timestamp rate measured against OSTime (0 = n/a)
+        // mat_queue_mode 2 only (0 frames otherwise). frame/cpu/wait above are
+        // then measured on the MatQueue thread, around its Presents; these
+        // are the main thread's side and the MatQueue thread's busy time.
+        uint32_t m_nMainFrames;     // main-thread frames that handed a queue over
+        float m_flMainAvg;          // main thread, EndFrame to EndFrame
+        float m_flMainWaitAvg;      // ... of which waiting for the previous queue
+        uint32_t m_nRenderJobs;     // queued frames played back
+        float m_flRenderBusyAvg;    // MatQueue thread, per queued frame (incl. Present)
     };
 
     // Fills out with the window since the previous call and starts a new one.
@@ -58,6 +73,13 @@ namespace wiiu
 
     // The overlay's figures: averages since the previous call.
     void perfGetRecent(float* pflCpu, float* pflWait, float* pflGpu, bool* pbGpuValid);
+
+    // mat_queue_mode 2 (materialsystem/cmaterialsystem.cpp). Main thread,
+    // once per CMaterialSystem::EndFrame that hands a queue over: the OS
+    // ticks it waited for the previous queue to finish playing back.
+    void perfMainFrame(uint64_t nWaitTicks);
+    // MatQueue thread, once per queued frame played back: its OS ticks.
+    void perfRenderJob(uint64_t nBusyTicks);
 }
 
 namespace gx2

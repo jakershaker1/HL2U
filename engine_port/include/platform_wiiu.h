@@ -97,6 +97,8 @@ void HL2U_LogSetEmergency(void);
 }
 #endif
 
+struct OSThread;    // coreinit/thread.h
+
 namespace wiiu {
 
 // ProcUI + GX2 (via WHBGfx) lifecycle.
@@ -225,6 +227,10 @@ void pumpRemoteCommands();
 void setRemoteConsoleEnabled(bool bEnabled);
 void setWatchdog(int nHangSeconds, int nExitSeconds);
 void watchdogPause(bool bPaused);
+// The MatQueue thread (mat_queue_mode 2; materialsystem/cmaterialsystem.cpp),
+// or NULL: the watchdog's HANG report shows its registers and back chain too,
+// and the emergency exit suspends it with the main thread. Any thread.
+void debugSetRenderThread(struct OSThread* pThread);
 
 // Queue pData (nBytes, from malloc) for every connected client, framed as
 // "\x01HL2U-BLOB <bytes> <name>\n" followed by the bytes. Takes ownership:
@@ -241,7 +247,8 @@ enum {
 // Any thread. pszName NULL or empty picks "shot<n>". False if one is pending.
 bool requestScreenshot(const char* pszName, unsigned nFlags);
 // The frame is complete and not yet swapped (Present; endFrame on the port's
-// own path). Main thread.
+// own path). The thread that owns the GX2 device: the main thread, or the
+// MatQueue thread with mat_queue_mode 2.
 void onFrameComplete();
 // The watchdog's frame counter (onFrameComplete calls it; !status reports it).
 void debugFrameTick();

@@ -30,6 +30,16 @@
 #include "xbox/xbox_win32stubs.h"
 #endif
 
+#if defined( __WIIU__ )
+#include <coreinit/core.h>
+#include <coreinit/thread.h>
+#include <coreinit/time.h>
+#include "shaderapiwiiu/gx2_frame.h"	// HL2U: wiiu::perfMainFrame / perfRenderJob
+// HL2U: the debug kit's watchdog / emergency exit learn about the MatQueue
+// thread (platform/wiiu/debugkit_wiiu.cpp; include/platform_wiiu.h).
+namespace wiiu { void debugSetRenderThread( OSThread *pThread ); }
+#endif
+
 // NOTE: This must be the last file included!!!
 #include "tier0/memdbgon.h"
 
@@ -1128,6 +1138,9 @@ IMatRenderContext *CMaterialSystem::CreateRenderContext( MaterialContextType_t t
 		{
 			CMatQueuedRenderContext *pQueuedContext = new CMatQueuedRenderContext;
 			pQueuedContext->Init( this, &m_HardwareRenderContext );
+#if defined( __WIIU__ )
+			pQueuedContext->AllocateQueueMemory();	// HL2U: no longer done by Init
+#endif
 			pQueuedContext->BeginQueue( &m_HardwareRenderContext );
 			return pQueuedContext;
 
@@ -3584,13 +3597,43 @@ void CMaterialSystem::ThreadExecuteQueuedContext( CMatQueuedRenderContext *pCont
 
 	Assert( m_bThreadHasOwnership );
 
+#if defined( __WIIU__ )
+	const OSTime tStart = OSGetSystemTime();	// HL2U: the perf log's "rt busy"
+#endif
 	m_nRenderThreadID = ThreadGetCurrentId(); 
 	IMatRenderContextInternal* pSavedRenderContext = m_pRenderContext.Get();
 	m_pRenderContext.Set( &m_HardwareRenderContext );
 	pContext->EndQueue( true );
 	m_pRenderContext.Set( pSavedRenderContext );
 	m_nRenderThreadID = (uintp)-1;
+#if defined( __WIIU__ )
+	wiiu::perfRenderJob( (uint64)( OSGetSystemTime() - tStart ) );
+#endif
 }
+
+#if defined( __WIIU__ )
+static int s_nMatQueueMainPriority = 16;
+static uint32 s_nMatQueueMainCore = 1;
+
+// Runs once, as the MatQueue pool's first job, on the MatQueue thread.
+static void SetupMatQueueThread()
+{
+	OSThread *pThread = OSGetCurrentThread();
+	const int nOldPriority = OSGetThreadPriority( pThread );
+	OSSetThreadPriority( pThread, s_nMatQueueMainPriority );
+	// The affinity was set by the thread itself as it started (CJobThread::
+	// Run); a yield lets the scheduler move it if it is not there yet.
+	for ( int i = 0; i < 8 && OSGetCoreId() != s_nMatQueueMainCore; ++i )
+	{
+		OSYieldThread();
+	}
+	wiiu::debugSetRenderThread( pThread );
+	Msg( "HL2U: matqueue: MatQueue thread %p on core %u (main thread's core %u), priority %d -> %d "
+		 "(main thread %d)%s\n", (void *)pThread, (unsigned)OSGetCoreId(), (unsigned)s_nMatQueueMainCore,
+		 nOldPriority, OSGetThreadPriority( pThread ), s_nMatQueueMainPriority,
+		 OSGetCoreId() == s_nMatQueueMainCore ? "" : " - NOT the GX2 core" );
+}
+#endif
 
 IThreadPool *CMaterialSystem::CreateMatQueueThreadPool()
 {
@@ -3607,8 +3650,15 @@ IThreadPool *CMaterialSystem::CreateMatQueueThreadPool()
 		startParams.fDistribute = TRS_TRUE;
 
 #if defined( __WIIU__ )
+		// HL2U: the MatQueue thread plays the queue back into GX2, and GX2
+		// belongs to the core that called GX2Init (WHBGfxInit, main thread,
+		// core 1; platform/wiiu/platform_wiiu.cpp): it has to run there too.
+		// (It was pinned to core 2, d2b37192 - wrong for queued mode.) Same
+		// priority as the main thread: two threads on one core at different
+		// priorities can livelock in CThreadFastMutex's yield spin.
+		// docs/RENDERER.md "Queued material system".
 		startParams.bUseAffinityTable = true;
-		startParams.iAffinityTable[0] = 1 << 2; // Pin MatQueue thread to Core 2
+		startParams.iAffinityTable[0] = 1 << 1;
 #endif
 
 		// The rendering thread has the GL context and the main thread is coming in and
@@ -3618,6 +3668,17 @@ IThreadPool *CMaterialSystem::CreateMatQueueThreadPool()
 
 		m_pMatQueueThreadPool = CreateThreadPool();
 		m_pMatQueueThreadPool->Start( startParams, "MatQueue" );
+#if defined( __WIIU__ )
+		// HL2U: give the MatQueue thread the main thread's priority (the
+		// pool sets priorities on Win32 only), confirm it runs on the main
+		// thread's core, and register it with the debug kit.
+		s_nMatQueueMainPriority = OSGetThreadPriority( OSGetCurrentThread() );
+		s_nMatQueueMainCore = OSGetCoreId();
+		CJob *pSetup = new CFunctorJob( CreateFunctor( &SetupMatQueueThread ), "SetupMatQueueThread" );
+		m_pMatQueueThreadPool->AddJob( pSetup );
+		pSetup->WaitForFinish();
+		SafeRelease( pSetup );
+#endif
 	}
 
 	return m_pMatQueueThreadPool;
@@ -3627,6 +3688,9 @@ void CMaterialSystem::DestroyMatQueueThreadPool()
 {	
 	if( m_pMatQueueThreadPool )
 	{
+#if defined( __WIIU__ )
+		wiiu::debugSetRenderThread( NULL );
+#endif
 		m_pMatQueueThreadPool->Stop();
 		delete m_pMatQueueThreadPool;
 		m_pMatQueueThreadPool = NULL;
@@ -3754,9 +3818,18 @@ void CMaterialSystem::EndFrame( void )
 
 			IThreadPool* pThreadPool = CreateMatQueueThreadPool();
 
+#if defined( __WIIU__ )
+			uint64 nQueueWait = 0;	// HL2U: the perf log's "main ... wait"
+#endif
 			if ( m_pActiveAsyncJob && !m_pActiveAsyncJob->IsFinished() )
 			{
+#if defined( __WIIU__ )
+				const OSTime tWait = OSGetSystemTime();
+#endif
 				m_pActiveAsyncJob->WaitForFinish(TT_INFINITE, pThreadPool);
+#if defined( __WIIU__ )
+				nQueueWait = (uint64)( OSGetSystemTime() - tWait );
+#endif
 
 				// Sync with GPU if we had a job for it, even if it finished early on CPU!
 				if ( !IsPC() && g_config.ForceHWSync() )
@@ -3784,6 +3857,9 @@ void CMaterialSystem::EndFrame( void )
 			}
 
 			pThreadPool->AddJob( m_pActiveAsyncJob );
+#if defined( __WIIU__ )
+			wiiu::perfMainFrame( nQueueWait );
+#endif
 			break;
 		}
 
@@ -3824,6 +3900,43 @@ void CMaterialSystem::EndFrame( void )
 	{
 		nextThreadMode = MATERIAL_SINGLE_THREADED;
 	}
+
+#if defined( __WIIU__ )
+	// HL2U: the queued contexts' memory is allocated here, on the first
+	// switch into a queued mode, instead of at Init (where it cost ~80 MB in
+	// mode 0 too; CMatQueuedRenderContext::AllocateQueueMemory). Kept once
+	// allocated: a level load switches to single-threaded and back
+	// (AllowThreading), and re-allocating after the level's own allocations
+	// would be the likeliest place to fail. If it fails, stay in mode 0.
+	if ( nextThreadMode != MATERIAL_SINGLE_THREADED && m_ThreadMode == MATERIAL_SINGLE_THREADED )
+	{
+		bool bHaveMemory = true;
+		for ( int i = 0; i < ARRAYSIZE( m_QueuedRenderContexts ); i++ )
+		{
+			if ( !m_QueuedRenderContexts[i].HasQueueMemory() )
+			{
+				if ( !m_QueuedRenderContexts[i].AllocateQueueMemory() )
+				{
+					bHaveMemory = false;
+					break;
+				}
+				Msg( "HL2U: matqueue: queued context %d: allocated %d KiB (first switch into mat_queue_mode %d)\n",
+					 i, m_QueuedRenderContexts[i].GetQueueMemorySize() >> 10, (int)nextThreadMode );
+			}
+		}
+		if ( !bHaveMemory )
+		{
+			for ( int i = 0; i < ARRAYSIZE( m_QueuedRenderContexts ); i++ )
+			{
+				m_QueuedRenderContexts[i].FreeQueueMemory();
+			}
+			Warning( "HL2U: matqueue: could not allocate the queued contexts' memory; staying in "
+					 "mat_queue_mode 0 for the rest of the session\n" );
+			m_bThreadingNotAvailable = true;
+			nextThreadMode = MATERIAL_SINGLE_THREADED;
+		}
+	}
+#endif
 
 	if ( m_ThreadMode != nextThreadMode )
 	{

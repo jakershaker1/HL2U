@@ -50,6 +50,14 @@ All times in milliseconds, over the frames of the last 2 s spent in the map
   **df** - frees the pipeline deferred. Both are 0 with pipe 0.
 - `| gclk <stated>/<measured> MHz` is appended when the timestamp rate could
   be measured (see "GPU clock" below).
+- `| qms main <ms> wait <ms> rt busy <ms> (<main frames>/<queued frames>)`
+  is appended with `mat_queue_mode 2` only (docs/RENDERER.md §13). Then
+  Present runs on the MatQueue thread, so **frame**, **cpu** and **wait**
+  above are that thread's; `main` is the main thread's frame (EndFrame to
+  EndFrame), `wait` the part of it spent waiting for the previous queue to
+  finish playing back, `rt busy` the MatQueue thread's time per queued frame
+  (playback including Present and its swap). The Cemu console truncates long
+  lines; the SD log (`hl2u_log.txt`) has them whole.
 
 Also, at most once a second, for a frame over 50 ms in a map:
 

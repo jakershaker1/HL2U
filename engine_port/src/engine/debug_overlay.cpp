@@ -375,17 +375,26 @@ static void HL2U_PerfLog()
     if ( w.m_nGpuClockMeasHz )
         V_snprintf( szClock, sizeof( szClock ), " | gclk %.2f/%.2f MHz", w.m_nGpuClockHz / 1e6f,
                     w.m_nGpuClockMeasHz / 1e6f );
+    // mat_queue_mode 2: frame/cpu/wait above are the MatQueue thread's (it
+    // runs Present); this is the main thread's frame and its wait for the
+    // previous queue, and the MatQueue thread's busy time per queued frame.
+    // Absent in mode 0, so the line is unchanged there.
+    char szQueue[96] = "";
+    if ( w.m_nMainFrames || w.m_nRenderJobs )
+        V_snprintf( szQueue, sizeof( szQueue ), " | qms main %.1f wait %.1f rt busy %.1f (%u/%u)",
+                    w.m_flMainAvg, w.m_flMainWaitAvg, w.m_flRenderBusyAvg, w.m_nMainFrames,
+                    w.m_nRenderJobs );
 
     Msg( "HL2U: perf: %s pos %d %d %d | fps %.1f | frame avg %.1f p95 %.1f max %.1f | "
          "cpu avg %.1f max %.1f | wait avg %.1f | %s | draws %u prims %uk | "
          "host in/sv/cl/rend/snd/cldll/exec %.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f | "
-         "pipe %d gw %u df %u | n %u%s\n",
+         "pipe %d gw %u df %u | n %u%s%s\n",
          szMap[0] ? szMap : "(none)", (int)g_MainViewOrigin.x, (int)g_MainViewOrigin.y,
          (int)g_MainViewOrigin.z, w.m_flFrameAvg > 0.0f ? 1000.0f / w.m_flFrameAvg : 0.0f,
          w.m_flFrameAvg, w.m_flFrameP95, w.m_flFrameMax, w.m_flCpuAvg, w.m_flCpuMax,
          w.m_flWaitAvg, szGpu, w.m_nDraws, ( w.m_nPrims + 500 ) / 1000,
          flHost[0], flHost[1], flHost[2], flHost[3], flHost[4], flHost[5], flHost[6],
-         w.m_nPipe, w.m_nGuardWaits, w.m_nDeferredFrees, w.m_nFrames, szClock );
+         w.m_nPipe, w.m_nGuardWaits, w.m_nDeferredFrees, w.m_nFrames, szClock, szQueue );
 }
 
 void HL2U_DebugOverlay()

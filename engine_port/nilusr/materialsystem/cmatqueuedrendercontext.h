@@ -118,6 +118,29 @@ public:
 
 	bool									IsInitialized() const { return ( m_pHardwareContext != NULL ); }
 
+#if defined( __WIIU__ )
+// Per queued context (there are two). Measured peaks per frame under Cemu,
+// d1_trainstation_02 / d1_canals_01 / d2_coast_01 (2026-12-10): call queue
+// 302 KiB, vertices 1906 KiB, indices 57 KiB. Valve's were 16 / 16 / 8 MB
+// (8 MB call queue on PC, 2 MB on the 360).
+#ifndef HL2U_MATQUEUE_VERTEX_BYTES
+#define HL2U_MATQUEUE_VERTEX_BYTES	( 8 * 1024 * 1024 )
+#endif
+#ifndef HL2U_MATQUEUE_INDEX_BYTES
+#define HL2U_MATQUEUE_INDEX_BYTES	( 2 * 1024 * 1024 )
+#endif
+#ifndef HL2U_MATQUEUE_CALL_BYTES
+#define HL2U_MATQUEUE_CALL_BYTES	( 2 * 1024 * 1024 )
+#endif
+	// HL2U: the vertex / index stacks and the call queue are allocated on the
+	// first switch into a queued mode, not at Init (CMaterialSystem::EndFrame;
+	// docs/RENDERER.md "Queued material system").
+	bool									AllocateQueueMemory();
+	void									FreeQueueMemory();
+	bool									HasQueueMemory();
+	int										GetQueueMemorySize();
+#endif
+
 	void									BeginQueue( CMatRenderContextBase *pInitialState = NULL );
 	void									EndQueue( bool bCallQueued = false );
 

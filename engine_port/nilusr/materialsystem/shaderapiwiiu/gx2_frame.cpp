@@ -7,6 +7,7 @@
 #include "tier1/convar.h"
 
 #include <coreinit/cache.h>
+#include <coreinit/mutex.h>
 #include <coreinit/time.h>
 #include <gx2/context.h>
 #include <gx2/display.h>
@@ -36,6 +37,32 @@ extern "C"
 
 namespace
 {
+    //------------------------------------------------------------------------
+    // The one lock: the log window, the overlay average and the deferred-free
+    // queue, which the device's owner (Present; any backend free) and the
+    // main thread (the wiiu:: readers, perfMainFrame) share once
+    // mat_queue_mode 2 moves Present to the MatQueue thread. A Cafe OS mutex:
+    // recursive, and it blocks rather than spins - the two threads share core
+    // 1. Initialised on first use, which is the first Present - on the main
+    // thread at start-up, long before a second thread can get here.
+    //------------------------------------------------------------------------
+    OSMutex s_FrameMutex;
+    bool s_bFrameMutexInit = false;
+
+    struct FrameLock_t
+    {
+        FrameLock_t()
+        {
+            if (!s_bFrameMutexInit)
+            {
+                OSInitMutexEx(&s_FrameMutex, "hl2u_frame");
+                s_bFrameMutexInit = true;
+            }
+            OSLockMutex(&s_FrameMutex);
+        }
+        ~FrameLock_t() { OSUnlockMutex(&s_FrameMutex); }
+    };
+
     //------------------------------------------------------------------------
     // ConVars, defined engine-side (src/engine/debug_overlay.cpp). Looked up
     // again every 64 reads until they exist: the first Presents can come
@@ -287,6 +314,12 @@ namespace
         bool m_bClock0;
         uint64_t m_nGpu0, m_nGpu1;
         OSTime m_tCpu0, m_tCpu1;
+        // mat_queue_mode 2: the main thread's frames and waits, the MatQueue
+        // thread's busy time per queued frame.
+        uint32_t m_nMainFrames;
+        uint64_t m_nSumMain, m_nSumMainWait;
+        uint32_t m_nRenderJobs;
+        uint64_t m_nSumRenderBusy;
     };
     Window_t s_Window;
     uint32_t s_FrameTicks[kMaxWindowFrames];
@@ -301,6 +334,7 @@ namespace
     Recent_t s_Recent;
 
     OSTime s_tLastSpike = 0;
+    OSTime s_tLastMainFrame = 0;    // perfMainFrame's previous call
 
     void ResetWindow(OSTime tNow)
     {
@@ -395,6 +429,7 @@ namespace wiiu
 
     bool getPerfWindow(PerfWindow_t& out)
     {
+        FrameLock_t lock;
         memset(&out, 0, sizeof(out));
         const OSTime tNow = OSGetSystemTime();
         const Window_t& w = s_Window;
@@ -444,6 +479,17 @@ namespace wiiu
         out.m_nDeferredFrees = s_nDeferredFrees - w.m_nDeferred0;
         out.m_nPipe = s_bThisFramePipelined ? 1 : 0;
         out.m_nGpuClockHz = s_nGpuClock;
+        out.m_nMainFrames = w.m_nMainFrames;
+        if (w.m_nMainFrames)
+        {
+            out.m_flMainAvg = TicksToMs(w.m_nSumMain) / (float)w.m_nMainFrames;
+            out.m_flMainWaitAvg = TicksToMs(w.m_nSumMainWait) / (float)w.m_nMainFrames;
+        }
+        out.m_nRenderJobs = w.m_nRenderJobs;
+        if (w.m_nRenderJobs)
+        {
+            out.m_flRenderBusyAvg = TicksToMs(w.m_nSumRenderBusy) / (float)w.m_nRenderJobs;
+        }
         if (w.m_bClock0 && w.m_tCpu1 > w.m_tCpu0 + s_nTicksPerSecond / 2 && w.m_nGpu1 > w.m_nGpu0)
         {
             out.m_nGpuClockMeasHz = (uint32_t)((double)(w.m_nGpu1 - w.m_nGpu0) * (double)s_nTicksPerSecond /
@@ -474,12 +520,45 @@ namespace wiiu
 
     void perfGetRecent(float* pflCpu, float* pflWait, float* pflGpu, bool* pbGpuValid)
     {
+        FrameLock_t lock;
         const Recent_t& r = s_Recent;
         *pflCpu = (r.m_nFrames && s_nTicksPerSecond) ? TicksToMs(r.m_nSumCpu) / (float)r.m_nFrames : 0.0f;
         *pflWait = (r.m_nFrames && s_nTicksPerSecond) ? TicksToMs(r.m_nSumWait) / (float)r.m_nFrames : 0.0f;
         *pbGpuValid = r.m_nGpu != 0 && s_nTicksPerSecond != 0;
         *pflGpu = *pbGpuValid ? TicksToMs(r.m_nSumGpu) / (float)r.m_nGpu : 0.0f;
         memset(&s_Recent, 0, sizeof(s_Recent));
+    }
+
+    void perfMainFrame(uint64_t nWaitTicks)
+    {
+        FrameLock_t lock;
+        const OSTime tNow = OSGetSystemTime();
+        const OSTime tPrev = s_tLastMainFrame;
+        s_tLastMainFrame = tNow;
+        if (!s_nTicksPerSecond || tPrev == 0)
+        {
+            return;
+        }
+        const uint64_t nFrame = (uint64_t)(tNow - tPrev);
+        // Same rule as the Present window: in a map, no load-length frames.
+        if (!s_bInGame || nFrame >= (uint64_t)s_nTicksPerSecond)
+        {
+            return;
+        }
+        ++s_Window.m_nMainFrames;
+        s_Window.m_nSumMain += nFrame;
+        s_Window.m_nSumMainWait += nWaitTicks;
+    }
+
+    void perfRenderJob(uint64_t nBusyTicks)
+    {
+        FrameLock_t lock;
+        if (!s_bInGame || !s_nTicksPerSecond || nBusyTicks >= (uint64_t)s_nTicksPerSecond)
+        {
+            return;
+        }
+        ++s_Window.m_nRenderJobs;
+        s_Window.m_nSumRenderBusy += nBusyTicks;
     }
 }
 
@@ -518,6 +597,7 @@ namespace gx2
             pfnFree(p);
             return;
         }
+        FrameLock_t lock;
         // No Present for a while (a level is loading or shutting down): the
         // queue would otherwise hold a whole level's textures until the next
         // frame. Drain the GPU once and go back to freeing at once - until
@@ -640,6 +720,7 @@ namespace gx2
 
     void FrameBegin()
     {
+        FrameLock_t lock;
         const OSTime tNow = OSGetSystemTime();
         if (!s_nTicksPerSecond)
         {

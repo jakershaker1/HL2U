@@ -296,7 +296,7 @@ and nothing else. So a one-line file on the card does the job instead —
 from `main()` before the default path's flag parsing, and acts on only these
 words (found in `main.cpp`, `engine_launcher.cpp`, `appsystem_group.cpp` and
 `inputsystem_wiiu.cpp`): the map name, `engine`, `enginepark`, `padscript`,
-`cmdscript` and `vguimessages`. Every other word below (`freeze`, `lookat`,
+`cmdscript`, `qms`, `debug`, `gputest`/`nogputest` and `vguimessages`. Every other word below (`freeze`, `lookat`,
 `nopvs`, `noskin`, the bone probes, `uitest`, ...) is read by the default path
 only. (`freeze` is parsed at `main.cpp` line 2087, after the engine path has
 already returned.) `enginepark` holds the engine inside `Sys_InitGame` once
@@ -337,6 +337,7 @@ background01 nopvs freeze
 | `uitest` (audio) | The scripted sequence is also the audio test: arming a menu item plays `UI/buttonrollover.wav` and activating it plays `UI/buttonclick.wav`, so `snd:` reporting `started` above zero proves the device, the mixer, the WAV decoder and the vgui sound hook in one run (WORLD.md §9.11.4) |
 | `padscript <file>` | **Engine path only.** Plays a scripted pad from a text file in the card's `wiiu/hl2u` directory (format below). The state replaces what the real pads reported, at the one place they are merged in `PollInputState`, so events, analog values, the stick-as-button codes and the client's bindings are the real path; only VPAD and KPAD themselves are left out. The log names each step as it starts (`HL2U: padscript: 102.00 s, step 10 of 29: ly=1`). |
 | `cmdscript <file>` | **Engine path only.** Issues console commands at set times from a text file in the card's `wiiu/hl2u` directory (format below) - the way to reach a place in a level without walking there. Each goes into the engine's command buffer through `IVEngineClient::ClientCmd_Unrestricted`, as if typed at the console. The log names each as it is issued (`HL2U: cmdscript: 7.01 s, line 3 of 5: setpos -4236 -1154 64`). Can be combined with `padscript`. |
+| `qms` | **Engine path only.** Leaves the queued material system on: `mat_queue_mode 2`, the frame's draws played back by the MatQueue thread (on core 1, beside the main thread). Without it the launcher forces `mat_queue_mode 0`. Either way `mat_queue_mode 0` / `2` switch at run time. Opt-in until verified on hardware; RENDERER.md §13 |
 | `vguimessages` | Turns on vgui's own message trace. Loud, and the only practical way to find a message loop — it is what found the `vgui_nav_lock` hang |
 
 The default path echoes each flag it recognised at startup, so a typo is

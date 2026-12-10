@@ -1954,6 +1954,23 @@ int main(int argc, char** argv) {
                 if (Q_stristr(pszFile, " debug")) {
                     CommandLine()->AppendParm("+hl2u_debug_overlay", "1");
                 }
+                // "qms": leave the queued material system on (mat_queue_mode
+                // 2, the MatQueue thread on core 1 beside the main one);
+                // without it the launcher forces mat_queue_mode 0
+                // (engine_launcher.cpp; docs/RENDERER.md "Queued material
+                // system"). Whole word only.
+                {
+                    const char* psz = pszFile;
+                    while ((psz = Q_stristr(psz, "qms")) != NULL) {
+                        const bool bStart = psz == pszFile || (unsigned char)psz[-1] <= ' ';
+                        const bool bEnd = (unsigned char)psz[3] <= ' ';
+                        if (bStart && bEnd) {
+                            CommandLine()->AppendParm("-hl2u_qms", "");
+                            break;
+                        }
+                        psz += 3;
+                    }
+                }
                 // "gputest" / "nogputest": the startup GPU self-test
                 // (shaderapiwiiu.cpp, "HL2U: gpu-selftest:") on / off.
                 if (Q_stristr(pszFile, "nogputest")) {

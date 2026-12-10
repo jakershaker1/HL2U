@@ -70,6 +70,7 @@ namespace wiiu { void onFrameComplete(); }              // HL2U: debug kit (plat
 #include <gx2/mem.h>                                    // GX2Invalidate
 #include <whb/gfx.h>                                    // WHBGfxFinishRender, for Present
 #include "gx2_frame.h"                                  // HL2U: frame timing, hl2u_gpu_pipeline
+#include "gx2_thread.h"                                 // HL2U: device owner thread + checks
 #include <gx2/registers.h>
 #include <gx2/shaders.h>
 #include <gx2/utils.h>
@@ -287,6 +288,10 @@ public:
         // until every mode has been loaded at least once, CommitViewProjection
         // would multiply garbage. The material system does not necessarily
         // touch all three: a screen-space draw may only set projection.
+        // HL2U: the first call is SetMode's, on the main thread that ran
+        // WHBGfxInit: it owns the device from here on (gx2_thread.h).
+        gx2::OwnerInit();
+
         if (!m_bMatricesInitialised)
         {
             for (int i = 0; i < NUM_MATRIX_MODES; ++i)
@@ -353,6 +358,21 @@ public:
     {
         Teardown();
     }
+
+    //--------------------------------------------------------------------------
+    // HL2U: thread ownership and the shader mutex, as CShaderAPIDx8 has them
+    // (SetCurrentThreadAsOwner / RemoveThreadOwner, g_ShaderMutex,
+    // g_bShaderAccessDisallowed). The material system calls these when it
+    // moves the device between the main and MatQueue threads (mat_queue_mode
+    // 2). Ownership is only recorded and checked (gx2_thread.h): both threads
+    // run on GX2's core, so nothing has to migrate.
+    //--------------------------------------------------------------------------
+    virtual void AcquireThreadOwnership() override { gx2::OwnerAcquire(); }
+    virtual void ReleaseThreadOwnership() override { gx2::OwnerRelease(); }
+    virtual void SetDisallowAccess(bool b) override { gx2::g_bGX2AccessDisallowed = b; }
+    virtual void EnableShaderShaderMutex(bool b) override { gx2::ShaderMutexEnable(b); }
+    virtual void ShaderLock() override { gx2::ShaderMutexLock(); }
+    virtual void ShaderUnlock() override { gx2::ShaderMutexUnlock(); }
 
     void Teardown()
     {
@@ -460,6 +480,7 @@ public:
     virtual void ClearBuffers(bool bClearColor, bool bClearDepth, bool bClearStencil,
                               int renderTargetWidth, int renderTargetHeight) override
     {
+        GX2_CHECK_OWNER("clear");
         m_State.NoteClear(bClearColor, bClearDepth, bClearStencil,
                           renderTargetWidth, renderTargetHeight);
 
@@ -680,6 +701,7 @@ public:
     // already closed (docs/ENGINE_BRINGUP.md section 9.23).
     virtual void Present() override
     {
+        GX2_CHECK_OWNER("Present");
         // HL2U: frame timing, and with hl2u_gpu_pipeline 1 the wait for the
         // previous swap's flip that WHBGfxBeginRender used to do after it
         // (gx2_frame.h; docs/RENDERER.md "CPU/GPU pipelining").
@@ -1101,6 +1123,7 @@ public:
 
     virtual void RenderPass(int nPass, int nPassCount) override
     {
+        GX2_CHECK_OWNER("draw/state commit (RenderPass)");
         (void)nPass;
         (void)nPassCount;
 
@@ -1610,6 +1633,7 @@ public:
                                                    const char* pDebugName,
                                                    const char* pTextureGroupName) override
     {
+        GX2_CHECK_OWNER("CreateTexture");
         (void)depth;
         (void)numCopies;
         (void)pTextureGroupName;
@@ -1732,6 +1756,7 @@ public:
 
     virtual void DeleteTexture(ShaderAPITextureHandle_t textureHandle) override
     {
+        GX2_CHECK_OWNER("DeleteTexture");
         if (m_pTextureManager && textureHandle != INVALID_SHADERAPI_TEXTURE_HANDLE)
         {
             // A render target still bound would leave GX2 drawing into freed
@@ -1903,6 +1928,7 @@ public:
                                int zOffset, int width, int height, ImageFormat srcFormat,
                                int srcStride, bool bSrcIsTiled, void* imageData) override
     {
+        GX2_CHECK_OWNER("TexSubImage2D");
         (void)cubeFaceID;
         (void)zOffset;
 
@@ -1974,6 +2000,7 @@ public:
     virtual bool TexLock(int level, int cubeFaceID, int xOffset, int yOffset,
                          int width, int height, CPixelWriter& writer) override
     {
+        GX2_CHECK_OWNER("TexLock");
         (void)cubeFaceID;
 
         if (!m_pTextureManager || level != 0 || width <= 0 || height <= 0 ||
@@ -2081,6 +2108,7 @@ public:
 
     virtual void TexImageFromVTF(IVTFTexture* pVTF, int iVTFFrame) override
     {
+        GX2_CHECK_OWNER("TexImageFromVTF");
         if (!pVTF || !m_pTextureManager ||
             m_hModifyTexture == INVALID_SHADERAPI_TEXTURE_HANDLE)
         {
@@ -2134,6 +2162,7 @@ public:
                             int width, int height, ImageFormat srcFormat, bool bSrcIsTiled,
                             void* imageData) override
     {
+        GX2_CHECK_OWNER("TexImage2D");
         // Only the top mip of the currently-bound texture, and only when the
         // source is already untiled linear data.
         if (!m_pTextureManager || level != 0 || bSrcIsTiled || !imageData ||
@@ -3013,6 +3042,7 @@ public:
                                    ShaderAPITextureHandle_t colorTextureHandle,
                                    ShaderAPITextureHandle_t depthTextureHandle) override
     {
+        GX2_CHECK_OWNER("SetRenderTargetEx");
         if (!m_pFramebuffer || !m_pTextureManager)
         {
             return;
@@ -3088,6 +3118,7 @@ public:
                                                         const char* pDebugName,
                                                         bool bTexture) override
     {
+        GX2_CHECK_OWNER("CreateDepthTexture");
         (void)renderTargetFormat;
         EnsureManagers();
         if (!m_pTextureManager)
@@ -3124,6 +3155,7 @@ public:
                                              int nRenderTargetID, Rect_t* pSrcRect,
                                              Rect_t* pDstRect) override
     {
+        GX2_CHECK_OWNER("CopyRenderTargetToTextureEx");
         if (!m_pFramebuffer || !m_pTextureManager || !m_pFramebuffer->CurrentColor())
         {
             return;
@@ -3192,6 +3224,7 @@ public:
                                              ShaderAPITextureHandle_t textureHandle,
                                              Rect_t* pSrcRect, Rect_t* pDstRect) override
     {
+        GX2_CHECK_OWNER("CopyTextureToRenderTargetEx");
         if (!m_pFramebuffer || !m_pTextureManager || nRenderTargetID != 0 ||
             !m_pFramebuffer->CurrentColor())
         {

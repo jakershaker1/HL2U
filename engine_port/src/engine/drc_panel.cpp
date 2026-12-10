@@ -27,6 +27,7 @@
 #include <vgui/IVGui.h>
 #include <vgui_controls/Controls.h>
 #include "materialsystem/imaterialsystem.h"
+#include "tier1/callqueue.h"
 #include "materialsystem/itexture.h"
 #include "VGuiMatSurface/IMatSystemSurface.h"
 #include "cdll_int.h"
@@ -237,7 +238,14 @@ void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible )
         s_hud_fastswitch.SetValue( nSavedFastSwitch );
 
     pRenderContext->PopRenderTargetAndViewport();
-    markDRCPanelFrame();
+    // The flag is read by Present. With mat_queue_mode 2 that runs on the
+    // MatQueue thread, a frame behind this one: queue it with this frame's
+    // draws so it lands on the right Present and is not a cross-thread
+    // write. Mode 0 has no queue and sets it at once, as before.
+    if ( ICallQueue *pCallQueue = pRenderContext->GetCallQueue() )
+        pCallQueue->QueueCall( markDRCPanelFrame );
+    else
+        markDRCPanelFrame();
 
     // CPU cost, logged once a minute (3600 frames).
     static OSTime s_tTotal = 0;

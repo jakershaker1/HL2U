@@ -1562,7 +1562,7 @@ this was written):
 
 | Item | Evidence / note |
 |---|---|
-| Queued/threaded rendering forced off | The launcher appends `+mat_queue_mode 0` (`engine_launcher.cpp`). Reason in its comment: a queued mesh builds its vertices in memory described by `IShaderAPI::ComputeVertexDescription`, which is an empty stub in the backend, and the queue replays on a pool thread while the GX2 context belongs to the main one (ENGINE_BRINGUP §9.16) |
+| Queued/threaded rendering off by default | The launcher appends `+mat_queue_mode 0` unless the map file has `qms` (then 2). The old reasons (an empty `ComputeVertexDescription`, the MatQueue thread on the wrong core) are fixed; what is left is hardware verification. §13 |
 | `SetColorMesh` is a no-op | `gx2_mesh.h`, `SetColorMesh(...) override {}` |
 | Grass detail sprites float indoors and smear into streaks; smoke similar | User report |
 | `d1_trainstation_02` sunbeams wrong | User report (the `$additive` UnlitGeneric stand-in is the suspect named in the project notes, not verified) |
@@ -1703,3 +1703,193 @@ no video service), so none is audited; anything added later that hands the
 GPU CPU memory needs a guard or `PipeFree`. Mode 1 is verified only under
 Cemu, which models neither the cache non-coherence nor the GPU running
 asynchronously the way Latte does, so a clean Cemu run proves little.
+
+---
+
+## 13. Queued material system (`mat_queue_mode 2`, `qms`, 2026-12-10)
+
+**What it is.** Source's queued material system (`MATERIAL_QUEUED_THREADED`):
+the main thread records each frame's render calls into a
+`CMatQueuedRenderContext` (a call queue plus vertex/index stacks), and at
+`CMaterialSystem::EndFrame` hands it to the MatQueue pool thread, which plays
+it back into the shader API - including `SwapBuffers` -> `Present` - while
+the main thread builds the next frame. Two contexts alternate.
+
+**Default and switch.** `mat_queue_mode 0` (one thread) stays the default:
+the launcher appends `+mat_queue_mode 0` (`engine_launcher.cpp`). With the
+word `qms` in `hl2u_map.txt` it appends `+mat_queue_mode 2` instead
+(`main.cpp` passes `-hl2u_qms`). Either way `mat_queue_mode 0` / `2` switch
+at run time, from the console or a cmdscript; the material system only
+queues while a map is active (`AllowThreading`, cl_main.cpp), so menus and
+loads run single-threaded in both modes. `mat_queue_mode` is an archived
+ConVar, but the launcher's `+mat_queue_mode` runs after config.cfg, so a
+value saved by a `qms` run does not leak into the next default run.
+
+**This step brings no speed-up.** Both threads run on core 1 (below), so
+they take turns on one core. It proves the queued path correct on this
+backend; the speed-up needs the main thread moved off core 1 (plan at the
+end).
+
+### Threads and cores
+
+GX2 is bound to the core that called `GX2Init` - `WHBGfxInit`, on the main
+thread, core 1 (`platform/wiiu/platform_wiiu.cpp`). So:
+
+- The MatQueue thread is pinned to core 1 (`CMaterialSystem::
+  CreateMatQueueThreadPool`; d2b37192 had pinned it to core 2). Its first
+  job (`SetupMatQueueThread`) gives it the main thread's priority - the pool
+  sets priorities on Win32 only, and two threads on one core at different
+  priorities can livelock in `CThreadFastMutex`'s yield spin - checks its
+  core, and registers it with the debug kit. Logged once:
+  `HL2U: matqueue: MatQueue thread 0x... on core 1 (main thread's core 1), priority 16 -> 16 (main thread 16)`.
+- `Present` (and with it `gx2_frame.cpp`'s timing, the pipelining of Â§12, the
+  DRC blit and the debug kit's screenshots) runs on the MatQueue thread in
+  mode 2. `gx2_frame.cpp`'s log window, overlay average and deferred-free
+  queue are shared with the main thread's readers and guarded by one mutex.
+- The DRC weapon panel's "show the panel this frame" flag
+  (`wiiu::markDRCPanelFrame`, from `drc_panel.cpp` on the main thread) goes
+  through the render context's call queue, so it is set on the playback
+  thread just before that frame's `Present`. Mode 0 has no queue and sets it
+  directly, as before.
+- The debug kit (`wiiu::debugSetRenderThread`) knows the MatQueue thread: a
+  watchdog HANG report shows its registers and back chain after the main
+  thread's (with mode 2 the main thread is often only waiting for it), and
+  the emergency exit suspends it as well.
+- HOME: ProcUI's release callbacks run in the main thread's pump between
+  main-thread frames, while the MatQueue thread may still be drawing the
+  previous frame into the TV/DRC buffers WHBGfx's own release callback is
+  about to free. With a queued mode active, the engine's release hook takes
+  `materials->Lock()` (which waits for the queue and moves the device to the
+  main thread) and the acquire hook unlocks it (`engine_launcher.cpp`). This
+  relies on ProcUI calling release callbacks in descending priority (ours
+  200, WHBGfx's 100). **Not testable on Cemu** (no HOME menu).
+
+### Device ownership and the owner checks
+
+The material system already moves the device between threads with
+`IShaderAPI::ReleaseThreadOwnership` / `AcquireThreadOwnership`
+(`cmaterialsystem.cpp`: the `EndFrame` mode switch, `ThreadRelease` /
+`ThreadAcquire`, `Lock` / `Unlock`). The backend now implements them as
+`CShaderAPIDx8` does (`SetCurrentThreadAsOwner` / `RemoveThreadOwner`):
+`gx2_thread.cpp` records the owner thread. No core migration is needed or
+done - both threads are on GX2's core. `SetDisallowAccess`,
+`EnableShaderShaderMutex` and `ShaderLock` / `ShaderUnlock` follow the dx8
+versions too; the shader mutex is a Cafe OS mutex taken unconditionally
+(only `Lock`/`Unlock` take it, and a flag flipped between the two would
+unbalance a conditional one).
+
+`GX2_CHECK_OWNER` (gx2_thread.h) sits at the backend's central GX2 entry
+points: `RenderPass` (draw submit and state commit), `ClearBuffers`,
+`SetRenderTargetEx`, `CreateTexture`, `CreateDepthTexture`, `DeleteTexture`,
+`TexImage2D`, `TexImageFromVTF`, `TexSubImage2D`, `TexLock`,
+`CopyRenderTargetToTextureEx`, `CopyTextureToRenderTargetEx` and `Present`.
+It costs two loads and a compare: the caller must be the owner and running
+on GX2's core (`OSGetCoreId()`). A violation is logged, never fatal -
+`HL2U: gx2 owner: VIOLATION n at <entry>: thread ... core ..., owner ...;
+called from 0x... <symbol>` for the first 16, then a count at most once a
+second. The first 12 ownership transitions are logged
+(`HL2U: gx2 owner: acquired by thread ...`). The device's first owner is the
+thread that ran `SetMode` (the main thread, `EnsureManagers`); in mode 0
+nothing ever releases it, so the checks cannot fire there.
+
+### Queue memory
+
+Off Win32 a `CMemoryStack` has no reserve/commit split: `Init` allocates the
+whole size (`tier1/memstack.cpp`). Valve's sizes - 16 MB of vertices, 16 MB
+of indices and an 8 MB call queue per context - cost 80 MB for the two
+contexts, and they were allocated at material-system init whatever the mode
+(`CMatCallQueue`'s constructor and `CMatQueuedRenderContext::Init`). On Wii U
+they are now allocated on the first switch into a queued mode
+(`CMaterialSystem::EndFrame` -> `CMatQueuedRenderContext::
+AllocateQueueMemory`; logged `HL2U: matqueue: queued context N: allocated
+... KiB`) and kept for the session (a level load switches to single-threaded
+and back; re-allocating after the level's own allocations would be the
+likeliest place to fail). If the allocation fails the material system stays
+in mode 0 for the session, with a warning.
+
+The sizes (`HL2U_MATQUEUE_*_BYTES`, cmatqueuedrendercontext.h) come from the
+measured use: every 600 queued frames `HL2U: matqueue: peak per frame (last
+600 / session), KiB: calls a / b of c, verts ..., indices ...` gives the
+window and session peaks against the size, with `OVER HALF: raise ...` when a
+window used more than half of one. An overflow is not survivable
+(`CMemoryStack::Alloc` returns NULL to callers that do not check).
+Measured under Cemu over `bench_short_p0`/`p1` (d1_trainstation_02,
+d1_canals_01, d2_coast_01), session peaks per frame: call queue 302 KiB,
+vertices 1906 KiB, indices 57 KiB. Chosen per context: 2 MB calls (the
+360's size), 8 MB vertices, 2 MB indices - 12 MB, 24 MB for both, against
+Valve's 80 MB. Busier scenes (combat, many particles) were not measured;
+watch for `OVER HALF`.
+
+Measured saving in mode 0 (`HL2U: memlog 0`, d1_trainstation_02 spawn, same
+bench script): before (HEAD ab7826da) `malloc used 531995 KiB`, after
+`malloc used 449985 KiB` - 82010 KiB less.
+
+### Perf log in mode 2
+
+`frame`/`cpu`/`wait` in the `HL2U: perf:` line are measured around
+`Present`, i.e. on the MatQueue thread. A `| qms main <ms> wait <ms> rt busy
+<ms> (<n>/<n>)` field is appended in mode 2 only: the main thread's frame
+(EndFrame to EndFrame), the part of it spent waiting for the previous queue,
+and the MatQueue thread's time per queued frame (tools/bench/README.md).
+
+### What was verified (Cemu 2.6 only, 2026-12-10)
+
+`bench_short_p0` in mode 0, `qms`, and `qms` + `hl2u_gpu_pipeline 1`
+(`bench_short_p1`): all finished, no VIOLATION, no HANG, the same set of
+warnings/errors as mode 0, 60 fps where mode 0 has it. A cmdscript run under
+`qms` covered save/load, map -> disconnect -> map, and `mat_queue_mode 0`/`2`
+toggles (also rapid ones, with the pipeline on). **Cemu's threading is
+loose** - every PPC core is a host thread, with no model of Espresso's
+cache or of the cost of two threads sharing core 1 - so none of this shows
+the queued path is right, or faster, on the console. Hardware runs still
+needed: the bench with `qms`, HOME in and out with `qms`, and a long session
+watching the matqueue peak line.
+
+### Plan: moving the main thread off core 1 (not done)
+
+The step that makes mode 2 pay: the main thread (game simulation, the
+client, recording the queue) on another core, the MatQueue thread alone with
+GX2 on core 1. What it takes, in order:
+
+1. **Pick the core and move the main thread** - core 2 (1 MB L2; core 1 has
+   2 MB and should stay the render core, core 0 has 512 KB, pool worker 1 and the
+   debug kit's watchdog). `InitMainThread` /
+   `DeclareCurrentThreadIsMainThread` (tier0/threadtools.cpp) pin to core 1
+   today, and a thread pool without an explicit mask puts worker 0 on core 2
+   and worker 1 on core 0 (`vstdlib/jobthread.cpp`): rebalance them. The move has to happen after `WHBGfxInit`
+   (GX2 stays bound to core 1) - but then every GX2 call the main thread
+   still makes must stop or move: in mode 0 that is all of them, so the core
+   can only change while a queued mode is active, or mode 0 must be retired.
+   The owner checks are the tool: run with the main thread on core 2 and
+   every remaining main-thread GX2 entry shows up as a VIOLATION with its
+   caller (texture loads under `Lock()` are the known ones: `Lock` moves
+   ownership to the main thread, which is then on the wrong core).
+2. **Make `Lock()` work across cores.** `CMaterialSystem::Lock` hands the
+   device to the main thread for texture downloads, render-target
+   allocation, `AllowThreading` and mode switches. With the main thread on
+   core 2 those calls must either run on core 1 - a "run this on the render
+   thread and wait" job, as `CThreadRelease` already is - or the backend's
+   texture creation/upload must be made GX2-command-free (CPU-side surface
+   setup on any core; `GX2CopySurface`/`GX2DrawDone` uploads queued to the
+   owner). The second is the cleaner end state.
+3. **ProcUI.** ProcUI messages are pumped by the thread that called
+   `ProcUIInit` (`WHBProcInit`, main thread) and its release/acquire
+   callbacks run WHBGfx's frees and reallocation of the TV/DRC buffers -
+   GX2 work, on that thread. `HL2U_ProcessSystemMessages` (view.cpp,
+   CGame::DispatchAllStoredGameMessages) pumps on the main thread. Either
+   keep a thread on core 1 that owns ProcUI (ProcUIInitEx with our own
+   save/acquire callbacks, pumped from the MatQueue thread between queued
+   frames, or a dedicated core-1 thread that the main thread signals), or
+   have the main thread's pump hand the GX2 halves of the callbacks to core
+   1 and wait. The existing `Lock()` around the background (above) already
+   stops rendering for the duration; the buffer free/realloc itself must run
+   on core 1. The debug kit's emergency exit already runs on core 1.
+4. **Audio and input.** AX callbacks and the AX mixer thread are on their
+   own threads; VPAD/KPAD reads are thread-agnostic. Check that nothing in
+   `snd_dev_wiiu`/`inputsystem_wiiu.cpp` assumes the main thread's core.
+5. **Priorities and spin locks.** Once the threads are on different cores
+   the equal-priority rule above stops mattering for the pair, but the job
+   pool threads and the main thread then share core 2/0: same rule there.
+6. **Verify on hardware first** - this file's Â§12 note applies doubly:
+   Cemu runs every PPC core on its own host thread with loose ordering, so
+   only the console can show a missing barrier.

@@ -709,6 +709,7 @@ int RconThread(int, const char**) {
 // Watchdog and crash handler.
 //------------------------------------------------------------------------------
 OSThread*        g_pMain = NULL;
+OSThread* volatile g_pRender = NULL;    // the MatQueue thread (mat_queue_mode 2), or NULL
 volatile uint32_t g_nBeatMs = 0;        // NowMs() of the last heartbeat; 0 = never
 volatile uint32_t g_nBeats = 0;
 volatile uint32_t g_nFrames = 0;        // onFrameComplete calls (screenshot_wiiu.cpp)
@@ -854,6 +855,11 @@ int ExitThread(int, const char**) {
     if (g_pMain && g_pMain != OSGetCurrentThread()) {
         OSSuspendThread(g_pMain);
     }
+    // The MatQueue thread runs on core 1 too and may be mid-frame in GX2.
+    OSThread* pRender = g_pRender;
+    if (pRender && pRender != OSGetCurrentThread()) {
+        OSSuspendThread(pRender);
+    }
     HL2U_EmergencyExit(g_szExitWhy, g_bExitGpuHung);
     return 0;
 }
@@ -907,6 +913,26 @@ void HangReport(uint32_t nAgeMs) {
     OSResumeThread(g_pMain);
 
     LogReport("watchdog", g_pMain, s, false);
+
+    // With mat_queue_mode 2 the main thread is often only waiting for the
+    // MatQueue thread (EndFrame, Lock): report where that one is as well.
+    OSThread* pRender = g_pRender;
+    if (pRender) {
+        memset(&s, 0, sizeof(s));
+        OSSuspendThread(pRender);
+        nWaits = 0;
+        while (pRender->state == OS_THREAD_STATE_RUNNING && nWaits < 50) {
+            OSSleepTicks(OSMillisecondsToTicks(1));
+            ++nWaits;
+        }
+        s.m_bStale = pRender->state == OS_THREAD_STATE_RUNNING;
+        memcpy(&s.m_Context, &pRender->context, sizeof(OSContext));
+        StackBounds(pRender, s.m_Context.gpr[1], s.m_nStackLo, s.m_nStackHi);
+        WalkChain(s);
+        OSResumeThread(pRender);
+        HL2U_LogPrintf("HL2U: watchdog: render (MatQueue) thread:\n");
+        LogReport("watchdog", pRender, s, false);
+    }
     LogRecent("watchdog");
     LogGpuStatus("watchdog");
     HL2U_LogPrintf("HL2U: watchdog: end of report%s\n",
@@ -1107,6 +1133,12 @@ void debugKitInit() {
                    bCrash ? "on" : "off (nocrashhandler)");
     HL2U_LogPrintf("HL2U: dbg: anchor HL2U_LogPrintf=0x%08x\n",
                    (unsigned)(uintptr_t)&HL2U_LogPrintf);
+}
+
+void debugSetRenderThread(OSThread* pThread) {
+    g_pRender = pThread;
+    HL2U_LogPrintf("HL2U: dbg: render thread %p registered with the watchdog / emergency exit\n",
+                   (void*)pThread);
 }
 
 void debugHeartbeat() {

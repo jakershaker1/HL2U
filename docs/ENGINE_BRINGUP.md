@@ -33,8 +33,8 @@ in these docs.
 2. `main()` reads `hl2u_map.txt`. If it contains `engine`, it loads the
    optional `padscript` and `cmdscript` test scripts and calls `HL2U_RunEngine`,
    which returns only when the engine does (§9.14, §9.20, §9.26).
-3. `HL2U_RunEngine` appends `+mat_queue_mode 0` (the GX2 backend cannot serve
-   queued rendering, §9.16), `+joystick 1` (§9.19) and `+map <name>`; switches
+3. `HL2U_RunEngine` appends `+mat_queue_mode 0` (or `2` with the map-file
+   word `qms`; RENDERER.md §13), `+joystick 1` (§9.19) and `+map <name>`; switches
    to an 8 MiB fiber stack; and runs `CHL2UEngineGroup`, a child of the base
    group.
 4. That group is Valve's launcher sequence: Create (`VCvarQuery001`, input,
@@ -4833,6 +4833,10 @@ was run with `Cemu.exe --force-interpreter`.
    - The launcher now appends `+mat_queue_mode 0`. This is a setting, not a
      fix: queued rendering stays unavailable until the backend implements
      it.
+   - **Since then (2026-12-10):** `ComputeVertexDescription` is implemented
+     (shaderapiwiiu.cpp), the MatQueue thread runs on GX2's core (1), and the
+     backend tracks device ownership. `mat_queue_mode 2` is available as an
+     opt-in (map-file word `qms`); 0 stays the default. RENDERER.md §13.
 
 #### What runs, as seen in one 330 s interpreter run
 
