@@ -7,7 +7,12 @@
 Needs opencv-python, sounddevice and numpy (in a venv, as for capture_tv.py).
 Windows' multi-app camera access lets this run beside tools/capture_tv.py.
 
-Keys: q / Esc quit, s save a full-size PNG to %TEMP%.
+Keys: q / Esc quit, s save a full-size PNG to %TEMP%, r reopen the card
+(video and audio) now.
+
+Hotplug: unplugging the card is survived. With no frame for 2 s the video is
+reopened every 2 s; with no audio block for 2 s the audio device list is
+re-read and the input reopened every 3 s. The window says "reconnecting".
 
 Meters: RMS level (bar, green / yellow from -12 / red from -3) and peak
 (white line, held 1.5 s) per channel in dBFS, -60..0, from the card's audio
@@ -85,7 +90,27 @@ def find_audio_device(name_hint):
     return cands[0] if cands else None
 
 
+def stop_audio(stream):
+    if stream is None:
+        return
+    try:
+        stream.abort()
+        stream.close()
+    except Exception:  # noqa: BLE001 - the device may already be gone
+        pass
+
+
+def reset_portaudio():
+    """Re-read the device list (PortAudio caches it), after a replug."""
+    try:
+        sd._terminate()
+        sd._initialize()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def start_audio(levels, name_hint, rate):
+    levels.last_t = time.time()     # grace period before the staleness check
     if sd is None:
         levels.status = "audio: sounddevice not installed"
         return None
@@ -152,6 +177,17 @@ def draw_meters(panel, levels):
     return status
 
 
+def open_video(index, width, height):
+    cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+    if not cap.isOpened():
+        cap.release()
+        return None
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    return cap
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--device", type=int, default=int(os.environ.get("HL2U_CAPTURE_DEVICE", "1")))
@@ -162,12 +198,9 @@ def main():
     ap.add_argument("--window", type=int, default=1280, help="video width in the window")
     args = ap.parse_args()
 
-    cap = cv2.VideoCapture(args.device, cv2.CAP_DSHOW)
-    if not cap.isOpened():
-        sys.exit("tv_viewer: capture device %d does not open (try tools/capture_tv.py --list)" % args.device)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    cap = open_video(args.device, args.width, args.height)
+    if cap is None:
+        print("tv_viewer: capture device %d does not open yet; retrying every 2 s" % args.device, flush=True)
 
     levels = Levels()
     stream = start_audio(levels, args.audio, args.rate)
@@ -180,13 +213,50 @@ def main():
 
     fps_t, fps_n, fps = time.time(), 0, 0.0
     frame = None
+    last_ok = time.time()
+    last_video_try = 0.0
+    last_audio_try = time.time()
+    video_state = "ok" if cap is not None else "reconnecting"
     try:
         while True:
-            ok, f = cap.read()
             now = time.time()
-            if ok:
-                frame = f
-                fps_n += 1
+            ok = False
+            if cap is not None:
+                ok, f = cap.read()
+                now = time.time()
+                if ok:
+                    frame = f
+                    fps_n += 1
+                    last_ok = now
+                    video_state = "ok"
+                elif now - last_ok > 2.0:
+                    # Unplugged (or the driver stalled): drop it and reopen.
+                    cap.release()
+                    cap = None
+                    frame = None
+                    video_state = "reconnecting"
+                    print("tv_viewer: video lost; reconnecting", flush=True)
+            if cap is None and now - last_video_try >= 2.0:
+                last_video_try = now
+                cap = open_video(args.device, args.width, args.height)
+                if cap is not None:
+                    last_ok = time.time()
+                    print("tv_viewer: video reopened", flush=True)
+            if cap is None:
+                time.sleep(0.03)    # keep the window responsive, not spinning
+
+            # Audio: no callback for 2 s means the device went away.
+            if sd is not None and now - levels.last_t > 2.0 and now - last_audio_try >= 3.0:
+                last_audio_try = now
+                stop_audio(stream)
+                stream = None
+                reset_portaudio()
+                levels.status = "audio: reconnecting"
+                stream = start_audio(levels, args.audio, args.rate)
+                if stream is None:
+                    levels.last_t = 0.0     # retry on the next round
+                else:
+                    print("tv_viewer: %s" % levels.status, flush=True)
             if now - fps_t >= 1.0:
                 fps, fps_n, fps_t = fps_n / (now - fps_t), 0, now
 
@@ -194,12 +264,13 @@ def main():
                 video = cv2.resize(frame, (vw, vh), interpolation=cv2.INTER_AREA)
             else:
                 video = np.zeros((vh, vw, 3), np.uint8)
-                cv2.putText(video, "no signal", (40, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (200, 200, 200), 3)
+                msg = "reconnecting to the capture card..." if cap is None else "no signal"
+                cv2.putText(video, msg, (40, 80), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (200, 200, 200), 2)
             panel = np.zeros((vh, METER_W, 3), np.uint8)
             status = draw_meters(panel, levels)
             bar = np.full((28, vw + METER_W, 3), 16, np.uint8)
-            info = "%s   video %s %.0f fps  mean %.0f   %s" % (
-                time.strftime("%H:%M:%S"),
+            info = "%s   video %s %s %.0f fps  mean %.0f   %s" % (
+                time.strftime("%H:%M:%S"), video_state,
                 "%dx%d" % (frame.shape[1], frame.shape[0]) if frame is not None else "-",
                 fps, float(frame.mean()) if frame is not None else 0.0, status)
             cv2.putText(bar, info, (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (210, 210, 210), 1)
@@ -212,13 +283,19 @@ def main():
                 p = os.path.join(tempfile.gettempdir(), "hl2u_tv_%s.png" % time.strftime("%Y%m%d_%H%M%S"))
                 cv2.imwrite(p, frame)
                 print("saved", p, flush=True)
+            if k == ord("r"):
+                if cap is not None:
+                    cap.release()
+                cap, frame, last_video_try = None, None, 0.0
+                video_state = "reconnecting"
+                levels.last_t = 0.0
+                last_audio_try = 0.0
             if cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
                 break
     finally:
-        if stream is not None:
-            stream.stop()
-            stream.close()
-        cap.release()
+        stop_audio(stream)
+        if cap is not None:
+            cap.release()
         cv2.destroyAllWindows()
     return 0
 
