@@ -110,13 +110,120 @@ static void HL2U_SelftestLog( const char *pszFormat, ... )
     HL2U_LogPrintf( "HL2U: selftest: %s (core %u)\n", sz, (unsigned)OSGetCoreId() );
     HL2U_LogFlush();
 }
-CON_COMMAND( hl2u_coremove_selftest, "hl2u_coremove_selftest <core 0-2|same> [ms]: move the main "
+// 'thread' / 'thread2': the same moves on a thread we create (the default
+// core-1 thread froze the console at its first move 1 -> 2). No GX2 in it.
+namespace
+{
+    struct SelftestThreadArgs
+    {
+        int m_nMs;
+        bool m_bStartOn2;
+    };
+    SelftestThreadArgs s_SelftestArgs;
+    alignas( 16 ) OSThread s_SelftestThread;
+    alignas( 16 ) uint8_t s_aSelftestStack[64 * 1024];
+
+    void SelftestSpin( int nMs )
+    {
+        if ( nMs <= 0 )
+            return;
+        const OSTime tEnd = OSGetSystemTime() + OSMillisecondsToTicks( nMs );
+        volatile uint32_t nSpins = 0;
+        while ( OSGetSystemTime() < tEnd )
+            ++nSpins;
+        HL2U_LogPrintf( "HL2U: selftest: thread: spun %d ms (%u spins) (core %u)\n", nMs,
+                        (unsigned)nSpins, (unsigned)OSGetCoreId() );
+        HL2U_LogFlush();
+    }
+    bool SelftestMove( uint32_t nFrom, uint32_t nTo )
+    {
+        HL2U_LogPrintf( "HL2U: selftest: thread: moving %u -> %u ... (core %u)\n", (unsigned)nFrom,
+                        (unsigned)nTo, (unsigned)OSGetCoreId() );
+        HL2U_LogFlush();
+        const OSTime t0 = OSGetSystemTime();
+        const bool bOk = wiiu::moveCurrentThreadToCore( nTo );
+        const OSTime t1 = OSGetSystemTime();
+        HL2U_LogPrintf( "HL2U: selftest: thread: move %u -> %u returned %s after %u us (core %u)\n",
+                        (unsigned)nFrom, (unsigned)nTo, bOk ? "ok" : "NOT THERE",
+                        (unsigned)OSTicksToMicroseconds( t1 - t0 ), (unsigned)OSGetCoreId() );
+        HL2U_LogFlush();
+        return bOk;
+    }
+    int SelftestThreadMain( int, const char ** )
+    {
+        const SelftestThreadArgs &a = s_SelftestArgs;
+        HL2U_LogPrintf( "HL2U: selftest: thread: running, affinity 0x%x (core %u)\n",
+                        (unsigned)OSGetThreadAffinity( OSGetCurrentThread() ), (unsigned)OSGetCoreId() );
+        HL2U_LogFlush();
+        if ( a.m_bStartOn2 )
+        {
+            SelftestMove( 2, 1 );
+            SelftestSpin( a.m_nMs );
+            SelftestMove( 1, 2 );
+            SelftestSpin( a.m_nMs );
+        }
+        else
+        {
+            SelftestMove( 1, 2 );
+            SelftestSpin( a.m_nMs );
+            SelftestMove( 2, 1 );
+            SelftestMove( 1, 0 );
+            SelftestSpin( a.m_nMs );
+            SelftestMove( 0, 1 );
+            SelftestMove( 1, 2 );
+        }
+        HL2U_LogPrintf( "HL2U: selftest: thread: exiting (core %u)\n", (unsigned)OSGetCoreId() );
+        HL2U_LogFlush();
+        return 0;
+    }
+}
+
+CON_COMMAND( hl2u_coremove_selftest, "hl2u_coremove_selftest <core 0-2|same|thread|thread2> [ms]: move the main "
              "thread to <core>, spin [ms] (default 200), move back to core 1, every step logged and "
-             "flushed. mat_queue_mode 0 only. 'same' = OSSetThreadAffinity to core 1 only (control)" )
+             "flushed. mat_queue_mode 0 only. 'same' = OSSetThreadAffinity to core 1 only (control). "
+             "'thread' = a created thread (core 1) moves 1-2-1-0-1-2; 'thread2' = one created on core 2 "
+             "moves 2-1-2; the main thread joins it" )
 {
     if ( args.ArgC() < 2 )
     {
-        Msg( "usage: hl2u_coremove_selftest <core 0-2|same> [ms]\n" );
+        Msg( "usage: hl2u_coremove_selftest <core 0-2|same|thread|thread2> [ms]\n" );
+        return;
+    }
+    const bool bThread = !V_stricmp( args[1], "thread" );
+    const bool bThread2 = !V_stricmp( args[1], "thread2" );
+    if ( bThread || bThread2 )
+    {
+        ConVar *pModeT = g_pCVar ? g_pCVar->FindVar( "mat_queue_mode" ) : NULL;
+        if ( !pModeT || pModeT->GetInt() != 0 )
+        {
+            HL2U_SelftestLog( "refused: needs mat_queue_mode 0" );
+            return;
+        }
+        const int nMsT = args.ArgC() > 2 ? atoi( args[2] ) : 200;
+        if ( nMsT < 0 || nMsT > 10000 )
+        {
+            Msg( "hl2u_coremove_selftest: ms 0-10000\n" );
+            return;
+        }
+        s_SelftestArgs.m_nMs = nMsT;
+        s_SelftestArgs.m_bStartOn2 = bThread2;
+        memset( &s_SelftestThread, 0, sizeof( s_SelftestThread ) );
+        const OSThreadAttributes attr = (OSThreadAttributes)( bThread2 ? OS_THREAD_ATTRIB_AFFINITY_CPU2
+                                                                       : OS_THREAD_ATTRIB_AFFINITY_CPU1 );
+        HL2U_SelftestLog( "%s begin: creating a thread on core %d, %d ms", args[1], bThread2 ? 2 : 1, nMsT );
+        if ( !OSCreateThread( &s_SelftestThread, SelftestThreadMain, 0, NULL,
+                              s_aSelftestStack + sizeof( s_aSelftestStack ), sizeof( s_aSelftestStack ),
+                              16, attr ) )
+        {
+            HL2U_SelftestLog( "%s: OSCreateThread failed", args[1] );
+            return;
+        }
+        OSSetThreadName( &s_SelftestThread, "HL2U selftest" );
+        OSResumeThread( &s_SelftestThread );
+        HL2U_SelftestLog( "%s: thread started, joining", args[1] );
+        int nResult = -1;
+        OSJoinThread( &s_SelftestThread, &nResult );
+        HL2U_SelftestLog( "%s end: joined, result %d", args[1], nResult );
         return;
     }
     ConVar *pMode = g_pCVar ? g_pCVar->FindVar( "mat_queue_mode" ) : NULL;
