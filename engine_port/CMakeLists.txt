@@ -442,6 +442,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             # The GX2 core guard: link wraps (HL2U_GX2_COREGUARD_WRAPS below)
             # that check every command-writing GX2 call runs on GX2's core.
             platform/wiiu/gx2_coreguard_wiiu.cpp
+            platform/wiiu/gx2_servant_wiiu.cpp
             # Valve's button/axis name tables, for the four name functions of
             # IInputSystem. The rest of nilusr/inputsystem is the SDL/Win32
             # input system this library replaces.
@@ -1813,6 +1814,10 @@ if(HL2U_USE_VENDORED_NILUSR)
         # (GX2 belongs to the core that called GX2Init; the main thread may
         # run elsewhere with hl2u_qms_main_core). Keep the list in step with
         # HL2U_GX2_GUARDED in that file. docs/RENDERER.md section 13.
+        # With core2main (docs/RENDERER.md 16) a call off GX2's core is
+        # forwarded to the GX2 servant on core 1 instead of logged, so the
+        # list is every GX2 import that writes commands, waits on the GPU or
+        # display, or allocates GX2R buffers.
         set(HL2U_GX2_COREGUARD_WRAPS
             GX2Init GX2Shutdown GX2ResetGPU GX2Flush GX2DrawDone GX2Invalidate
             GX2DrawEx GX2DrawIndexedEx GX2ClearColor GX2ClearDepthStencilEx
@@ -1828,10 +1833,19 @@ if(HL2U_USE_VENDORED_NILUSR)
             GX2SetPolygonOffsetReg GX2SetStencilMaskReg
             GX2SetTargetChannelMasksReg GX2SetScissor GX2SetViewport
             GX2SampleTopGPUCycle GX2SampleBottomGPUCycle GX2RUnlockBufferEx
-            GX2RDestroyBufferEx)
+            GX2RDestroyBufferEx GX2RCreateBuffer GX2RLockBufferEx
+            GX2SetAlphaTest GX2SetColorControl GX2SetCullOnlyControl
+            GX2SetDepthOnlyControl GX2SetTargetChannelMasks GX2WaitForVsync
+            GX2WaitTimeStamp GX2GetSwapStatus)
         foreach(_fn IN LISTS HL2U_GX2_COREGUARD_WRAPS)
             target_link_options(hl2u PRIVATE "-Wl,--wrap=${_fn}")
         endforeach()
+        # __wrap_OSCreateThread (platform/wiiu/gx2_servant_wiiu.cpp): logs
+        # every thread created and applies HL2U_SetNextThreadCore's core to a
+        # thread created with ANY affinity (wut's pthreads), so threads land
+        # on their core at creation - the console does not move a running
+        # thread (docs/RENDERER.md 16).
+        target_link_options(hl2u PRIVATE -Wl,--wrap=OSCreateThread)
 
         # ==================================================================
         # The engine systems hl2u links in every configuration: datacache,

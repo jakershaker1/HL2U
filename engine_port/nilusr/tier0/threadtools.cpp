@@ -624,8 +624,27 @@ void ThreadSetAffinity( ThreadHandle_t hThread, int nAffinityMask )
 	if ( nAffinityMask & ( 1 << 2 ) ) affinity |= OS_THREAD_ATTRIB_AFFINITY_CPU2;
 	if ( !affinity ) affinity = OS_THREAD_ATTRIB_AFFINITY_ANY;
 	OSThread *pOSThread = (hThread == ThreadGetCurrentHandle()) ? OSGetCurrentThread() : (OSThread*)hThread;
-	if ( pOSThread )
+	// HL2U: on the console a running thread does not change cores (a created
+	// thread stays where it was created; the default core-1 thread FREEZES
+	// the system when it sets its own affinity, 2026-12-11), and changing
+	// another thread's state across cores has hung it before. Threads get
+	// their core when they are created (HL2U_SetNextThreadCore, docs/
+	// RENDERER.md 16), so this only ever writes an affinity that differs
+	// for the calling thread itself, and never for the default thread.
+	if ( pOSThread && ( OSGetThreadAffinity( pOSThread ) & OS_THREAD_ATTRIB_AFFINITY_ANY ) != affinity )
 	{
+		if ( pOSThread != OSGetCurrentThread() || pOSThread == OSGetDefaultThread( 1 ) )
+		{
+			static int s_nRefused = 0;
+			if ( s_nRefused++ < 8 )
+			{
+				Msg( "HL2U: ThreadSetAffinity(%p, 0x%x) refused: %s; the thread keeps affinity 0x%x\n",
+					 (void *)pOSThread, (unsigned)affinity,
+					 pOSThread != OSGetCurrentThread() ? "another thread" : "the default core-1 thread",
+					 (unsigned)OSGetThreadAffinity( pOSThread ) );
+			}
+			return;
+		}
 		OSSetThreadAffinity( pOSThread, affinity );
 	}
 #elif defined(POSIX)
@@ -664,9 +683,9 @@ void DeclareCurrentThreadIsMainThread()
 {
 	g_ThreadMainThreadID = ThreadGetCurrentId();
 
-#ifdef __WIIU__
-	OSSetThreadAffinity( OSGetCurrentThread(), OS_THREAD_ATTRIB_AFFINITY_CPU1 );
-#endif
+	// HL2U: no affinity change on Wii U. The caller is core2main's engine
+	// thread, created on core 2 (docs/RENDERER.md 16); a thread's core is
+	// fixed when it is created.
 }
 
 #else

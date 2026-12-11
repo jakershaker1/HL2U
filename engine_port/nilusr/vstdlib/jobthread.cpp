@@ -25,6 +25,21 @@
 
 #if defined( __WIIU__ )
 #include <coreinit/thread.h>
+// HL2U: platform/wiiu/gx2_servant_wiiu.cpp - the next thread this thread
+// creates with ANY affinity (wut's pthreads) goes to core nCore; -1 clears.
+extern "C" void HL2U_SetNextThreadCore( int nCore );
+// HL2U: a pool worker's core when the pool gives no affinity table: worker 0
+// on core 2, the others on core 0; with core2main (-hl2u_core2main, the
+// engine thread on core 2, docs/RENDERER.md 16) all on core 0, with the
+// sound mixer (hl2u_snd_mix_core 0) - a worker on the engine thread's core
+// at its priority would only run when the engine thread blocks.
+namespace wiiu { bool servantActive(); }	// platform/wiiu/gx2_servant_wiiu.cpp
+static int HL2U_WiiUDefaultWorkerCore( int iThread )
+{
+	// Asked each time: pools are created before the engine's command line
+	// has -hl2u_core2main, and the servant is up from the start.
+	return ( iThread == 0 && !wiiu::servantActive() ) ? 2 : 0;
+}
 #endif
 
 #include "tier0/memdbgon.h"
@@ -420,20 +435,17 @@ private:
 			if ( m_nAffinityMask & ( 1 << 0 ) ) affinity |= OS_THREAD_ATTRIB_AFFINITY_CPU0;
 			if ( m_nAffinityMask & ( 1 << 1 ) ) affinity |= OS_THREAD_ATTRIB_AFFINITY_CPU1;
 			if ( m_nAffinityMask & ( 1 << 2 ) ) affinity |= OS_THREAD_ATTRIB_AFFINITY_CPU2;
-			if ( affinity )
+			// HL2U: the thread was created on this core (CThreadPool::Start,
+			// HL2U_SetNextThreadCore); setting it again is a no-op then.
+			if ( affinity && ( OSGetThreadAffinity( OSGetCurrentThread() ) & OS_THREAD_ATTRIB_AFFINITY_ANY ) != affinity )
 				OSSetThreadAffinity( OSGetCurrentThread(), affinity );
 		}
 		else
 		{
-			// Worker 0 -> Core 2, Worker 1 -> Core 0
-			// HL2U: with "coremove" (-hl2u_coremove; docs/RENDERER.md 13) the
-			// main thread runs on core 2 in queued mode, so both workers go to
-			// core 0 (with the sound mixer, hl2u_snd_mix_core 0): a worker on
-			// the main thread's core at its priority would only run when the
-			// main thread blocks.
-			const bool bCoreMove = CommandLine()->FindParm( "-hl2u_coremove" ) != 0;
-			uint32_t affinity = ( m_iThread == 0 && !bCoreMove ) ? OS_THREAD_ATTRIB_AFFINITY_CPU2 : OS_THREAD_ATTRIB_AFFINITY_CPU0;
-			OSSetThreadAffinity( OSGetCurrentThread(), affinity );
+			// Worker 0 -> Core 2, Worker 1 -> Core 0 (HL2U_WiiUDefaultWorkerCore)
+			uint32_t affinity = HL2U_WiiUDefaultWorkerCore( m_iThread ) == 2 ? OS_THREAD_ATTRIB_AFFINITY_CPU2 : OS_THREAD_ATTRIB_AFFINITY_CPU0;
+			if ( ( OSGetThreadAffinity( OSGetCurrentThread() ) & OS_THREAD_ATTRIB_AFFINITY_ANY ) != affinity )
+				OSSetThreadAffinity( OSGetCurrentThread(), affinity );
 		}
 #endif
 
@@ -1039,8 +1051,23 @@ bool CThreadPool::Start( const ThreadPoolStartParams_t &startParams, const char 
 		{
 			m_Threads[iThread]->SetAffinityMask( startParams.iAffinityTable[iThread] );
 		}
+		// HL2U: create the thread on its core (a running thread does not
+		// change cores on the console; docs/RENDERER.md 16): the affinity
+		// table's core, else the default worker rule CJobThread::Run uses.
+		{
+			int nCore = HL2U_WiiUDefaultWorkerCore( iThread );
+			if ( startParams.bUseAffinityTable )
+			{
+				const int nMask = startParams.iAffinityTable[iThread];
+				nCore = ( nMask == ( 1 << 0 ) ) ? 0 : ( nMask == ( 1 << 1 ) ) ? 1 : ( nMask == ( 1 << 2 ) ) ? 2 : -1;
+			}
+			HL2U_SetNextThreadCore( nCore );
+		}
 #endif
 		m_Threads[iThread]->Start( nStackSize );
+#ifdef __WIIU__
+		HL2U_SetNextThreadCore( -1 );
+#endif
 		m_Threads[iThread]->GetIdleEvent().Wait();
 #ifdef WIN32
 		ThreadSetPriority( (ThreadHandle_t)m_Threads[iThread]->GetThreadHandle(), priority );
@@ -1106,10 +1133,11 @@ void CThreadPool::Distribute( bool bDistribute, int *pAffinityTable )
 							iProc = ( iProc + 1 ) % nHwThreadsPer;
 						}
 					}
-#if defined(WIN32) || defined(__WIIU__)
+#if defined(WIN32)
 					m_Threads[i]->SetAffinityMask( 1 << iProc );
 					ThreadSetAffinity( (ThreadHandle_t)m_Threads[i]->GetThreadHandle(), 1 << iProc );
 #endif
+					// HL2U: not on Wii U - threads keep the core they were created on.
 				}
 #endif
 			}
@@ -1138,11 +1166,9 @@ void CThreadPool::Distribute( bool bDistribute, int *pAffinityTable )
 			}
 		}
 #elif defined(__WIIU__)
-		for ( int i = 0; i < m_Threads.Count(); i++ )
-		{
-			m_Threads[i]->SetAffinityMask( 0 );
-			ThreadSetAffinity( (ThreadHandle_t)m_Threads[i]->GetThreadHandle(), (1 << 0) | (1 << 1) | (1 << 2) );
-		}
+		// HL2U: nothing - on the console a thread keeps the core it was
+		// created on (CThreadPool::Start); widening it to every core here was
+		// a cross-thread OSSetThreadAffinity (docs/RENDERER.md 16).
 #endif
 	}
 }

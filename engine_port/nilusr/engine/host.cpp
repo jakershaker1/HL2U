@@ -4151,7 +4151,17 @@ void Host_Init( bool bDedicated )
 		startParams.bUseAffinityTable = true;
 		startParams.iAffinityTable[0] = 1 << 2; // Core 2
 		startParams.iAffinityTable[1] = 1 << 0; // Core 0
-		ThreadSetAffinity( NULL, 1 << 1 );      // Core 1 (Main Thread)
+		if ( CommandLine()->FindParm( "-hl2u_core2main" ) )
+		{
+			// HL2U: core2main (docs/RENDERER.md 16): the main thread is the
+			// engine thread, created on core 2, and stays there; both
+			// workers go to core 0 (created there, CThreadPool::Start).
+			startParams.iAffinityTable[0] = 1 << 0;
+		}
+		else
+		{
+			ThreadSetAffinity( NULL, 1 << 1 );      // Core 1 (Main Thread)
+		}
 	}
 #endif
 	if ( g_pThreadPool )

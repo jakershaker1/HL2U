@@ -28,7 +28,6 @@
 
 // HL2U: the ProcUI section (HOME menu, quit) below.
 #include <coreinit/core.h>
-#include <coreinit/messagequeue.h>  // HL2U: OSPeekMessage (ProcUI off the main core)
 #include <coreinit/systeminfo.h>
 #include <coreinit/thread.h>
 #include <coreinit/title.h>
@@ -448,18 +447,20 @@ void (*g_pfnReleaseHook)() = NULL;
 void (*g_pfnAcquireHook)() = NULL;
 void (*g_pfnQuitHook)() = NULL;
 
-// HL2U: the main thread off GX2's core (setGX2CoreHooks, platform_wiiu.h).
+// HL2U: the exit's GX2-side-first hook (setGX2CoreHooks, platform_wiiu.h).
 void (*g_pfnCoreEnterHook)() = NULL;
 void (*g_pfnCoreLeaveHook)() = NULL;
 uint32_t g_nMainCore = 1;           // the core the main thread started on: ProcUI's and GX2's
-int      g_nProcUIPollMs = 0;       // safety-net pump interval off the main core (0 = none)
-OSTime   g_tLastOffCorePump = 0;
-uint32_t g_nOffCorePumps = 0;
-bool     g_bSysQueueChecked = false;
-OSMessageQueue* g_pSysQueue = NULL;
+OSThread* g_pDefaultThread = NULL;  // the app's default core-1 thread (wiiu::init)
 
 bool OnMainThread() {
     return g_pMainThread && OSGetCurrentThread() == g_pMainThread;
+}
+
+// HL2U: the thread that pumps ProcUI and runs the exit's GX2 half: the main
+// thread, or with core2main the GX2 servant (the default thread).
+bool OnProcUIThread() {
+    return wiiu::servantActive() ? wiiu::onServant() : OnMainThread();
 }
 
 // The titles WHBProcInit treats as the Homebrew Launcher (the HBL channel and
@@ -693,6 +694,29 @@ namespace {
 // HL2U: the exit itself, on whatever thread calls it (the main thread, or
 // the debug kit's exit thread on the main core). bGpuHung: a hang report
 // found the GPU not retiring, so nothing here may wait for it.
+void RunExitTail(const char* pszWhy, bool bGpuHung, LaunchFn pfnLaunch) __attribute__((noreturn));
+
+// HL2U: core2main - the exit's GX2/ProcUI half, forwarded to the servant.
+struct ExitArgs_t {
+    const char* m_pszWhy;
+    bool m_bGpuHung;
+    LaunchFn m_pfnLaunch;
+};
+ExitArgs_t g_ExitArgs;
+
+uint32_t RunExitTailOnServant(uint32_t) {
+    if (g_bLogEmergency) {
+        // The debug kit's exit thread (core 2) suspended the engine thread;
+        // the MatQueue thread shares this core and is not running now, so a
+        // suspend takes effect at once.
+        wiiu::debugSuspendRenderThread();
+    }
+    RunExitTail(g_ExitArgs.m_pszWhy, g_ExitArgs.m_bGpuHung, g_ExitArgs.m_pfnLaunch);
+}
+
+// HL2U: the exit itself, on whatever thread calls it (the main thread, or
+// the debug kit's exit thread). bGpuHung: a hang report found the GPU not
+// retiring, so nothing here may wait for it.
 void RunExit(const char* pszWhy, bool bGpuHung, LaunchFn pfnLaunch) {
     if (g_bExitInProgress) {
         // Something failed inside the exit itself; just end the process.
@@ -704,26 +728,21 @@ void RunExit(const char* pszWhy, bool bGpuHung, LaunchFn pfnLaunch) {
     wiiu::watchdogPause(true);
     RestoreTestRunPower();
 
-    HL2U_LogPrintf("HL2U: procui: quit (%s): begin%s\n", pszWhy,
-                   bGpuHung ? " (GPU hung: no GPU waits)" : "");
+    HL2U_LogPrintf("HL2U: procui: quit (%s): begin%s%s\n", pszWhy,
+                   bGpuHung ? " (GPU hung: no GPU waits)" : "",
+                   wiiu::servantActive() && !wiiu::onServant() ? " (core2main: the GX2/ProcUI half "
+                                                                 "runs on the servant)" : "");
     HL2U_LogFlush();
 
-    // HL2U: everything below (GX2DrawDone, ProcUI, WHBGfxShutdown) belongs
+    // HL2U: everything from GX2DrawDone on (ProcUI, WHBGfxShutdown) belongs
     // on the main core with nothing else drawing. On the main thread with a
-    // queued material system the MatQueue thread may be mid-frame, and with
-    // hl2u_qms_main_core the main thread may be on another core: the engine's
-    // hook takes the material system's lock (waits for the queue; the
-    // device's hand-over brings this thread back to the main core), and it is
-    // never released. The emergency exit's thread is already there with both
-    // engine threads suspended.
+    // queued material system the MatQueue thread may be mid-frame: the
+    // engine's hook takes the material system's lock (waits for the queue),
+    // and it is never released. The emergency exit suspends both engine
+    // threads instead.
     if (OnMainThread() && !g_bLogEmergency) {
         if (g_pfnCoreEnterHook) {
             g_pfnCoreEnterHook();
-        }
-        if (OSGetCoreId() != g_nMainCore) {
-            const bool bMoved = wiiu::moveCurrentThreadToCore(g_nMainCore);
-            HL2U_LogPrintf("HL2U: procui: quit (%s): main thread moved to core %u%s\n", pszWhy,
-                           (unsigned)g_nMainCore, bMoved ? "" : " - FAILED");
         }
     }
 
@@ -739,6 +758,22 @@ void RunExit(const char* pszWhy, bool bGpuHung, LaunchFn pfnLaunch) {
     HL2U_LogPrintf("HL2U: procui: quit (%s): audio stopped\n", pszWhy);
     HL2U_LogFlush();
 
+    if (wiiu::servantActive() && !wiiu::onServant()) {
+        if (g_bLogEmergency) {
+            wiiu::servantSetEmergency();
+        }
+        g_ExitArgs.m_pszWhy = pszWhy;
+        g_ExitArgs.m_bGpuHung = bGpuHung;
+        g_ExitArgs.m_pfnLaunch = pfnLaunch;
+        wiiu::runOnServant(RunExitTailOnServant, 0);
+        for (;;) {     // not reached: the servant ends the process
+            OSSleepTicks(OSSecondsToTicks(1));
+        }
+    }
+    RunExitTail(pszWhy, bGpuHung, pfnLaunch);
+}
+
+void RunExitTail(const char* pszWhy, bool bGpuHung, LaunchFn pfnLaunch) {
     // 2. The GPU finishes what it has - unless the OS has already taken
     // the foreground (an exit from the HOME menu), and the GPU with it.
     if (!g_bProcUIDone && !bGpuHung) {
@@ -817,23 +852,9 @@ extern "C" int HL2U_RelaunchHomebrew(const char* pszSdPath) {
 
 namespace {
 
-// HL2U: has the OS posted a message ProcUI would act on? ProcUI receives the
-// foreground switch, exit and HOME-denied messages from the system message
-// queue (decaf-emu's proc_ui; the 0xFACEF000-style system messages); peeking
-// does not take the message, so the real pump on the main core still sees
-// it. NULL queue (an emulator without one): never pending.
-bool SystemMessagePending() {
-    if (!g_bSysQueueChecked) {
-        g_bSysQueueChecked = true;
-        g_pSysQueue = OSGetSystemMessageQueue();
-        HL2U_LogPrintf("HL2U: procui: system message queue %p (watched while the main thread is "
-                       "off core %u)\n", (void*)g_pSysQueue, (unsigned)g_nMainCore);
-    }
-    if (!g_pSysQueue) {
-        return false;
-    }
-    OSMessage msg;
-    return OSPeekMessage(g_pSysQueue, &msg) != FALSE;
+// HL2U: core2main - one ProcUI pump, on the servant (forwarded).
+uint32_t PumpProcUIOnServant(uint32_t) {
+    return PumpProcUI() ? 1u : 0u;
 }
 
 } // namespace
@@ -847,51 +868,19 @@ extern "C" void HL2U_ProcessSystemMessages(void) {
     wiiu::debugHeartbeat();
     wiiu::pumpRemoteCommands();
 
-    // HL2U: the main thread is off the main core (hl2u_qms_main_core, a
-    // queued material system). ProcUI may only be pumped on the main core,
-    // and its release callbacks free the buffers the MatQueue thread draws
-    // into: pump only when there is something to pump, and then from the main
-    // core with the queue drained (the engine's enter hook), coming back after.
-    if (OSGetCoreId() != g_nMainCore) {
-        const OSTime tNow = OSGetTime();
-        const char* pszWhy = NULL;
-        if (g_pszExitPending) {
-            pszWhy = "exit pending";
-        } else if (SystemMessagePending()) {
-            pszWhy = "system message";
-        } else if (g_nProcUIPollMs > 0 &&
-                   OSTicksToMilliseconds(tNow - g_tLastOffCorePump) >= (OSTime)g_nProcUIPollMs) {
-            pszWhy = "poll";
-        }
-        if (!pszWhy) {
-            return;
-        }
-        g_tLastOffCorePump = tNow;
-        ++g_nOffCorePumps;
-        const uint32_t nFrom = OSGetCoreId();
-        if (g_pfnCoreEnterHook) {
-            g_pfnCoreEnterHook();
-        }
-        bool bMovedHere = false;
-        if (OSGetCoreId() != g_nMainCore) {
-            // No hook, or it did not move us (single-threaded after all):
-            // go there directly; the engine's next queued frame moves the
-            // thread back (gx2::MainCoreTick).
-            bMovedHere = wiiu::moveCurrentThreadToCore(g_nMainCore);
-        }
-        if (g_nOffCorePumps <= 8 || strcmp(pszWhy, "poll") != 0) {
-            HL2U_LogPrintf("HL2U: procui: pump %u from core %u (%s): on core %u for it%s\n",
-                           (unsigned)g_nOffCorePumps, (unsigned)nFrom, pszWhy,
-                           (unsigned)OSGetCoreId(), bMovedHere ? " (moved without the hook)" : "");
-        }
+    // HL2U: core2main - this is the engine thread on core 2. ProcUI is
+    // pumped on the servant (core 1), the whole pump forwarded: in the
+    // foreground it returns at once; a release blocks it (and this thread)
+    // in the background until the OS gives the foreground back. With a
+    // queued material system the engine's release hook first waits for the
+    // MatQueue thread to finish the frames already handed to it
+    // (engine_launcher.cpp); nothing new is queued while this thread waits.
+    if (wiiu::servantActive() && !wiiu::onServant()) {
         if (g_pszExitPending) {
             HL2U_ExitToSystemMenu(g_pszExitPending);
         }
-        if (!PumpProcUI()) {
+        if (!wiiu::runOnServant(PumpProcUIOnServant, 0)) {
             HL2U_ExitToSystemMenu("OS exit");
-        }
-        if (g_pfnCoreLeaveHook) {
-            g_pfnCoreLeaveHook();
         }
         return;
     }
@@ -918,8 +907,12 @@ void setGX2CoreHooks(void (*pfnEnter)(), void (*pfnLeave)()) {
     g_pfnCoreLeaveHook = pfnLeave;
 }
 
-void setProcUIPollMs(int nMs) {
-    g_nProcUIPollMs = nMs > 0 ? nMs : 0;
+void setEngineMainThread(OSThread* pThread) {
+    HL2U_LogPrintf("HL2U: procui: main thread is now %p (was %p); ProcUI stays on the default "
+                   "thread %p, core %u\n", (void*)pThread, (void*)g_pMainThread,
+                   (void*)g_pDefaultThread, (unsigned)g_nMainCore);
+    g_pMainThread = pThread;
+    debugSetMainThread(pThread);
 }
 
 void holdPowerForTestRun(const char* pszWhy) {
@@ -946,6 +939,22 @@ bool moveCurrentThreadToCore(uint32_t nCore) {
         return false;
     }
     OSThread* pSelf = OSGetCurrentThread();
+    if (OSGetCoreId() == nCore) {
+        return true;
+    }
+    // HL2U: never for the default core-1 thread - OSSetThreadAffinity on it
+    // froze the whole console 3 times out of 3 (2026-12-11, hl2u_coremove_
+    // selftest). Cemu moves it happily, which proves nothing.
+    if (pSelf == g_pDefaultThread || pSelf == OSGetDefaultThread(1)) {
+        static bool s_bLogged = false;
+        if (!s_bLogged) {
+            s_bLogged = true;
+            HL2U_LogPrintf("HL2U: core move to %u REFUSED for the default core-1 thread %p (its "
+                           "OSSetThreadAffinity freezes the console); it stays on core %u\n",
+                           (unsigned)nCore, (void*)pSelf, (unsigned)OSGetCoreId());
+        }
+        return false;
+    }
     OSSetThreadAffinity(pSelf, s_aAffinity[nCore]);
     // OSSetThreadAffinity reschedules; a yield (equal priority) and, failing
     // that, short sleeps make the scheduler put the thread on its core.
@@ -975,6 +984,7 @@ bool init() {
     // HL2U: and a third, the SD card file (OpenSdLog above), which needs no
     // listener and survives a hang. Port text that used to call OSReport
     // directly goes through HL2U_LogWrite now, so all three see everything.
+    g_pDefaultThread = OSGetCurrentThread();
     WHBLogCafeInit();
     UdpLogInit();
     WHBProcInit();
@@ -999,14 +1009,26 @@ bool init() {
     return true;
 }
 
+namespace {
+uint32_t ShutdownOnServant(uint32_t) {
+    wiiu::shutdown();
+    return 0;
+}
+}
+
 void shutdown() {
+    // HL2U: core2main - ProcUI and WHBGfx are the servant's.
+    if (servantActive() && !onServant()) {
+        runOnServant(ShutdownOnServant, 0);
+        return;
+    }
     WHBLogPrintf("HL2U: WiiU platform layer shutting down.");
     RestoreTestRunPower();
     // HL2U: give the foreground back first (SYSLaunchMenu and the ProcUI
     // exit cycle) unless the OS has already taken it; shutting WHBGfx down
     // and returning from main while still in the foreground does not get
     // the console back to its menu. The ProcUI section above.
-    if (OnMainThread()) {
+    if (OnProcUIThread()) {
         g_bExitInProgress = true;
         LeaveForeground("shutdown");
     }

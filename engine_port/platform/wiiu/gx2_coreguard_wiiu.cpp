@@ -25,9 +25,22 @@
 // load, a compare and a branch. With 1 (default) it also saves the argument
 // registers and calls OSGetCoreId: about 50 cycles per GX2 call.
 //
-// Pure-CPU helpers (GX2Init*Reg, GX2CalcSurfaceSizeAndAlignment,
-// GX2InitTextureRegs, GX2GetLastSubmittedTimeStamp, GX2GetRetiredTimeStamp,
-// GX2WaitTimeStamp, GX2GetSwapStatus, ...) are not wrapped.
+// Pure-CPU helpers (GX2Init*Reg, GX2InitSampler*, GX2Calc*, GX2InitTextureRegs,
+// GX2InitFetchShaderEx, GX2GetLastSubmittedTimeStamp, GX2GetRetiredTimeStamp,
+// GX2GetGPUSystemClock, GX2GetSystem*, GX2RSetAllocator) are not wrapped: they
+// compute values or read memory, and the watchdog reads the timestamps from
+// core 0 while the servant may be the thread it is reporting on.
+//
+// HL2U: core2main (docs/RENDERER.md 16, gx2_servant_wiiu.cpp). Bit 1 of
+// g_nHL2UGX2CoreGuard is "forward": a call made off GX2's core is not logged
+// but run on the GX2 servant (the default thread, core 1) with the caller's
+// argument registers, and its r3/r4/f1 handed back - the caller cannot tell
+// the difference. So the list below is every GX2 function the image imports
+// that writes commands, waits on the GPU or the display, or allocates GPU
+// buffers (GX2R): 56. Each takes at most 8 integer and 8 float arguments, all
+// in registers (checked against wut's headers when the list was made; the
+// trampoline does not copy stack arguments). hl2u_gx2_coreguard 0 clears bit
+// 0 only; forwarding stays on while the servant runs.
 //=============================================================================
 
 #include <coreinit/core.h>
@@ -89,7 +102,17 @@
     X(GX2SampleTopGPUCycle)            \
     X(GX2SampleBottomGPUCycle)         \
     X(GX2RUnlockBufferEx)              \
-    X(GX2RDestroyBufferEx)
+    X(GX2RDestroyBufferEx)             \
+    X(GX2RCreateBuffer)                \
+    X(GX2RLockBufferEx)                \
+    X(GX2SetAlphaTest)                 \
+    X(GX2SetColorControl)              \
+    X(GX2SetCullOnlyControl)           \
+    X(GX2SetDepthOnlyControl)          \
+    X(GX2SetTargetChannelMasks)        \
+    X(GX2WaitForVsync)                 \
+    X(GX2WaitTimeStamp)                \
+    X(GX2GetSwapStatus)
 
 namespace {
 
@@ -114,31 +137,48 @@ const uint32_t kInvalidateModeCPU = 0x40;   // GX2_INVALIDATE_MODE_CPU
 
 extern "C" {
 
-// Read by every trampoline (asm below). 1 = check the core.
-volatile int g_nHL2UGX2CoreGuard = 1;
+// Read by every trampoline (asm below): 0 = straight to the real function.
+// kGuardLog: check the core and log a call off GX2's core; kGuardForward: run
+// such a call on the GX2 servant instead (core2main).
+const int kGuardLog = 1;
+const int kGuardForward = 2;
+volatile int g_nHL2UGX2CoreGuard = kGuardLog;
+
+void HL2U_GX2Forward(void* pfn, uint32_t* pBlock);   // gx2_servant_wiiu.cpp
 
 // The slow half: called by the trampolines with the guarded function's name
 // (a string the trampoline carries, one per function, so pointers compare),
-// its caller's return address and its first argument.
-void HL2U_GX2CoreGuardCheck(const char* pszName, uint32_t nCaller, uint32_t nArg0) {
+// its caller's return address, the block of saved argument registers (r3-r10
+// then f1-f8) and the real function. Returns 0: the trampoline calls the real
+// function itself; 1: it was forwarded and the block holds r3, r4 and f1.
+int HL2U_GX2CoreGuardCheck(const char* pszName, uint32_t nCaller, uint32_t* pBlock,
+                           void* pfnReal) {
     if (s_nGX2Core == kNoCore) {
         // Nothing before GX2Init can be on the wrong core; GX2Init itself
         // fixes the core.
         if (strcmp(pszName, "GX2Init") == 0) {
             s_nGX2Core = OSGetCoreId();
         }
-        return;
+        return 0;
     }
     const uint32_t nCore = OSGetCoreId();
     if (nCore == s_nGX2Core) {
-        return;
+        return 0;
     }
+    const uint32_t nArg0 = pBlock[0];
     if ((nArg0 & ~kInvalidateModeCPU) == 0 && strcmp(pszName, "GX2Invalidate") == 0) {
-        return;     // CPU flush only: DCFlushRange, no packet
+        return 0;   // CPU flush only: DCFlushRange, no packet
+    }
+    if (g_nHL2UGX2CoreGuard & kGuardForward) {
+        HL2U_GX2Forward(pfnReal, pBlock);
+        return 1;
+    }
+    if (!(g_nHL2UGX2CoreGuard & kGuardLog)) {
+        return 0;
     }
     const uint32_t n = __sync_add_and_fetch(&s_nViolations, 1);
     if (__sync_lock_test_and_set(&s_nInReport, 1) != 0) {
-        return;
+        return 0;
     }
     bool bNew = true;
     for (uint32_t i = 0; i < s_nSeen; ++i) {
@@ -176,6 +216,7 @@ void HL2U_GX2CoreGuardCheck(const char* pszName, uint32_t nCaller, uint32_t nArg
         }
     }
     __sync_lock_release(&s_nInReport);
+    return 0;
 }
 
 } // extern "C"
@@ -187,17 +228,36 @@ uint32_t gx2CoreGuardViolations() {
 }
 
 void gx2CoreGuardEnable(bool bEnable) {
-    g_nHL2UGX2CoreGuard = bEnable ? 1 : 0;
+    if (bEnable) {
+        __sync_fetch_and_or(&g_nHL2UGX2CoreGuard, kGuardLog);
+    } else {
+        __sync_fetch_and_and(&g_nHL2UGX2CoreGuard, ~kGuardLog);
+    }
+}
+
+void gx2CoreGuardSetForwarding(bool bForward) {
+    if (bForward) {
+        __sync_fetch_and_or(&g_nHL2UGX2CoreGuard, kGuardForward);
+    } else {
+        __sync_fetch_and_and(&g_nHL2UGX2CoreGuard, ~kGuardForward);
+    }
+}
+
+uint32_t gx2Core() {
+    return s_nGX2Core == kNoCore ? 1u : s_nGX2Core;
 }
 
 } // namespace wiiu
 
 //-----------------------------------------------------------------------------
-// The trampolines. __wrap_<name>: if the guard is on, save the argument
-// registers (r3-r10, f1-f8: GX2SetViewport and GX2ClearColor take floats),
-// call HL2U_GX2CoreGuardCheck("<name>", LR, r3), restore them; then
-// tail-branch to __real_<name> with LR still the original caller's, so the
-// real function returns straight to it. Not one instruction of a guarded
+// The trampolines. __wrap_<name>: if the guard word is nonzero, save the
+// argument registers (r3-r10, f1-f8: GX2SetViewport and GX2ClearColor take
+// floats) and call HL2U_GX2CoreGuardCheck("<name>", LR, &saved, __real_<name>).
+// It returns 0: restore them and tail-branch to __real_<name> with LR still
+// the original caller's, so the real function returns straight to it; or 1:
+// the call was forwarded to the GX2 servant (core2main), and r3, r4 and f1
+// are loaded from the save area (where the servant left the results) and the
+// trampoline returns to the caller itself. Not one instruction of a guarded
 // function's arguments or result passes through C.
 //
 // Frame (112 bytes, 16-aligned): 0 back chain, 4 LR slot of callees,
@@ -241,11 +301,15 @@ void gx2CoreGuardEnable(bool bEnable) {
         "  stfd 6, 80(1)\n"                                                      \
         "  stfd 7, 88(1)\n"                                                      \
         "  stfd 8, 96(1)\n"                                                      \
-        "  mr 5, 3\n"                                                            \
         "  mr 4, 0\n"                                                            \
+        "  addi 5, 1, 8\n"                                                       \
+        "  lis 6, __real_" #name "@ha\n"                                         \
+        "  addi 6, 6, __real_" #name "@l\n"                                      \
         "  lis 3, hl2u_cg_name_" #name "@ha\n"                                   \
         "  addi 3, 3, hl2u_cg_name_" #name "@l\n"                                \
         "  bl HL2U_GX2CoreGuardCheck\n"                                          \
+        "  cmpwi 3, 0\n"                                                         \
+        "  bne 2f\n"                                                             \
         "  lwz 3, 8(1)\n"                                                        \
         "  lwz 4, 12(1)\n"                                                       \
         "  lwz 5, 16(1)\n"                                                       \
@@ -267,6 +331,14 @@ void gx2CoreGuardEnable(bool bEnable) {
         "  addi 1, 1, 112\n"                                                     \
         "1:\n"                                                                   \
         "  b __real_" #name "\n"                                                 \
+        "2:\n"                                                                   \
+        "  lwz 3, 8(1)\n"                                                        \
+        "  lwz 4, 12(1)\n"                                                       \
+        "  lfd 1, 40(1)\n"                                                       \
+        "  lwz 0, 116(1)\n"                                                      \
+        "  mtlr 0\n"                                                             \
+        "  addi 1, 1, 112\n"                                                     \
+        "  blr\n"                                                                \
         "  .size __wrap_" #name ", . - __wrap_" #name "\n"                       \
         "  .popsection\n");
 

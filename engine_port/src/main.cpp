@@ -6,6 +6,7 @@
 #include <tier0/dbg.h>
 #include <tier0/icommandline.h>
 #include <tier0/memalloc.h>
+#include <tier0/threadtools.h>
 #include <tier1/KeyValues.h>
 #include <tier1/interface.h>
 #include <tier1/utlbuffer.h>
@@ -77,6 +78,7 @@ extern bool HL2U_LoadCmdScript(const char* pszName);
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 // Owned by materialsystem (colorspace.cpp), whose header is not on this
@@ -1854,9 +1856,14 @@ vgui::VPANEL BringUpVGui(IFileSystem* pFileSystem) {
 
 }
 
-int main(int argc, char** argv) {
-    if (!wiiu::init()) {
-        return 1;
+// Everything main() does after the platform layer is up. With core2main it
+// runs on the engine thread (core 2); otherwise on the default thread.
+static int HL2UMainBody(int argc, char** argv) {
+    // HL2U: core2main - tier0's main-thread identity (ThreadInMainThread,
+    // captured at static init on the default thread) is the engine thread's.
+    if (wiiu::servantActive()) {
+        DeclareCurrentThreadIsMainThread();
+        ThreadSetDebugName("MainThrd");
     }
 
 #ifdef HL2U_HAS_NILUSR_VENDOR
@@ -1971,20 +1978,15 @@ int main(int argc, char** argv) {
                         psz += 3;
                     }
                 }
-                // "coremove": qms, and the main thread on core 2 while the
-                // MatQueue thread owns GX2 on core 1 (hl2u_qms_main_core 2;
-                // engine_launcher.cpp; docs/RENDERER.md 13). Whole word only.
-                {
-                    const char* psz = pszFile;
-                    while ((psz = Q_stristr(psz, "coremove")) != NULL) {
-                        const bool bStart = psz == pszFile || (unsigned char)psz[-1] <= ' ';
-                        const bool bEnd = (unsigned char)psz[8] <= ' ';
-                        if (bStart && bEnd) {
-                            CommandLine()->AppendParm("-hl2u_coremove", "");
-                            break;
-                        }
-                        psz += 8;
-                    }
+                // "core2main" (or the old word "coremove"): main() created
+                // the engine thread on core 2 and this runs on it, with GX2
+                // calls forwarded to the default thread on core 1 (main()
+                // below, platform/wiiu/gx2_servant_wiiu.cpp). The engine
+                // then runs queued (mat_queue_mode 2) with the job workers
+                // on core 0 (engine_launcher.cpp, engine/host.cpp;
+                // docs/RENDERER.md 16).
+                if (wiiu::servantActive()) {
+                    CommandLine()->AppendParm("-hl2u_core2main", "");
                 }
                 // Test runs (a cmdscript or padscript, or the word "nodim")
                 // drive the game remotely with no controller input: keep the
@@ -3068,4 +3070,58 @@ int main(int argc, char** argv) {
     snd::Shutdown();
     wiiu::shutdown();
     return 0;
+}
+
+namespace {
+
+// HL2U: is a whole word in the text (start/end at a blank or the ends)?
+bool MapFileHasWord(const char* pszText, const char* pszWord) {
+    const size_t n = strlen(pszWord);
+    for (const char* p = pszText; (p = strstr(p, pszWord)) != NULL; p += n) {
+        const bool bStart = p == pszText || (unsigned char)p[-1] <= ' ';
+        const bool bEnd = (unsigned char)p[n] <= ' ';
+        if (bStart && bEnd) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// HL2U: "core2main" (alias "coremove") together with "engine" in
+// hl2u_map.txt, read straight off the card: the engine thread has to be
+// created before anything engine-side runs, so before the filesystem.
+bool WantCore2Main() {
+    char szPath[256];
+    snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/hl2u_map.txt", WHBGetSdCardMountPath());
+    FILE* fp = fopen(szPath, "r");
+    if (!fp) {
+        return false;
+    }
+    char szMap[512];
+    const size_t n = fread(szMap, 1, sizeof(szMap) - 1, fp);
+    fclose(fp);
+    szMap[n] = '\0';
+    for (char* p = szMap; *p; ++p) {
+        if (*p >= 'A' && *p <= 'Z') {
+            *p = (char)(*p - 'A' + 'a');
+        }
+    }
+    return strstr(szMap, "engine") != NULL &&
+           (MapFileHasWord(szMap, "core2main") || MapFileHasWord(szMap, "coremove"));
+}
+
+}
+
+int main(int argc, char** argv) {
+    if (!wiiu::init()) {
+        return 1;
+    }
+    // HL2U: core2main (docs/RENDERER.md 16): the default thread has done what
+    // it must (ProcUI, WHBGfx, logs, the debug kit) and becomes the GX2/ProcUI
+    // servant; everything else runs on a thread created on core 2.
+    if (WantCore2Main()) {
+        WHBLogPrintf("HL2U: core2main: hl2u_map.txt asks for the engine on core 2");
+        return wiiu::runOnEngineThread(HL2UMainBody, argc, argv);
+    }
+    return HL2UMainBody(argc, argv);
 }

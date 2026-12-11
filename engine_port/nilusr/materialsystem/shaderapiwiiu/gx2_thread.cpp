@@ -15,9 +15,9 @@
 #include <stdio.h>
 #include <string.h>
 
-// platform/wiiu/platform_wiiu.cpp: moves the calling thread to a core (sets
-// its affinity, then yields/sleeps until the scheduler has moved it).
-namespace wiiu { bool moveCurrentThreadToCore(uint32_t nCore); }
+// platform/wiiu: the core GX2Init ran on, and whether core2main's servant
+// forwards GX2 calls made off it (docs/RENDERER.md 16).
+namespace wiiu { uint32_t gx2Core(); bool servantActive(); }
 extern "C" void HL2U_LogFlush(void);
 
 namespace gx2
@@ -27,6 +27,7 @@ namespace gx2
     bool g_bGX2OwnerChecks = false;
     volatile bool g_bGX2AccessDisallowed = false;
     OSThread* g_pGX2MainThread = NULL;
+    bool g_bGX2Forwarding = false;
     volatile uint32_t g_nDeferredInvalidates = 0;
 }
 
@@ -56,79 +57,6 @@ namespace
             OSInitMutexEx(&s_ShaderMutex, "hl2u_shadermutex");
             s_bShaderMutexInit = true;
         }
-    }
-
-    //------------------------------------------------------------------------
-    // The main thread's core (gx2_thread.h, hl2u_qms_main_core).
-    //------------------------------------------------------------------------
-    uint32_t s_nMainCore = 1;           // where the main thread was last put
-    uint32_t s_nMainMoves = 0;
-    uint32_t s_nMainMoveFailures = 0;
-    uint32_t s_nMainTickBackoff = 0;    // frames to skip MainCoreTick after a failed move
-    uint32_t s_nMainCoreLogged = 0;
-
-    ConVarRef& MainCoreRef()
-    {
-        static ConVarRef s_Ref("hl2u_qms_main_core", true);
-        return s_Ref;
-    }
-    uint32_t s_nMainCoreRetry = 0;
-
-    // The core the main thread should run on while it does not own the
-    // device; GX2's core until the engine's ConVar exists.
-    uint32_t DesiredMainCore()
-    {
-        ConVarRef& ref = MainCoreRef();
-        if (!ref.IsValid())
-        {
-            if ((s_nMainCoreRetry++ & 63) != 0)
-            {
-                return gx2::g_nGX2Core;
-            }
-            ref.Init("hl2u_qms_main_core", true);
-            if (!ref.IsValid())
-            {
-                return gx2::g_nGX2Core;
-            }
-        }
-        const int n = ref.GetInt();
-        return (n >= 0 && n <= 2) ? (uint32_t)n : gx2::g_nGX2Core;
-    }
-
-    bool MoveMain(uint32_t nCore, const char* pszWhy)
-    {
-        const uint32_t nFrom = OSGetCoreId();
-        // HL2U: the first moves are announced and flushed before they happen,
-        // so a hang inside one shows where it stopped (SD log and UDP).
-        if (s_nMainCoreLogged < 4)
-        {
-            WHBLogPrintf("HL2U: gx2 owner: main thread moving core %u -> %u (%s) ...",
-                         (unsigned)nFrom, (unsigned)nCore, pszWhy);
-            HL2U_LogFlush();
-        }
-        const OSTime tStart = OSGetSystemTime();
-        const bool bOk = wiiu::moveCurrentThreadToCore(nCore);
-        const uint32_t nNow = OSGetCoreId();
-        s_nMainCore = nNow;
-        ++s_nMainMoves;
-        if (!bOk)
-        {
-            ++s_nMainMoveFailures;
-        }
-        if (s_nMainCoreLogged < 24 || !bOk)
-        {
-            ++s_nMainCoreLogged;
-            WHBLogPrintf("HL2U: gx2 owner: main thread core %u -> %u (%s) in %u us%s",
-                         (unsigned)nFrom, (unsigned)nNow, pszWhy,
-                         (unsigned)OSTicksToMicroseconds(OSGetSystemTime() - tStart),
-                         bOk ? "" : " - FAILED to reach the requested core");
-            if (s_nMainCoreLogged == 24)
-            {
-                WHBLogPrintf("HL2U: gx2 owner: further main-thread core moves are only counted "
-                             "(perf line 'core')");
-            }
-        }
-        return bOk;
     }
 
     //------------------------------------------------------------------------
@@ -183,31 +111,32 @@ namespace gx2
         EnsureShaderMutex();
         g_pGX2Owner = OSGetCurrentThread();
         g_pGX2MainThread = g_pGX2Owner;
-        g_nGX2Core = OSGetCoreId();
-        s_nMainCore = g_nGX2Core;
+        // GX2's core is the one GX2Init ran on (the default thread's, 1) -
+        // with core2main not the core of this thread (the engine thread on
+        // core 2), whose GX2 calls are forwarded to core 1.
+        g_nGX2Core = wiiu::gx2Core();
+        g_bGX2Forwarding = wiiu::servantActive();
         g_bGX2OwnerChecks = true;
-        WHBLogPrintf("HL2U: gx2 owner: device owned by thread %p '%s', GX2 core %u; owner checks on",
-                     (void*)g_pGX2Owner, ThreadName(g_pGX2Owner), (unsigned)g_nGX2Core);
+        WHBLogPrintf("HL2U: gx2 owner: device owned by thread %p '%s' on core %u, GX2 core %u%s; "
+                     "owner checks on", (void*)g_pGX2Owner, ThreadName(g_pGX2Owner),
+                     (unsigned)OSGetCoreId(), (unsigned)g_nGX2Core,
+                     g_bGX2Forwarding ? " (core2main: its GX2 calls are forwarded to the servant)" : "");
     }
 
     void OwnerAcquire()
     {
         OSThread* pSelf = OSGetCurrentThread();
-        // The main thread comes back to GX2's core before it owns the device.
-        if (pSelf == g_pGX2MainThread && g_bGX2OwnerChecks && OSGetCoreId() != g_nGX2Core)
-        {
-            MoveMain(g_nGX2Core, "takes the device");
-        }
         OSThread* pOld = g_pGX2Owner;
         g_pGX2Owner = pSelf;
         const uint32_t nCore = OSGetCoreId();
         if (s_nTransitions < kMaxTransitionsLogged || (pOld != NULL && pOld != pSelf) ||
-            (g_bGX2OwnerChecks && nCore != g_nGX2Core))
+            (g_bGX2OwnerChecks && nCore != g_nGX2Core && !g_bGX2Forwarding))
         {
             WHBLogPrintf("HL2U: gx2 owner: acquired by thread %p '%s' on core %u%s%s",
                          (void*)pSelf, ThreadName(pSelf), (unsigned)nCore,
                          (pOld != NULL && pOld != pSelf) ? " - while another thread still owned it" : "",
-                         (g_bGX2OwnerChecks && nCore != g_nGX2Core) ? " - NOT the GX2 core" : "");
+                         (g_bGX2OwnerChecks && nCore != g_nGX2Core) ?
+                             (g_bGX2Forwarding ? " (forwards to GX2's core)" : " - NOT the GX2 core") : "");
         }
         ++s_nTransitions;
     }
@@ -230,48 +159,6 @@ namespace gx2
             g_pGX2Owner = NULL;
         }
         ++s_nTransitions;
-        // The main thread has handed the device on (to the MatQueue thread):
-        // it may run elsewhere now (hl2u_qms_main_core).
-        if (pSelf == g_pGX2MainThread && g_bGX2OwnerChecks && g_pGX2Owner != pSelf)
-        {
-            const uint32_t nCore = DesiredMainCore();
-            if (nCore != OSGetCoreId())
-            {
-                MoveMain(nCore, "hands the device on");
-            }
-        }
-    }
-
-    void MainCoreTick()
-    {
-        OSThread* pSelf = OSGetCurrentThread();
-        if (pSelf != g_pGX2MainThread || !g_bGX2OwnerChecks || g_pGX2Owner == pSelf)
-        {
-            return;
-        }
-        if (s_nMainTickBackoff != 0)
-        {
-            --s_nMainTickBackoff;
-            return;
-        }
-        const uint32_t nCore = DesiredMainCore();
-        if (nCore != OSGetCoreId())
-        {
-            if (!MoveMain(nCore, "hl2u_qms_main_core"))
-            {
-                s_nMainTickBackoff = 600;
-            }
-        }
-    }
-
-    uint32_t MainCoreNow()
-    {
-        return s_nMainCore;
-    }
-
-    uint32_t MainCoreMoves()
-    {
-        return s_nMainMoves;
     }
 
     void DeferGPUInvalidate(uint32_t nMode, const void* pBegin, uint32_t nBytes)

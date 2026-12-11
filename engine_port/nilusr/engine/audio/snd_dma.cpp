@@ -58,6 +58,7 @@ extern IVideoServices *g_pVideo;
 
 #if defined( __WIIU__ )
 #include <coreinit/thread.h>	// HL2U: OSSetThreadAffinity for the mixer thread
+extern "C" void HL2U_SetNextThreadCore( int nCore );	// HL2U: platform/wiiu/gx2_servant_wiiu.cpp
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -6580,7 +6581,10 @@ void S_Update_Thread()
 	// core 1 is the main/render thread's.
 	{
 		static const uint32 s_CoreAffinity[3] = { OS_THREAD_ATTRIB_AFFINITY_CPU0, OS_THREAD_ATTRIB_AFFINITY_CPU1, OS_THREAD_ATTRIB_AFFINITY_CPU2 };
-		OSSetThreadAffinity( OSGetCurrentThread(), s_CoreAffinity[ clamp( hl2u_snd_mix_core.GetInt(), 0, 2 ) ] );
+		const uint32 nAffinity = s_CoreAffinity[ clamp( hl2u_snd_mix_core.GetInt(), 0, 2 ) ];
+		// Already there when it was created on that core (HL2U_SetNextThreadCore).
+		if ( ( OSGetThreadAffinity( OSGetCurrentThread() ) & OS_THREAD_ATTRIB_AFFINITY_ANY ) != nAffinity )
+			OSSetThreadAffinity( OSGetCurrentThread(), nAffinity );
 	}
 #endif
 
@@ -6641,7 +6645,15 @@ void S_Update_( float mixAheadTime )
 		if ( !g_hMixThread )
 		{
 			g_bMixThreadExit = false;
+#if defined( __WIIU__ )
+			// HL2U: created on its core (docs/RENDERER.md 16); it pins
+			// itself to the same one in S_Update_Thread.
+			HL2U_SetNextThreadCore( clamp( hl2u_snd_mix_core.GetInt(), 0, 2 ) );
+#endif
 			g_hMixThread = ThreadExecuteSolo( "SndMix", S_Update_Thread );
+#if defined( __WIIU__ )
+			HL2U_SetNextThreadCore( -1 );
+#endif
 			if ( IsX360() )
 			{
 				ThreadSetAffinity( g_hMixThread, XBOX_PROCESSOR_5 );

@@ -883,6 +883,13 @@ int ExitThread(int, const char**) {
     if (g_pMain && g_pMain != OSGetCurrentThread()) {
         OSSuspendThread(g_pMain);
     }
+    // HL2U: core2main - this thread is on core 2 with the engine thread; the
+    // exit's GX2/ProcUI half runs on the servant (core 1), which suspends the
+    // MatQueue thread there first (platform_wiiu.cpp RunExitTailOnServant).
+    // A created thread cannot move to core 1 on the console anyway.
+    if (wiiu::servantActive()) {
+        HL2U_EmergencyExit(g_szExitWhy, g_bExitGpuHung);
+    }
     if (OSGetCoreId() != kMainCore) {
         wiiu::moveCurrentThreadToCore(kMainCore);
     }
@@ -938,6 +945,7 @@ void StartEmergencyExit(const char* pszWhy, bool bGpuHung) {
 // back as soon as it returns.
 Snapshot_t g_HangSnap;
 Snapshot_t g_HangSnapRender;
+Snapshot_t g_HangSnapServant;   // HL2U: core2main's GX2/ProcUI servant (default thread)
 OSThread   g_SnapThread __attribute__((aligned(16)));
 uint8_t    g_SnapStack[16 * 1024] __attribute__((aligned(16)));
 OSThread* volatile g_pSnapRender = NULL;
@@ -956,13 +964,21 @@ void SnapOne(OSThread* t, Snapshot_t& s) {
 
 int SnapThread(int, const char**) {
     SnapOne(g_pMain, g_HangSnap);
+    if (wiiu::servantActive() && wiiu::servantThread()) {
+        // HL2U: core2main: the engine thread is often only waiting for a
+        // forward; where the servant is (core 1; "may be stale" if running).
+        SnapOne(wiiu::servantThread(), g_HangSnapServant);
+    }
     OSThread* pRender = g_pSnapRender;
     if (pRender) {
         // HL2U: the MatQueue thread is on core 1; with the main thread on
         // another core (hl2u_qms_main_core) this thread started there and
         // moves over (at priority 0 it then preempts the MatQueue thread).
         const uint32_t nRenderCore = PinnedCore(pRender, kMainCore);
-        if (OSGetCoreId() != nRenderCore) {
+        // HL2U: not with core2main: a created thread does not move on the
+        // console; the MatQueue thread's registers are then read from
+        // core 2 and flagged "may be stale".
+        if (OSGetCoreId() != nRenderCore && !wiiu::servantActive()) {
             wiiu::moveCurrentThreadToCore(nRenderCore);
         }
         SnapOne(pRender, g_HangSnapRender);
@@ -1018,6 +1034,11 @@ void HangReport(uint32_t nAgeMs) {
         if (pRender) {
             HL2U_LogPrintf("HL2U: watchdog: render (MatQueue) thread:\n");
             LogReport("watchdog", pRender, g_HangSnapRender, false);
+        }
+        if (wiiu::servantActive() && wiiu::servantThread()) {
+            HL2U_LogPrintf("HL2U: watchdog: GX2/ProcUI servant (core2main):\n");
+            wiiu::servantLogState("watchdog");
+            LogReport("watchdog", wiiu::servantThread(), g_HangSnapServant, false);
         }
     } else {
         HL2U_LogPrintf("HL2U: watchdog: no register snapshot (core 1 did not run the "
@@ -1224,6 +1245,11 @@ BOOL CrashCommon(OSContext* pContext, int nType) {
     }
     memcpy(&g_CrashContext, pContext, sizeof(OSContext));
     g_pCrashThread = OSGetCurrentThread();
+    // HL2U: core2main - the GX2 servant itself crashed: nothing can be
+    // forwarded to it any more.
+    if (wiiu::servantActive() && g_pCrashThread == wiiu::servantThread()) {
+        wiiu::servantDisable();
+    }
     g_nCrashType = nType;
     // Resume the thread at CrashEntry on the crash stack, with a zeroed back
     // chain word at the top so nothing walks off it.
@@ -1284,6 +1310,7 @@ void debugKitInit() {
     // The map file's switches, read straight off the card: this runs before
     // the engine's filesystem exists.
     bool bRcon = true, bWatchdog = true, bCrash = true;
+    bool bCore2Main = false;
     char szMap[512] = { 0 };
     {
         char szPath[256];
@@ -1295,6 +1322,7 @@ void debugKitInit() {
             bRcon = !HasWord(szMap, "norcon");
             bWatchdog = !HasWord(szMap, "nowatchdog");
             bCrash = !HasWord(szMap, "nocrashhandler");
+            bCore2Main = HasWord(szMap, "core2main") || HasWord(szMap, "coremove");
         }
     }
 
@@ -1315,8 +1343,11 @@ void debugKitInit() {
         bWatchdog = false;
     }
     g_bRconEnabled = bRcon;
+    // HL2U: core2main puts the engine thread on core 2 at priority 16; this
+    // thread (priority 20) would only run when it blocks. Core 0 then.
     if (OSCreateThread(&g_RconThread, RconThread, 0, NULL, g_RconStack + sizeof(g_RconStack),
-                       sizeof(g_RconStack), 20, OS_THREAD_ATTRIB_AFFINITY_CPU2)) {
+                       sizeof(g_RconStack), 20,
+                       bCore2Main ? OS_THREAD_ATTRIB_AFFINITY_CPU0 : OS_THREAD_ATTRIB_AFFINITY_CPU2)) {
         OSSetThreadName(&g_RconThread, "hl2u_rcon");
         OSResumeThread(&g_RconThread);
         g_bRconThreadUp = true;
@@ -1340,6 +1371,19 @@ void debugMainThreadMoved(uint32_t nCore) {
     // here once (OSSuspendThread, see SnapThread). The main thread blocks on
     // the queue every frame, so the console thread still gets core 2 time.
     (void)nCore;
+}
+
+void debugSetMainThread(OSThread* pThread) {
+    g_pMain = pThread;
+    HL2U_LogPrintf("HL2U: dbg: main thread %p registered with the watchdog / emergency exit\n",
+                   (void*)pThread);
+}
+
+void debugSuspendRenderThread() {
+    OSThread* pRender = g_pRender;
+    if (pRender && pRender != OSGetCurrentThread()) {
+        OSSuspendThread(pRender);
+    }
 }
 
 void debugSetRenderThread(OSThread* pThread) {

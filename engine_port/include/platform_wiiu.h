@@ -95,6 +95,9 @@ int HL2U_RelaunchHomebrew(const char* pszSdPath);
 void HL2U_LogSetEmergency(void);
 // HL2U_LogClearEmergency - back to normal locking (the watchdog, on recovery).
 void HL2U_LogClearEmergency(void);
+// HL2U: the next OSCreateThread this thread makes with ANY affinity (wut's
+// pthreads) gets core nCore (0-2) instead; -1 clears it (gx2_servant_wiiu.cpp).
+void HL2U_SetNextThreadCore(int nCore);
 #ifdef __cplusplus
 }
 #endif
@@ -123,19 +126,13 @@ void requestExit();
 // Any may be NULL.
 void setForegroundHooks(void (*pfnRelease)(), void (*pfnAcquire)(), void (*pfnQuit)());
 
-// HL2U: the main thread off GX2's core (docs/RENDERER.md 13, "Moving the main
-// thread off core 1"; hl2u_qms_main_core). ProcUI must be pumped on the main
-// core (1), with the MatQueue thread idle: when the main thread is elsewhere,
-// HL2U_ProcessSystemMessages pumps only when the OS has posted a message
-// (OSPeekMessage on the system message queue), when an exit is pending, or
-// every setProcUIPollMs() ms (0 = never; a safety net), and then brackets the
-// pump with pfnEnter / pfnLeave. The engine's pfnEnter takes the material
-// system's lock (CMaterialSystem::Lock: waits for the queued frame, and the
-// device's hand-over moves the main thread back to core 1, gx2_thread.h);
-// pfnLeave unlocks it. The exit sequence calls pfnEnter (and never pfnLeave)
-// before its first GX2 call. Main thread only; either may be NULL.
+// HL2U: the exit's "GX2 side first" hook (docs/RENDERER.md 16). With a
+// queued material system the exit sequence calls pfnEnter on the main thread
+// before its first GX2 call: the engine's takes the material system's lock
+// (CMaterialSystem::Lock waits for the queued frame), so the MatQueue thread
+// is idle while the exit runs. pfnLeave is kept for symmetry and unused.
+// Main thread only; either may be NULL.
 void setGX2CoreHooks(void (*pfnEnter)(), void (*pfnLeave)());
-void setProcUIPollMs(int nMs);
 
 // HL2U: test runs only. Remote-driven runs (cmdscript / padscript / "nodim"
 // in hl2u_map.txt) send no controller input, so the system dims the screen
@@ -147,15 +144,62 @@ void holdPowerForTestRun(const char* pszWhy);
 
 // Move the calling thread to nCore (0-2): set its affinity to that core
 // alone, then yield (and if needed sleep) until the scheduler has moved it.
-// False if it is not there after about 10 ms. Logs nothing; any thread.
-// When the main thread lands on a core other than the one it started on, the
-// debug kit moves its own threads off that core (debugMainThreadMoved).
+// False if it is not there after about 10 ms.
+// HL2U: REFUSED (false, logged once, OSSetThreadAffinity never called) for
+// the app's default core-1 thread: on the console its OSSetThreadAffinity
+// froze the whole system, 3 times out of 3 (2026-12-11). A thread created
+// with OSCreateThread does not freeze but does not move either; only Cemu
+// moves threads. Choose a thread's core when it is created.
 bool moveCurrentThreadToCore(uint32_t nCore);
 
 // The GX2 core guard (gx2_coreguard_wiiu.cpp): link wraps that log every
 // command-writing GX2 call made off GX2's core. ConVar hl2u_gx2_coreguard.
+// With core2main they forward such calls to the GX2 servant instead.
 uint32_t gx2CoreGuardViolations();
 void gx2CoreGuardEnable(bool bEnable);
+void gx2CoreGuardSetForwarding(bool bForward);
+// The core GX2Init ran on (1), or 1 before it ran.
+uint32_t gx2Core();
+
+//------------------------------------------------------------------------------
+// HL2U: core2main (gx2_servant_wiiu.cpp, docs/RENDERER.md 16). The engine on
+// a thread created on core 2; the default core-1 thread is the GX2/ProcUI
+// servant, and GX2 calls made off core 1 are forwarded to it.
+//------------------------------------------------------------------------------
+// From main() on the default thread after init(): create the engine thread on
+// core 2 (this thread's priority), run pfnBody(argc, argv) on it, and serve
+// forwarded calls here until it returns. Returns pfnBody's result.
+int runOnEngineThread(int (*pfnBody)(int, char**), int argc, char** argv);
+bool servantActive();               // the servant loop is running
+bool onServant();                   // ... and this is the servant
+struct OSThread* servantThread();
+struct OSThread* engineThread();
+void servantLogState(const char* pszTag);   // slot and flags, one log line (hang reports)
+// Run pfn(nArg) on the servant and return its result (directly when there is
+// no servant, or on it). Blocks until done.
+uint32_t runOnServant(uint32_t (*pfn)(uint32_t), uint32_t nArg);
+// The emergency exit is under way: forwards stop waiting for a producer
+// mutex a suspended thread may hold.
+void servantSetEmergency();
+// The servant crashed: stop forwarding (best effort from then on).
+void servantDisable();
+// How long a producer / the servant spins before it sleeps (us; -1 = keep).
+void setForwardSpin(int nProducerUs, int nServantUs);
+struct ForwardStats {
+    uint32_t m_nForwards;       // forwarded calls so far
+    uint64_t m_nTicks;          // OSTime the producers spent inside them
+    uint32_t m_nSleeps;         // forwards where the producer had to block
+};
+void getForwardStats(ForwardStats& out);
+// mat_queue_mode 2 frames handed to the MatQueue thread and not yet played
+// back (cmaterialsystem.cpp). The servant's ProcUI release waits for 0
+// before WHBGfx frees the TV/DRC buffers (engine_launcher.cpp).
+void queuedFrameBegin();
+void queuedFrameEnd();
+bool waitQueuedFramesIdle(uint32_t nMaxMs);
+// The main thread is now pThread (the engine thread, core2main): ProcUI's
+// "main thread" checks, the debug kit's heartbeat and watchdog.
+void setEngineMainThread(struct OSThread* pThread);
 
 // Log what MEM1/MEM2/the foreground bucket have free, and the largest single
 // block each can still hand out at GX2 alignment. Call it around whatever you
@@ -267,12 +311,16 @@ void watchdogPause(bool bPaused);
 // or NULL: the watchdog's HANG report shows its registers and back chain too,
 // and the emergency exit suspends it with the main thread. Any thread.
 void debugSetRenderThread(struct OSThread* pThread);
-// The main thread now runs on nCore (moveCurrentThreadToCore). The remote
-// console's thread (core 2 at start, priority 20 - it would only run when the
-// main thread blocks) moves to core 0 the first time the main thread goes to
-// core 2. The watchdog's register snapshot and the emergency exit already
-// follow the main thread's affinity.
+// The main thread now runs on nCore (moveCurrentThreadToCore). Does nothing
+// (see debugkit_wiiu.cpp).
 void debugMainThreadMoved(uint32_t nCore);
+// The main thread is pThread from now on (core2main's engine thread): the
+// watchdog's heartbeat owner, the thread its snapshot and the emergency exit
+// look at.
+void debugSetMainThread(struct OSThread* pThread);
+// Suspend the MatQueue thread if it is not the caller (the emergency exit, on
+// the servant, which shares core 1 with it).
+void debugSuspendRenderThread();
 
 // Queue pData (nBytes, from malloc) for every connected client, framed as
 // "\x01HL2U-BLOB <bytes> <name>\n" followed by the bytes. Takes ownership:

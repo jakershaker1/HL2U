@@ -35,10 +35,18 @@
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
 #include "shaderapiwiiu/gx2_frame.h"	// HL2U: wiiu::perfMainFrame / perfRenderJob
-#include "shaderapiwiiu/gx2_thread.h"	// HL2U: gx2::MainCoreTick (hl2u_qms_main_core)
+#include "shaderapiwiiu/gx2_thread.h"	// HL2U: gx2::g_nGX2Core
 // HL2U: the debug kit's watchdog / emergency exit learn about the MatQueue
-// thread (platform/wiiu/debugkit_wiiu.cpp; include/platform_wiiu.h).
-namespace wiiu { void debugSetRenderThread( OSThread *pThread ); }
+// thread (platform/wiiu/debugkit_wiiu.cpp; include/platform_wiiu.h), and
+// core2main's servant counts the queued frames in flight
+// (platform/wiiu/gx2_servant_wiiu.cpp).
+namespace wiiu
+{
+	void debugSetRenderThread( OSThread *pThread );
+	bool servantActive();
+	void queuedFrameBegin();
+	void queuedFrameEnd();
+}
 #endif
 
 // NOTE: This must be the last file included!!!
@@ -3609,6 +3617,7 @@ void CMaterialSystem::ThreadExecuteQueuedContext( CMatQueuedRenderContext *pCont
 	m_nRenderThreadID = (uintp)-1;
 #if defined( __WIIU__ )
 	wiiu::perfRenderJob( (uint64)( OSGetSystemTime() - tStart ) );
+	wiiu::queuedFrameEnd();
 #endif
 }
 
@@ -3621,13 +3630,13 @@ static void SetupMatQueueThread()
 {
 	OSThread *pThread = OSGetCurrentThread();
 	const int nOldPriority = OSGetThreadPriority( pThread );
-	OSSetThreadPriority( pThread, s_nMatQueueMainPriority );
-	// The affinity was set by the thread itself as it started (CJobThread::
-	// Run); a yield lets the scheduler move it if it is not there yet.
-	for ( int i = 0; i < 8 && OSGetCoreId() != s_nMatQueueMainCore; ++i )
-	{
-		OSYieldThread();
-	}
+	// HL2U: core2main (docs/RENDERER.md 16): the main thread is on core 2,
+	// and this thread shares core 1 with the GX2 servant (the default thread,
+	// at the main thread's priority), which must preempt it at once to serve
+	// a forwarded call or a ProcUI pump - so one step lower priority.
+	const int nPriority = wiiu::servantActive() ? s_nMatQueueMainPriority + 1 : s_nMatQueueMainPriority;
+	OSSetThreadPriority( pThread, nPriority );
+	// The thread was created on its core (CThreadPool::Start), so it is there.
 	wiiu::debugSetRenderThread( pThread );
 	Msg( "HL2U: matqueue: MatQueue thread %p on core %u (GX2 core %u), priority %d -> %d "
 		 "(main thread %d)%s\n", (void *)pThread, (unsigned)OSGetCoreId(), (unsigned)s_nMatQueueMainCore,
@@ -3859,14 +3868,12 @@ void CMaterialSystem::EndFrame( void )
 				}
 			}
 
+#if defined( __WIIU__ )
+			wiiu::queuedFrameBegin();	// HL2U: ended by ThreadExecuteQueuedContext
+#endif
 			pThreadPool->AddJob( m_pActiveAsyncJob );
 #if defined( __WIIU__ )
 			wiiu::perfMainFrame( nQueueWait );
-			// HL2U: the device is the MatQueue thread's now; the main thread
-			// goes to (or stays on) hl2u_qms_main_core's core. The moves
-			// themselves happen at the ownership hand-overs (gx2_thread.h);
-			// this only applies a change of the ConVar mid-map.
-			gx2::MainCoreTick();
 #endif
 			break;
 		}

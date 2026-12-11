@@ -454,6 +454,21 @@ static bool s_bForegroundLocked = false;
 
 static void HL2U_ForegroundRelease( void )
 {
+    // HL2U: core2main (docs/RENDERER.md 16): this runs on the GX2 servant (the
+    // default thread, core 1) inside the pump the engine thread forwarded
+    // there from HL2U_ProcessSystemMessages, between engine frames. The
+    // engine thread is blocked in that forward, so nothing new is queued;
+    // the MatQueue thread may still be playing back the frames it was
+    // handed - wait for those, then WHBGfx frees the buffers they draw into.
+    // No materials->Lock() here: it belongs to the engine thread.
+    if ( wiiu::servantActive() )
+    {
+        const bool bIdle = wiiu::waitQueuedFramesIdle( 2000 );
+        HL2U_LogPrintf( "HL2U: procui: release on the servant: queued frames %s\n",
+                        bIdle ? "all played back" : "STILL IN FLIGHT after 2 s" );
+        S_BlockSound();
+        return;
+    }
     S_BlockSound();
     if ( materials && !s_bForegroundLocked && materials->GetThreadMode() != MATERIAL_SINGLE_THREADED )
     {
@@ -476,16 +491,12 @@ static void HL2U_ForegroundAcquire( void )
 }
 
 //-----------------------------------------------------------------------------
-// HL2U: the main thread off core 1 (hl2u_qms_main_core; docs/RENDERER.md 13,
-// "Moving the main thread off core 1"). Before the platform layer pumps
-// ProcUI, or starts to exit, while the main thread is on another core it
-// calls this: in a queued mode, CMaterialSystem::Lock waits for the queued
-// frame and takes the device back (ThreadRelease), and the backend moves the
-// main thread to GX2's core as it becomes the owner (gx2_thread.cpp,
-// OwnerAcquire). Leave unlocks: the device goes back to the MatQueue thread
-// and the main thread back to its core. Nests with the release hook's Lock
-// (CThreadFastMutex and the shader mutex are recursive; a nested Lock finds
-// the hardware context current and hands nothing over).
+// HL2U: the exit's "GX2 side first" hook (platform_wiiu.h setGX2CoreHooks).
+// Before the exit's first GX2 call, on the main thread: in a queued mode,
+// CMaterialSystem::Lock waits for the queued frame and takes the device back
+// (ThreadRelease), so the MatQueue thread is idle while the exit runs. Leave
+// unlocks (unused). Nests with the release hook's Lock (CThreadFastMutex and
+// the shader mutex are recursive).
 //-----------------------------------------------------------------------------
 static MaterialLock_t s_hCoreLock = NULL;
 static bool s_bCoreLocked = false;
@@ -528,21 +539,17 @@ int HL2U_RunEngine( bool bParkAfterHostInit, const char *pszMap )
     // empty ComputeVertexDescription - is gone: it is implemented.)
     // docs/RENDERER.md "Queued material system", ENGINE_BRINGUP section 9.16.
     //
-    // "coremove" (main.cpp, "-hl2u_coremove") is qms plus the main thread on
-    // core 2 while the MatQueue thread owns GX2 (hl2u_qms_main_core 2; the
-    // job workers then both go to core 0, vstdlib/jobthread.cpp).
-    const bool bCoreMove = CommandLine()->FindParm( "-hl2u_coremove" ) != 0;
-    const bool bQueued = bCoreMove || CommandLine()->FindParm( "-hl2u_qms" ) != 0;
+    // "core2main" (main.cpp, "-hl2u_core2main"; docs/RENDERER.md 16): this
+    // thread is the engine thread on core 2 and GX2 calls made here are
+    // forwarded to the servant on core 1. Queued (mode 2), so in a map the
+    // MatQueue thread (core 1) makes the frame's GX2 calls natively and this
+    // thread only records; the job workers both go to core 0 (engine/host.cpp).
+    const bool bCore2Main = CommandLine()->FindParm( "-hl2u_core2main" ) != 0;
+    const bool bQueued = bCore2Main || CommandLine()->FindParm( "-hl2u_qms" ) != 0;
     CommandLine()->AppendParm( "+mat_queue_mode", bQueued ? "2" : "0" );
     Msg( "HL2U: engine: mat_queue_mode %d (%s)\n", bQueued ? 2 : 0,
-         bCoreMove ? "hl2u_map.txt 'coremove'"
-                   : ( bQueued ? "hl2u_map.txt 'qms'" : "default; 'qms' in hl2u_map.txt for 2" ) );
-    if ( bCoreMove )
-    {
-        CommandLine()->AppendParm( "+hl2u_qms_main_core", "2" );
-        Msg( "HL2U: engine: hl2u_qms_main_core 2 (hl2u_map.txt 'coremove'): the main thread runs on "
-             "core 2 while the MatQueue thread owns GX2\n" );
-    }
+         bCore2Main ? "hl2u_map.txt 'core2main': engine thread on core 2, GX2 servant on core 1"
+                    : ( bQueued ? "hl2u_map.txt 'qms'" : "default; 'qms' in hl2u_map.txt for 2" ) );
     // The pad is the only input there is. "joystick" is an archived cvar that
     // defaults to 0 on the PC; with it off CInput never reads the sticks and
     // never executes 360controller.cfg (in_joystick.cpp).
