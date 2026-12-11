@@ -1971,6 +1971,21 @@ int main(int argc, char** argv) {
                         psz += 3;
                     }
                 }
+                // "coremove": qms, and the main thread on core 2 while the
+                // MatQueue thread owns GX2 on core 1 (hl2u_qms_main_core 2;
+                // engine_launcher.cpp; docs/RENDERER.md 13). Whole word only.
+                {
+                    const char* psz = pszFile;
+                    while ((psz = Q_stristr(psz, "coremove")) != NULL) {
+                        const bool bStart = psz == pszFile || (unsigned char)psz[-1] <= ' ';
+                        const bool bEnd = (unsigned char)psz[8] <= ' ';
+                        if (bStart && bEnd) {
+                            CommandLine()->AppendParm("-hl2u_coremove", "");
+                            break;
+                        }
+                        psz += 8;
+                    }
+                }
                 // "gputest" / "nogputest": the startup GPU self-test
                 // (shaderapiwiiu.cpp, "HL2U: gpu-selftest:") on / off.
                 if (Q_stristr(pszFile, "nogputest")) {

@@ -123,6 +123,32 @@ void requestExit();
 // Any may be NULL.
 void setForegroundHooks(void (*pfnRelease)(), void (*pfnAcquire)(), void (*pfnQuit)());
 
+// HL2U: the main thread off GX2's core (docs/RENDERER.md 13, "Moving the main
+// thread off core 1"; hl2u_qms_main_core). ProcUI must be pumped on the main
+// core (1), with the MatQueue thread idle: when the main thread is elsewhere,
+// HL2U_ProcessSystemMessages pumps only when the OS has posted a message
+// (OSPeekMessage on the system message queue), when an exit is pending, or
+// every setProcUIPollMs() ms (0 = never; a safety net), and then brackets the
+// pump with pfnEnter / pfnLeave. The engine's pfnEnter takes the material
+// system's lock (CMaterialSystem::Lock: waits for the queued frame, and the
+// device's hand-over moves the main thread back to core 1, gx2_thread.h);
+// pfnLeave unlocks it. The exit sequence calls pfnEnter (and never pfnLeave)
+// before its first GX2 call. Main thread only; either may be NULL.
+void setGX2CoreHooks(void (*pfnEnter)(), void (*pfnLeave)());
+void setProcUIPollMs(int nMs);
+
+// Move the calling thread to nCore (0-2): set its affinity to that core
+// alone, then yield (and if needed sleep) until the scheduler has moved it.
+// False if it is not there after about 10 ms. Logs nothing; any thread.
+// When the main thread lands on a core other than the one it started on, the
+// debug kit moves its own threads off that core (debugMainThreadMoved).
+bool moveCurrentThreadToCore(uint32_t nCore);
+
+// The GX2 core guard (gx2_coreguard_wiiu.cpp): link wraps that log every
+// command-writing GX2 call made off GX2's core. ConVar hl2u_gx2_coreguard.
+uint32_t gx2CoreGuardViolations();
+void gx2CoreGuardEnable(bool bEnable);
+
 // Log what MEM1/MEM2/the foreground bucket have free, and the largest single
 // block each can still hand out at GX2 alignment. Call it around whatever you
 // are trying to size - the useful number is almost always the delta between
@@ -233,6 +259,12 @@ void watchdogPause(bool bPaused);
 // or NULL: the watchdog's HANG report shows its registers and back chain too,
 // and the emergency exit suspends it with the main thread. Any thread.
 void debugSetRenderThread(struct OSThread* pThread);
+// The main thread now runs on nCore (moveCurrentThreadToCore). The remote
+// console's thread (core 2 at start, priority 20 - it would only run when the
+// main thread blocks) moves to core 0 the first time the main thread goes to
+// core 2. The watchdog's register snapshot and the emergency exit already
+// follow the main thread's affinity.
+void debugMainThreadMoved(uint32_t nCore);
 
 // Queue pData (nBytes, from malloc) for every connected client, framed as
 // "\x01HL2U-BLOB <bytes> <name>\n" followed by the bytes. Takes ownership:

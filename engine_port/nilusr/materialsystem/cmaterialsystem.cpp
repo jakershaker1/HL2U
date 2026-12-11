@@ -35,6 +35,7 @@
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
 #include "shaderapiwiiu/gx2_frame.h"	// HL2U: wiiu::perfMainFrame / perfRenderJob
+#include "shaderapiwiiu/gx2_thread.h"	// HL2U: gx2::MainCoreTick (hl2u_qms_main_core)
 // HL2U: the debug kit's watchdog / emergency exit learn about the MatQueue
 // thread (platform/wiiu/debugkit_wiiu.cpp; include/platform_wiiu.h).
 namespace wiiu { void debugSetRenderThread( OSThread *pThread ); }
@@ -3628,7 +3629,7 @@ static void SetupMatQueueThread()
 		OSYieldThread();
 	}
 	wiiu::debugSetRenderThread( pThread );
-	Msg( "HL2U: matqueue: MatQueue thread %p on core %u (main thread's core %u), priority %d -> %d "
+	Msg( "HL2U: matqueue: MatQueue thread %p on core %u (GX2 core %u), priority %d -> %d "
 		 "(main thread %d)%s\n", (void *)pThread, (unsigned)OSGetCoreId(), (unsigned)s_nMatQueueMainCore,
 		 nOldPriority, OSGetThreadPriority( pThread ), s_nMatQueueMainPriority,
 		 OSGetCoreId() == s_nMatQueueMainCore ? "" : " - NOT the GX2 core" );
@@ -3673,7 +3674,9 @@ IThreadPool *CMaterialSystem::CreateMatQueueThreadPool()
 		// pool sets priorities on Win32 only), confirm it runs on the main
 		// thread's core, and register it with the debug kit.
 		s_nMatQueueMainPriority = OSGetThreadPriority( OSGetCurrentThread() );
-		s_nMatQueueMainCore = OSGetCoreId();
+		// GX2's core (the main thread may be elsewhere with
+		// hl2u_qms_main_core; gx2_thread.h).
+		s_nMatQueueMainCore = gx2::g_bGX2OwnerChecks ? gx2::g_nGX2Core : OSGetCoreId();
 		CJob *pSetup = new CFunctorJob( CreateFunctor( &SetupMatQueueThread ), "SetupMatQueueThread" );
 		m_pMatQueueThreadPool->AddJob( pSetup );
 		pSetup->WaitForFinish();
@@ -3859,6 +3862,11 @@ void CMaterialSystem::EndFrame( void )
 			pThreadPool->AddJob( m_pActiveAsyncJob );
 #if defined( __WIIU__ )
 			wiiu::perfMainFrame( nQueueWait );
+			// HL2U: the device is the MatQueue thread's now; the main thread
+			// goes to (or stays on) hl2u_qms_main_core's core. The moves
+			// themselves happen at the ownership hand-overs (gx2_thread.h);
+			// this only applies a change of the ConVar mid-map.
+			gx2::MainCoreTick();
 #endif
 			break;
 		}

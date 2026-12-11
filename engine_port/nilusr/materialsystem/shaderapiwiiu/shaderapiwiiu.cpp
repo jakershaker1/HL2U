@@ -706,6 +706,9 @@ public:
     virtual void Present() override
     {
         GX2_CHECK_OWNER("Present");
+        // HL2U: GPU invalidates the main thread queued from another core
+        // (gx2_thread.h; hl2u_qms_main_core). Normally drained at a draw.
+        gx2::DrainDeferredInvalidatesIfAny();
         // HL2U: frame timing, and with hl2u_gpu_pipeline 1 the wait for the
         // previous swap's flip that WHBGfxBeginRender used to do after it
         // (gx2_frame.h; docs/RENDERER.md "CPU/GPU pipelining").
@@ -1131,6 +1134,9 @@ public:
         // (public/tier0/vprof.h, "VPROF lite"; nothing when it is off).
         VPROF_BUDGET("CWiiUShaderAPI::RenderPass", "GX2_Backend_Pass");
         GX2_CHECK_OWNER("draw/state commit (RenderPass)");
+        // HL2U: GPU invalidates for data the main thread wrote on another
+        // core (gx2_thread.h, DeferGPUInvalidate), before any draw reads it.
+        gx2::DrainDeferredInvalidatesIfAny();
         (void)nPass;
         (void)nPassCount;
 

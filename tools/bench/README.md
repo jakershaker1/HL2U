@@ -68,8 +68,14 @@ All times in milliseconds, over the frames of the last 2 s spent in the map
   above are that thread's; `main` is the main thread's frame (EndFrame to
   EndFrame), `wait` the part of it spent waiting for the previous queue to
   finish playing back, `rt busy` the MatQueue thread's time per queued frame
-  (playback including Present and its swap). The Cemu console truncates long
-  lines; the SD log (`hl2u_log.txt`) has them whole.
+  (playback including Present and its swap). Then `core <n> mv <n> dinv <n>
+  cg <n>`: the main thread's core at the end of the window
+  (`hl2u_qms_main_core`; 2 with `coremove`), how often it moved between cores
+  in the window (each `materials->Lock()` is two moves), GPU invalidates it
+  deferred from a core other than GX2's, and GX2 core-guard violations in the
+  window (must be 0; docs/RENDERER.md 13, "Moving the main thread off core
+  1"). The Cemu console truncates long lines; the SD log (`hl2u_log.txt`) has
+  them whole.
 
 Also, at most once a second, for a frame over 50 ms in a map:
 
@@ -223,4 +229,6 @@ Each is on by default and has an off value for a hardware A/B in one session
 | `snd_mix_async` | 0 | the mixer's paint from `_Host_RunFrame_Sound` to a thread on `hl2u_snd_mix_core` (default 0) | docs/AUDIO.md |
 | `hl2u_mesh_primlist_batch` | 0 | one material draw per `Draw( CPrimList* )` (displacements) instead of one per list | docs/RENDERER.md |
 | `hl2u_overlay_static` | 0 | overlay vertices from static meshes instead of rebuilt per draw | docs/RENDERER.md |
+| `hl2u_qms_main_core` | 1 | with `mat_queue_mode 2`: the main thread on core 2 (value 2) while the MatQueue thread owns GX2 on core 1; the word `coremove` sets 2 and qms at launch | docs/RENDERER.md |
+| `hl2u_gx2_coreguard` | 0 | (diagnostic, default 1) every command-writing GX2 call checks its core; 0 saves ~50 cycles per GX2 call | docs/RENDERER.md |
 | `hl2u_coast_noreflect` | 0 | no water reflection view on d2_coast_* (visible; approved for the coast only) | docs/RENDERER.md |

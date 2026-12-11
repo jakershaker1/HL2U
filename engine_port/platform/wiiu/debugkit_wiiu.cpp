@@ -848,8 +848,32 @@ void LogRecent(const char* pszTag) {
     }
 }
 
-// The exit thread: on core 1, ProcUI's core, at the top priority, so it runs
-// whatever the hung main thread is doing there.
+// HL2U: the core a thread is pinned to (its affinity has one core bit), or
+// nDefault. The main thread is pinned to core 1 at start (tier0
+// InitMainThread) and moves with hl2u_qms_main_core (moveCurrentThreadToCore,
+// which pins it to the new core alone); the MatQueue thread is pinned to 1.
+const uint32_t kMainCore = 1;   // ProcUI's and GX2's core
+uint32_t PinnedCore(OSThread* t, uint32_t nDefault) {
+    if (!t) {
+        return nDefault;
+    }
+    switch (OSGetThreadAffinity(t) & OS_THREAD_ATTRIB_AFFINITY_ANY) {
+    case OS_THREAD_ATTRIB_AFFINITY_CPU0: return 0;
+    case OS_THREAD_ATTRIB_AFFINITY_CPU1: return 1;
+    case OS_THREAD_ATTRIB_AFFINITY_CPU2: return 2;
+    default: return nDefault;
+    }
+}
+
+const uint32_t s_aCoreAffinity[3] = {
+    OS_THREAD_ATTRIB_AFFINITY_CPU0, OS_THREAD_ATTRIB_AFFINITY_CPU1, OS_THREAD_ATTRIB_AFFINITY_CPU2 };
+
+// The exit thread: on the main thread's core, at the top priority, so it runs
+// whatever the hung main thread is doing there - a suspend only takes effect
+// at once on a thread of the same core (see the snapshot comment below). Then
+// it moves to core 1, ProcUI's and the MatQueue thread's, and suspends that
+// one the same way. With the main thread on core 1 (mode 0, or the old
+// queued layout) both happen on core 1, as before.
 OSThread  g_ExitThread __attribute__((aligned(16)));
 uint8_t   g_ExitStack[64 * 1024] __attribute__((aligned(16)));
 char      g_szExitWhy[96];
@@ -859,7 +883,10 @@ int ExitThread(int, const char**) {
     if (g_pMain && g_pMain != OSGetCurrentThread()) {
         OSSuspendThread(g_pMain);
     }
-    // The MatQueue thread runs on core 1 too and may be mid-frame in GX2.
+    if (OSGetCoreId() != kMainCore) {
+        wiiu::moveCurrentThreadToCore(kMainCore);
+    }
+    // The MatQueue thread runs on core 1 and may be mid-frame in GX2.
     OSThread* pRender = g_pRender;
     if (pRender && pRender != OSGetCurrentThread()) {
         OSSuspendThread(pRender);
@@ -875,12 +902,14 @@ void StartEmergencyExit(const char* pszWhy, bool bGpuHung) {
     g_bEmergencyExitStarted = true;
     strncpy(g_szExitWhy, pszWhy, sizeof(g_szExitWhy) - 1);
     g_bExitGpuHung = bGpuHung ? 1 : 0;
-    HL2U_LogPrintf("HL2U: watchdog: leaving to the Wii U menu from an exit thread on core 1 (%s)%s\n",
+    const uint32_t nMainCore = PinnedCore(g_pMain, kMainCore);
+    HL2U_LogPrintf("HL2U: watchdog: leaving to the Wii U menu from an exit thread on core %u "
+                   "(%s)%s\n", (unsigned)nMainCore,
                    pszWhy, bGpuHung ? "; the GPU is hung, so the OS may not be able to take the "
                                       "foreground back" : "");
     HL2U_LogFlush();
     if (!OSCreateThread(&g_ExitThread, ExitThread, 0, NULL, g_ExitStack + sizeof(g_ExitStack),
-                        sizeof(g_ExitStack), 0, OS_THREAD_ATTRIB_AFFINITY_CPU1)) {
+                        sizeof(g_ExitStack), 0, s_aCoreAffinity[nMainCore])) {
         HL2U_LogPrintf("HL2U: watchdog: could not create the exit thread\n");
         HL2U_LogFlush();
         return;
@@ -929,6 +958,13 @@ int SnapThread(int, const char**) {
     SnapOne(g_pMain, g_HangSnap);
     OSThread* pRender = g_pSnapRender;
     if (pRender) {
+        // HL2U: the MatQueue thread is on core 1; with the main thread on
+        // another core (hl2u_qms_main_core) this thread started there and
+        // moves over (at priority 0 it then preempts the MatQueue thread).
+        const uint32_t nRenderCore = PinnedCore(pRender, kMainCore);
+        if (OSGetCoreId() != nRenderCore) {
+            wiiu::moveCurrentThreadToCore(nRenderCore);
+        }
         SnapOne(pRender, g_HangSnapRender);
     }
 #if defined(__powerpc__) || defined(__PPC__)
@@ -946,7 +982,8 @@ bool TakeCore1Snapshot(OSThread* pRender) {
     g_pSnapRender = pRender;
     g_bSnapDone = false;
     if (!OSCreateThread(&g_SnapThread, SnapThread, 0, NULL, g_SnapStack + sizeof(g_SnapStack),
-                        sizeof(g_SnapStack), 0, OS_THREAD_ATTRIB_AFFINITY_CPU1)) {
+                        sizeof(g_SnapStack), 0,
+                        s_aCoreAffinity[PinnedCore(g_pMain, kMainCore)])) {
         return false;
     }
     OSSetThreadName(&g_SnapThread, "hl2u_wdsnap");
@@ -1221,6 +1258,8 @@ uint8_t  g_RconStack[64 * 1024] __attribute__((aligned(16)));
 OSThread g_WatchdogThread __attribute__((aligned(16)));
 uint8_t  g_WatchdogStack[32 * 1024] __attribute__((aligned(16)));
 bool     g_bKitUp = false;
+bool     g_bRconThreadUp = false;
+bool     g_bRconMoved = false;
 
 } // namespace
 
@@ -1280,6 +1319,7 @@ void debugKitInit() {
                        sizeof(g_RconStack), 20, OS_THREAD_ATTRIB_AFFINITY_CPU2)) {
         OSSetThreadName(&g_RconThread, "hl2u_rcon");
         OSResumeThread(&g_RconThread);
+        g_bRconThreadUp = true;
     }
     HL2U_LogPrintf("HL2U: dbg: debug kit up: remote console %s (TCP %u), watchdog %s "
                    "(hang %d s, exit %d s), crash handler %s\n",
@@ -1288,6 +1328,17 @@ void debugKitInit() {
                    bCrash ? "on" : "off (nocrashhandler)");
     HL2U_LogPrintf("HL2U: dbg: anchor HL2U_LogPrintf=0x%08x\n",
                    (unsigned)(uintptr_t)&HL2U_LogPrintf);
+}
+
+void debugMainThreadMoved(uint32_t nCore) {
+    // The remote console's thread is on core 2 at priority 20: below the main
+    // thread's 16, so with the main thread busy on core 2 it would only run
+    // when that one blocks, and commands (and !quit) would wait for it.
+    if (nCore == 2 && g_bRconThreadUp && !g_bRconMoved) {
+        g_bRconMoved = true;
+        OSSetThreadAffinity(&g_RconThread, OS_THREAD_ATTRIB_AFFINITY_CPU0);
+        HL2U_LogPrintf("HL2U: dbg: main thread on core 2: remote console thread moved to core 0\n");
+    }
 }
 
 void debugSetRenderThread(OSThread* pThread) {

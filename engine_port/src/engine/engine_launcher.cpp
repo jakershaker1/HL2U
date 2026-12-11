@@ -475,10 +475,45 @@ static void HL2U_ForegroundAcquire( void )
     S_UnblockSound();
 }
 
+//-----------------------------------------------------------------------------
+// HL2U: the main thread off core 1 (hl2u_qms_main_core; docs/RENDERER.md 13,
+// "Moving the main thread off core 1"). Before the platform layer pumps
+// ProcUI, or starts to exit, while the main thread is on another core it
+// calls this: in a queued mode, CMaterialSystem::Lock waits for the queued
+// frame and takes the device back (ThreadRelease), and the backend moves the
+// main thread to GX2's core as it becomes the owner (gx2_thread.cpp,
+// OwnerAcquire). Leave unlocks: the device goes back to the MatQueue thread
+// and the main thread back to its core. Nests with the release hook's Lock
+// (CThreadFastMutex and the shader mutex are recursive; a nested Lock finds
+// the hardware context current and hands nothing over).
+//-----------------------------------------------------------------------------
+static MaterialLock_t s_hCoreLock = NULL;
+static bool s_bCoreLocked = false;
+
+static void HL2U_GX2CoreEnter( void )
+{
+    if ( materials && !s_bCoreLocked && materials->GetThreadMode() != MATERIAL_SINGLE_THREADED )
+    {
+        s_hCoreLock = materials->Lock();
+        s_bCoreLocked = true;
+    }
+}
+
+static void HL2U_GX2CoreLeave( void )
+{
+    if ( s_bCoreLocked )
+    {
+        s_bCoreLocked = false;
+        materials->Unlock( s_hCoreLock );
+        s_hCoreLock = NULL;
+    }
+}
+
 int HL2U_RunEngine( bool bParkAfterHostInit, const char *pszMap )
 {
     g_bParkAfterHostInit = bParkAfterHostInit;
     wiiu::setForegroundHooks( HL2U_ForegroundRelease, HL2U_ForegroundAcquire, S_BlockSound );
+    wiiu::setGX2CoreHooks( HL2U_GX2CoreEnter, HL2U_GX2CoreLeave );
     // The material system's thread mode. mat_queue_mode >= 0 overrides the
     // engine's own choice (CMaterialSystem::EndFrame), which with more than
     // one core is MATERIAL_QUEUED_THREADED once a map is active.
@@ -492,10 +527,22 @@ int HL2U_RunEngine( bool bParkAfterHostInit, const char *pszMap )
     // switch at run time either way. (The old reason for forcing 0 - an
     // empty ComputeVertexDescription - is gone: it is implemented.)
     // docs/RENDERER.md "Queued material system", ENGINE_BRINGUP section 9.16.
-    const bool bQueued = CommandLine()->FindParm( "-hl2u_qms" ) != 0;
+    //
+    // "coremove" (main.cpp, "-hl2u_coremove") is qms plus the main thread on
+    // core 2 while the MatQueue thread owns GX2 (hl2u_qms_main_core 2; the
+    // job workers then both go to core 0, vstdlib/jobthread.cpp).
+    const bool bCoreMove = CommandLine()->FindParm( "-hl2u_coremove" ) != 0;
+    const bool bQueued = bCoreMove || CommandLine()->FindParm( "-hl2u_qms" ) != 0;
     CommandLine()->AppendParm( "+mat_queue_mode", bQueued ? "2" : "0" );
     Msg( "HL2U: engine: mat_queue_mode %d (%s)\n", bQueued ? 2 : 0,
-         bQueued ? "hl2u_map.txt 'qms'" : "default; 'qms' in hl2u_map.txt for 2" );
+         bCoreMove ? "hl2u_map.txt 'coremove'"
+                   : ( bQueued ? "hl2u_map.txt 'qms'" : "default; 'qms' in hl2u_map.txt for 2" ) );
+    if ( bCoreMove )
+    {
+        CommandLine()->AppendParm( "+hl2u_qms_main_core", "2" );
+        Msg( "HL2U: engine: hl2u_qms_main_core 2 (hl2u_map.txt 'coremove'): the main thread runs on "
+             "core 2 while the MatQueue thread owns GX2\n" );
+    }
     // The pad is the only input there is. "joystick" is an archived cvar that
     // defaults to 0 on the PC; with it off CInput never reads the sticks and
     // never executes 360controller.cfg (in_joystick.cpp).

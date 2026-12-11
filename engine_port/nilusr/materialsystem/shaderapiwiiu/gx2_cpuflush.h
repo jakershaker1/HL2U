@@ -16,12 +16,21 @@
 // stale texture-cache line. Widening the range to whole 256-byte units on
 // both ends closes that. The extra bytes flushed on the CPU side are only
 // written back, never discarded, so widening is harmless to neighbours.
+//
+// Off GX2's core (the main thread with hl2u_qms_main_core, recording a
+// queued frame) the SURFACE_SYNC packet may not be written: the CPU half is
+// done at once and the GPU half queued for the owner (gx2_thread.h,
+// DeferGPUInvalidate). On GX2's core - every call in mat_queue_mode 0 - the
+// call is GX2Invalidate exactly as before.
 //=============================================================================
 
 #pragma once
 
+#include <coreinit/core.h>
 #include <gx2/mem.h>
 #include <stdint.h>
+
+#include "gx2_thread.h"
 
 namespace gx2
 {
@@ -33,6 +42,11 @@ namespace gx2
         }
         const uintptr_t nBegin = (uintptr_t)p & ~(uintptr_t)0xFF;
         const uintptr_t nEnd = ((uintptr_t)p + nBytes + 0xFF) & ~(uintptr_t)0xFF;
+        if (g_bGX2OwnerChecks && OSGetCoreId() != g_nGX2Core)
+        {
+            DeferGPUInvalidate((uint32_t)mode, (const void*)nBegin, (uint32_t)(nEnd - nBegin));
+            return;
+        }
         GX2Invalidate(mode, (void*)nBegin, (uint32_t)(nEnd - nBegin));
     }
 }

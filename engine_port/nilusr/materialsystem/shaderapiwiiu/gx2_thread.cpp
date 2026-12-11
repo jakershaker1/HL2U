@@ -4,12 +4,20 @@
 
 #include "gx2_thread.h"
 
+#include "tier1/convar.h"
+
+#include <coreinit/cache.h>
 #include <coreinit/debug.h>
 #include <coreinit/mutex.h>
 #include <coreinit/time.h>
+#include <gx2/mem.h>
 #include <whb/log.h>
 #include <stdio.h>
 #include <string.h>
+
+// platform/wiiu/platform_wiiu.cpp: moves the calling thread to a core (sets
+// its affinity, then yields/sleeps until the scheduler has moved it).
+namespace wiiu { bool moveCurrentThreadToCore(uint32_t nCore); }
 
 namespace gx2
 {
@@ -17,6 +25,8 @@ namespace gx2
     uint32_t g_nGX2Core = 0;
     bool g_bGX2OwnerChecks = false;
     volatile bool g_bGX2AccessDisallowed = false;
+    OSThread* g_pGX2MainThread = NULL;
+    volatile uint32_t g_nDeferredInvalidates = 0;
 }
 
 namespace
@@ -47,6 +57,101 @@ namespace
         }
     }
 
+    //------------------------------------------------------------------------
+    // The main thread's core (gx2_thread.h, hl2u_qms_main_core).
+    //------------------------------------------------------------------------
+    uint32_t s_nMainCore = 1;           // where the main thread was last put
+    uint32_t s_nMainMoves = 0;
+    uint32_t s_nMainMoveFailures = 0;
+    uint32_t s_nMainTickBackoff = 0;    // frames to skip MainCoreTick after a failed move
+    uint32_t s_nMainCoreLogged = 0;
+
+    ConVarRef& MainCoreRef()
+    {
+        static ConVarRef s_Ref("hl2u_qms_main_core", true);
+        return s_Ref;
+    }
+    uint32_t s_nMainCoreRetry = 0;
+
+    // The core the main thread should run on while it does not own the
+    // device; GX2's core until the engine's ConVar exists.
+    uint32_t DesiredMainCore()
+    {
+        ConVarRef& ref = MainCoreRef();
+        if (!ref.IsValid())
+        {
+            if ((s_nMainCoreRetry++ & 63) != 0)
+            {
+                return gx2::g_nGX2Core;
+            }
+            ref.Init("hl2u_qms_main_core", true);
+            if (!ref.IsValid())
+            {
+                return gx2::g_nGX2Core;
+            }
+        }
+        const int n = ref.GetInt();
+        return (n >= 0 && n <= 2) ? (uint32_t)n : gx2::g_nGX2Core;
+    }
+
+    bool MoveMain(uint32_t nCore, const char* pszWhy)
+    {
+        const uint32_t nFrom = OSGetCoreId();
+        const OSTime tStart = OSGetSystemTime();
+        const bool bOk = wiiu::moveCurrentThreadToCore(nCore);
+        const uint32_t nNow = OSGetCoreId();
+        s_nMainCore = nNow;
+        ++s_nMainMoves;
+        if (!bOk)
+        {
+            ++s_nMainMoveFailures;
+        }
+        if (s_nMainCoreLogged < 24 || !bOk)
+        {
+            ++s_nMainCoreLogged;
+            WHBLogPrintf("HL2U: gx2 owner: main thread core %u -> %u (%s) in %u us%s",
+                         (unsigned)nFrom, (unsigned)nNow, pszWhy,
+                         (unsigned)OSTicksToMicroseconds(OSGetSystemTime() - tStart),
+                         bOk ? "" : " - FAILED to reach the requested core");
+            if (s_nMainCoreLogged == 24)
+            {
+                WHBLogPrintf("HL2U: gx2 owner: further main-thread core moves are only counted "
+                             "(perf line 'core')");
+            }
+        }
+        return bOk;
+    }
+
+    //------------------------------------------------------------------------
+    // Deferred GPU invalidations (gx2_thread.h).
+    //------------------------------------------------------------------------
+    struct DeferredInv_t
+    {
+        uint32_t m_nMode;
+        uintptr_t m_nBegin;
+        uint32_t m_nBytes;
+    };
+    const uint32_t kMaxDeferredInv = 512;
+    DeferredInv_t s_aDeferredInv[kMaxDeferredInv];
+    uint32_t s_nDeferredInv = 0;
+    // Past kMaxDeferredInv the rest is merged into one range.
+    bool s_bInvOverflow = false;
+    uint32_t s_nInvOverflowMode = 0;
+    uintptr_t s_nInvOverflowBegin = 0, s_nInvOverflowEnd = 0;
+    uint32_t s_nDeferredInvTotal = 0;
+    OSMutex s_InvMutex;
+    bool s_bInvMutexInit = false;
+    uint32_t s_nInvLogged = 0;
+
+    void EnsureInvMutex()
+    {
+        if (!s_bInvMutexInit)
+        {
+            OSInitMutexEx(&s_InvMutex, "hl2u_definv");
+            s_bInvMutexInit = true;
+        }
+    }
+
     const char* ThreadName(OSThread* p)
     {
         if (!p)
@@ -68,7 +173,9 @@ namespace gx2
         }
         EnsureShaderMutex();
         g_pGX2Owner = OSGetCurrentThread();
+        g_pGX2MainThread = g_pGX2Owner;
         g_nGX2Core = OSGetCoreId();
+        s_nMainCore = g_nGX2Core;
         g_bGX2OwnerChecks = true;
         WHBLogPrintf("HL2U: gx2 owner: device owned by thread %p '%s', GX2 core %u; owner checks on",
                      (void*)g_pGX2Owner, ThreadName(g_pGX2Owner), (unsigned)g_nGX2Core);
@@ -77,6 +184,11 @@ namespace gx2
     void OwnerAcquire()
     {
         OSThread* pSelf = OSGetCurrentThread();
+        // The main thread comes back to GX2's core before it owns the device.
+        if (pSelf == g_pGX2MainThread && g_bGX2OwnerChecks && OSGetCoreId() != g_nGX2Core)
+        {
+            MoveMain(g_nGX2Core, "takes the device");
+        }
         OSThread* pOld = g_pGX2Owner;
         g_pGX2Owner = pSelf;
         const uint32_t nCore = OSGetCoreId();
@@ -109,6 +221,123 @@ namespace gx2
             g_pGX2Owner = NULL;
         }
         ++s_nTransitions;
+        // The main thread has handed the device on (to the MatQueue thread):
+        // it may run elsewhere now (hl2u_qms_main_core).
+        if (pSelf == g_pGX2MainThread && g_bGX2OwnerChecks && g_pGX2Owner != pSelf)
+        {
+            const uint32_t nCore = DesiredMainCore();
+            if (nCore != OSGetCoreId())
+            {
+                MoveMain(nCore, "hands the device on");
+            }
+        }
+    }
+
+    void MainCoreTick()
+    {
+        OSThread* pSelf = OSGetCurrentThread();
+        if (pSelf != g_pGX2MainThread || !g_bGX2OwnerChecks || g_pGX2Owner == pSelf)
+        {
+            return;
+        }
+        if (s_nMainTickBackoff != 0)
+        {
+            --s_nMainTickBackoff;
+            return;
+        }
+        const uint32_t nCore = DesiredMainCore();
+        if (nCore != OSGetCoreId())
+        {
+            if (!MoveMain(nCore, "hl2u_qms_main_core"))
+            {
+                s_nMainTickBackoff = 600;
+            }
+        }
+    }
+
+    uint32_t MainCoreNow()
+    {
+        return s_nMainCore;
+    }
+
+    uint32_t MainCoreMoves()
+    {
+        return s_nMainMoves;
+    }
+
+    void DeferGPUInvalidate(uint32_t nMode, const void* pBegin, uint32_t nBytes)
+    {
+        // The CPU half now, from whichever core wrote the data.
+        DCFlushRange((void*)pBegin, nBytes);
+        const uint32_t nGpuMode = nMode & ~(uint32_t)GX2_INVALIDATE_MODE_CPU;
+        if (nGpuMode == 0)
+        {
+            return;
+        }
+        EnsureInvMutex();
+        OSLockMutex(&s_InvMutex);
+        if (s_nDeferredInv < kMaxDeferredInv)
+        {
+            DeferredInv_t& d = s_aDeferredInv[s_nDeferredInv++];
+            d.m_nMode = nGpuMode;
+            d.m_nBegin = (uintptr_t)pBegin;
+            d.m_nBytes = nBytes;
+        }
+        else
+        {
+            const uintptr_t nBegin = (uintptr_t)pBegin, nEnd = nBegin + nBytes;
+            if (!s_bInvOverflow)
+            {
+                s_bInvOverflow = true;
+                s_nInvOverflowMode = nGpuMode;
+                s_nInvOverflowBegin = nBegin;
+                s_nInvOverflowEnd = nEnd;
+            }
+            else
+            {
+                s_nInvOverflowMode |= nGpuMode;
+                if (nBegin < s_nInvOverflowBegin) s_nInvOverflowBegin = nBegin;
+                if (nEnd > s_nInvOverflowEnd) s_nInvOverflowEnd = nEnd;
+            }
+        }
+        ++s_nDeferredInvTotal;
+        g_nDeferredInvalidates = 1;
+        OSUnlockMutex(&s_InvMutex);
+        if (s_nInvLogged < 4)
+        {
+            ++s_nInvLogged;
+            WHBLogPrintf("HL2U: gx2 owner: GPU invalidate (mode 0x%x, %u bytes) from core %u deferred "
+                         "to the owner's next draw%s", (unsigned)nGpuMode, (unsigned)nBytes,
+                         (unsigned)OSGetCoreId(), s_nInvLogged == 4 ? " (only counted from now on)" : "");
+        }
+    }
+
+    void DrainDeferredInvalidates()
+    {
+        EnsureInvMutex();
+        OSLockMutex(&s_InvMutex);
+        for (uint32_t i = 0; i < s_nDeferredInv; ++i)
+        {
+            const DeferredInv_t& d = s_aDeferredInv[i];
+            GX2Invalidate((GX2InvalidateMode)d.m_nMode, (void*)d.m_nBegin, d.m_nBytes);
+        }
+        if (s_bInvOverflow)
+        {
+            GX2Invalidate((GX2InvalidateMode)s_nInvOverflowMode, (void*)s_nInvOverflowBegin,
+                          (uint32_t)(s_nInvOverflowEnd - s_nInvOverflowBegin));
+            WHBLogPrintf("HL2U: gx2 owner: more than %u deferred GPU invalidates in one frame; the "
+                         "rest went as one range of %u KiB", (unsigned)kMaxDeferredInv,
+                         (unsigned)((s_nInvOverflowEnd - s_nInvOverflowBegin) >> 10));
+            s_bInvOverflow = false;
+        }
+        s_nDeferredInv = 0;
+        g_nDeferredInvalidates = 0;
+        OSUnlockMutex(&s_InvMutex);
+    }
+
+    uint32_t DeferredInvalidateCount()
+    {
+        return s_nDeferredInvTotal;
     }
 
     void OwnerViolation(const char* pszWhere, void* pCaller)

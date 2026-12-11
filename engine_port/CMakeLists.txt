@@ -439,6 +439,9 @@ if(HL2U_USE_VENDORED_NILUSR)
             # handler, and TV/GamePad screenshots.
             platform/wiiu/debugkit_wiiu.cpp
             platform/wiiu/screenshot_wiiu.cpp
+            # The GX2 core guard: link wraps (HL2U_GX2_COREGUARD_WRAPS below)
+            # that check every command-writing GX2 call runs on GX2's core.
+            platform/wiiu/gx2_coreguard_wiiu.cpp
             # Valve's button/axis name tables, for the four name functions of
             # IInputSystem. The rest of nilusr/inputsystem is the SDL/Win32
             # input system this library replaces.
@@ -1803,6 +1806,32 @@ if(HL2U_USE_VENDORED_NILUSR)
         # from that call and takes no parameters. HL2U_RENDER_HEIGHT
         # (include/platform_wiiu.h), 720 by default. docs/RENDERER.md 3.5.
         target_link_options(hl2u PRIVATE -Wl,--wrap=GX2GetSystemTVScanMode)
+
+        # The GX2 core guard (platform/wiiu/gx2_coreguard_wiiu.cpp): every
+        # GX2 function the image uses that writes commands or drives the
+        # display goes through a trampoline that checks the calling core
+        # (GX2 belongs to the core that called GX2Init; the main thread may
+        # run elsewhere with hl2u_qms_main_core). Keep the list in step with
+        # HL2U_GX2_GUARDED in that file. docs/RENDERER.md section 13.
+        set(HL2U_GX2_COREGUARD_WRAPS
+            GX2Init GX2Shutdown GX2ResetGPU GX2Flush GX2DrawDone GX2Invalidate
+            GX2DrawEx GX2DrawIndexedEx GX2ClearColor GX2ClearDepthStencilEx
+            GX2CopySurface GX2CopyColorBufferToScanBuffer GX2SwapScanBuffers
+            GX2SetSwapInterval GX2SetTVBuffer GX2SetDRCBuffer GX2SetTVEnable
+            GX2SetDRCEnable GX2SetTVScale GX2SetDRCScale GX2SetContextState
+            GX2SetupContextStateEx GX2SetColorBuffer GX2SetDepthBuffer
+            GX2SetAttribBuffer GX2SetFetchShader GX2SetVertexShader
+            GX2SetPixelShader GX2SetPixelTexture GX2SetPixelSampler
+            GX2SetVertexUniformReg GX2SetPixelUniformReg GX2SetAlphaTestReg
+            GX2SetBlendControlReg GX2SetColorControlReg
+            GX2SetDepthStencilControlReg GX2SetPolygonControlReg
+            GX2SetPolygonOffsetReg GX2SetStencilMaskReg
+            GX2SetTargetChannelMasksReg GX2SetScissor GX2SetViewport
+            GX2SampleTopGPUCycle GX2SampleBottomGPUCycle GX2RUnlockBufferEx
+            GX2RDestroyBufferEx)
+        foreach(_fn IN LISTS HL2U_GX2_COREGUARD_WRAPS)
+            target_link_options(hl2u PRIVATE "-Wl,--wrap=${_fn}")
+        endforeach()
 
         # ==================================================================
         # The engine systems hl2u links in every configuration: datacache,

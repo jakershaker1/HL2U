@@ -426,7 +426,13 @@ private:
 		else
 		{
 			// Worker 0 -> Core 2, Worker 1 -> Core 0
-			uint32_t affinity = ( m_iThread == 0 ) ? OS_THREAD_ATTRIB_AFFINITY_CPU2 : OS_THREAD_ATTRIB_AFFINITY_CPU0;
+			// HL2U: with "coremove" (-hl2u_coremove; docs/RENDERER.md 13) the
+			// main thread runs on core 2 in queued mode, so both workers go to
+			// core 0 (with the sound mixer, hl2u_snd_mix_core 0): a worker on
+			// the main thread's core at its priority would only run when the
+			// main thread blocks.
+			const bool bCoreMove = CommandLine()->FindParm( "-hl2u_coremove" ) != 0;
+			uint32_t affinity = ( m_iThread == 0 && !bCoreMove ) ? OS_THREAD_ATTRIB_AFFINITY_CPU2 : OS_THREAD_ATTRIB_AFFINITY_CPU0;
 			OSSetThreadAffinity( OSGetCurrentThread(), affinity );
 		}
 #endif

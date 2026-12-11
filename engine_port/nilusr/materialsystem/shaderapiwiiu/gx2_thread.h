@@ -51,6 +51,55 @@ namespace gx2
     // How many checks failed so far.
     uint32_t OwnerViolationCount();
 
+    //------------------------------------------------------------------------
+    // Where the main thread runs while it does not own the device
+    // (docs/RENDERER.md 13, "Moving the main thread off core 1").
+    //
+    // ConVar hl2u_qms_main_core (engine-side, src/engine/debug_overlay.cpp):
+    // the core the main thread moves to whenever it hands the device to the
+    // MatQueue thread (mat_queue_mode 2). 1 = GX2's core = the old layout:
+    // nothing moves. 2 (or 0): OwnerRelease on the main thread moves it
+    // there; OwnerAcquire on the main thread (Lock, a mode switch back to
+    // single-threaded, ThreadRelease) moves it back to GX2's core *before*
+    // it becomes the owner. So whenever the main thread owns the device it
+    // is on GX2's core; in mode 0 it owns it all the time and never leaves.
+    //------------------------------------------------------------------------
+    extern OSThread* g_pGX2MainThread;     // the thread that ran OwnerInit
+
+    // Main thread, CMaterialSystem::EndFrame in queued mode, after it has
+    // handed the frame over (it does not own the device then): applies a
+    // change of hl2u_qms_main_core. Cheap when nothing changes.
+    void MainCoreTick();
+
+    // For the perf line: the main thread's core now, and the moves so far.
+    uint32_t MainCoreNow();
+    uint32_t MainCoreMoves();
+
+    //------------------------------------------------------------------------
+    // GPU cache invalidations deferred from a core that is not GX2's.
+    //
+    // FlushCPUWrites (gx2_cpuflush.h) is GX2Invalidate: a DCFlushRange and a
+    // SURFACE_SYNC packet. With the main thread on another core, a static
+    // mesh it creates or locks while recording a queued frame (studio model
+    // and overlay meshes, CMatQueuedRenderContext::CreateStaticMesh goes to
+    // the hardware context) would write that packet from the wrong core. So
+    // off GX2's core the flush is done at once and the packet is queued here;
+    // the owner issues it, the same call with the same range, at its next
+    // draw (CGX2Mesh::RenderPass) or Present - before any draw of the frame
+    // the main thread recorded the write in.
+    //------------------------------------------------------------------------
+    extern volatile uint32_t g_nDeferredInvalidates;
+    void DeferGPUInvalidate(uint32_t nMode, const void* pBegin, uint32_t nBytes);
+    void DrainDeferredInvalidates();
+    inline void DrainDeferredInvalidatesIfAny()
+    {
+        if (g_nDeferredInvalidates != 0)
+        {
+            DrainDeferredInvalidates();
+        }
+    }
+    uint32_t DeferredInvalidateCount();    // total queued so far (perf line)
+
     // The shader mutex (IShaderAPI::ShaderLock / ShaderUnlock /
     // EnableShaderShaderMutex), as CShaderAPIDx8 has it.
     void ShaderMutexEnable(bool bEnable);
