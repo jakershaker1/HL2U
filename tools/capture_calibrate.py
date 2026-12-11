@@ -43,6 +43,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import capture_tv  # noqa: E402  (exits with a message if cv2 is missing)
+import capture_io  # noqa: E402
 import cv2  # noqa: E402
 
 PATTERN_JSON = os.path.join(HERE, "colorbars_wiiu", "pattern.json")
@@ -55,6 +56,10 @@ FIT_GROUPS_MATRIX = ("colour", "bars", "grey", "nearblack", "nearwhite")
 # produced anywhere in the pattern is "at a rail": it may have been clipped,
 # so it says nothing about where the true value was.
 RAIL_TOL = 2.5
+# The tone curves are tabulated over captured codes -64..320: the raw BT.709
+# decode is not clipped, so values outside 0..255 occur and are corrected.
+LUT_X0, LUT_N = -64, 385
+LUT_CODES = LUT_X0 + np.arange(LUT_N, dtype=np.float64)
 
 
 # ------------------------------------------------------------------ pattern
@@ -127,19 +132,16 @@ def de76(a, b):
 
 # ------------------------------------------------------------------ capture
 
-def grab_frames(device=1, n=60, fourcc="MJPG", width=1920, height=1080, fps=60, use_viewer=True):
-    """(list of BGR frames, description). The card first, then tv_viewer's frame."""
-    cap = capture_tv.open_cam(device, width, height, fps, fourcc)
-    if cap is not None:
-        ok, _ = cap.read()
-        if not ok:
-            cap.release()
-            cap = None
+def grab_frames(device=1, n=60, fourcc="MJPG", width=1920, height=1080, fps=60, use_viewer=True, raw=True):
+    """(list of BGR frames, description, capture kind). The card first (raw
+    YUY2 decoded as BT.709 into unclipped floats, uncalibrated; or OpenCV's
+    DirectShow BGR), then tv_viewer's shared frame."""
+    cap = capture_io.open_capture(device, width, height, fps, fourcc, raw=raw, calibrated=False)
     if cap is not None:
         frames = []
         try:
             for _ in range(n * 2):
-                ok, f = cap.read()
+                ok, f = cap.read_float()
                 if ok:
                     frames.append(f)
                 if len(frames) >= n:
@@ -148,11 +150,16 @@ def grab_frames(device=1, n=60, fourcc="MJPG", width=1920, height=1080, fps=60, 
             cap.release()
         if not frames:
             sys.exit("capture_calibrate: device %d opened but gave no frames" % device)
-        return frames, "device %d %s %dx%d" % (device, fourcc, frames[0].shape[1], frames[0].shape[0])
-    if not use_viewer or capture_tv.viewer_frame() is None:
+        return frames, "device %d %s" % (device, cap.describe()), cap.kind
+    info = capture_tv.viewer_info()
+    if not use_viewer or info is None:
         sys.exit("capture_calibrate: device %d does not open and tools/tv_viewer.py's frame "
                  "(%s) is stale or missing" % (device, capture_tv.SHARED_PNG))
+    if info.get("calibrated"):
+        sys.exit("capture_calibrate: tools/tv_viewer.py holds the card and shares CALIBRATED frames; "
+                 "measure needs the raw decode. Restart the viewer with --no-calib, or close it.")
     # The viewer writes about every 0.5 s: take at most 8 distinct frames.
+    # They are uint8 (clipped), unlike frames read here.
     want = min(n, 8)
     frames, last = [], None
     t_end = time.time() + want * 0.8 + 3
@@ -164,7 +171,8 @@ def grab_frames(device=1, n=60, fourcc="MJPG", width=1920, height=1080, fps=60, 
         time.sleep(0.1)
     if not frames:
         sys.exit("capture_calibrate: the viewer's frame went stale")
-    return frames, "tv_viewer shared frame (%s), %d distinct frames" % (capture_tv.SHARED_PNG, len(frames))
+    return (frames, "tv_viewer shared frame (%s, %s), %d distinct frames" % (
+        capture_tv.SHARED_PNG, info.get("kind"), len(frames)), info.get("kind", "unknown"))
 
 
 def average(frames_bgr):
@@ -367,7 +375,7 @@ def fit_lut_channel(e, m, w):
         ys.append(np.average(e[i:j + 1], weights=w[i:j + 1]))
         i = j + 1
     xs, ys = np.array(xs), np.maximum.accumulate(np.array(ys))
-    codes = np.arange(256, dtype=np.float64)
+    codes = LUT_CODES
     lut = np.interp(codes, xs, ys)
     # Codes below the darkest / above the brightest grey still occur in
     # colours (a limited-range capture keeps sub-black values): continue the
@@ -387,17 +395,16 @@ def fit_lut_channel(e, m, w):
 
 
 def lut_apply(rgb, lut):
-    """Tone curves on float RGB values (linear between codes)."""
+    """Tone curves (tabulated over LUT_CODES) on float RGB values: linear
+    between codes, straight-line continued beyond (capture_io.Corrector.curve)."""
+    cor = capture_io.Corrector({"lut": np.asarray(lut).tolist(), "lut_x0": LUT_X0, "matrix": np.eye(3).tolist()})
     rgb = np.asarray(rgb, np.float64)
-    codes = np.arange(256, dtype=np.float64)
-    return np.stack([np.interp(rgb[..., c], codes, lut[c]) for c in range(3)], -1)
+    return np.stack([cor.curve(rgb[..., c], c) for c in range(3)], -1)
 
 
 def correct_values(rgb, calib):
-    """The correction on float RGB values (0..255), e.g. patch means."""
-    lut = np.asarray(calib["lut"], np.float64)
-    M = np.asarray(calib["matrix"], np.float64)
-    return np.clip(lut_apply(rgb, lut) @ M.T, 0, 255)
+    """The correction on float RGB values (any range), clipped to 0..255."""
+    return np.clip(capture_io.Corrector(calib).apply_rgb(rgb), 0, 255)
 
 
 def capture_rails(meas):
@@ -474,7 +481,9 @@ def fit(meas):
         F[c], *_ = np.linalg.lstsq(E[use], lin[use, c], rcond=None)
         fit_counts.append(int(use.sum()))
     M = np.linalg.inv(F)
-    calib = {"lut": luts.round(4).tolist(), "matrix": M.round(6).tolist()}
+    calib = {"lut": luts.round(4).tolist(), "lut_x0": LUT_X0, "matrix": M.round(6).tolist(),
+             "lut_data_range": [round(float(min(mo[0] for mo in monos)), 2),
+                                round(float(max(mo[-1] for mo in monos)), 2)]}
 
     per = []
     for p in meas["patches"]:
@@ -510,7 +519,10 @@ def fit(meas):
         "pattern_version": meas.get("pattern_version"),
         "made": time.strftime("%Y-%m-%d %H:%M:%S"),
         "source": meas.get("source"),
-        "model": "corrected_rgb = clip(matrix @ [lut[0][R], lut[1][G], lut[2][B]]), RGB order, 0..255",
+        "capture_kind": meas.get("capture_kind", "raw709"),
+        "model": ("corrected_rgb = clip(matrix @ [curve_R(R), curve_G(G), curve_B(B)]), RGB order, "
+                  "curve_c(x) = lut[c][x - lut_x0] (linear between entries, straight beyond); "
+                  "R, G, B are the capture_io BT.709 decode, unclipped"),
         "levels": {"black": [round(v, 2) for v in black], "white": [round(v, 2) for v in white],
                    "range": rng},
         "channels": dict(zip("RGB", per_ch)),
@@ -527,27 +539,27 @@ def fit(meas):
 
 # ------------------------------------------------------------------ apply
 
-_LUT_CACHE = {}
+_CORR_CACHE = {}
 
 
 def correct(frame_bgr, calib, geometry=False):
-    """Colour-correct a captured BGR uint8 frame with a calibration dict (as
-    loaded from tools/capture_calibration.json by load_calib). With
-    geometry=True the frame is also resampled onto the console's 1920x1080
-    pixel grid (undoing the card's offset/scale; cropped edges stay black).
-    Returns BGR uint8."""
+    """Colour-correct a captured BGR frame with a calibration dict (as loaded
+    by load_calib from tools/capture_calibration.json). frame_bgr may be
+    uint8 or the unclipped float32 decode (capture_io.Capture.read_float);
+    the float version keeps what lies outside 0..255. With geometry=True the
+    frame is also resampled onto the console's 1920x1080 pixel grid (undoing
+    the card's offset/scale; cropped edges stay black). Returns BGR uint8.
+    Exact but slow (~1 s per 1080p frame); capture_io.Capture.read() does the
+    same at video rate."""
     key = id(calib)
-    if key not in _LUT_CACHE:
-        _LUT_CACHE.clear()
-        _LUT_CACHE[key] = (np.asarray(calib["lut"], np.float32), np.asarray(calib["matrix"], np.float32))
-    lut, M = _LUT_CACHE[key]
-    img = frame_bgr
+    if key not in _CORR_CACHE:
+        _CORR_CACHE.clear()
+        _CORR_CACHE[key] = capture_io.Corrector(calib)
+    img = np.asarray(frame_bgr, np.float32)
     if geometry:
         warp = np.array(calib["geometry"]["warp_pattern_to_capture"], np.float64)
         img = cv2.warpAffine(img, warp, (1920, 1080), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
-    rgb = np.stack([lut[0][img[..., 2]], lut[1][img[..., 1]], lut[2][img[..., 0]]], -1) @ M.T
-    out = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
-    return out[..., ::-1].copy()
+    return capture_io.to_u8(_CORR_CACHE[key].apply(img))
 
 
 def load_calib(path=DEFAULT_CALIB):
@@ -586,7 +598,8 @@ def write_report(calib, out_dir):
     lut = np.array(calib["lut"])
     lines += ["", "tone curve samples (captured code -> console value):"]
     for code in (0, 16, 32, 64, 128, 192, 235, 255):
-        lines.append("  %3d -> R %6.1f  G %6.1f  B %6.1f" % (code, lut[0][code], lut[1][code], lut[2][code]))
+        i = code - calib.get("lut_x0", 0)
+        lines.append("  %3d -> R %6.1f  G %6.1f  B %6.1f" % (code, lut[0][i], lut[1][i], lut[2][i]))
     lines += ["", "errors                    mean RGB  max RGB  mean dE76  max dE76"]
     for name in ("all_patches", "unclipped_patches"):
         if not s[name]:
@@ -703,8 +716,57 @@ def selftest(args):
         print("  all patches after: dE76 mean %.2f max %.2f" % (a["mean_de76"], a["max_de76"]))
         if args.out_dir:
             write_report(cal, os.path.join(args.out_dir, "scenario%d" % idx))
+    ok_all &= selftest_yuy2(pat, ref, args)
     print("selftest: %s" % ("PASS" if ok_all else "FAIL"))
     return 0 if ok_all else 1
+
+
+def encode_yuy2(rgb, rng=None, noise=0.0):
+    """RGB float HxWx3 -> raw YUY2 bytes as the card sends them: BT.709
+    limited range, chroma of each pixel pair taken from the even pixel."""
+    h, w = rgb.shape[:2]
+    m = capture_io.rgb_to_ycbcr_matrix()
+    yuv = rgb.reshape(-1, 3) @ m[:, :3].T + m[:, 3]
+    yuv = yuv.reshape(h, w, 3)
+    if rng is not None and noise:
+        yuv = yuv + rng.normal(0, noise, yuv.shape)
+    yuv = np.clip(np.rint(yuv), 0, 255).astype(np.uint8)
+    out = np.empty((h, w // 2, 4), np.uint8)
+    out[..., 0] = yuv[:, 0::2, 0]
+    out[..., 1] = yuv[:, 0::2, 1]
+    out[..., 2] = yuv[:, 1::2, 0]
+    out[..., 3] = yuv[:, 0::2, 2]
+    return out.reshape(1, -1)
+
+
+def selftest_yuy2(pat, ref, args):
+    """The raw path: the console's RGB through a slightly off card (gains,
+    a little crosstalk, 4:2:2, noise) into YUY2; capture_io decodes it, measure
+    + fit calibrate it, and Capture.read()'s fast path must match the exact
+    float correction."""
+    h, w = ref.shape[:2]
+    rng = np.random.default_rng(5)
+    card = np.array([[0.985, 0.01, 0.0], [0.0, 0.99, 0.005], [0.0, 0.015, 0.975]])
+    rgb = ref.astype(np.float64) @ card.T + np.array([0.6, -0.4, 0.8])
+    raws = [encode_yuy2(rgb, rng, 0.8) for _ in range(args.frames)]
+    frames = [capture_io.decode_yuy2(r, w, h) for r in raws]
+    meas, _ = measure_frames(frames, pat, source="selftest: raw YUY2 709", ref=ref)
+    meas["capture_kind"] = "raw709"
+    cal = fit(meas)
+    a = cal["summary"]["all_patches"]
+    cor = capture_io.Corrector(cal)
+    cap = capture_io.Capture(None, "raw709", w, h, cor)
+    fast = cap.decode(raws[0])
+    exact = correct(frames[0], cal)
+    d = np.abs(fast.astype(int) - exact)
+    ok = a["after"]["max_de76"] < 2.0 and d.max() <= 3 and d.mean() < 0.2
+    print("selftest yuy2: raw BT.709 YUY2 (gains 0.985/0.99/0.975, crosstalk, 4:2:2, noise)")
+    print("  all %d patches: dE76 before mean %.2f max %.2f -> after mean %.2f max %.2f" % (
+        cal["summary"]["counts"]["all"], a["before"]["mean_de76"], a["before"]["max_de76"],
+        a["after"]["mean_de76"], a["after"]["max_de76"]))
+    print("  Capture.read() path %s vs exact correction: max %d, mean %.3f codes -> %s" % (
+        cor.describe(), d.max(), d.mean(), "ok" if ok else "FAIL"))
+    return ok
 
 
 # ------------------------------------------------------------------ CLI
@@ -717,7 +779,10 @@ def main():
     m = sub.add_parser("measure")
     m.add_argument("--device", type=int, default=1)
     m.add_argument("--frames", type=int, default=60)
-    m.add_argument("--fourcc", default="MJPG", help="MJPG (default) or YUY2")
+    m.add_argument("--fourcc", default="MJPG", help="DirectShow fallback only: MJPG (default) or YUY2")
+    m.add_argument("--dshow", action="store_true",
+                   help="use OpenCV's DirectShow BGR instead of the raw YUY2 / BT.709 decode")
+    m.add_argument("--kind", default="raw709", help="with --image: the path the images came from")
     m.add_argument("--no-viewer", action="store_true", help="never use tv_viewer.py's shared frame")
     m.add_argument("--image", nargs="*", help="measure these PNG(s) (globs ok) instead of the card")
     m.add_argument("--out", default=DEFAULT_MEAS)
@@ -752,9 +817,12 @@ def main():
             if not frames or any(fr is None for fr in frames):
                 sys.exit("capture_calibrate: cannot read %s" % args.image)
             src = "images: " + ", ".join(paths[:3]) + (" ..." if len(paths) > 3 else "")
+            kind = args.kind
         else:
-            frames, src = grab_frames(args.device, args.frames, args.fourcc, use_viewer=not args.no_viewer)
+            frames, src, kind = grab_frames(args.device, args.frames, args.fourcc,
+                                            use_viewer=not args.no_viewer, raw=not args.dshow)
         meas, avg = measure_frames(frames, pat, source=src)
+        meas["capture_kind"] = kind
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
         png = os.path.splitext(args.out)[0] + "_avg.png"
         cv2.imwrite(png, np.clip(np.rint(avg), 0, 255).astype(np.uint8))

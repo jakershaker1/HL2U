@@ -25,6 +25,13 @@ this script reads the viewer's newest frame (%TEMP%\\hl2u_tv_latest.png,
 written about every 0.5 s) instead, if it is under 3 s old. The output is the
 same, and each line says "(viewer)". --no-viewer turns that off.
 
+Decoding: the card always sends YUY2 and OpenCV's own conversion uses the
+wrong (BT.601) matrix, so frames come from tools/capture_io.py: Media
+Foundation raw YUY2 decoded as BT.709 limited range; --dshow goes back to
+OpenCV's DirectShow BGR. If tools/capture_calibration.json exists, the
+capture calibration (tone curves + 3x3, capture_calibrate.py) is applied
+before the final clip; --no-calib turns it off, --calib picks another file.
+
 docs/HARDWARE_TEST.md section 9.5.
 """
 
@@ -35,13 +42,30 @@ import tempfile
 import time
 
 try:
+    import capture_io
     import cv2
 except ImportError:
-    sys.exit("capture_tv: needs opencv-python (pip install opencv-python, in a venv)")
+    sys.exit("capture_tv: needs opencv-python and numpy (pip install opencv-python, in a venv)")
 
 
 SHARED_PNG = os.path.join(tempfile.gettempdir(), "hl2u_tv_latest.png")
 SHARED_TXT = os.path.join(tempfile.gettempdir(), "hl2u_tv_latest.txt")
+
+
+def viewer_info(max_age=3.0):
+    """tv_viewer.py's shared-frame header: {"t", "mean", "size", "kind",
+    "calibrated"}, or None if stale. Older viewers wrote no kind."""
+    try:
+        with open(SHARED_TXT) as f:
+            tok = f.read().split()
+        t = float(tok[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    if time.time() - t > max_age:
+        return None
+    kind = tok[3] if len(tok) > 3 else "dshow"
+    return {"t": t, "mean": float(tok[1]) if len(tok) > 1 else 0.0, "size": tok[2] if len(tok) > 2 else "",
+            "kind": kind.replace("+cal", ""), "calibrated": kind.endswith("+cal")}
 
 
 def viewer_frame(max_age=3.0):
@@ -58,6 +82,8 @@ def viewer_frame(max_age=3.0):
 
 
 def open_cam(index, width, height, fps=60, fourcc="MJPG"):
+    """OpenCV DirectShow (BGR from OpenCV's BT.601 conversion). Kept for
+    --list and old callers; frames for use come from capture_io.open_capture."""
     cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
     if not cap.isOpened():
         cap.release()
@@ -89,6 +115,9 @@ def main():
     ap.add_argument("--fps", type=int, default=60)
     ap.add_argument("--fourcc", default="MJPG")
     ap.add_argument("--no-viewer", action="store_true", help="never use tv_viewer.py's shared frame")
+    ap.add_argument("--dshow", action="store_true", help="OpenCV's DirectShow BGR instead of the raw BT.709 decode")
+    ap.add_argument("--no-calib", action="store_true", help="do not apply tools/capture_calibration.json")
+    ap.add_argument("--calib", default=capture_io.DEFAULT_CALIB, help="calibration file")
     args = ap.parse_args()
 
     if args.list:
@@ -105,17 +134,14 @@ def main():
             cap.release()
         return 0
 
-    cap = open_cam(args.device, args.width, args.height, args.fps, args.fourcc)
-    if cap is not None:
-        ok, _ = cap.read()
-        if not ok:
-            cap.release()
-            cap = None
+    cap = capture_io.open_capture(args.device, args.width, args.height, args.fps, args.fourcc,
+                                  raw=not args.dshow, calibrated=not args.no_calib, calib_path=args.calib)
     if cap is None:
         if args.no_viewer or viewer_frame() is None:
             sys.exit("capture_tv: device %d does not open (in use? is tools/tv_viewer.py running? "
                      "try --list)" % args.device)
         return from_viewer(args)
+    print("capture_tv: device %d: %s" % (args.device, cap.describe()), flush=True)
     os.makedirs(args.out, exist_ok=True)
     t0 = time.time()
     prev = None
@@ -146,7 +172,12 @@ def main():
 
 
 def from_viewer(args):
-    """The card is held by tools/tv_viewer.py: save its shared frames instead."""
+    """The card is held by tools/tv_viewer.py: save its shared frames instead
+    (decoded and calibrated however the viewer does it)."""
+    info = viewer_info()
+    if info:
+        print("capture_tv: reading tv_viewer.py's frames (%s%s)" % (
+            info["kind"], ", calibrated" if info["calibrated"] else ""), flush=True)
     os.makedirs(args.out, exist_ok=True)
     t0 = time.time()
     prev = None

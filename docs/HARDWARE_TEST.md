@@ -266,6 +266,25 @@ python -m venv <scratch>/venv
 black frames. `HL2U_CAPTURE_DEVICE` sets the default index. One frame
 (`--seconds 0`) is enough to see what a frozen console shows.
 
+**Colour path (2026-12-11).** The card always sends YUY2 4:2:2: it ignores an
+MJPG request (MJPG and YUY2 measurements were identical), and OpenCV's own
+YUY2 -> BGR conversion uses the BT.601 matrix, which shifts saturated colours
+(console green 0,255,0 arrived as 23,255,12) and clips them. So
+`capture_tv.py`, `tv_viewer.py` and `capture_calibrate.py` now read frames
+through `tools/capture_io.py`: Media Foundation with `CAP_PROP_CONVERT_RGB 0`
+gives the raw YUY2 bytes, which are decoded as BT.709 limited range
+(16-235/16-240; that decode alone measured mean dE76 1.23, max 4.24 against
+the console's colours, against 3.60/16.3 for BT.601). The decode keeps floats
+until one final clip, and runs in 4 row bands on threads: about 6 ms per
+1080p frame, so the viewer keeps up with 60 fps. MSMF hardware transforms
+are switched off (`OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS=0`, set by
+`capture_io`), otherwise opening the card takes about 30 s instead of 1.5 s.
+`--dshow` returns to OpenCV's DirectShow BGR. If `tools/capture_calibration.json`
+exists (section 9.6), it is applied too, before the clip; `--no-calib` turns
+that off (`c` toggles it in the viewer, whose status bar shows the path, the
+card's fps and the window's). The viewer's shared-frame header now names the
+path (`raw709`, `raw709+cal`, `dshow`).
+
 What it showed on 2026-12-10: during a level load the TV holds a flat dark
 slate colour (RGB about 23,27,30, no loading plaque) for the whole 25-70 s
 load - the "black screen" - then a few game frames, and the next load goes
@@ -324,9 +343,17 @@ the source). It stays up until HOME -> close, or until the next wiiload
 launch (both are a ProcUI exit). Do not use `--via rcon` (that is HL2U's
 remote console and would put the bundle in HL2U's folder).
 
-Calibrate (the same venv as 9.5; the card is opened like `capture_tv.py`,
-device 1, 1920x1080, 60 fps, MJPG; `--fourcc YUY2` for the uncompressed mode;
-if `tv_viewer.py` holds the card, its shared frame is used, at most 8 frames):
+The app also switches off the console's auto power-down and screen dimming
+(`IMDisableAPD`, `IMDisableDim`, logged as `colorbars: auto power-down ...`)
+and switches back on only what it switched off when it exits: the first run
+sat for hours untouched and the Wii U powered itself off.
+
+Calibrate (the same venv as 9.5; the card is opened through `capture_io`,
+device 1, 1920x1080, 60 fps, raw YUY2 decoded as BT.709 into unclipped floats,
+calibration not applied; `--dshow` measures OpenCV's DirectShow BGR instead.
+If `tv_viewer.py` holds the card, its shared frame is used, at most 8 frames,
+uint8; that is refused if the viewer shares calibrated frames: run it with
+`--no-calib` or close it):
 
 ```
 <venv>/python tools/capture_calibrate.py measure --frames 60     # -> build/capture_measurement.json (+ _avg.png)
@@ -344,16 +371,34 @@ fits a 256-entry monotonic tone curve per channel from the grey steps and the
 ramp, then a 3x3 matrix (fitted per output channel, ignoring channels at the
 capture's min/max, which may be clipped), and lists dE76/RGB errors before and
 after. Other scripts use `capture_calibrate.correct(frame_bgr, calib)` with
-`calib = capture_calibrate.load_calib()`.
+`calib = capture_calibrate.load_calib()` (exact, slow; it takes the float
+decode too), or simply `capture_io.open_capture(1).read()`, which gives
+calibrated uint8 frames at video rate.
+
+What the calibration is: on top of the BT.709 decode, a monotonic tone curve
+per channel (tabulated over captured codes -64..320, so values outside
+0..255 are corrected rather than clipped) and a 3x3 matrix, applied before
+the single clip. At video rate `capture_io` folds it into the decode's matrix
+when the tone curves are within 0.5 code of straight lines (no extra cost);
+otherwise it uses a 16-bit lookup table and a second transform (about 10 ms
+instead of 6 per frame; ~50 fps in a no-signal test). It corrects levels,
+gains, tone and colour crosstalk of large areas. It does not fix the card's
+4:2:2 chroma: colour detail finer than 2 px (red/blue 1-px columns: 27%
+contrast) stays smeared, and colour edges keep a 1-px fringe. Geometry is
+not touched unless `--geometry` is asked for (the console run found the card
+pixel-exact: scale 1.00001, offset 0, nothing cropped).
 
 `selftest` renders the pattern as the app does (and, with `--c-raw`, checks
 it against the app's C rasteriser built for the PC from
 `colorbars_wiiu/src/test_pattern_draw.c`), applies synthetic card faults
 (offset/overscan, gamma, a BT.709-decoded-as-BT.601 matrix, limited range,
 noise, JPEG 4:2:0) and requires the geometry back within 0.3 px and every
-unclipped patch within dE76 2 after correction. 2026-12-11: PASS, worst
-unclipped patch dE76 1.45 over 4 scenarios; C and Python renderers identical.
-Nothing has been run on the console yet.
+unclipped patch within dE76 2 after correction. A fifth case encodes the
+pattern to raw YUY2 (BT.709, 4:2:2, card gains and crosstalk, noise), decodes
+it with `capture_io`, calibrates it, and checks that the video-rate path in
+`Capture.read()` matches the exact correction (within 2 codes, mean 0.17).
+2026-12-11: PASS, worst unclipped patch dE76 1.45 over the 4 synthetic
+scenarios, 0.06 in the YUY2 one; C and Python renderers identical.
 
 ## 10. 60 fps measurement session (plan, 2026-12-10)
 

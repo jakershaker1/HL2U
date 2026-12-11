@@ -19,8 +19,12 @@
  *
  * Runs until HOME -> close, or until another app is launched (e.g. by
  * wiiload): both arrive as a ProcUI exit, which ends WHBProcIsRunning.
+ * Auto power-down and screen dimming are switched off while it runs (an
+ * unattended pattern otherwise ends with the console powering itself off)
+ * and switched back on at exit if they were on.
  */
 #include <coreinit/cache.h>
+#include <coreinit/energysaver.h>
 #include <coreinit/memdefaultheap.h>
 #include <coreinit/time.h>
 #include <gx2/display.h>
@@ -52,6 +56,41 @@ static const char *scan_mode_name(GX2TVScanMode m)
    case GX2_TV_SCAN_MODE_1080P: return "1080p";
    default: return "?";
    }
+}
+
+/* The console powers itself off after about an hour with no input (APD) and
+ * dims the TV after a few minutes (Dim); a calibration pattern must stay up
+ * unattended. Both are switched off here, and only what this app switched
+ * off is switched back on at exit. */
+static BOOL sApdWasOn, sDimWasOn;
+
+static void energysaver_off(void)
+{
+   uint32_t apd = 0, dim = 0;
+   IMError e1 = IMIsAPDEnabled(&apd);
+   IMError e2 = IMIsDimEnabled(&dim);
+   if (e1 == 0 && apd) {
+      IMError r = IMDisableAPD();
+      sApdWasOn = (r == 0);
+      WHBLogPrintf("colorbars: auto power-down was on; IMDisableAPD -> %d", (int)r);
+   } else {
+      WHBLogPrintf("colorbars: auto power-down: %s (IMIsAPDEnabled -> %d)", apd ? "on" : "off", (int)e1);
+   }
+   if (e2 == 0 && dim) {
+      IMError r = IMDisableDim();
+      sDimWasOn = (r == 0);
+      WHBLogPrintf("colorbars: screen dimming was on; IMDisableDim -> %d", (int)r);
+   } else {
+      WHBLogPrintf("colorbars: screen dimming: %s (IMIsDimEnabled -> %d)", dim ? "on" : "off", (int)e2);
+   }
+}
+
+static void energysaver_restore(void)
+{
+   if (sApdWasOn)
+      WHBLogPrintf("colorbars: IMEnableAPD -> %d", (int)IMEnableAPD());
+   if (sDimWasOn)
+      WHBLogPrintf("colorbars: IMEnableDim -> %d", (int)IMEnableDim());
 }
 
 static BOOL make_linear(GX2Surface *s, uint32_t w, uint32_t h)
@@ -116,10 +155,12 @@ int main(int argc, char **argv)
    WHBLogUdpInit();
    WHBLogPrintf("colorbars: start, pattern v%d %dx%d, %d ops",
                 PATTERN_VERSION, PATTERN_W, PATTERN_H, (int)PATTERN_NUM_OPS);
+   energysaver_off();
 
    if (!WHBGfxInit()) {
       WHBLogPrintf("colorbars: WHBGfxInit failed");
       while (WHBProcIsRunning()) {}
+      energysaver_restore();
       WHBLogUdpDeinit();
       WHBProcShutdown();
       return 1;
@@ -141,6 +182,7 @@ int main(int argc, char **argv)
       WHBLogPrintf("colorbars: out of memory for the pattern surface");
       while (WHBProcIsRunning()) {}
       WHBGfxShutdown();
+      energysaver_restore();
       WHBLogUdpDeinit();
       WHBProcShutdown();
       return 1;
@@ -183,6 +225,7 @@ int main(int argc, char **argv)
       MEMFreeToDefaultHeap(back.image);
    MEMFreeToDefaultHeap(src.image);
    WHBGfxShutdown();
+   energysaver_restore();
    WHBLogUdpDeinit();
    WHBProcShutdown();
    return 0;
