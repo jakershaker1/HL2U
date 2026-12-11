@@ -515,8 +515,18 @@ int ByteswapPHY( void *pDestBase, const void *pSrcBase, const int fileSize )
 	}
 
 	// Swap the collision data headers
+	// HL2U: every read below is checked against the end of the source. A
+	// wrong size here used to walk off the file into whatever followed it on
+	// the heap and hand that to VCollideLoad (a .phy's solids then got
+	// garbage sizes: std::bad_alloc, std::terminate, abort - a whole-console
+	// freeze on the Wii U, 2026-12-10).
+	const byte *pSrcEnd = (const byte*)pSrcBase + fileSize;
 	for ( int i = 0; i < pHdr->solidCount; ++i )
 	{
+		if ( pSrc + sizeof(swapcompactsurfaceheader_t) > pSrcEnd )
+		{
+			return 0;
+		}
 		swapcompactsurfaceheader_t *baseHdr = (swapcompactsurfaceheader_t*)( g_bNativeSrc ? pSrc : pDest );
 		WriteObjects<swapcompactsurfaceheader_t>( pDest, pSrc );
 
@@ -527,12 +537,33 @@ int ByteswapPHY( void *pDestBase, const void *pSrcBase, const int fileSize )
 		if ( baseHdr->vphysicsID != MAKEID('V','P','H','Y') )
 		{
 			// May be old phy format
+			if ( pSrc + sizeof(legacysurfaceheader_t) > pSrcEnd )
+			{
+				return 0;	// HL2U: see above
+			}
 			legacysurfaceheader_t *legacyHdr = (legacysurfaceheader_t*)( g_bNativeSrc ? pSrc : pDest );
 			WriteObjects<legacysurfaceheader_t>( pDest, pSrc );
 			if ( legacyHdr->dummy[2] == MAKEID('I','V','P','S') || legacyHdr->dummy[2] == 0 )
 			{
-				srcIncrement = legacyHdr->byte_size + sizeof(int);
-				destIncrement = legacyHdr->byte_size + sizeof(swapcompactsurfaceheader_t);
+				int nByteSize = legacyHdr->byte_size;
+#if defined( __WIIU__ )
+				// HL2U: the bitfield is laid out for the file's (and the 360
+				// compiler's, bitfield_order lsb_to_msb) order: max_deviation
+				// in the low 8 bits, byte_size in the high 24. GCC on a
+				// big-endian target puts the first field in the high bits, so
+				// legacyHdr->byte_size read the low 24 bits instead (Pod_Extractor.phy:
+				// 0x07fcf7 = 523511 for a 2044-byte surface). The swapped word
+				// is native now; take byte_size from it the way IVP's own
+				// IVP_Compact_Surface::byte_swap does.
+				if ( !g_bNativeSrc )
+				{
+					unsigned int nBits;
+					Q_memcpy( &nBits, (byte*)legacyHdr + 8 * sizeof(int), sizeof(int) );	// size, mass_center[3], rotation_inertia[3], upper_limit_radius, bf
+					nByteSize = (int)( nBits >> 8 );
+				}
+#endif
+				srcIncrement = nByteSize + sizeof(int);
+				destIncrement = nByteSize + sizeof(swapcompactsurfaceheader_t);
 				bCopyToSrc = false;
 
 				if ( !g_bNativeSrc )
@@ -555,6 +586,10 @@ int ByteswapPHY( void *pDestBase, const void *pSrcBase, const int fileSize )
 			Q_memcpy( pSrc, pDest, sizeof(swapcompactsurfaceheader_t) );
 		}
 
+		if ( srcIncrement <= 0 || srcIncrement > pSrcEnd - pSrc )
+		{
+			return 0;	// HL2U: see above
+		}
 		pSrc += srcIncrement;
 		pDest += destIncrement;
 	}

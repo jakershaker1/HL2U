@@ -225,7 +225,8 @@ not from `OSSuspendThread` on core 0: suspending a thread that is running on
 another core only posts a request, which the main thread (cancel state
 nonzero) never honours, so until 2026-12-10 the watchdog blocked forever in
 its first report and never exited on hardware (Cemu suspends at once). DSI/ISI/program exceptions log the same report under
-`HL2U: crash:` and take the same way out. Turn them off with `nowatchdog` /
+`HL2U: crash:` and take the same way out, and so does `std::terminate` (an
+uncaught C++ exception, which otherwise aborts and halts the whole console). Turn them off with `nowatchdog` /
 `nocrashhandler` in `hl2u_map.txt`. Test them with `hl2u_debug_hang
 <seconds>|forever` and `hl2u_debug_crash [dsi|isi|program]`.
 

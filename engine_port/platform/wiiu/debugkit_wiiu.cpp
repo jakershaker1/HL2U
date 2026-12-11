@@ -83,6 +83,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <cxxabi.h>
+#include <exception>
+#include <typeinfo>
+
 namespace {
 
 uint32_t NowMs() {
@@ -1143,6 +1147,40 @@ void CrashEntry() {
     }
 }
 
+// std::terminate (an uncaught C++ exception): the same report and the same
+// way out as a crash. libstdc++'s default handler calls abort(), which on the
+// console halts it whole - no log line, a power-cycle (2026-12-10: an
+// uncaught std::bad_alloc in a level load).
+Snapshot_t g_TermSnap;
+
+void OnTerminate() {
+    if (__sync_lock_test_and_set(&g_bCrashing, 1)) {
+        abort();
+    }
+    HL2U_LogSetEmergency();
+    g_bTapEmergency = true;
+    SnapRecent();
+    OSThread* t = OSGetCurrentThread();
+    const std::type_info* pType = abi::__cxa_current_exception_type();
+    HL2U_LogPrintf("HL2U: crash: std::terminate on core %u (uncaught %s)\n",
+                   (unsigned)OSGetCoreId(), pType ? pType->name() : "nothing");
+    Snapshot_t& s = g_TermSnap;
+    memset(&s, 0, sizeof(s));
+    s.m_Context.gpr[1] = (uint32_t)(uintptr_t)__builtin_frame_address(0);
+    s.m_Context.srr0 = (uint32_t)(uintptr_t)&OnTerminate;
+    StackBounds(t, s.m_Context.gpr[1], s.m_nStackLo, s.m_nStackHi);
+    WalkChain(s);
+    LogReport("crash", t, s, false);
+    LogRecent("crash");
+    const bool bGpuHung = LogGpuStatus("crash");
+    HL2U_LogPrintf("HL2U: crash: end of report\n");
+    HL2U_LogFlush();
+    StartEmergencyExit("crash: std::terminate", bGpuHung);
+    for (;;) {
+        OSSleepTicks(OSSecondsToTicks(1));
+    }
+}
+
 BOOL CrashCommon(OSContext* pContext, int nType) {
     if (__sync_lock_test_and_set(&g_bCrashing, 1)) {
         return FALSE;   // a second one: the OS's own handling
@@ -1222,6 +1260,7 @@ void debugKitInit() {
     }
 
     if (bCrash) {
+        std::set_terminate(OnTerminate);
         OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_DSI, OnDSI);
         OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_ISI, OnISI);
         OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_PROGRAM,
