@@ -137,6 +137,14 @@ void setForegroundHooks(void (*pfnRelease)(), void (*pfnAcquire)(), void (*pfnQu
 void setGX2CoreHooks(void (*pfnEnter)(), void (*pfnLeave)());
 void setProcUIPollMs(int nMs);
 
+// HL2U: test runs only. Remote-driven runs (cmdscript / padscript / "nodim"
+// in hl2u_map.txt) send no controller input, so the system dims the screen
+// after a few minutes and powers the console off later. This turns both off
+// for the rest of the process (IMDisableDim / IMDisableAPD) and puts back
+// whatever was on at exit. Normal play never calls it: the user's own
+// dimming and auto power-off settings stay in charge.
+void holdPowerForTestRun(const char* pszWhy);
+
 // Move the calling thread to nCore (0-2): set its affinity to that core
 // alone, then yield (and if needed sleep) until the scheduler has moved it.
 // False if it is not there after about 10 ms. Logs nothing; any thread.

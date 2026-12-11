@@ -35,6 +35,7 @@
 #include <proc_ui/procui.h>
 #include <sndcore2/core.h>
 #include <sysapp/launch.h>
+#include <coreinit/energysaver.h>  // HL2U: IMDisableDim/APD (holdPowerForTestRun)
 #include <coreinit/dynload.h>   // HL2U: RL_LaunchHomebrew (HL2U_RelaunchHomebrew)
 
 #include <malloc.h>
@@ -669,6 +670,26 @@ extern "C" void HL2U_ExitToSystemMenu(const char* pszWhy) {
 
 namespace {
 
+// HL2U: wiiu::holdPowerForTestRun's state - which of screen dimming and auto
+// power-off it turned off, so the exit puts exactly those back.
+bool g_bTestRunDimOff = false;
+bool g_bTestRunAPDOff = false;
+
+void RestoreTestRunPower() {
+    if (g_bTestRunDimOff) {
+        IMEnableDim();
+        g_bTestRunDimOff = false;
+    }
+    if (g_bTestRunAPDOff) {
+        IMEnableAPD();
+        g_bTestRunAPDOff = false;
+    }
+}
+
+} // namespace
+
+namespace {
+
 // HL2U: the exit itself, on whatever thread calls it (the main thread, or
 // the debug kit's exit thread on the main core). bGpuHung: a hang report
 // found the GPU not retiring, so nothing here may wait for it.
@@ -681,6 +702,7 @@ void RunExit(const char* pszWhy, bool bGpuHung, LaunchFn pfnLaunch) {
     }
     g_bExitInProgress = true;
     wiiu::watchdogPause(true);
+    RestoreTestRunPower();
 
     HL2U_LogPrintf("HL2U: procui: quit (%s): begin%s\n", pszWhy,
                    bGpuHung ? " (GPU hung: no GPU waits)" : "");
@@ -900,6 +922,22 @@ void setProcUIPollMs(int nMs) {
     g_nProcUIPollMs = nMs > 0 ? nMs : 0;
 }
 
+void holdPowerForTestRun(const char* pszWhy) {
+    uint32_t nDim = 0, nAPD = 0;
+    const IMError eDimQ = IMIsDimEnabled(&nDim);
+    const IMError eAPDQ = IMIsAPDEnabled(&nAPD);
+    if (eDimQ == 0 && nDim && IMDisableDim() == 0) {
+        g_bTestRunDimOff = true;
+    }
+    if (eAPDQ == 0 && nAPD && IMDisableAPD() == 0) {
+        g_bTestRunAPDOff = true;
+    }
+    HL2U_LogPrintf("HL2U: power: test run (%s): screen dimming %s, auto power-off %s "
+                   "until exit\n", pszWhy,
+                   g_bTestRunDimOff ? "off" : (eDimQ ? "unknown" : "already off"),
+                   g_bTestRunAPDOff ? "off" : (eAPDQ ? "unknown" : "already off"));
+}
+
 bool moveCurrentThreadToCore(uint32_t nCore) {
     static const uint32_t s_aAffinity[3] = {
         OS_THREAD_ATTRIB_AFFINITY_CPU0, OS_THREAD_ATTRIB_AFFINITY_CPU1,
@@ -963,6 +1001,7 @@ bool init() {
 
 void shutdown() {
     WHBLogPrintf("HL2U: WiiU platform layer shutting down.");
+    RestoreTestRunPower();
     // HL2U: give the foreground back first (SYSLaunchMenu and the ProcUI
     // exit cycle) unless the OS has already taken it; shutting WHBGfx down
     // and returning from main while still in the foreground does not get

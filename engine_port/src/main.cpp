@@ -1986,6 +1986,15 @@ int main(int argc, char** argv) {
                         psz += 8;
                     }
                 }
+                // Test runs (a cmdscript or padscript, or the word "nodim")
+                // drive the game remotely with no controller input: keep the
+                // system from dimming the screen and powering the console
+                // off mid-run (platform_wiiu.h holdPowerForTestRun). Normal
+                // play has none of these words and keeps the user's settings.
+                if (Q_stristr(pszFile, "cmdscript ") || Q_stristr(pszFile, "padscript ") ||
+                    Q_stristr(pszFile, "nodim")) {
+                    wiiu::holdPowerForTestRun("hl2u_map.txt");
+                }
                 // "gputest" / "nogputest": the startup GPU self-test
                 // (shaderapiwiiu.cpp, "HL2U: gpu-selftest:") on / off.
                 if (Q_stristr(pszFile, "nogputest")) {
