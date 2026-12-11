@@ -2011,3 +2011,18 @@ over `g_WorldStaticMeshes`. A run containing a fading fragment (per-overlay
 fade distances or `r_overlayfadeenable`), a queue over 65535 vertices, and
 `r_overlaywireframe` keep Valve's path. Same fragments, order, material and
 lightmap binds. Cost: 128 bytes of MEM2 per overlay vertex for the map's life.
+
+### No water reflection on the coast maps (`hl2u_coast_noreflect`, 2026-12-10)
+
+Approved by the user for the coast maps only. The d2_coast_* water forces the
+expensive path (`$forceexpensive`), so every frame with water in view renders
+a reflection view (world, displacements, overlays; 3-8 ms of main thread on
+the console). With `hl2u_coast_noreflect 1` (Wii U default)
+`CViewRender::DetermineWaterRenderInfo` (game/client/viewrender.cpp) treats
+reflection as off whenever the level name starts with `d2_coast_` (01-13) -
+the same outcome as `r_WaterDrawReflection 0` on those maps, including PC's
+cheap-water LOD beyond `water_lod_control`'s distance. Refraction is kept.
+Nothing is written to a ConVar or file: `r_WaterDrawReflection` keeps the
+user's value, and every other map renders as before. `hl2u_coast_noreflect 0`
+restores the coast reflections. Visible: distant coast water is the cheap
+(envmap) water instead of the real reflection.

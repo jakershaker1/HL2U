@@ -212,3 +212,15 @@ on, so the CPU load is the real one), `hl2u_perflog 1`, `hl2u_gpu_pipeline
 `perf_summary.py` drops the first two perf lines after each map change (the
 post-load hitch; `--skip-first N` changes it) and lists the maps whose
 frame-weighted average is under `--target-fps` (default 59).
+
+## Optimisation switches (2026-12-10)
+
+Each is on by default and has an off value for a hardware A/B in one session
+(put the command in the tour script before the map's stops):
+
+| ConVar | Off | What it moves | Doc |
+|---|---|---|---|
+| `snd_mix_async` | 0 | the mixer's paint from `_Host_RunFrame_Sound` to a thread on `hl2u_snd_mix_core` (default 0) | docs/AUDIO.md |
+| `hl2u_mesh_primlist_batch` | 0 | one material draw per `Draw( CPrimList* )` (displacements) instead of one per list | docs/RENDERER.md |
+| `hl2u_overlay_static` | 0 | overlay vertices from static meshes instead of rebuilt per draw | docs/RENDERER.md |
+| `hl2u_coast_noreflect` | 0 | no water reflection view on d2_coast_* (visible; approved for the coast only) | docs/RENDERER.md |

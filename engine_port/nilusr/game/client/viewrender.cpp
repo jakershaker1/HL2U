@@ -156,6 +156,27 @@ static ConVar r_waterforcereflectentities( "r_waterforcereflectentities", "0" );
 static ConVar r_WaterDrawRefraction( "r_WaterDrawRefraction", "1", 0, "Enable water refraction" );
 static ConVar r_WaterDrawReflection( "r_WaterDrawReflection", "1", 0, "Enable water reflection" );
 static ConVar r_ForceWaterLeaf( "r_ForceWaterLeaf", "1", 0, "Enable for optimization to water - considers view in leaf under water for purposes of culling" );
+#ifdef __WIIU__
+// HL2U (perf, approved by the user 2026-12-10 for the coast maps only): no
+// water reflection view on d2_coast_* (01-13). Their water forces the
+// expensive path ($forceexpensive), and the reflection pass is 3-8 ms of main
+// thread on the console. Decided per frame from the level name in
+// DetermineWaterRenderInfo, so r_WaterDrawReflection itself is never changed
+// and every other map is untouched. 0 = reflections on the coast as on PC.
+static ConVar hl2u_coast_noreflect( "hl2u_coast_noreflect", "1", 0,
+	"HL2U: 1 = no water reflection view on the d2_coast_* maps (refraction stays); 0 = reflect as on PC", true, 0, true, 1 );
+
+static bool HL2U_IsCoastNoReflect()
+{
+	if ( !hl2u_coast_noreflect.GetBool() )
+		return false;
+	const char *pszLevel = engine->GetLevelName();	// "maps/d2_coast_01.bsp"
+	if ( !pszLevel )
+		return false;
+	const char *pszBase = V_UnqualifiedFileName( pszLevel );
+	return pszBase && V_strnicmp( pszBase, "d2_coast_", 9 ) == 0;
+}
+#endif
 static ConVar mat_drawwater( "mat_drawwater", "1", FCVAR_CHEAT );
 static ConVar mat_clipz( "mat_clipz", "1" );
 
@@ -2465,6 +2486,13 @@ void CViewRender::DetermineWaterRenderInfo( const VisibleFogVolumeInfo_t &fogVol
 	{
 		bLocalReflection = false;
 	}
+#ifdef __WIIU__
+	else if ( HL2U_IsCoastNoReflect() )
+	{
+		// HL2U: hl2u_coast_noreflect (above).
+		bLocalReflection = false;
+	}
+#endif
 	else
 	{
 		IMaterialVar *pReflectTextureVar = pWaterMaterial->FindVar( "$reflecttexture", NULL, false );
