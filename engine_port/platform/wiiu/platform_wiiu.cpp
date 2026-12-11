@@ -385,6 +385,13 @@ extern "C" void HL2U_LogSetEmergency(void) {
     g_bLogEmergency = true;
 }
 
+// HL2U: the watchdog's hang report sets emergency mode; when the main thread
+// recovers (a long level load, not a hang) it is cleared again, so the log
+// takes its locks normally and an ordinary exit runs the engine's audio stop.
+extern "C" void HL2U_LogClearEmergency(void) {
+    g_bLogEmergency = false;
+}
+
 //------------------------------------------------------------------------------
 // HL2U: ProcUI - the HOME button menu, the foreground cycle, and leaving.
 //

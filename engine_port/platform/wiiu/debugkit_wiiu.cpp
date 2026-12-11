@@ -885,7 +885,80 @@ void StartEmergencyExit(const char* pszWhy, bool bGpuHung) {
     OSResumeThread(&g_ExitThread);
 }
 
+// The main thread's (and the MatQueue thread's) registers and back chain for
+// a hang report, read on core 1 - their core - by a thread at priority 0.
+//
+// HL2U: not OSSuspendThread from this thread. On a thread that is RUNNING on
+// another core, OSSuspendThread does not stop it: it posts a suspend request
+// and sleeps until the target acts on it, which the target does only at one
+// of the OS's cancel/suspend points with no OSMutex held. On the console that
+// did not happen for whole sessions: every hardware HANG report stopped after
+// its first line, the watchdog thread slept in OSSuspendThread from then on
+// (no "recovered", no exit), and the main thread carried a pending suspend
+// request that it could act on at any later point. Cemu suspends at once,
+// which is why the report worked there.
+//
+// A priority-0 thread on core 1 preempts whatever runs there, so while it
+// runs the main thread is READY (or blocked) with its registers saved in its
+// OSThread - a fresh, exact context, read with plain memory reads and no
+// waiting. The snapshot thread never blocks, so the main thread gets core 1
+// back as soon as it returns.
 Snapshot_t g_HangSnap;
+Snapshot_t g_HangSnapRender;
+OSThread   g_SnapThread __attribute__((aligned(16)));
+uint8_t    g_SnapStack[16 * 1024] __attribute__((aligned(16)));
+OSThread* volatile g_pSnapRender = NULL;
+volatile bool g_bSnapDone = false;
+bool          g_bSnapStuck = false;     // a snapshot thread never finished: no more
+
+void SnapOne(OSThread* t, Snapshot_t& s) {
+    memset(&s, 0, sizeof(s));
+    // RUNNING here means on another core than this one: then the saved
+    // context is from its last switch and the registers are stale.
+    s.m_bStale = t->state == OS_THREAD_STATE_RUNNING;
+    memcpy(&s.m_Context, &t->context, sizeof(OSContext));
+    StackBounds(t, s.m_Context.gpr[1], s.m_nStackLo, s.m_nStackHi);
+    WalkChain(s);
+}
+
+int SnapThread(int, const char**) {
+    SnapOne(g_pMain, g_HangSnap);
+    OSThread* pRender = g_pSnapRender;
+    if (pRender) {
+        SnapOne(pRender, g_HangSnapRender);
+    }
+#if defined(__powerpc__) || defined(__PPC__)
+    __asm__ volatile("lwsync" ::: "memory");
+#endif
+    g_bSnapDone = true;
+    return 0;
+}
+
+// True with g_HangSnap (and g_HangSnapRender if pRender) filled in.
+bool TakeCore1Snapshot(OSThread* pRender) {
+    if (g_bSnapStuck) {
+        return false;
+    }
+    g_pSnapRender = pRender;
+    g_bSnapDone = false;
+    if (!OSCreateThread(&g_SnapThread, SnapThread, 0, NULL, g_SnapStack + sizeof(g_SnapStack),
+                        sizeof(g_SnapStack), 0, OS_THREAD_ATTRIB_AFFINITY_CPU1)) {
+        return false;
+    }
+    OSSetThreadName(&g_SnapThread, "hl2u_wdsnap");
+    OSResumeThread(&g_SnapThread);
+    for (int i = 0; i < 1000 && !g_bSnapDone; ++i) {
+        OSSleepTicks(OSMillisecondsToTicks(1));
+    }
+    if (!g_bSnapDone) {
+        // Core 1 did not run a priority-0 thread for a second (interrupts
+        // off?). Leave it; it finishes, or not, on its own.
+        g_bSnapStuck = true;
+        return false;
+    }
+    OSJoinThread(&g_SnapThread, NULL);  // it has only its return left
+    return true;
+}
 
 void HangReport(uint32_t nAgeMs) {
     HL2U_LogSetEmergency();
@@ -896,42 +969,18 @@ void HangReport(uint32_t nAgeMs) {
                    (unsigned)g_nFrames,
                    g_nLastFrameMs ? (unsigned)(NowMs() - g_nLastFrameMs) : 0u);
 
-    // Stop the main thread just long enough to read its registers and stack.
-    // Only memory reads happen while it is stopped: it may hold any lock.
-    Snapshot_t& s = g_HangSnap;
-    memset(&s, 0, sizeof(s));
-    OSSuspendThread(g_pMain);
-    int nWaits = 0;
-    while (g_pMain->state == OS_THREAD_STATE_RUNNING && nWaits < 50) {
-        OSSleepTicks(OSMillisecondsToTicks(1));
-        ++nWaits;
-    }
-    s.m_bStale = g_pMain->state == OS_THREAD_STATE_RUNNING;
-    memcpy(&s.m_Context, &g_pMain->context, sizeof(OSContext));
-    StackBounds(g_pMain, s.m_Context.gpr[1], s.m_nStackLo, s.m_nStackHi);
-    WalkChain(s);
-    OSResumeThread(g_pMain);
-
-    LogReport("watchdog", g_pMain, s, false);
-
-    // With mat_queue_mode 2 the main thread is often only waiting for the
-    // MatQueue thread (EndFrame, Lock): report where that one is as well.
+    // Where the main thread (and the MatQueue thread, mat_queue_mode 2: the
+    // main thread is often only waiting for it) is: read on core 1, above.
     OSThread* pRender = g_pRender;
-    if (pRender) {
-        memset(&s, 0, sizeof(s));
-        OSSuspendThread(pRender);
-        nWaits = 0;
-        while (pRender->state == OS_THREAD_STATE_RUNNING && nWaits < 50) {
-            OSSleepTicks(OSMillisecondsToTicks(1));
-            ++nWaits;
+    if (TakeCore1Snapshot(pRender)) {
+        LogReport("watchdog", g_pMain, g_HangSnap, false);
+        if (pRender) {
+            HL2U_LogPrintf("HL2U: watchdog: render (MatQueue) thread:\n");
+            LogReport("watchdog", pRender, g_HangSnapRender, false);
         }
-        s.m_bStale = pRender->state == OS_THREAD_STATE_RUNNING;
-        memcpy(&s.m_Context, &pRender->context, sizeof(OSContext));
-        StackBounds(pRender, s.m_Context.gpr[1], s.m_nStackLo, s.m_nStackHi);
-        WalkChain(s);
-        OSResumeThread(pRender);
-        HL2U_LogPrintf("HL2U: watchdog: render (MatQueue) thread:\n");
-        LogReport("watchdog", pRender, s, false);
+    } else {
+        HL2U_LogPrintf("HL2U: watchdog: no register snapshot (core 1 did not run the "
+                       "snapshot thread)\n");
     }
     LogRecent("watchdog");
     LogGpuStatus("watchdog");
@@ -940,7 +989,54 @@ void HangReport(uint32_t nAgeMs) {
     HL2U_LogFlush();
 }
 
+// HL2U: is the main thread getting anywhere without heartbeats? A level load
+// can go 50 s between loading-screen frames on the console (the first map
+// change of a session; start-up's audio cache takes about a minute), and
+// the exit time is shorter than that. Progress: the OS woke it (file reads,
+// locks, sleeps) or charged it CPU time since the last look, or, if neither,
+// two core-1 snapshots a second apart differ in stack pointer or back chain.
+// A thread blocked for good (a deadlock) shows none of these; a spin loop
+// shows the same stack every time.
+struct Progress_t {
+    uint64_t m_nWakes, m_nCpuNs;
+    uint32_t m_nSp, m_Chain[4];
+    int      m_nChain;
+    bool     m_bSnap;
+};
+
+bool MainProgressed(Progress_t& last) {
+    OSThread* m = g_pMain;
+    const uint64_t nWakes = m->wakeCount;
+    const uint64_t nCpu = m->coreTimeConsumedNs;
+    bool bMoved = nWakes != last.m_nWakes || nCpu != last.m_nCpuNs;
+    last.m_nWakes = nWakes;
+    last.m_nCpuNs = nCpu;
+    if (bMoved) {
+        last.m_bSnap = false;
+        return true;
+    }
+    if (!TakeCore1Snapshot(NULL)) {
+        return false;
+    }
+    const Snapshot_t& s = g_HangSnap;
+    const int nChain = s.m_nChain < 4 ? s.m_nChain : 4;
+    if (last.m_bSnap) {
+        bMoved = s.m_Context.gpr[1] != last.m_nSp || nChain != last.m_nChain ||
+                 memcmp(s.m_Chain, last.m_Chain, nChain * sizeof(uint32_t)) != 0;
+    }
+    last.m_bSnap = true;
+    last.m_nSp = s.m_Context.gpr[1];
+    last.m_nChain = nChain;
+    memcpy(last.m_Chain, s.m_Chain, nChain * sizeof(uint32_t));
+    return bMoved;
+}
+
 int WatchdogThread(int, const char**) {
+    Progress_t progress;
+    memset(&progress, 0, sizeof(progress));
+    uint32_t nProgressMs = 0;       // last time the main thread got anywhere
+    uint32_t nProgressCheckMs = 0;
+    bool bBusyLogged = false;
     bool bReported = false;
     uint32_t nLongestGap = 0;
     uint32_t nLastBeats = 0, nLastBeatMs = 0;
@@ -971,7 +1067,10 @@ int WatchdogThread(int, const char**) {
                                (unsigned)nGap);
                 bReported = false;
                 g_bTapEmergency = false;
+                HL2U_LogClearEmergency();
             }
+            nProgressMs = 0;
+            bBusyLogged = false;
             nLastBeats = nBeats;
             nLastBeatMs = nBeatMs;
             continue;
@@ -979,6 +1078,23 @@ int WatchdogThread(int, const char**) {
         if (!bReported && g_nHangMs > 0 && nAge >= (uint32_t)g_nHangMs) {
             bReported = true;
             HangReport(nAge);
+        }
+        if (bReported && nNow - nProgressCheckMs >= 1000) {
+            nProgressCheckMs = nNow;
+            if (MainProgressed(progress)) {
+                nProgressMs = nNow;
+            }
+        }
+        const uint32_t nStuck = nProgressMs ? nNow - nProgressMs : nAge;
+        if (bReported && g_nExitMs > 0 && nAge >= (uint32_t)g_nExitMs &&
+            nStuck < (uint32_t)g_nExitMs) {
+            if (!bBusyLogged) {
+                bBusyLogged = true;
+                HL2U_LogPrintf("HL2U: watchdog: no heartbeat for %u ms, but the main thread is "
+                               "still getting somewhere (a level load?) - not leaving\n",
+                               (unsigned)nAge);
+            }
+            continue;
         }
         if (bReported && g_nExitMs > 0 && nAge >= (uint32_t)g_nExitMs) {
             char szWhy[64];

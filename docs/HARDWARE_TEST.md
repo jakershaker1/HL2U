@@ -213,9 +213,18 @@ update. No heartbeat for `hl2u_watchdog` seconds (default 10):
 frame's saved LR, with `OSGetSymbolName`), the last 24 log lines and the GPU's
 submitted/retired timestamps; a heartbeat afterwards logs `recovered` (a long
 level load can do this - the watchdog also logs the longest gap it has seen).
-Still none at `hl2u_watchdog_exit` seconds (default 30, 0 = never): the
-normal exit sequence runs from a thread on core 1 with the main thread
-suspended. DSI/ISI/program exceptions log the same report under
+Still none at `hl2u_watchdog_exit` seconds (default 30, 0 = never) *and*
+the main thread has made no progress in that time (its wake count and CPU
+time, or else its stack, are unchanged): the normal exit sequence runs from a
+thread on core 1 with the main thread suspended. A level load presents no
+frame for 25-70 s on hardware, so a main thread that is busy only logs
+`no heartbeat for N ms, but the main thread is still getting somewhere`.
+
+The registers come from a snapshot thread on core 1 (the main thread's core),
+not from `OSSuspendThread` on core 0: suspending a thread that is running on
+another core only posts a request, which the main thread (cancel state
+nonzero) never honours, so until 2026-12-10 the watchdog blocked forever in
+its first report and never exited on hardware (Cemu suspends at once). DSI/ISI/program exceptions log the same report under
 `HL2U: crash:` and take the same way out. Turn them off with `nowatchdog` /
 `nocrashhandler` in `hl2u_map.txt`. Test them with `hl2u_debug_hang
 <seconds>|forever` and `hl2u_debug_crash [dsi|isi|program]`.
@@ -228,6 +237,35 @@ watchdog reports) and no system menu (the exit ends the process after 5 s).
 `tools/hw_symbolize.py` resolves the report with the build's `.elf`; it
 corrects for an image loaded away from its link address using the report's
 `HL2U: dbg: anchor` line. Use the `.elf` of the build that ran.
+
+### 9.5 TV capture card (`tools/capture_tv.py`)
+
+The console's HDMI out goes into a USB capture card on the PC (UGREEN 25773,
+a DirectShow device). `tools/capture_tv.py` saves its frames as PNGs at a
+fixed interval and prints each frame's mean brightness and its difference
+from the previous frame, so a frozen or flat screen shows up in the text
+output without opening the images. It needs OpenCV; keep it out of the system
+Python:
+
+```
+python -m venv <scratch>/venv
+<scratch>/venv/Scripts/pip install opencv-python
+<scratch>/venv/Scripts/python tools/capture_tv.py --list
+<scratch>/venv/Scripts/python tools/capture_tv.py --device 1 --every 0.5 --seconds 90 --out <dir>
+```
+
+`--list` probes DirectShow indices 0-5; on the dev PC the card is index 1
+(2560x1440, a real picture) and indices 0 and 2 are virtual cameras that give
+black frames. `HL2U_CAPTURE_DEVICE` sets the default index. One frame
+(`--seconds 0`) is enough to see what a frozen console shows.
+
+What it showed on 2026-12-10: during a level load the TV holds a flat dark
+slate colour (RGB about 23,27,30, no loading plaque) for the whole 25-70 s
+load - the "black screen" - then a few game frames, and the next load goes
+back to the flat colour. At a whole-console load freeze the card saw a black
+frame (mean 0) a few minutes after the freeze; hours after an earlier one it
+showed the Wii U Menu, dimmed (probably the screen-burn dimming). Neither was
+an error screen.
 
 ## 10. 60 fps measurement session (plan, 2026-12-10)
 

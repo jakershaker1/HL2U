@@ -93,6 +93,8 @@ void HL2U_ExitToSystemMenu(const char* pszWhy) __attribute__((noreturn));
 void HL2U_EmergencyExit(const char* pszWhy, int bGpuHung) __attribute__((noreturn));
 int HL2U_RelaunchHomebrew(const char* pszSdPath);
 void HL2U_LogSetEmergency(void);
+// HL2U_LogClearEmergency - back to normal locking (the watchdog, on recovery).
+void HL2U_LogClearEmergency(void);
 #ifdef __cplusplus
 }
 #endif
