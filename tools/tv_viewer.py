@@ -10,6 +10,17 @@ Windows' multi-app camera access lets this run beside tools/capture_tv.py.
 Keys: q / Esc quit, s save a full-size PNG to %TEMP%, r reopen the card
 (video and audio) now.
 
+Format: 1920x1080 at 60 fps, MJPG, via DirectShow. That needs Windows'
+"Allow multiple apps to use camera" OFF for the UGREEN card (Settings >
+Bluetooth & devices > Cameras > UGREEN 25773 > Advanced camera options); with
+it on, Windows offers only 30 fps modes.
+
+Shared frame: with sharing off only one program can open the card, so this
+window writes its newest frame (full size) about every 0.5 s to
+%TEMP%\\hl2u_tv_latest.png, with hl2u_tv_latest.txt beside it ("<unix time>
+<mean> <w>x<h>"). tools/capture_tv.py reads that file when it cannot open the
+card itself.
+
 Hotplug: unplugging the card is survived. With no frame for 2 s the video is
 reopened every 2 s; with no audio block for 2 s the audio device list is
 re-read and the input reopened every 3 s. The window says "reconnecting".
@@ -38,6 +49,8 @@ except ImportError:
     sd = None
 
 DB_FLOOR = -60.0
+SHARED_PNG = os.path.join(tempfile.gettempdir(), "hl2u_tv_latest.png")
+SHARED_TXT = os.path.join(tempfile.gettempdir(), "hl2u_tv_latest.txt")
 METER_W = 150
 
 
@@ -177,15 +190,50 @@ def draw_meters(panel, levels):
     return status
 
 
-def open_video(index, width, height):
+def open_video(index, width, height, fps=60, fourcc="MJPG"):
     cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
     if not cap.isOpened():
         cap.release()
         return None
+    if fourcc:
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+    cap.set(cv2.CAP_PROP_FPS, fps)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     return cap
+
+
+class SharedWriter:
+    """Writes the newest frame for tools/capture_tv.py on its own thread, so a
+    PNG encode (20-40 ms at 1080p) never stalls the window."""
+
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.frame = None
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def put(self, frame):
+        with self.cv:
+            self.frame = frame
+            self.cv.notify()
+
+    def run(self):
+        while True:
+            with self.cv:
+                while self.frame is None:
+                    self.cv.wait()
+                frame, self.frame = self.frame, None
+            try:
+                tmp = SHARED_PNG + ".tmp.png"
+                if cv2.imwrite(tmp, frame, [cv2.IMWRITE_PNG_COMPRESSION, 1]):
+                    os.replace(tmp, SHARED_PNG)
+                    with open(SHARED_TXT + ".tmp", "w") as f:
+                        f.write("%.3f %.1f %dx%d\n" % (time.time(), float(frame.mean()),
+                                                      frame.shape[1], frame.shape[0]))
+                    os.replace(SHARED_TXT + ".tmp", SHARED_TXT)
+            except OSError:
+                pass    # a reader had it open; the next write wins
 
 
 def main():
@@ -196,9 +244,12 @@ def main():
     ap.add_argument("--audio", default="UGREEN", help="substring of the audio input's name")
     ap.add_argument("--rate", type=int, default=48000)
     ap.add_argument("--window", type=int, default=1280, help="video width in the window")
+    ap.add_argument("--fps", type=int, default=60)
+    ap.add_argument("--fourcc", default="MJPG", help="capture format (MJPG, YUY2, NV12; '' = driver default)")
+    ap.add_argument("--share-every", type=float, default=0.5, help="seconds between shared-frame writes (0 = off)")
     args = ap.parse_args()
 
-    cap = open_video(args.device, args.width, args.height)
+    cap = open_video(args.device, args.width, args.height, args.fps, args.fourcc)
     if cap is None:
         print("tv_viewer: capture device %d does not open yet; retrying every 2 s" % args.device, flush=True)
 
@@ -214,6 +265,10 @@ def main():
     fps_t, fps_n, fps = time.time(), 0, 0.0
     frame = None
     last_ok = time.time()
+    last_share = 0.0
+    writer = SharedWriter()
+    opened_t = time.time()
+    last_slow_reopen = 0.0
     last_video_try = 0.0
     last_audio_try = time.time()
     video_state = "ok" if cap is not None else "reconnecting"
@@ -228,6 +283,9 @@ def main():
                     frame = f
                     fps_n += 1
                     last_ok = now
+                    if args.share_every > 0 and now - last_share >= args.share_every:
+                        last_share = now
+                        writer.put(frame)
                     video_state = "ok"
                 elif now - last_ok > 2.0:
                     # Unplugged (or the driver stalled): drop it and reopen.
@@ -238,9 +296,9 @@ def main():
                     print("tv_viewer: video lost; reconnecting", flush=True)
             if cap is None and now - last_video_try >= 2.0:
                 last_video_try = now
-                cap = open_video(args.device, args.width, args.height)
+                cap = open_video(args.device, args.width, args.height, args.fps, args.fourcc)
                 if cap is not None:
-                    last_ok = time.time()
+                    last_ok = opened_t = time.time()
                     print("tv_viewer: video reopened", flush=True)
             if cap is None:
                 time.sleep(0.03)    # keep the window responsive, not spinning
@@ -259,6 +317,14 @@ def main():
                     print("tv_viewer: %s" % levels.status, flush=True)
             if now - fps_t >= 1.0:
                 fps, fps_n, fps_t = fps_n / (now - fps_t), 0, now
+                # The card sometimes opens stuck at ~1 fps with a black
+                # picture; reopening fixes it. Also covers "no signal".
+                if cap is not None and fps < 10 and now - opened_t > 5 and now - last_slow_reopen > 10:
+                    last_slow_reopen = now
+                    print("tv_viewer: video stuck at %.0f fps; reopening" % fps, flush=True)
+                    cap.release()
+                    cap, frame, last_video_try = None, None, 0.0
+                    video_state = "reconnecting"
 
             if frame is not None:
                 video = cv2.resize(frame, (vw, vh), interpolation=cv2.INTER_AREA)
