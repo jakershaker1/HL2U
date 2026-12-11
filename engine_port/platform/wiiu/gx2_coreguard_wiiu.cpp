@@ -161,6 +161,11 @@ void HL2U_GX2CoreGuardCheck(const char* pszName, uint32_t nCaller, uint32_t nArg
                        (unsigned)n, pszName, (void*)pSelf, pszThread ? pszThread : "?",
                        (unsigned)nCore, (unsigned)s_nGX2Core, (unsigned)nCaller, szSym,
                        s_nSeen == kMaxLogged ? " (last one logged; the rest are counted)" : "");
+        // The first few go to the card at once: a violation just before a
+        // whole-console hang must not die in the log's buffer.
+        if (s_nSeen <= 8) {
+            HL2U_LogFlush();
+        }
     } else {
         const OSTime tNow = OSGetSystemTime();
         if (OSTicksToMilliseconds(tNow - s_tLastSummary) >= 1000 && n != s_nReported) {
