@@ -81,6 +81,7 @@ OSMutex  s_ProducerMutex;
 volatile bool s_bActive = false;        // the servant loop runs: forward off-core calls
 volatile bool s_bQuit = false;          // the engine thread has returned
 volatile bool s_bEmergency = false;     // the exit is an emergency one (debug kit)
+volatile uint32_t s_nQuitFence = 0;    // a swap target after s_bQuit (EngineThreadEntry)
 OSThread* s_pServant = NULL;
 OSThread* volatile s_pEngine = NULL;
 
@@ -146,9 +147,9 @@ void ServantLoop() {
     for (;;) {
         if (s_Slot.m_nState != kPosted) {
             if (!SpinFor(&s_Slot.m_nState, kPosted, s_nServantSpinUs, &s_bQuit)) {
-                // An atomic swap, not a store and a sync: Cemu runs each core
+                // Atomic swaps, not stores and syncs: Cemu runs each core
                 // on a host thread and its 'sync' does not stop the x86 store
-                // buffer from letting the load below pass this store (a lost
+                // buffer from letting a later load pass a store (a lost
                 // wake-up, seen as a hang at a disconnect); a reservation
                 // pair is a locked operation there and a barrier here.
                 __sync_lock_test_and_set(&s_nServantSleeping, 1);
@@ -173,7 +174,10 @@ void ServantLoop() {
         ReadSync();
         HL2U_CallWithRegs(s_Slot.m_pfn, s_Slot.m_pBlock);
         FullSync();
-        s_Slot.m_nState = kDone;
+        // Swap, not store: the store must be visible before the flag is read
+        // (Dekker pair with the producer's swap of s_nProducerSleeping; see
+        // the comment above).
+        __sync_lock_test_and_set(&s_Slot.m_nState, kDone);
         FullSync();
         if (__sync_bool_compare_and_swap(&s_nProducerSleeping, 1, 0)) {
             OSSignalEvent(&s_DoneEvent);
@@ -193,6 +197,7 @@ int EngineThreadEntry(int, const char**) {
     HL2U_LogPrintf("HL2U: core2main: engine thread returned %d\n", s_nBodyResult);
     FullSync();
     s_bQuit = true;
+    __sync_lock_test_and_set(&s_nQuitFence, 1);   // orders the store before the flag read (ServantLoop)
     FullSync();
     if (__sync_bool_compare_and_swap(&s_nServantSleeping, 1, 0)) {
         OSSignalEvent(&s_ReqEvent);
@@ -239,7 +244,7 @@ void HL2U_GX2Forward(void* pfn, uint32_t* pBlock) {
     s_Slot.m_pfn = pfn;
     s_Slot.m_pBlock = pBlock;
     FullSync();
-    s_Slot.m_nState = kPosted;
+    __sync_lock_test_and_set(&s_Slot.m_nState, kPosted);   // see ServantLoop
     FullSync();
     if (__sync_bool_compare_and_swap(&s_nServantSleeping, 1, 0)) {
         OSSignalEvent(&s_ReqEvent);

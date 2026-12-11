@@ -68,13 +68,15 @@ All times in milliseconds, over the frames of the last 2 s spent in the map
   above are that thread's; `main` is the main thread's frame (EndFrame to
   EndFrame), `wait` the part of it spent waiting for the previous queue to
   finish playing back, `rt busy` the MatQueue thread's time per queued frame
-  (playback including Present and its swap). Then `core <n> mv <n> dinv <n>
-  cg <n>`: the main thread's core at the end of the window
-  (`hl2u_qms_main_core`; 2 with `coremove`), how often it moved between cores
-  in the window (each `materials->Lock()` is two moves), GPU invalidates it
-  deferred from a core other than GX2's, and GX2 core-guard violations in the
-  window (must be 0; docs/RENDERER.md 13, "Moving the main thread off core
-  1"). The Cemu console truncates long lines; the SD log (`hl2u_log.txt`) has
+  (playback including Present and its swap). Then `core <n> dinv <n> cg <n>`:
+  the main (engine) thread's core at the end of the window (2 with
+  `core2main`), GPU invalidates it deferred from a core other than GX2's, and
+  GX2 core-guard violations in the window (must be 0; docs/RENDERER.md 13).
+- `| c2m eng core <n> fwd <x>/f <y> ms/f sl <n>` with `core2main` only
+  (docs/RENDERER.md 16): the engine thread's core, GX2/ProcUI calls forwarded
+  to the core-1 servant per frame (1 in play: the ProcUI pump), the engine
+  thread's time inside those forwards per frame, and forwards that had to
+  sleep instead of spinning. The Cemu console truncates long lines; the SD log (`hl2u_log.txt`) has
   them whole.
 
 Also, at most once a second, for a frame over 50 ms in a map:
