@@ -1,5 +1,7 @@
 build/
 build_hw/
+# tools/colorbars_wiiu (capture-card test pattern app) builds here.
+tools/colorbars_wiiu/build/
 dist/
 # Scratch checkout + build dir for host tools (see tools/latte-assembler).
 build_tools/

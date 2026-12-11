@@ -284,6 +284,77 @@ seconds (and the load to continue after closing it); compare the load time
 with an earlier log (`HL2U: cmdscript: level loaded after N s` with a
 `@waitload` script); and watch for `watchdog: HANG` during loads.
 
+### 9.6 Capture card calibration (`tools/colorbars_wiiu`, `tools/capture_calibrate.py`)
+
+A tiny standalone Wii U app shows a fixed 1920x1080 test pattern on the TV
+(colour bars at 75%/100%, 17 grey steps, a 0-255 ramp 7 px per value,
+primaries/secondaries at 100/75/50/25%, near-black 0-20 and near-white
+235-255 steps, a 1-px white border on the edge pixels, corner L markers and
+numbered 8-px rulers along each edge, 1-px checker/line/red-blue-column
+patches, and a "CAL V1" label). The layout is defined once, in
+`tools/colorbars_wiiu/gen_pattern.py`, which writes `pattern_ops.h` (compiled
+into the app) and `pattern.json` (read by the PC tool); both are committed.
+The app paints the pattern on the CPU into a linear R8G8B8A8 surface once,
+and every frame `GX2CopySurface`s it into WHB's TV colour buffer (same size
+and format, no filtering, no sRGB), which WHB copies to the scan buffer.
+It shares nothing with the HL2U build.
+
+Build (devkitPro MSYS2 shell; its own build folder):
+
+```
+/c/devkitPro/msys2/usr/bin/bash.exe -lc 'cd <repo>/tools/colorbars_wiiu && mkdir -p build && cd build &&
+    cmake .. -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/WiiU.cmake && cmake --build .'
+```
+
+-> `tools/colorbars_wiiu/build/colorbars.wuhb` (and `.rpx`). Set the console's
+TV resolution to 1080p first: at 720p/480p the app logs a warning and the
+pattern is clipped, not scaled.
+
+Launch (the console at the menu or running anything; `hw_run.sh --file` sends
+any bundle):
+
+```
+sh tools/hw_run.sh --via wiiload --file tools/colorbars_wiiu/build/colorbars.wuhb --tail 20 --until 'colorbars: readback'
+```
+
+The UDP log should show `colorbars: TV scan mode 7 (1080p); TV colour/scan
+buffer 1920x1080 format 0x1a ...` and `colorbars: readback: colour buffer
+matches the pattern exactly` (the colour buffer copied back and compared with
+the source). It stays up until HOME -> close, or until the next wiiload
+launch (both are a ProcUI exit). Do not use `--via rcon` (that is HL2U's
+remote console and would put the bundle in HL2U's folder).
+
+Calibrate (the same venv as 9.5; the card is opened like `capture_tv.py`,
+device 1, 1920x1080, 60 fps, MJPG; `--fourcc YUY2` for the uncompressed mode;
+if `tv_viewer.py` holds the card, its shared frame is used, at most 8 frames):
+
+```
+<venv>/python tools/capture_calibrate.py measure --frames 60     # -> build/capture_measurement.json (+ _avg.png)
+<venv>/python tools/capture_calibrate.py fit                     # -> tools/capture_calibration.json
+<venv>/python tools/capture_calibrate.py report                  # -> build/capture_report/report.txt, swatches.png
+<venv>/python tools/capture_calibrate.py apply in.png out.png [--geometry]
+<venv>/python tools/capture_calibrate.py selftest                # no hardware
+```
+
+`measure` reports the geometry first (scale, offset, pattern pixels cropped
+per edge, whether each 1-px edge line is visible), then samples the inner 60%
+of every patch. `fit` reports black/white levels and whether the capture is
+limited (16-235) or full range (or full range crushed by a wrong expansion),
+fits a 256-entry monotonic tone curve per channel from the grey steps and the
+ramp, then a 3x3 matrix (fitted per output channel, ignoring channels at the
+capture's min/max, which may be clipped), and lists dE76/RGB errors before and
+after. Other scripts use `capture_calibrate.correct(frame_bgr, calib)` with
+`calib = capture_calibrate.load_calib()`.
+
+`selftest` renders the pattern as the app does (and, with `--c-raw`, checks
+it against the app's C rasteriser built for the PC from
+`colorbars_wiiu/src/test_pattern_draw.c`), applies synthetic card faults
+(offset/overscan, gamma, a BT.709-decoded-as-BT.601 matrix, limited range,
+noise, JPEG 4:2:0) and requires the geometry back within 0.3 px and every
+unclipped patch within dE76 2 after correction. 2026-12-11: PASS, worst
+unclipped patch dE76 1.45 over 4 scenarios; C and Python renderers identical.
+Nothing has been run on the console yet.
+
 ## 10. 60 fps measurement session (plan, 2026-12-10)
 
 Everything below has only been run on Cemu so far. Cemu caps at 60 fps and
