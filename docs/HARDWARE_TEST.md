@@ -216,9 +216,15 @@ level load can do this - the watchdog also logs the longest gap it has seen).
 Still none at `hl2u_watchdog_exit` seconds (default 30, 0 = never) *and*
 the main thread has made no progress in that time (its wake count and CPU
 time, or else its stack, are unchanged): the normal exit sequence runs from a
-thread on core 1 with the main thread suspended. A level load presents no
-frame for 25-70 s on hardware, so a main thread that is busy only logs
-`no heartbeat for N ms, but the main thread is still getting somewhere`.
+thread on core 1 with the main thread suspended. A main thread that is busy
+only logs `no heartbeat for N ms, but the main thread is still getting
+somewhere`. Until 2026-12-10 a level load presented no frame (and gave no
+heartbeat) for 25-70 s on hardware; since then the loading dialog is drawn,
+and the heartbeat given, at least every `hl2u_loading_refresh_ms` (200) at
+each progress update and load step (docs/RENDERER.md section 15) - the gaps
+left are single long steps (the world's physics collision), expected to be a
+few seconds on the console, so a HANG report during a load now means a step
+that long.
 
 The registers come from a snapshot thread on core 1 (the main thread's core),
 not from `OSSuspendThread` on core 0: suspending a thread that is running on
@@ -267,6 +273,16 @@ back to the flat colour. At a whole-console load freeze the card saw a black
 frame (mean 0) a few minutes after the freeze; hours after an earlier one it
 showed the Wii U Menu, dimmed (probably the screen-burn dimming). Neither was
 an error screen.
+
+The flat colour was the engine opening no loading dialog for a `map`,
+a trigger_changelevel or the start-up map (Valve shows it only after
+`progress_enable` or on the 360/Deck) - fixed 2026-12-10, docs/RENDERER.md
+section 15. To check on the console: capture a load (`--every 0.5`) and
+expect the "LOADING..." dialog over the menu background with the bar
+advancing; press HOME during a load and expect the HOME menu within a few
+seconds (and the load to continue after closing it); compare the load time
+with an earlier log (`HL2U: cmdscript: level loaded after N s` with a
+`@waitload` script); and watch for `watchdog: HANG` during loads.
 
 ## 10. 60 fps measurement session (plan, 2026-12-10)
 

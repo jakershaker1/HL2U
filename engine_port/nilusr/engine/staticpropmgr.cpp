@@ -1281,6 +1281,11 @@ void CStaticPropMgr::UnserializeModelDict( CUtlBuffer& buf )
 			lump.m_Name, IModelLoader::FMODELLOADER_STATICPROP );
 		dict.m_hMDL = modelinfo->GetCacheHandle( dict.m_pModel );
 		g_pMDLCache->LockStudioHdr( dict.m_hMDL );
+#if defined( __WIIU__ )
+		// HL2U: one model load each (vgui_baseui_interface.h)
+		extern void HL2U_LoadingScreenTick();
+		HL2U_LoadingScreenTick();
+#endif
 	}
 }
 

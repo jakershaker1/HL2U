@@ -224,6 +224,11 @@ void R_LoadWorldGeometry( bool bDXChange )
 R_LevelInit
 ===============
 */
+#if defined( __WIIU__ )
+// HL2U: vgui_baseui_interface.h - the loading screen's frame between load steps
+void HL2U_LoadingScreenTick();
+#endif
+
 void R_LevelInit( void )
 {
 	ConDMsg( "Initializing renderer...\n" );
@@ -250,6 +255,9 @@ void R_LevelInit( void )
 
 	// We've fully loaded the new level, unload any models that we don't care about any more
 	modelloader->UnloadUnreferencedModels();
+#if defined( __WIIU__ )
+	HL2U_LoadingScreenTick();
+#endif
 
 	if ( host_state.worldmodel->brush.pShared->numworldlights == 0 )
 	{
@@ -273,9 +281,15 @@ void R_LevelInit( void )
 	// precache any textures that are used in this map.
 	// this is a no-op for textures that are already cached from the previous map.
 	materials->CacheUsedMaterials();
+#if defined( __WIIU__ )
+	HL2U_LoadingScreenTick();
+#endif
 
 	// Loads the world geometry
 	R_LoadWorldGeometry();
+#if defined( __WIIU__ )
+	HL2U_LoadingScreenTick();
+#endif
 
 	R_Surface_LevelInit();
 	R_Areaportal_LevelInit();

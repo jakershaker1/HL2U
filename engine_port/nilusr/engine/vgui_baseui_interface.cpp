@@ -430,6 +430,16 @@ private:
 	// progress bar
 	bool m_bShowProgressDialog;
 	LevelLoadingProgress_e m_eLastProgressPoint;
+#if defined( __WIIU__ )
+	// HL2U: Plat_FloatTime of the last loading-screen frame; a level load is
+	// on (OnLevelLoadingStarted .. Finished) - see HL2U_LoadingScreenTick
+	double m_flHL2ULastLoadingFrame;
+	bool m_bHL2ULoading;
+public:
+	bool HL2U_LoadingFrameDue( bool bChanged );
+	void HL2U_LoadingTick();
+private:
+#endif
 
 	// progress bar debugging
 	int m_nLastProgressPointRepeatCount;
@@ -542,6 +552,10 @@ CEngineVGui::CEngineVGui()
 #endif
 
 	m_bShowProgressDialog = false;
+#if defined( __WIIU__ )
+	m_flHL2ULastLoadingFrame = 0.0;
+	m_bHL2ULoading = false;
+#endif
 	m_bSaveProgress = false;
 	m_bNoShaderAPI = false;
 	m_bNotAllowedToHideGameUI = false;
@@ -1289,6 +1303,15 @@ void CEngineVGui::OnLevelLoadingStarted()
 		// TCR requirement, always!!!
 		m_bShowProgressDialog = true;
 	}
+#if defined( __WIIU__ )
+	// HL2U: a console too - always the loading dialog, as on the 360 and the
+	// Deck. Without it a level change or "map" (no progress_enable) left the
+	// TV on the plaque frame for the whole load, and the progress updates
+	// below drew nothing (CGameUI::UpdateProgressBar has no dialog to move).
+	m_bShowProgressDialog = true;
+	m_flHL2ULastLoadingFrame = 0.0;
+	m_bHL2ULoading = true;
+#endif
 
 	// we've starting loading a level/connecting to a server
 	staticGameUIFuncs->OnLevelLoadingStarted( m_bShowProgressDialog );
@@ -1327,6 +1350,9 @@ void CEngineVGui::OnLevelLoadingFinished()
 	if (!staticGameUIFuncs)
 		return;
 
+#if defined( __WIIU__ )
+	m_bHL2ULoading = false;
+#endif
 	staticGameUIFuncs->OnLevelLoadingFinished( gfExtendedError, gszDisconnectReason, gszExtendedDisconnectReason );
 	m_eLastProgressPoint = PROGRESS_NONE;
 
@@ -1405,6 +1431,9 @@ void CEngineVGui::ShowErrorMessage()
 	if (!staticGameUIFuncs || !gfExtendedError)
 		return;
 
+#if defined( __WIIU__ )
+	m_bHL2ULoading = false;
+#endif
 	staticGameUIFuncs->OnLevelLoadingFinished( gfExtendedError, gszDisconnectReason, gszExtendedDisconnectReason );
 	m_eLastProgressPoint = PROGRESS_NONE;
 
@@ -1440,7 +1469,17 @@ void CEngineVGui::UpdateProgressBar(LevelLoadingProgress_e progress)
 
 	// don't go backwards
 	if (progress < m_eLastProgressPoint)
+	{
+#if defined( __WIIU__ )
+		// HL2U: still a point in the load where a frame may be drawn
+		if ( HL2U_LoadingFrameDue( false ) )
+		{
+			extern void V_RenderVGuiOnly();
+			V_RenderVGuiOnly();
+		}
+#endif
 		return;
+	}
 
 	// count progress repeats
 	if (progress == m_eLastProgressPoint)
@@ -1473,7 +1512,11 @@ void CEngineVGui::UpdateProgressBar(LevelLoadingProgress_e progress)
 	// isolated from the normal progress descriptions
 	flPerc = flPerc * ( 1.0f - m_ProgressBias ) + m_ProgressBias;
 
-	if ( staticGameUIFuncs->UpdateProgressBar( flPerc, desc.pszDesc ) )
+	bool bRedraw = staticGameUIFuncs->UpdateProgressBar( flPerc, desc.pszDesc );
+#if defined( __WIIU__ )
+	bRedraw = HL2U_LoadingFrameDue( bRedraw );
+#endif
+	if ( bRedraw )
 	{
 		// re-render vgui on screen
 		extern void V_RenderVGuiOnly();
@@ -1482,6 +1525,51 @@ void CEngineVGui::UpdateProgressBar(LevelLoadingProgress_e progress)
 
 	m_eLastProgressPoint = progress;
 }
+
+#if defined( __WIIU__ )
+//-----------------------------------------------------------------------------
+// HL2U: the loading screen's frame rate. Valve redraws only when the dialog's
+// bar or text changes (on the 360, SetProgressPoint said "redraw" on every
+// update); the progress points come seconds apart on the console, and each
+// drawn frame is also where the main thread pumps ProcUI and the debug kit's
+// heartbeat (V_RenderVGuiOnly -> HL2U_ProcessSystemMessages). So: also a
+// frame, at a progress update or an HL2U_LoadingScreenTick, when the last one
+// is hl2u_loading_refresh_ms old - never more often than that, never inside a
+// material system frame. A change of the bar still draws at once, as on PC.
+//-----------------------------------------------------------------------------
+static ConVar hl2u_loading_refresh_ms( "hl2u_loading_refresh_ms", "200", 0,
+	"HL2U: during a level load, redraw the loading dialog (and pump ProcUI) at the next progress "
+	"update or load step once the last frame is this many ms old; 0 = only when the bar changes "
+	"(Valve's PC rule)" );
+
+bool CEngineVGui::HL2U_LoadingFrameDue( bool bChanged )
+{
+	const double flNow = Plat_FloatTime();
+	const int nMs = hl2u_loading_refresh_ms.GetInt();
+	if ( !bChanged && ( !m_bHL2ULoading || nMs <= 0 ||
+	                    ( flNow - m_flHL2ULastLoadingFrame ) * 1000.0 < nMs ||
+	                    materials->IsInFrame() ) )
+		return false;
+	m_flHL2ULastLoadingFrame = flNow;
+	return true;
+}
+
+void CEngineVGui::HL2U_LoadingTick()
+{
+	if ( !staticGameUIFuncs || !ThreadInMainThread() )
+		return;
+	if ( HL2U_LoadingFrameDue( false ) )
+	{
+		extern void V_RenderVGuiOnly();
+		V_RenderVGuiOnly();
+	}
+}
+
+void HL2U_LoadingScreenTick()
+{
+	g_EngineVGuiImp.HL2U_LoadingTick();
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: Updates progress

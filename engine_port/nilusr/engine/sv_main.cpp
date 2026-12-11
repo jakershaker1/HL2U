@@ -2451,6 +2451,10 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 
 	skill.SetValue( (float)current_skill );
 
+#if defined( __WIIU__ )
+	// HL2U: the log setup above writes to the card (vgui_baseui_interface.h)
+	HL2U_LoadingScreenTick();
+#endif
 	COM_TimestampedLog( "StaticPropMgr()->LevelShutdown()" );
 
 #if !defined( SWDS )
@@ -2589,6 +2593,10 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 		}
 	}
 
+#if defined( __WIIU__ )
+	// HL2U: mounting the map's pak file reads its directory (vgui_baseui_interface.h)
+	HL2U_LoadingScreenTick();
+#endif
 	COM_TimestampedLog( "modelloader->GetModelForName(%s) -- Start", szMapFile );
 
 	host_state.SetWorldModel( modelloader->GetModelForName( szMapFile, IModelLoader::FMODELLOADER_SERVER ) );

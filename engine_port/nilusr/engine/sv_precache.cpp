@@ -184,6 +184,13 @@ int CGameServer::PrecacheModel( char const *name, int flags, model_t *model /*=N
 	if ( !m_pModelPrecacheTable )
 		return -1;
 
+#if defined( __WIIU__ )
+	// HL2U: the entities' Precache() calls during the level's spawn come here
+	// whether or not anything loads (UpdateProgressBar below only when it
+	// does) - the loading screen's frame between them (vgui_baseui_interface.h)
+	HL2U_LoadingScreenTick();
+#endif
+
 	int idx = m_pModelPrecacheTable->AddString( true, name );
 	if ( idx == INVALID_STRING_INDEX )
 	{
@@ -314,6 +321,10 @@ int CGameServer::PrecacheSound( char const *name, int flags )
 {
 	if ( !m_pSoundPrecacheTable )
 		return -1;
+
+#if defined( __WIIU__ )
+	HL2U_LoadingScreenTick();	// HL2U: as in PrecacheModel above
+#endif
 
 	int idx = m_pSoundPrecacheTable->AddString( true, name );
 	if ( idx == INVALID_STRING_INDEX )

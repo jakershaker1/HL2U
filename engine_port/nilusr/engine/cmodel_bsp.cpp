@@ -33,6 +33,14 @@ IPhysicsSurfaceProps *physprop = NULL;
 IPhysicsCollision	 *physcollision = NULL;
 
 // local forward declarations
+#if defined( __WIIU__ )
+// HL2U: vgui_baseui_interface.h - the loading screen's frame between load steps
+void HL2U_LoadingScreenTick();
+#define HL2U_LOADING_TICK() HL2U_LoadingScreenTick()
+#else
+#define HL2U_LOADING_TICK() ((void)0)
+#endif
+
 void CollisionBSPData_LoadTextures( CCollisionBSPData *pBSPData );
 void CollisionBSPData_LoadTexinfo( CCollisionBSPData *pBSPData, CUtlVector<unsigned short> &map_texinfo );
 void CollisionBSPData_LoadLeafs_Version_0( CCollisionBSPData *pBSPData );
@@ -284,11 +292,14 @@ bool CollisionBSPData_Load( const char *pName, CCollisionBSPData *pBSPData )
 	COM_TimestampedLog( "  CollisionBSPData_LoadEntityString" );
 	CollisionBSPData_LoadEntityString( pBSPData );
 
+	HL2U_LOADING_TICK();
 	COM_TimestampedLog( "  CollisionBSPData_LoadPhysics" );
 	CollisionBSPData_LoadPhysics( pBSPData );
 
+	HL2U_LOADING_TICK();
 	COM_TimestampedLog( "  CollisionBSPData_LoadDispInfo" );
 	CollisionBSPData_LoadDispInfo( pBSPData );
+	HL2U_LOADING_TICK();
 
 	return true;
 }
@@ -348,6 +359,7 @@ void CollisionBSPData_LoadTextures( CCollisionBSPData *pBSPData )
 		out->surfaceProps = 0;
 		out->flags = 0;
 
+		HL2U_LOADING_TICK();	// HL2U: one material load per texture
 		material = materials->FindMaterial( pBSPData->map_surfaces[i].name, TEXTURE_GROUP_WORLD, true );
 		if ( !IsErrorMaterial( material ) )
 		{

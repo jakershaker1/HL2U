@@ -2786,6 +2786,10 @@ void Mod_LoadCubemapSamples( void )
 
 	for ( i=0 ; i<count ; i++, in++, out++)
 	{
+#if defined( __WIIU__ )
+		// HL2U: one cubemap texture load each (vgui_baseui_interface.h)
+		HL2U_LoadingScreenTick();
+#endif
 		out->origin.Init( ( float )in->origin[0], ( float )in->origin[1], ( float )in->origin[2] );
 		out->size = in->size;
 		Q_snprintf( textureName, sizeof( textureName ), "maps/%s/c%d_%d_%d%s", loadName, ( int )in->origin[0], 
@@ -4995,6 +4999,9 @@ void CModelLoader::Map_LoadModel( model_t *mod )
 	COM_TimestampedLog( "  SetupSubModels" );
 	SetupSubModels( mod, submodelList );
 
+#if defined( __WIIU__ )
+	HL2U_LoadingScreenTick();	// HL2U: vgui_baseui_interface.h
+#endif
 	COM_TimestampedLog( "  RecomputeSurfaceFlags" );
 	RecomputeSurfaceFlags( mod );
 

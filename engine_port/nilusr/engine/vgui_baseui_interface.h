@@ -139,6 +139,15 @@ public:
 // Purpose: singleton accessor
 extern IEngineVGuiInternal *EngineVGui();
 
+#if defined( __WIIU__ )
+// HL2U: during a level load, draw the loading dialog (V_RenderVGuiOnly, which
+// also pumps ProcUI and the debug kit's heartbeat) if the last loading frame
+// is hl2u_loading_refresh_ms old. Called between load steps that can run for
+// seconds on the console with no UpdateProgressBar in them; a no-op outside a
+// load, off the main thread, or inside a material system frame.
+void HL2U_LoadingScreenTick();
+#endif
+
 // Purpose: Play a sound
 void VGui_PlaySound(const char *pFileName);
 

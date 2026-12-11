@@ -2026,3 +2026,103 @@ Nothing is written to a ConVar or file: `r_WaterDrawReflection` keeps the
 user's value, and every other map renders as before. `hl2u_coast_noreflect 0`
 restores the coast reflections. Visible: distant coast water is the cheap
 (envmap) water instead of the real reflection.
+
+---
+
+## 15. The loading screen during level loads (`hl2u_loading_refresh_ms`, 2026-12-10)
+
+**What was wrong.** On the console a level load (40-70 s) showed one flat dark
+frame (RGB about 23,27,30) and nothing else, and the main thread pumped no
+ProcUI messages and gave the watchdog no heartbeat for the whole load. The
+engine has Valve's PC mechanism for this - `EngineVGui()->UpdateProgressBar`
+from about 25 load phases (sv_main, modelloader, sv_precache, client.cpp,
+cl_main), which calls `V_RenderVGuiOnly` (vgui paint + `Shader_SwapBuffers`,
+and on Wii U `HL2U_ProcessSystemMessages`) - but it only draws when
+`CGameUI::UpdateProgressBar` says the dialog changed, and there was no dialog:
+`CEngineVGui::OnLevelLoadingStarted` (engine/vgui_baseui_interface.cpp)
+opens the loading dialog only after `progress_enable`
+(`EnabledProgressBarForNextLoad`: the New Game / Load Game menus, multiplayer
+changelevel - which the console `changelevel` command uses too) or on
+`IsX360() || IsSteamDeck()` ("TCR requirement"). A `map` command, the
+single-player level transition (trigger_changelevel -> `changelevel2` ->
+`State_ChangeLevelSP`) and the start-up map have none, so `CGameUI::ContinueProgressBar` returned false at every update and nothing
+was drawn after the two `SCR_UpdateScreen`s of `SCR_BeginLoadingPlaque`
+(gl_screen.cpp), which show the plaque frame - on this port the flat colour.
+Nothing in the present path or the debug overlay gated it.
+
+**The fix** (all `#if defined( __WIIU__ )`):
+
+- `OnLevelLoadingStarted`: the Wii U always opens the dialog, as the 360 and
+  the Deck do. Same dialog as PC's New Game (`CLoadingDialog`, PC style) over
+  the menu background; the GamePad mirrors it.
+- `UpdateProgressBar`: a change of the bar still draws at once (Valve's rule).
+  In addition an update draws when the last loading frame is
+  `hl2u_loading_refresh_ms` old (default 200; 0 = Valve's rule only) - also
+  from the "don't go backwards" early return. Never inside a material system
+  frame (`materials->IsInFrame()`), never off the main thread.
+- `HL2U_LoadingScreenTick()` (declared in vgui_baseui_interface.h): the same
+  time-throttled frame, from load steps that run long with no progress update
+  in them. Measured under Cemu with Valve's `COM_TimestampedLog` points, then
+  placed at: `CGameServer::PrecacheModel`/`PrecacheSound` (the entities'
+  `Precache()` calls during `serverGameDLL->LevelInit`, which only reach
+  `UpdateProgressBar` when a model actually loads - 1.75 s with no frame under
+  Cemu on a second load of a map); `CollisionBSPData_LoadTextures` (per
+  material) and around `CollisionBSPData_LoadPhysics`/`LoadDispInfo`
+  (cmodel_bsp.cpp); `Mod_LoadCubemapSamples` (per cubemap; where the 2026-12-10
+  hardware watchdog report stopped) and before `RecomputeSurfaceFlags`
+  (modelloader.cpp); `UnserializeModelDict` (per static prop model,
+  staticpropmgr.cpp); `SpawnServer` after the log setup and after mounting
+  the map's pak file (sv_main.cpp); `FinishSignonState_New` after the string
+  table callbacks, `CacheUsedMaterials` and `CL_RegisterResources`
+  (client.cpp); `R_LevelInit` after `UnloadUnreferencedModels`,
+  `CacheUsedMaterials` and `R_LoadWorldGeometry` (gl_rmisc.cpp). All are
+  top-level load steps of the same kind as Valve's own progress points (the
+  server precache path already draws from inside entity `Precache()`), none
+  inside the material system. A tick outside a load (`m_bHL2ULoading`, set in
+  `OnLevelLoadingStarted`, cleared in `OnLevelLoadingFinished` /
+  `ShowErrorMessage`) costs a flag test.
+
+Every drawn frame goes through `V_RenderVGuiOnly`, so ProcUI, the debug kit's
+heartbeat and its remote console are pumped at the same points
+(`HL2U_ProcessSystemMessages`, already there since the HOME work).
+
+**Not chosen: the 360's non-interactive mode** (`LoadScreenUpdate.cpp`:
+`BeginLoadingUpdates` swaps `g_pMemAlloc` for an allocator that calls
+`RefreshFrontBufferNonInteractive` every 15 ms; the shader API then presents a
+saved copy of the screen plus a spinner on its own). It needs a
+shader-API-side render path that runs while the main thread is anywhere in
+the load, including inside the material system. On this port GX2 is bound to
+core 1 and owned by the main thread (§13), so that path would mean a second
+GX2 user on core 1 interleaving with the loader's texture uploads, or presents
+from inside an allocation. The PC path keeps every GX2 call on the main thread
+at points where the engine is between load steps.
+
+**Remaining gaps (Cemu).** With the fix the longest time between two loading
+frames in the d1_canals_01 <-> d1_town_01 loads is 0.6-0.76 s, against 1.3-1.8
+s between progress updates before (and no frames at all, 3.6-4.2 s, on the
+TV). The longest single step left is `CollisionBSPData_LoadPhysics`
+(vphysics building the world's collision, ~0.5 s under Cemu, one call), then
+the `SCR_BeginLoadingPlaque`-to-`Host_NewGame` stretch (server shutdown).
+Scaled by the console's ~10-15x slower loads, expect gaps of several seconds
+there; HOME is answered after at most that.
+
+**Verified (Cemu 2.6, 2026-12-10).** Same cmdscript, d1_canals_01 -> `map
+d1_town_01` -> `map d1_canals_01` -> `map d1_town_01` -> `changelevel
+d1_canals_01`, three launches each, alternating: load time (`HL2U: cmdscript:
+level loaded after`) 3.94 s mean before, 3.54 s after (Cemu noise; not
+slower). Steady in-map fps 60.1 both; the same set of log lines (minus the
+`watchdog: longest main-thread gap so far 4286-4910 ms` lines, which the fix
+removes - every heartbeat gap is now under the 2 s the watchdog reports).
+Cemu's F12 screenshot completes only when the game presents: during a load
+before the fix it took 3.0-3.5 s and returned the flat colour; after, 0.4-0.9
+s, showing the dialog with the bar advancing. On the console's HOME menu,
+pipelining and timing, see docs/HARDWARE_TEST.md 9.5.
+
+**Cost.** A loading frame took 0.4-1 ms under Cemu (occasionally 10-20 ms
+with font glyph uploads). With `hl2u_gpu_pipeline 1` (default) the flip wait
+is at the next `Present` entry, long satisfied 200 ms later, and the frame in
+flight has retired; with `hl2u_gpu_pipeline 0` each frame pays a
+`GX2DrawDone` and up to one vsync (at most ~8% of a load at 5 frames/s).
+Deferred frees (§12): frees within 100 ms of a loading `Present` are queued
+until the next one instead of drained at once - at most one refresh interval
+of freed memory is held.

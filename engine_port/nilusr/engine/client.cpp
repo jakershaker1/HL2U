@@ -1836,13 +1836,23 @@ void CClientState::FinishSignonState_New()
 	CL_CheckForPureServerWhitelist( m_pPendingPureFileReloads );
 
 	CL_InstallAndInvokeClientStringTableCallbacks();
+#if defined( __WIIU__ )
+	// HL2U: the loading screen's frame between load steps (vgui_baseui_interface.h)
+	HL2U_LoadingScreenTick();
+#endif
 
 	materials->CacheUsedMaterials();
+#if defined( __WIIU__ )
+	HL2U_LoadingScreenTick();
+#endif
 
 	// force a consistency check
 	ConsistencyCheck( true );
 
 	CL_RegisterResources();
+#if defined( __WIIU__ )
+	HL2U_LoadingScreenTick();
+#endif
 
 	// Done with all resources, issue prespawn command.
 	// Include server count in case server disconnects and changes level during d/l
