@@ -18,6 +18,7 @@
 // platform/wiiu/platform_wiiu.cpp: moves the calling thread to a core (sets
 // its affinity, then yields/sleeps until the scheduler has moved it).
 namespace wiiu { bool moveCurrentThreadToCore(uint32_t nCore); }
+extern "C" void HL2U_LogFlush(void);
 
 namespace gx2
 {
@@ -97,6 +98,14 @@ namespace
     bool MoveMain(uint32_t nCore, const char* pszWhy)
     {
         const uint32_t nFrom = OSGetCoreId();
+        // HL2U: the first moves are announced and flushed before they happen,
+        // so a hang inside one shows where it stopped (SD log and UDP).
+        if (s_nMainCoreLogged < 4)
+        {
+            WHBLogPrintf("HL2U: gx2 owner: main thread moving core %u -> %u (%s) ...",
+                         (unsigned)nFrom, (unsigned)nCore, pszWhy);
+            HL2U_LogFlush();
+        }
         const OSTime tStart = OSGetSystemTime();
         const bool bOk = wiiu::moveCurrentThreadToCore(nCore);
         const uint32_t nNow = OSGetCoreId();

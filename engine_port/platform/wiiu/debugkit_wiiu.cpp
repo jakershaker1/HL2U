@@ -1259,7 +1259,7 @@ OSThread g_WatchdogThread __attribute__((aligned(16)));
 uint8_t  g_WatchdogStack[32 * 1024] __attribute__((aligned(16)));
 bool     g_bKitUp = false;
 bool     g_bRconThreadUp = false;
-bool     g_bRconMoved = false;
+
 
 } // namespace
 
@@ -1331,14 +1331,15 @@ void debugKitInit() {
 }
 
 void debugMainThreadMoved(uint32_t nCore) {
-    // The remote console's thread is on core 2 at priority 20: below the main
-    // thread's 16, so with the main thread busy on core 2 it would only run
-    // when that one blocks, and commands (and !quit) would wait for it.
-    if (nCore == 2 && g_bRconThreadUp && !g_bRconMoved) {
-        g_bRconMoved = true;
-        OSSetThreadAffinity(&g_RconThread, OS_THREAD_ATTRIB_AFFINITY_CPU0);
-        HL2U_LogPrintf("HL2U: dbg: main thread on core 2: remote console thread moved to core 0\n");
-    }
+    // HL2U: the remote console's thread stays on core 2. This used to move it
+    // to core 0 (OSSetThreadAffinity on another thread, usually blocked in a
+    // socket call) the first time the main thread reached core 2; on the
+    // console that froze the whole system right there (2026-12-11, first
+    // coremove run: last line "gx2 owner: released", no core-move line, no
+    // watchdog). Changing another thread's state across cores already hung
+    // here once (OSSuspendThread, see SnapThread). The main thread blocks on
+    // the queue every frame, so the console thread still gets core 2 time.
+    (void)nCore;
 }
 
 void debugSetRenderThread(OSThread* pThread) {
