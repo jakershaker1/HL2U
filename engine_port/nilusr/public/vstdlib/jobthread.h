@@ -46,6 +46,14 @@ extern bool g_bHL2UVProf;
 unsigned long long HL2U_VProfTicks();
 void HL2U_VProfAddParallel( const char *pszDescription, unsigned long long nWorkTicks, unsigned long long nJoinTicks, unsigned nItems );
 void HL2U_VProfAddWorkerBusy( unsigned long long nTicks );
+// HL2U (perf): hl2u_pp_onejob (src/engine/debug_overlay.cpp, default 1).
+// Valve's CParallelProcessor::Run runs a two-item call serially on the
+// caller (it queues jobs only when it can queue two or more). On Wii U with
+// two workers - and with host_thread_mode's server frame on worker 0 - many
+// ThreadedBoneSetup calls have two items (2 to 16 were seen on Cemu), and for
+// those an idle worker sat by while the main thread did both. Set: one
+// job is queued for two items as well.
+extern bool g_bHL2UPPOneJob;
 #endif
 
 #ifndef JOBTHREAD_H
@@ -901,7 +909,11 @@ public:
 			nJobs = nThreads;
 		}
 
+#if defined( __WIIU__ )
+		if ( nJobs > ( g_bHL2UPPOneJob ? 0 : 1 ) )	// HL2U: see g_bHL2UPPOneJob
+#else
 		if ( nJobs > 1 )
+#endif
 		{
 			CJob **jobs = (CJob **)stackalloc( nJobs * sizeof(CJob **) );
 			int i = nJobs;

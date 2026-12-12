@@ -302,6 +302,14 @@ static ConVar hl2u_vprof( "hl2u_vprof", "0", 0,
     "2 = the same plus the detail-1 scopes (VPROF()); "
     "0 = off (each scope then costs one load and a branch)", true, 0, true, 2 );
 void HL2U_VProfFrame( bool bOn, bool bDetail );  // platform/wiiu/vprof_lite_wiiu.cpp
+
+// ParallelProcess with two items: one job for the idle worker instead of both
+// items on the caller (public/vstdlib/jobthread.h, g_bHL2UPPOneJob; docs/
+// HARDWARE_TEST.md 10.3). Read every frame.
+static ConVar hl2u_pp_onejob( "hl2u_pp_onejob", "1", 0,
+    "1 = a ParallelProcess call with two items queues one job (the second item can run on a "
+    "worker); 0 = Valve's rule (two items run serially on the caller)" );
+extern bool g_bHL2UPPOneJob;  // platform/wiiu/vprof_lite_wiiu.cpp
 void HL2U_VProfReport( const char *pszMap );
 void HL2U_VProfResetSums();
 void HL2U_VProfDumpSums( const char *pszTag, const char *pszMap );
@@ -591,6 +599,7 @@ static void HL2U_PerfLog()
     const bool bOn = hl2u_perflog.GetBool();
     const bool bInGame = bOn && engineClient && engineClient->IsInGame();
     wiiu::perfSetInGame( bInGame );
+    g_bHL2UPPOneJob = hl2u_pp_onejob.GetBool();
     HL2U_VProfFrame( bInGame && hl2u_vprof.GetBool(), hl2u_vprof.GetInt() >= 2 );
     const OSTime tNow = OSGetSystemTime();
     if ( !bInGame )
