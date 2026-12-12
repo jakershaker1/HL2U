@@ -506,3 +506,228 @@ and at most 0.17 ms of join wait; the workers on cores 0 and 2 are busy
 The fifth run (prof_tour_v1, build 5d5f1eaf) froze the console while
 loading d2_prison_06 (vsync on): UDP log silent, no watchdog report, FTP
 dead, ping answering. The same map loaded fine in the four runs before it.
+
+### 10.2 Site-level main-thread profile (`hl2u_vprof_dump`, 2026-12-11)
+
+Build_hw e913e8c7 (HEAD 96fcad60 plus the dump code), default mode
+(`hl2u_gpu_pipeline 1`, not core2main, `snd_mix_async 1`), vsync on.
+`tools/bench/prof2_tour.txt`: per map, 12 s after the load, three 24 s
+stretches at the spawn point over yaws 0/90/180/270 - `hl2u_vprof 1`
+(budget scopes), `hl2u_vprof 2` (plus the ~470 detail-1 `VPROF()` scopes),
+`hl2u_vprof 0` (fps without the profiler). Read with
+`tools/bench/vprof_dump.py`. All figures are main-thread ms per frame.
+
+**The run froze the console** on d3_c17_01, 11 s into its `hl2u_vprof 2`
+stretch: `watchdog: HANG - no main-thread heartbeat for 10089 ms`, then
+nothing (no register report, no exit at 30 s); rcon accepts the TCP connect
+but answers nothing (`!ping`, `!quit`), FTP and UDP dead, ping answering, TV
+frozen on the frame. Same signature as the 12-10 prison_06 freeze (§10.1),
+which happened with `hl2u_vprof 1`. Cause unknown; whether the profiler is
+involved is open (the detail-1 scopes had run 3.5 maps without trouble).
+So d1_canals_11 and the d2_coast_08 control were **not measured**, and
+d3_c17_01 has no `v0` stretch and only 11 s of `v2`.
+
+Raw logs: the session scratchpad `prof2/udp_run1.log` (UDP log; the SD log
+could not be fetched), `prof2/sites.csv` (every site of every dump).
+
+#### Stretches (perf lines between the markers, frame-weighted)
+
+| map | vprof | fps | frame | cpu | wait | gpu | host sv/rend |
+|---|---|---|---|---|---|---|---|
+| d2_coast_01 | 1 / 2 / 0 | 40.3 / 42.3 / 44.0 | 24.8 / 23.6 / 22.7 | 24.3 / 22.9 / 21.7 | 0.4 / 0.6 / 1.0 | 9.3 | 4.9 / 18.2 |
+| d3_breen_01 | 1 / 2 / 0 | 43.3 / 38.2 / 28.7* | 23.1 / 26.2 / 34.8* | 22.7 / 25.9 / 34.6* | 0.2 | 8.3 | 8.3 / 13.2 |
+| d1_eli_01 | 1 / 2 / 0 | 42.9 / 42.7 / 43.9 | 23.3 / 23.4 / 22.8 | 21.0 / 21.5 / 20.4 | 2.2 | 12.2 | 5.0 / 16.6 |
+| d1_town_01 | 1 / 2 / 0 | 52.9 / 52.6 / 53.6 | 18.9 / 19.0 / 18.7 | 17.7 / 17.7 / 17.0 | 1.1 / 1.1 / 1.5 | 5.4 | 5.9 / 11.6 |
+| d3_c17_01 | 1 / 2 | 52.2 / 43.7 | 19.1 / 22.9 | 18.4 / 22.5 | 0.6 | 5.8 | 4.7 / 12.4 |
+
+\* breen_01's scripted scene changes over the 90 s (the `v0` stretch came
+last and is the heaviest), so its `v0` is not an A/B. Profiler cost
+(`v1` against `v0`): 0.3-0.6 ms on eli_01 and town_01, up to 2 ms on
+coast_01 (where the scene also changes). The gpu is 5-12 ms everywhere: every
+map here is main-thread-CPU-bound. Since 12-10 (§10.1) the frame fell 3-8 ms
+on every map (the 12-10 tranche: threaded mixer, primlist batching, static
+overlays, coast no-reflect).
+
+Outside any scope ("unscoped"): 0.18-0.24 ms. `CEngine::Frame`'s own
+exclusive time (0.6-0.9 ms at `vprof 1`) is the host frame's unscoped code;
+at `vprof 2` it falls to 0.01 ms (spread over `_Host_RunFrame` 0.13-0.18,
+`CDataCacheSection::EndFrameLocking` 0.13 at 570 calls/frame, `CL_Move` 0.2,
+...). So **unaccounted time is about 0.2 ms**: the profile covers the frame.
+
+#### Top sites (exclusive ms/frame, `hl2u_vprof 1`)
+
+| site | group | coast_01 | breen_01 | eli_01 | town_01 | c17_01 |
+|---|---|---|---|---|---|---|
+| frame | | 24.27 | 22.96 | 23.41 | 18.79 | 19.60 |
+| _Host_RunFrame_Server | Game | 1.02 | 2.11 | 1.33 | 1.15 | 0.81 |
+| CEngineVGui::Paint | VGUI | 1.46 | 0.76 | 1.43 | 1.31 | 1.43 |
+| DrawWorld | World Rendering | 1.40 | 0.72 | 0.93 | 1.37 | 1.83 |
+| CMaterialSystem::SwapBuffers (flip wait) | Swap_Buffers | 0.55 | 0.41 | 2.29 | 1.40 | 0.78 |
+| CViewRender::Render | CViewRender::Render | 1.90 | 0.58 | 1.55 | 0.59 | 0.63 |
+| C_BaseAnimating::DrawModel | Other_Model_Rendering | 0.79 | 1.68 | 0.46 | 0.45 | 0.88 |
+| C_BaseAnimating::SetupBones | Client_Animation | 0.66 | 1.53 | 0.32 | 0.23 | 1.20 |
+| CBasePlayer::PhysicsSimulate | Player | 0.70 | 0.45 | 0.60 | 0.51 | 1.69 |
+| CEngine::Frame | Unaccounted | 0.77 | 0.65 | 0.71 | 0.61 | 0.88 |
+| CPhysicsHook::FrameUpdatePostEntityThink | Physics | 0.77 | 1.59 | 0.54 | 0.49 | 0.21 |
+| Shader_DrawDispChain | Displacement_Rendering | 0.95 | 0 | 1.22 | 1.19 | 0 |
+| CWiiUShaderAPI::RenderPass | GX2_Backend_Pass | 0.83 | 0.45 | 0.91 | 0.56 | 0.56 |
+| Client SimulateEntities | Client Simulation | 0.56 | 0.46 | 0.70 | 0.53 | 0.99 |
+| PackEntities_NetworkBackDoor | Networking | 0.61 | 0.84 | 0.60 | 0.72 | 0.39 |
+| SendClientMessages | Networking | 0.24 | 0.77 | 0.67 | 1.06 | 0.40 |
+| BuildWorldRenderLists | World Rendering | 0.84 | 0.87 | 0.84 | 0.25 | 0.25 |
+| NPCs | NPCs | 0.33 | 0.70 | 0.45 | 0.91 | 0.34 |
+| _Host_RunFrame_Sound | Sound | 0.44 | 0.41 | 0.52 | 0.33 | 0.81 |
+| _Host_RunFrame_Input | Input | 0.48 | 0.49 | 0.42 | 0.45 | 0.47 |
+| CGX2Mesh::Draw | Mesh_Draw_Shader | 0.03 | 0.61 | 0.07 | 0.75 | 0.70 |
+| CStudioRender::R_StudioFlexVerts | Other_Model_Rendering | 0 | 1.17 | 0 | 0 | 0.86 |
+| CStaticPropMgr::DrawStaticProps | Static_Prop_Rendering | 0.65 | 0.17 | 0.73 | 0.24 | 0.22 |
+| NET_ProcessSocket | Networking | 0.25 | 0.35 | 0.32 | 0.33 | 0.30 |
+| CViewRender::Draw3dSkyboxworld | 3D Skybox | 0.27 | 0.93 | 0.29 | 0 | 0 |
+| SV_ComputeClientPacks (CheckTransmit + ComputeClientPacks) | | 0.41 | 0.87 | 0.39 | 0.48 | 0.27 |
+| CRopeManager::DrawRenderCache | Ropes | 0.30 | 0 | 0.68 | 0.13 | 0.24 |
+| DetailObjectSystem::RenderTranslucentDetailObjects | Detail_Prop_Rendering | 1.11 | 0 | 0 | 0.20 | 0 |
+| CBaseAnimating::SetupBones | Server Animation | 0.42 | 0.48 | 0.03 | 0 | 0.26 |
+| CPhysicsSystem::PhysicsSimulate | Physics | 1.05 | 0.02 | 0.02 | 0.02 | 0.01 |
+
+Inclusive figures that matter for the candidates (`vprof 1`; x = calls/frame):
+
+| | coast_01 | breen_01 | eli_01 | town_01 | c17_01 |
+|---|---|---|---|---|---|
+| _Host_RunFrame_Server (server ticks) | 4.81 x1.6 | 8.31 x1.5 | 5.03 x1.6 | 5.83 x1.2 | 4.79 x1.3 |
+| of which SendClientMessages | 1.33 | 2.55 | 1.70 | 2.38 | 1.20 |
+| CEngineVGui::Paint (HUD) | 1.93 | 0.85 | 1.90 | 1.80 | 1.98 |
+| CViewRender::Render | 13.97 | 9.84 | 12.47 | 8.63 | 8.82 |
+| _Host_RunFrame_Sound | 0.44 | 0.43 | 0.53 | 0.33 | 0.85 |
+| HL2U S_Update g_SndMutex wait | 0.00 | 0.03 | 0.01 | 0.00 | 0.03 |
+
+Below the big lumps (`vprof 2`, detail-1 scopes; c17_01 missing):
+
+| detail site | coast_01 | breen_01 | eli_01 | town_01 |
+|---|---|---|---|---|
+| DecalsDraw (world decals, built per draw) | 1.26 x8 | 1.41 x8 | 0.91 x23 | 1.19 x2 |
+| DispInfo_DrawDecals | 0.69 | - | 1.05 | 1.14 |
+| Map_VisMark (2 calls: main view + 3D sky re-mark the PVS) | 1.03 | 0.86 | 0.49 | 0.00 |
+| R_BuildWorldLists | 0.77 | 0.96 | 0.78 | 0.21 |
+| ipanel()->PaintTraverse (HUD panels) excl / incl | 0.79 / 1.33 | 0.23 / 0.33 | 0.78 / 1.31 | 0.77 / 1.33 |
+| CShaderSystem + CBaseShader::DrawElements incl (draws/f) | 1.84 (195) | 1.36 (135) | 2.00 (217) | 1.27 (147) |
+| SV_Frame incl | 4.55 | 8.86 | 5.35 | 5.71 |
+| SV_Physics (entity think/physics) incl | 2.98 | 6.11 | 3.10 | 2.93 |
+| S_Update incl / SND_Spatialize incl | 0.44 / 0.14 | 0.50 / 0.42 | 0.56 / 0.27 | 0.34 / 0.13 |
+| CNetChan::ProcessMessages (client reading the loopback) | 0.18 | 0.26 | 0.32 | 0.26 |
+
+#### Other threads
+
+- **Job workers** (two pools; threads on cores 0 and 2): busy 0.1-1.1 ms per
+  frame together (coast 0.9, breen 1.1, eli 0.1, town 0.2, c17 0.8). They
+  are idle more than 95% of the time.
+- **ParallelProcess**: `C_BaseAnimating::ThreadedBoneSetup` leaves most of
+  the work on the main thread - its own share is 1.30 ms (breen_01, 2.5
+  items) and 1.18 ms (c17_01, 3.7 items), with 0.07-0.20 ms join wait: one
+  or two heavy (flexed, many-bone) models per call, so the caller takes the
+  big item and the workers get little.
+- **Sound mixer**: mixing (`MIX_PaintChannels`) runs on the `snd_mix_async`
+  thread on core 0, 0.15-0.84 ms per main frame (0.6-0.7 paints per frame).
+  The main thread keeps `S_Update` (spatialisation, 0.3-0.8 ms) and waits
+  0.00-0.03 ms for the mixer's lock.
+- **MatQueue thread**: none in this mode (`mat_queue_mode 0`, pipelining on;
+  it exists only with `qms`).
+- `OSThread::coreTimeConsumedNs` read 0 for every thread on this firmware, so
+  the dump's `cpu` figures are not usable; the `busy` figures (self-timed)
+  are.
+
+#### Ranked fix candidates
+
+Savings in ms/frame of main-thread time, from the figures above. "Same
+picture" = identical to the PC build frame for frame unless noted.
+
+1. **Server tick off the main thread: the engine's own `host_thread_mode`
+   path** (engine/host.cpp: `_Host_RunFrame_Server_Async` as a thread-pool
+   job, run concurrently with render + sound + `ClientDLL_Update`; the
+   Xbox 360 shipped HL2 this way, default `1` there, `0` on Wii U). Moves
+   `_Host_RunFrame_Server` (SV_Frame: entity think, physics, NPCs, player,
+   `SendClientMessages` / pack entities / CheckTransmit) to an idle worker.
+   At 60 fps that is ~1.1 ticks/frame: coast 3.3, breen 6.2, eli 3.5,
+   town 5.4, c17 4.1 ms of per-frame server work; realistic saving 75% of it
+   (worker on a slower-L2 core, locks): **coast 2.5, breen 4.6, eli 2.6,
+   town 4.0, c17 3.1**. Picture: same content, but the client then runs one
+   frame behind the server (the 360 behaviour; one extra frame of input
+   latency). Risk **high**: PC-side code reached from the server thread that
+   is not thread-safe on this port (MDL cache, vphysics, our allocator
+   wrappers, the debug kit's logging); needs a test campaign. Effort
+   medium-high. Not A/B-tested: the console froze before the run that was to
+   try `host_thread_mode 1`.
+2. **Free: fewer server ticks per frame at 60 fps.** The server runs 1.2-1.6
+   ticks per frame now (66 Hz ticks at 40-53 fps); at 60 fps it is 1.11.
+   Per-tick server cost x the difference: **coast 1.5, breen 2.2, eli 1.5,
+   town 0.4, c17 0.7** - it comes with any other saving (not a change).
+3. **World decals from static meshes** (like `hl2u_overlay_static`):
+   `DecalsDraw` + `DispInfo_DrawDecals` rebuild decal vertices every frame,
+   1.4-2.3 ms. 60% realistic: **coast 1.2, breen 0.85, eli 1.2, town 1.4**
+   (c17 not measured). Same picture. Risk low-medium (decals added at run
+   time - bullet holes - must invalidate). Effort medium.
+4. **ThreadedBoneSetup / flex on the workers**: main-thread bone work
+   1.2-1.3 ms plus `R_StudioFlexVerts` 0.9-1.2 ms on breen_01 and c17_01
+   (Breen, Alyx faces), with the workers idle. Split the heavy model's
+   bone/flex work or keep the caller off the biggest item: **breen 1.5, c17
+   1.3, coast 0.3, eli 0.2, town 0.05**. Same picture. Risk medium (flex
+   state and the MDL cache across threads; the 12-10 heap corruption came
+   from this area, d9df86f2). Effort medium.
+5. **HUD (vgui) cost**: `CEngineVGui::Paint` 1.8-2.0 ms (breen 0.85), of
+   which `PaintTraverse` walks every HUD panel each frame; plus
+   `CEngineVGui::Simulate` 0.2. Skipping unchanged panels / caching the HUD's
+   draw lists: 50% realistic, **coast 0.95, breen 0.4, eli 0.95, town 0.9,
+   c17 1.0**. Same picture if invalidation is right. Risk medium (vgui
+   repaint semantics), effort medium-high.
+6. **`Map_VisMark` twice a frame**: the main view and the 3D skybox (and
+   water views) alternate view clusters, so the cached PVS list is re-marked
+   on every call (~0.5 ms each on coast). Keeping the last two marks
+   (per-view visframe) saves one: **coast 0.5, breen 0.43, eli 0.25, town 0,
+   c17 ~0**. Same picture. Risk low, effort low-medium.
+7. **Coast detail sprites**: `RenderTranslucentDetailObjects` 1.1 ms on
+   coast_01 (per-frame sort/build of the grass sprites) - a job on a worker
+   or a cached sort when the view moves little: **coast 0.8**, others ~0.
+   Same picture. Risk low, effort medium.
+8. **Single-player networking** (only if 1 is not done): the local client
+   already gets entities through `PackEntities_NetworkBackDoor` (0.4-0.8)
+   but still pays CheckTransmit / ComputeClientPacks (0.7-1.7 incl),
+   `NET_ProcessSocket` 0.3 (3 calls/frame) and the client's message parsing
+   0.2-0.3. Running `PackEntities` over the workers (`sv_parallel_packentities`
+   is on but the back-door path is serial) and skipping repeated socket polls:
+   ~**0.3-0.5** per map. Same picture. Risk low-medium.
+9. **Mesh draw path**: `CShaderSystem::DrawElements` + `CGX2Mesh::Draw` +
+   `RenderPass` 1.3-2.0 ms for 135-217 draws (~9 us/draw). Fewer state
+   applies / a leaner pass commit: maybe **0.3-0.5**, low confidence.
+10. **Sound and logging are not the problem**: mixing is already off the main
+   thread (above); the main thread's sound frame is 0.3-0.8 ms with no lock
+   wait; the perf/vprof logging is once per 2 s. `hl2u_vprof 0` (the
+   default) costs one load and a branch per scope. No debug overhead was
+   found in the frame.
+
+#### Sum check
+
+Current main-thread CPU work per frame = profiler-off frame minus the flip
+wait inside SwapBuffers (not CPU work; the GPU is at 5-12 ms): coast 22.2,
+breen ~22.3 (from `v1` minus 0.4), eli 20.5, town 17.3, c17 ~17.9 (`v1`
+minus 0.4).
+
+| map | now | 2 (ticks) | 1 (thread) | 3 | 4 | 5 | 6 | 7 | after, with 1 | after, without 1 (+8, 0.3) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| d2_coast_01 | 22.2 | -1.5 | -2.5 | -1.2 | -0.3 | -0.95 | -0.5 | -0.8 | **14.5** | **16.7** |
+| d3_breen_01 | 22.3 | -2.2 | -4.6 | -0.85 | -1.5 | -0.4 | -0.43 | 0 | **12.3** | **16.6** |
+| d1_eli_01 | 20.5 | -1.5 | -2.6 | -1.2 | -0.2 | -0.95 | -0.25 | 0 | **13.8** | **16.1** |
+| d1_town_01 | 17.3 | -0.4 | -4.0 | -1.4 | -0.05 | -0.9 | 0 | 0 | **10.5** | **14.3** |
+| d3_c17_01 | 17.9 | -0.7 | -3.1 | (n/m) | -1.3 | -1.0 | 0 | 0 | **11.8** | **14.6** |
+
+- **With the threaded server (1)** all five measured maps land at 10.5-14.5
+  ms, inside 16.7 with 2-6 ms of margin for frame-to-frame variance (p95
+  runs 3-5 ms over the average). They could plausibly reach 60.
+- **Without it**, town_01 and c17_01 plausibly reach 60 (14.3, 14.6);
+  coast_01, breen_01 and eli_01 end at 16.1-16.7 - at the line on average,
+  so with p95 3-5 ms above it they would still drop frames: about 0-0.4 ms
+  over on average, 3-5 ms over at p95. What remains there is spread thin:
+  server sim 3.3-6.2, world 3-4.5, models 1.5-3, view 1-2.5, HUD 1,
+  networking 1.5-3 - no single site over 1.5 ms.
+- No map has measured work that cannot be cut below 16.7 ms, so these data
+  are **not** a proof that 60 fps is impossible; the server thread (1) is the
+  deciding lever. Not measured: d1_canals_11 (§10.1: 19.9 ms on 12-10, 51 fps
+  on 12-11) and the d2_coast_08 control (console froze first).

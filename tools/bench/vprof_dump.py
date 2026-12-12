@@ -59,7 +59,7 @@ def parse(path):
         if i < 0:
             continue
         line = line[i:]
-        m = R_MARK.match(line)
+        m = R_MARK.search(line)
         if m:
             if m.group(1) == "begin":
                 open_tag = m.group(2)
