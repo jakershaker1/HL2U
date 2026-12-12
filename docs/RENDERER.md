@@ -2378,3 +2378,29 @@ no core-guard violation; `!quit` clean (ProcUI exit cycle 949 ms).
   (Cemu only); the A/B changed maps with `host_thread_mode 0`.
 - `htm` with `core2main` or `qms` not tested.
 - Default stays off until a longer play session on hardware.
+
+## 18. Dynamic-mesh white fill, settled decals, vis-mark restore (2026-12-12)
+
+The main-thread fixes in docs/HARDWARE_TEST.md 10.3. Each has a switch for A/B testing, and all default to on.
+
+- **`hl2u_dynmesh_fill_once`** (gx2_mesh.cpp, gx2_frame.cpp)
+  - Problem: `CGX2Mesh::Lock` on a dynamic mesh set the colour of every locked vertex to `0xFFFFFFFF`, because the shaders read a colour stream that callers may leave unwritten. A lock of N vertices therefore cost N × 128 bytes of stores, whatever the caller then wrote. `R_DrawDecalsAll` and `DispInfo_DrawDecalsGroup` lock `min(g_nMaxDecals × 5, 8192)` vertices for each material bucket, so about 1 MB was written per lock, about 50 times a frame.
+  - Each `DynamicPage_t` now keeps two marks:
+    - `m_nHL2UWhiteEnd`: vertices below it were filled white since the slice's `BeginFrame`.
+    - `m_nHL2UDirtyEnd`: vertices below it were handed to a caller, which may have written them. `Unlock` raises it by the vertices the caller claimed.
+  - A lock fills `[begin, min(end, max(dirty, begin)))` and `[max(white, ...), end)`. Every vertex the caller gets is still white, as before.
+  - `BeginFrame` resets both marks for the pages of the new slice.
+- **`hl2u_decal_static`** (r_decal.cpp, decal_private.h)
+  - A decal sort bucket whose list has not changed for `hl2u_decal_static_settle` frames (default 30) is copied into a static mesh. Valve's code writes the vertices: same offsets, lightmap coordinates and colour.
+  - It is drawn with the bindings of `R_DrawDecalMeshList`, after any pending dynamic batch is flushed.
+  - Valve's loop takes over when:
+    - the bucket changes (a decal is added, removed or fading);
+    - the lightmap page, normal/tangent state or offset differs;
+    - `flFade != 1`;
+    - wireframe is on;
+    - the decal is dynamic or distance-scaled.
+  - Static meshes are freed in `R_DecalSortInit` and `R_DecalTerm`.
+- **`hl2u_vismark_restore`** (mod_vis.cpp): see HARDWARE_TEST.md 10.3. `2` = check each restore against a full mark (Cemu: 0 mismatches on the 15-map tour).
+- **`hl2u_pp_onejob`** (vstdlib/jobthread.h): a two-item `ParallelProcess` call queues one job.
+
+On Cemu, captures with each switch off and on are identical (within capture noise). Hardware results go in HARDWARE_TEST.md 10.3.

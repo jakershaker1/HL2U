@@ -736,3 +736,36 @@ minus 0.4).
   are **not** a proof that 60 fps is impossible; the server thread (1) is the
   deciding lever. Not measured: d1_canals_11 (§10.1: 19.9 ms on 12-10, 51 fps
   on 12-11) and the d2_coast_08 control (console froze first).
+
+### 10.3 Main-thread fixes on top of `htm` (2026-12-12)
+
+Four fixes from the §10.2 candidates. Each has its own switch (default on),
+so the hardware A/B can turn them off one at a time:
+
+| switch | candidate | what changes | commit |
+|---|---|---|---|
+| `hl2u_pp_onejob` | 4 | A `ParallelProcess` call with two items now queues one job, so the idle worker can take the second item. Valve's `CParallelProcessor::Run` ran both on the caller (public/vstdlib/jobthread.h). With `htm`, the server job is on worker 0's own queue and PP jobs go to the shared queue. The join cancels any job no worker started, so it never waits for the server job. d9df86f2's lock on `g_PreviousBoneSetups` is untouched. | 35703f14 |
+| `hl2u_vismark_restore` | 6 | Each `Map_VisMark` now gets a unique visframe stamp. Switching back to the cache entry marked just before re-stamps only the leaves and nodes both entries share, and sets `r_visframecount` back to that entry's stamp, so the marked set is exactly that entry's (engine/mod_vis.cpp). `2` = check every restore against a full mark. | d99fb012 |
+| `hl2u_dynmesh_fill_once` | 3 (root cause) | `CGX2Mesh::Lock` wrote opaque white into the colour of *every locked* vertex. The decal paths lock 8192 vertices of 128 bytes about 50 times a frame to draw about 10 decals, so most of `DecalsDraw` / `DispInfo_DrawDecals` was this fill. Each dynamic page now keeps watermarks: a lock fills only vertices not already white since the page was last refilled. Locked vertices are still white (gx2_mesh.cpp). | 61b98b7c |
+| `hl2u_decal_static` | 3 | Buckets of world decals that have settled (no change for 30 frames) are drawn from one static mesh, in Valve's order and with Valve's state. Any change, fade, or state difference falls back to Valve's loop (engine/r_decal.cpp, like 68d0a490). `hl2u_decal_static_log 1` logs the counts. | e6294115 |
+
+Not done:
+- Flex on the workers. Bit-identical results need a serial pass to create the flexed vertices and then a parallel accumulation split by vertex. Estimated gain 0.2-0.4 ms, on breen_01 and c17_01 only.
+- HUD redraw (candidate 5).
+
+Cemu checks, all with `htm`:
+- **15-map bench tour** (d1_trainstation_02 ... d3_breen_01) with `hl2u_vismark_restore 2` and every fix on. It ran to the end with no crash, hang or `offm`. 28 201 vismark checks, **0 mismatches**, about 2 restores a frame. The marks the two entries share are small, e.g. 0 leaves and 19-62 top nodes.
+- **Decals on d2_coast_01** (fix2_decal.txt, fixes on):
+  - Setup: bullets and `env_explosion` scorches on walls and displacements, then two Combine soldiers fighting for 35 s. That made about 45 world decals in 3 static buckets, rebuilt 1-3 times while decals were being added, and 0 builds once settled.
+  - Save/load: the meshes rebuild after the load.
+  - At every spot, captures with all four switches on were compared against `hl2u_decal_static 0` and against `hl2u_dynmesh_fill_once 0`, taken in the same paused frame. Result: identical within the capture noise (max 3-4 of 255, under 2% of pixels, no pixel over 8).
+- **Picture against PC:** not compared. The fixes change no shader input, and the on/off captures match.
+
+Hardware A/B (tools/bench/fix_ab.txt, `htm` on):
+- Config digits: `_t0` = all off (htm only), `_t1` = all on, `_t2`-`_t5` = all on except one switch.
+- Read with `python tools/bench/htm_ab.py <log> --marker fixab`.
+- Then tools/bench/x360_ab.txt (marker `x360ab`) for `sv_alternateticks` / `ai_strong_optimizations` / `ai_default_efficient`. These are set from the cmdscript only; their defaults in code are unchanged.
+- Note on `sv_alternateticks` with `htm`: `_Host_RunFrame` rounds `numticks` to an even end tick before the server job is queued (engine/host.cpp). So with `htm` the job runs an even number of ticks per frame (0, 2, ...), and `CServerGameDLL::GameFrame` simulates entities on the even tick only.
+
+Status 2026-12-12 03:30: **not run yet**.
+- The console sat on the Wii U Menu's controller-settings screen ("(B) Back"). The Wiiload launch was held there for over 30 minutes; a person has to press B.
