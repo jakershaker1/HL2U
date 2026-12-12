@@ -1,26 +1,21 @@
 # The world: linking the renderer to the engine, and rendering a BSP
 
-> **Status (2026-10-14).** This document is the design and log of the port's own
-> world renderer, the **default path** (no `engine` word in `hl2u_map.txt`). For
-> gameplay it is **superseded by the engine path**: Valve's engine, loader,
-> game code and renderer running on the same GX2 backend
-> ([ENGINE_BRINGUP.md](ENGINE_BRINGUP.md) "Current state"). The default path is
-> kept in the image for A/B comparisons (docs/TESTING.md §4.4). Read what follows
-> as the record of that path: option C in §1 was chosen when the
-> full engine was priced at "months", and [ENGINE_BRINGUP.md](ENGINE_BRINGUP.md)
-> is where that price was replaced by a measurement. "No game DLL", "no
-> physics" and "M4 unmet" below describe the default path as the sections were
-> written; the engine path has game code and physics. Statements here were not
-> re-audited against the code in this pass.
+> **Status (2026-12-12).** This is the design and log of the port's own
+> world renderer, the **default path** (no `engine` word in `hl2u_map.txt`).
+> For the game it is **superseded by the engine path**: Valve's engine,
+> loader, game code and renderer on the same GX2 backend
+> ([ENGINE_BRINGUP.md](ENGINE_BRINGUP.md)). The default path stays in the
+> image for A/B comparisons (docs/TESTING.md §4.4); nothing new is built on
+> it. Option C in §1 was chosen when the full engine was priced at "months";
+> ENGINE_BRINGUP.md replaced that price with a measurement. "No game DLL",
+> "no physics" and similar statements below describe the default path.
+> Per-phase "still open" lists, the original plan and the dependency order
+> were dropped in this pass; what remains is how each part works and the
+> faults found, many of which (byte order, bitfields, Valve's swappers) were
+> shared with the engine path. Code comments cite sections by number.
 
-M4's acceptance is "a loaded map renders recognisably, lit", and it is the one
-milestone whose shaders are finished and verified while the milestone itself is
-unmet. Nothing has ever handed `LightmappedGeneric` a real surface, because the
-port has no BSP loader and no engine to call one.
-
-This is the plan for closing that gap. Read [RENDERER.md](RENDERER.md) first —
-especially §1 (the material system is the renderer), §9 (milestones) and §10.1
-(the integration surface). This document assumes all of it.
+Read [RENDERER.md](RENDERER.md) first, especially §1 (the material system is
+the renderer) and §10.1 (the integration surface).
 
 ---
 
@@ -440,55 +435,22 @@ this section was written to warn about. See §5.1.
 
 ### 5.1 Registration order is part of the algorithm
 
-**`BeginLightmapAllocation()` comes before the sort, not after.** This is the
-one that cost a round, and it is invisible unless you know to look:
-`CMatLightmaps::BeginLightmapAllocation` calls `EnumerateMaterials`
-(`cmatlightmaps.cpp:291`), which is what *assigns* every material its
-enumeration id — and the sort's second key is that id. Sort first and you are
-sorting on ids that have not been handed out yet.
+**`BeginLightmapAllocation()` comes before the sort.** It calls
+`EnumerateMaterials` (`cmatlightmaps.cpp:291`), which assigns the enumeration
+ids the sort keys on. Sorted first, `AllocateLightmap` hands out a sort id per
+surface instead of per material (background01: 1134 instead of 238),
+`GetSortInfo` leaves the rest uninitialised and they are read as page ids.
+Nothing complains (the `Assert` is compiled out). Defences kept: poison the
+sort-info array with a sentinel distinct from -1/-2/-3 before
+`GetSortInfo`, and report paged / white / unfilled separately.
 
-Nothing complains. `AllocateLightmap` increments `m_numSortIDs` every time the
-material *changes* between consecutive calls, on the assumption that the caller
-grouped them; feed it an ungrouped run and it hands out a sort id per surface
-instead of per material. Measured on `background01`: **1134 sort ids instead of
-238**. `GetSortInfo` then walks the material dictionary once and fills only the
-first 238 entries, leaving 896 holding whatever `new[]` left there — read later
-as lightmap page ids. Only 275 of 1408 surfaces uploaded, and the rest would
-have rendered unlit.
-
-The `Assert( m_numSortIDs == sortId )` at the bottom of `GetSortInfo` is exactly
-the tripwire for this, and it is compiled out in release.
-
-Two defences worth keeping, because this class of bug will recur:
-
-- **Poison the sort-info array before `GetSortInfo` fills it.** Zeroing is not
-  enough — page 0 is a valid page, so an unfilled entry would be
-  indistinguishable from a real one and would silently write one surface's
-  lightmap over another's. A sentinel distinct from `_WHITE` (-1),
-  `_WHITE_BUMP` (-2) and `_USER_DEFINED` (-3) makes unfilled entries countable.
-- **Report paged / white / unfilled separately.** A raw max over page ids is
-  meaningless when white pages are negative sentinels, and "N pages" hides the
-  failure entirely.
-
-Then the sort itself. `MaterialSystem_RegisterLightmapSurfaces`
-(`gl_matsysiface.cpp:304`) orders every surface, by:
-
-1. lightmapped before unlightmapped,
-2. then material enumeration id,
-3. then lightstyled before not,
-4. then **descending lightmap area**.
-
-That is not tidiness. `AllocateLightmap` returns a *sort id*, and surfaces
-sharing a material must land in a contiguous run of sort ids or the world cannot
-be batched by material at all; the area sort is what keeps the packer from
-fragmenting pages. Copy the comparator (`LightmapLess`,
-`gl_matsysiface.cpp:263`) verbatim, including the `#if 1` branch — the `#else` is
-a superseded heuristic Valve left in place and measured against.
-
-One addition worth making when transcribing it: `qsort` is not stable, so break
-ties on surface index. Without that the sort id a surface receives can differ
-between runs of the same map, and two logs stop being comparable — which is the
-property most of the checks in this document depend on.
+The sort is `MaterialSystem_RegisterLightmapSurfaces`'s
+(`gl_matsysiface.cpp:304`): lightmapped first, then material enumeration id,
+then lightstyled first, then descending lightmap area, so each material's
+surfaces get contiguous sort ids and the packer does not fragment. Copy
+`LightmapLess` (`gl_matsysiface.cpp:263`) verbatim, the `#if 1` branch, and
+break ties on surface index (`qsort` is not stable; logs must compare
+between runs).
 
 ### 5.2 Allocation and addressing
 
@@ -685,45 +647,14 @@ says the Phase 3 registration sort did its job.
 
 ### 7.1 The acceptance criterion in this document was wrong
 
-It said: culling on must be pixel-identical to culling off. That is not a valid
-test, and running it produced a 44% pixel difference that looked like a
-catastrophic culling bug and was not one.
-
-**A map with a 3D skybox keeps a miniature copy of its skyline in a separate
-region of the BSP.** `background01` has a `sky_camera` at `(-3266 5192 -2048)`
-with `scale 16`. Source renders that region in its own pass, at 1/16 scale,
-behind everything else. The PVS correctly excludes it from the player's cluster
-— but "draw everything" has no idea it is elsewhere, so it renders a miniature
-building at full size in the middle of the view. The reference was wrong, not
-the code.
-
-The two toggles are not the same kind of thing and cannot share a test:
-
-- **The frustum** only rejects geometry that is off-screen. Turning it off must
-  change no pixel. That is a real invariant.
-- **The PVS** rejects geometry that is *elsewhere in the map*. There is no
-  "draw everything" reference for it, because everything includes places the
-  camera is not.
-
-So the test is: **PVS on in both runs, frustum the only variable.**
-`SetFrustumCullEnabled` and `SetPvsEnabled` are separate for this reason, and
-with the frustum disabled the tree is still walked the same way — only the
-rejection changes — so a traversal bug cannot hide by being absent from both
-sides.
-
-**Result: 24 differing pixels out of 921600 (0.0026%)**, in two clusters, both
-explained and neither a culled-away surface:
-
-- 16 pixels form a single one-pixel scanline at y=387 where the blue channel is
-  *identical* and only red and green differ — two coplanar surfaces tying for
-  the same depth, with the winner decided by draw order. Removing 464 surfaces
-  changes that order. Any reordering would do the same.
-- 8 pixels sit in the last four columns and rows of the window, a capture-edge
-  artifact rather than anything the port rendered.
-
-The absolute form of the criterion is unachievable while coplanar surfaces
-exist. The useful form is: **no surface may disappear**, and a diff bounded to a
-few dozen pixels with each cluster accounted for is what demonstrates it.
+"Culling on must be pixel-identical to culling off" is not a valid test: a
+map with a 3D skybox keeps a miniature skyline elsewhere in the BSP (on
+background01 a `sky_camera` at scale 16), which "draw everything" renders at
+full size (a 44% difference). The frustum may change no pixel; the PVS has
+no draw-everything reference. So the test is PVS on in both runs, frustum
+the only variable (`SetFrustumCullEnabled` / `SetPvsEnabled` are separate
+for this): 24 of 921,600 pixels differ, a coplanar depth tie and a capture
+edge. The usable criterion: no surface may disappear.
 
 ### 7.2 The dynamic mesh budget had to go up
 
@@ -879,48 +810,18 @@ their own lump and renderer, and stay out until something needs them.
 
 ### 8.5.1 The models — done, verified under Cemu
 
-`engine_port/src/world/mdl_load.cpp`. On `background01`: **32 models loaded, 0
-failed; 58 materials resolved, 0 unresolved; 49 of 118 props drawn, 29627
-triangles, zero dropped geometry.**
+`engine_port/src/world/mdl_load.cpp` reads the three files of a model
+(MDL: materials and the bodypart/model/mesh tree; VVD: vertices; VTX:
+indices through a per-mesh indirection), refusing a checksum mismatch.
+background01: 32 models, 58 materials, 0 failed. Four bugs found:
 
-A Source model is three files and none is sufficient alone: the **MDL** has the
-material list and the bodypart→model→mesh tree, the **VVD** has vertices but no
-indices, the **VTX** has indices that address vertices through a per-mesh
-indirection meaningless without the other two. The checksum is the only thing
-tying them together, and a mismatch means the three came from different
-compiles — the loader refuses rather than drawing plausible nonsense.
-
-Four bugs, each with a distinct signature:
-
-- **The VVD fixup table is not optional at LOD 0.** The header comment in this
-  file said fixups matter, and then the code assumed LOD 0 could read the first
-  `numLODVertexes[0]` straight through. It cannot: a fixup table means the
-  vertices on disk are a *permutation*, and LOD 0 takes every run. The symptom
-  was exact — simple props (a bollard, a bench) perfect, while others were dark
-  spiky masses, because only models carrying fixups were affected. Reading
-  straight through gets the right count and the wrong vertices.
-- **`origMeshVertID` is mesh-relative, not global.** It indexes the mesh's own
-  vertex run, which begins at `model->vertexindex/sizeof + mesh->vertexoffset`.
-- **`$envmap` is often the literal `env_cubemap`**, a placeholder meaning "the
-  cubemap the map baked at my position". The engine substitutes it per instance
-  (`MATERIAL_VAR2_USES_ENV_CUBEMAP`); this port has no such machinery, and
-  `LoadCubeMap` on the literal string yields a texture that samples flat
-  magenta. Every reflective prop — benches, lamp posts, barricades, awnings —
-  rendered solid magenta while the plain ones were correct. Now treated as
-  absent: a prop that renders unreflective is wrong in a way you need the
-  material to notice, one that renders magenta hides everything else about it.
-- **Upload per mesh, not per model.** Uploading the whole model's vertices for
-  each of its meshes multiplied the cost by the mesh count and produced 1219
-  `geometry dropped` refusals in one frame. `ModelMesh_t` now carries its own
-  vertex range and indices are stored relative to it.
-
-**Still to do:** props are lit by a flat ambient cube. The real value is in the
-leaf ambient samples the loader already reads (`m_pAmbientSamples`) — that is
-why they are loaded, and it is the obvious next step. Static meshes would also
-help more here than for the world, since a model's buffer is identical across
-every instance.
-
----
+- The VVD fixup table applies at LOD 0 too (the vertices on disk are a
+  permutation); without it some props were dark spiky masses.
+- `origMeshVertID` is mesh-relative (`model->vertexindex/sizeof +
+  mesh->vertexoffset`).
+- `$envmap env_cubemap` is a placeholder for the map's baked cubemap; loaded
+  literally it sampled magenta. Treated as absent on this path.
+- Upload per mesh, not per model (it multiplied the cost by the mesh count).
 
 ## 8.6 Phase 9 — Controller input, end to end
 
@@ -1355,51 +1256,16 @@ the wrong subsystem.
 
 ### 8.7.9 Static prop draw order and model assembly
 
-Three fixes in the prop path, from a report of combine computers not obeying
-draw order and of some models being corrupted.
-
-**Draw order — fixed, and it was unambiguous.** `DrawStaticProps` had no
-translucency handling at all: no sorting, no opaque/translucent split, props
-drawn in BSP index order regardless of material. The shader was already getting
-the per-material state right (`wiiu_vertexlit.cpp` enables blending and turns
-off depth writes for `MATERIAL_VAR_TRANSLUCENT`); what was missing was the
-ORDER. A blended surface reads the colour already in the buffer, so whatever is
-behind it has to be drawn first.
-
-Props are now gathered once, drawn opaque in any order, then sorted back to
-front and drawn again for their translucent meshes. Sorted per prop, not per
-mesh: per-mesh is what the engine does and is strictly more correct, but
-per-prop fixes the case that actually shows - two translucent props overlapping
-- and leaves only the ordering within a single model wrong.
-
-**Two latent corruption bugs — fixed, but measured as not firing.** Both would
-shred geometry silently, and neither is the reported corruption:
-
-- Indices were bounds-checked one at a time and a bad one skipped on its own.
-  Indices come in threes, so dropping exactly one shifts every triangle after
-  it by a vertex. Now a triangle is emitted whole or not at all.
-- Strip headers were ignored entirely and each group's index array treated as
-  one triangle list. A `STRIP_IS_TRISTRIP` strip read that way is garbage. Now
-  strips are walked, tristrips converted with alternating winding, degenerates
-  dropped, and `STRIPGROUP_IS_MDL49` selects the wider `StripHeader_v49_t`
-  stride the way `optimize.h`'s own `pStrip()` does.
-
-Instrumented rather than assumed, and the counters say **0 tristrips, 0
-triangles rejected** across every model in `background01` and
-`d1_trainstation_01`. So these were real bugs waiting to happen, not the cause
-of what was reported. Worth stating plainly: finding a plausible bug is not the
-same as finding the bug, and the counter is what tells them apart.
-
-**Bone count pinned.** Props are rigid, but nothing set the bone count - the
-draw inherited whatever the last one left. `wiiu_vertexlit.cpp` picks its combo
-from `GetCurrentNumBones()`, so a stale non-zero value would select a skinned
-variant that reads bone matrices nobody uploaded, giving a model that is
-present, textured and geometrically wrong. It happens to be 0 today because
-nothing else sets it while a map is up; that is luck, not a guarantee.
-
-**Still not reproduced: the model corruption.** The combine monitors and
-interface consoles in `d1_trainstation_01` render correctly at 60 FPS. Needs a
-map and a model name to go further.
+- **Draw order.** `DrawStaticProps` had no translucency handling. Props are
+  now drawn opaque first, then sorted back to front and drawn again for
+  their translucent meshes (per prop, not per mesh as the engine does).
+- **Two latent corruption bugs, measured as not firing** (0 tristrips, 0
+  rejected triangles on background01 and d1_trainstation_01): indices are
+  now dropped a whole triangle at a time, and strips are walked
+  (`STRIP_IS_TRISTRIP` converted with alternating winding, `STRIPGROUP_IS_MDL49`
+  selects the v49 stride as `optimize.h` does).
+- **Bone count pinned to 0 for rigid props**, so a stale value cannot select
+  a skinned combo.
 
 ### 8.7.10 `lookat` — finding one prop in a level
 
@@ -1476,17 +1342,6 @@ and matches on classname as well as model path - `lookat npc_citizen` works,
 which is usually what is actually known. The camera is placed from the model's
 own bounds rather than a fixed offset: a fixed one frames a crate nicely and
 cuts the head off a citizen, whose origin is at the feet.
-
-### 8.8.3 Still open
-
-- **No skinning.** NPCs stand in bind pose. Bone matrices, vertex weights and
-  the skinned shader combo all exist; nothing computes a pose.
-- **Per-instance translucency sort, not per-mesh.** Correct between two
-  overlapping objects, still wrong between two translucent meshes inside one
-  model.
-- **A smeared object** was seen near the platform fence on `d1_trainstation_01`
-  that does not look like correct geometry. Not yet identified; the props and
-  NPCs inspected directly all render correctly.
 
 ### 8.9 Phase 12 — Static meshes, and what memory this actually has
 
@@ -1630,23 +1485,10 @@ Still available and not taken:
 
 ### 8.7.11 Not yet done
 
-- **`getcwd` is wrong.** `CGameUI::Start` derives the platform directory from
-  it, and the result is a path like `fs:/vol/external01/platform/` that
-  `CreateDirHierarchy` then fails on. Harmless today — the CONFIG search path
-  is simply useless — but it is the reason no UI setting persists.
-- **No game title above the menu.** `Main.Title1.*` positions the title
-  buttons; they are not appearing. Not yet chased.
-- **Options and Load Game dialogs unexercised.** New Game is verified end to
-  end (§8.7.7); the other dialogs have not been opened.
-- **A real level runs at ~10 FPS, GPU-bound.** Localised to `present` by
-  measurement (§8.7.8); the leading suspect is the all-dynamic-mesh path that
-  §7.3 already flagged. Needs a hardware check before optimising against Cemu.
-- **The clear costs 12.5 ms** even on a map that renders in 3.3 (§8.7.8). Not
-  yet split between `wiiu::beginFrame` and `IMaterialSystem::BeginFrame`.
-- **`_rt_fullscreen` / `_rt_camera` are missing**, which is §10's render-target
-  row. gameui asks for them when it wants to composite the frame buffer.
-
----
+Superseded: the menu, Options and Load Game run on the engine path, and
+frame-rate work is done there (HARDWARE_TEST.md §10). Left here from that
+list: on the default path `getcwd` gives `fs:/vol/external01/platform/`,
+so gameui's CONFIG path is useless and no UI setting persists there.
 
 ## 9. Phase 7 — Displacements
 
@@ -1732,19 +1574,6 @@ the error material, because the port has no `WindowImposter` shader. Same
 category as the `Refract` warning on `com_shield001a`. Writing the blend alpha
 did not change them, and it was not expected to; noted because a magenta patch
 on terrain is exactly what a broken displacement would also look like.
-
-### 9.6 Still open
-
-- **Neighbour stitching** (`CDispNeighbor`) is not implemented, so adjacent
-  displacements of differing power can crack along their shared edge. Ship
-  without it and fix the seams after, as originally planned.
-- **Per-vertex normals.** One flat normal per displacement, taken from the base
-  quad. Terrain is lightmapped so this is not what shades it, but it will
-  matter once anything samples the normal.
-- `VTX_SUPPORTED_TEXCOORDS` is still 2 and displacements do not need more, but
-  `engine/disp.cpp` - if it is ever compiled - writes slot 2. See section 8.9.4.
-
----
 
 ## 9.8 The 2D skybox
 
@@ -1863,79 +1692,23 @@ sky view to the entity's angles was tried and measured on `d2_coast_04`
 (yaw 45): with the camera unchanged, the skybox pass drew 66 surfaces instead
 of 92, because the pass then looks in a fixed direction whatever the camera
 does. The fog keys (`fogstart`/`fogend`/`fogcolor`) are ignored
-because the port has no fog at all yet - see section 9.8.4.
+then (fog came in §9.13.1).
 
 ### 9.8.3 What the second pass exposed: props and terrain were never PVS-culled
 
-Adding the pass turned a latent bug into a visible one, which is the useful
-kind.
+Static props, entities and displacements were culled by the frustum only,
+not the PVS. The sky pass views the map from outside, where nothing
+occludes, so main-world terrain was drawn at full size around the miniature
+(a rock shelf in the sky on `d2_coast_01`). Fixed with `BoxVisibleInPvs`: a
+tree descent testing the object's **box** (not its origin, which blinks tall
+props at cluster boundaries) against the visible clusters, true at the first
+visible leaf. On `d2_coast_01` it culls 57 displacements and 18 models a
+frame; terrain stays continuous.
 
-World surfaces are culled by the PVS inside the tree walk. **Static props, map
-entities and displacements were not culled by it at all** - only by the frustum.
-That was survivable in a single pass, because a prop in a sealed room is
-usually behind a wall anyway and the depth buffer hides the mistake. With two
-passes it stops being survivable: the sky pass views the map from a point out
-in the void, where nothing occludes anything, so every prop and every hillside
-in the playable level was gathered into it and drawn at **full size** around the
-miniature.
-
-The symptom was a rock shelf floating in the sky above the horizon on
-`d2_coast_01` - main-world terrain, drawn at 1:1, from the sky camera.
-
-Fixed with `BoxVisibleInPvs`, a tree descent that tests a **box** against the
-visible cluster set and stops at the first leaf that passes. Box, not origin:
-a prop's origin can sit in a leaf the PVS rejects while the model itself reaches
-into one it accepts, and culling on the origin alone makes tall props blink out
-at cluster boundaries. Conservative in the direction that matters - something
-wrongly kept is invisible, something wrongly culled is a hole.
-
-On `d2_coast_01` this culls **57 displacements and 18 models** per frame that
-were previously drawn in the wrong region, at 60 FPS unchanged, and the coast
-terrain stays continuous - no holes where the culling took hold.
-
-**Why over-culling is not a risk for displacements**, specifically: a
-displacement is world geometry tied to a face in a leaf, and the PVS's whole
-guarantee is that a leaf you can see from your leaf is marked visible. The box
-test returns true on the *first* visible leaf it touches, so a displacement
-that can be seen cannot be culled unless the map's own vis data is wrong.
-Props and entities are weaker - they are not in the tree at all, and Source
-uses a per-prop leaf list for exactly this reason - but a box test is strictly
-more conservative than the origin test it would otherwise be, and the failure
-it prevents (a prop blinking out at a cluster boundary) is the one that would
-show.
-
-`nosky3d` in `hl2u_map.txt` turns the pass off, for the same reason `nofrustum`
-and `nopvs` exist: what it adds is scenery at the horizon, which is exactly
-where miniature and world are hardest to tell apart by eye. The only way to say
-which pixels the pass produced is to turn it off and diff the frame.
-
-**The diff is the evidence.** `background01`, frozen camera, on against off:
-**33,077 pixels differ - 3.59% of the frame** - and every one of them is inside
-the sky aperture between the buildings. Not one pixel of world geometry
-changed. That is a stronger result than the screenshot, because it tests three
-things at once that a screenshot cannot separate:
-
-- the pass draws where the sky is and nowhere else,
-- the depth clear works, so no miniature geometry occludes the level,
-- nothing leaked into the foreground.
-
-Had the depth clear been missing, the diff would have punched holes through the
-buildings. Had the scale been wrong, the diff region would have spilled past
-the aperture silhouette. It does neither.
-
-### 9.8.4 Still open
-
-- **Fog.** *(Done - see section 9.13.1. The claim below that "the port has no
-  fog implementation of any kind" was wrong when it was written: the backend
-  and every world shader had linear fog the whole time, and nothing was setting
-  it from the map.)* `sky_camera` carries `fogstart`, `fogend` and `fogcolor`,
-  and the miniature is fogged into the sky at its far edge.
-- **`fogblend`.** Not implemented: the 3D skybox is fogged with `fogcolor`
-  alone. `use_angles` only supplies this blend's direction - it does not
-  rotate the sky view in Source either (section 9.8.2) - so it needs nothing
-  of its own.
-
----
+`nosky3d` turns the pass off for the A/B. background01, frozen camera, on
+against off: 33,077 pixels differ (3.59%), all inside the sky aperture, none
+in world geometry, which shows the pass draws only in the sky, the depth
+clear works and nothing leaks into the foreground.
 
 ## 9.9 Phase 13 — Character materials, and two bugs hiding behind each other
 
@@ -2224,45 +1997,14 @@ exists), and it is recorded here rather than discovered at an elbow later.
 ### 9.10.4 The skinned draw, and a prediction that was wrong
 
 **Done.** The skinned vertex buffer is built from strip-group vertices, one
-draw batch per strip, each with its own bone table; `MAX_BONE_MATRICES` is 53.
-The rigid path is untouched rather than generalised - static props are almost
-everything drawn, and there is nothing to gain by putting them through a path
-built for characters.
+batch per strip with its own bone table (`MAX_BONE_MATRICES` 53); the rigid
+path is unchanged. `noskin` draws skeletal models rigid for the A/B.
 
-`noskin` in `hl2u_map.txt` draws skeletal models rigid, for the A/B.
-
-**The prediction:** the bind pose makes every skinning matrix the identity, so
-the skinned draw must be *pixel-identical* to the rigid one.
-
-**The result:** 2083 pixels differ, 0.226% of the frame. Not identical.
-
-The prediction was too strong, and the reason is in the load-time check two
-sections up. `poseToBone` is stored in the file at float precision, so
-`bind * poseToBone` is the identity only to about **2.3e-5** - which is exactly
-what the loader measures and prints. The skinning matrix therefore differs from
-the instance matrix by that much, moving a vertex roughly 0.0015 units on a
-72-unit model: far under a pixel, but enough to flip which pixel wins at a
-triangle edge.
-
-So "pixel-identical" was never available. The invariant that *is* available,
-and does discriminate:
-
-> The diff must be confined to skinned models, and must consist of isolated
-> pixels with no contiguous displacement. A wrong bone index moves a whole
-> triangle, which is a blob of hundreds of pixels, not a scatter of ones.
-
-Measured on the diff image by connected-component analysis:
-
-| | |
-|---|---|
-| differing pixels | 2083 |
-| separate components | **1792** |
-| components of 1-2 px | 1757 (**98%**) |
-| largest component | 57 px - a 7x10 box at screen top-centre, the FPS digit |
-
-Nothing outside the citizen changed. That is rounding, and it is worth
-recording that the naive version of this test would have read as a failure and
-sent someone hunting a bug that was not there.
+Bind pose skinned against rigid is **not** pixel-identical: `poseToBone` is
+stored at float precision, so `bind * poseToBone` is the identity only to
+~2.3e-5, enough to flip edge pixels (2083 pixels, 98% of components 1-2 px).
+The invariant that discriminates: differences confined to skinned models and
+made of isolated pixels; a wrong bone index moves whole triangles.
 
 ### 9.10.5 The test the bind pose cannot do
 
@@ -2353,27 +2095,11 @@ not need it.
 
 ### 9.10.7 Still to do
 
-1. Load `$includemodel` animation models and remap their skeletons onto the
-   base model's.
-2. Decode `mstudioanimdesc_t` RLE animation data and pose the skeleton. This is
-   what makes NPCs stand naturally and face their entity yaw - section 9.9.6.
-3. Weighted skinning. The port keeps only the dominant bone per vertex, so
-   joints snap to one bone instead of blending between up to three
-   (`maxBonesPerVert` is 3 in every shipped model). The weighted shader combo
-   exists; the vertex data to feed it does not.
-
-All three are things `bone_setup.cpp` already does. The plan is not to finish
-the hand-written version - it is to replace it, bottom up:
-
-1. `StudioByteSwap::ByteswapMDL/VVD/VTX/ANI` once at load, in place of
-   swab-on-read.
-2. Valve's own `studiohdr_t` accessors instead of the offset arithmetic in
-   `mdl_load.cpp`.
-3. `CStudioHdr` + `virtualmodel_t` for the include-model skeletons.
-4. `InitPose` / `CalcPose` in place of `mdl_anim.cpp`, which is then deleted.
-
-The GX2 mesh building and the draw path stay - those are the genuinely
-port-specific half.
+The plan was: replace the hand-written decode bottom up with Valve's
+(`StudioByteSwap` at load, `studiohdr_t` accessors, `CStudioHdr` +
+`virtualmodel_t` for `$includemodel` skeletons, `InitPose`/`CalcPose`),
+keeping the GX2 mesh building and draw. Done in §9.10.8-§9.10.11 (the
+`.ani` swap stays the port's, §9.10.11.1); weighted skinning in §9.12.2.
 
 ### 9.10.8 Steps 1 and 2 - done, verified under Cemu
 
@@ -2591,81 +2317,22 @@ across 1.4 MB. **That is not 75 seconds under any emulation speed.**
 
 ### 9.10.11.1 The actual cause: one endianness flag, two operands
 
-Found by instrumenting `ByteswapANIFile` and `ByteswapAnimData` on device.
+Found by instrumenting `ByteswapANIFile` / `ByteswapAnimData` on device.
+`StudioByteSwap` has one flag, `g_bNativeSrc`, saying whether the source is
+foreign. `ByteswapANI` is the only swapper that takes an external header,
+and in this port its two operands differ in byte order: the `.ani` payload
+is foreign, `pAnimDesc` points into a `.mdl` already swapped to native. With
+the flag `false`, `numframes` 1 is swapped to `0x01000000` and the RLE loop
+runs 16 million times; with `true`, `nextoffset` is read unswapped and the
+`mstudioanim_t` chain wanders. Passing a foreign header does not help
+either, because `ByteswapANIFile` reads some header fields raw. Valve's
+offline pipeline never had foreign files plus a native header.
 
-`StudioByteSwap` carries a single module flag, `g_bNativeSrc`, set by
-`SourceIsNative()`. Everything reads through it:
-
-```c
-T SrcNative( T *idx )
-{
-	T ret = *idx;
-	if ( !g_bNativeSrc )
-		g_Swap.SwapBuffer( &ret, idx );      // swap only when source is foreign
-	return ret;
-}
-```
-
-**`ByteswapANI` is the only swapper that takes an external header**, and that is
-the whole problem. Compare the signatures:
-
-| swapper | where its header comes from | needs `g_bNativeSrc` |
-|---|---|---|
-| `ByteswapMDL( dest, src, size )` | derived from the **foreign** source buffer | `false` |
-| `ByteswapVVD( dest, src, size )` | derived from the **foreign** source buffer | `false` |
-| `ByteswapVTX( dest, src, size )` | derived from the **foreign** source buffer | `false` |
-| **`ByteswapANI( pHdr, dest, src, size )`** | **passed in - already native** | conflicting |
-
-In the ANI path the two operands have *different* byte order: the `.ani`
-payload is foreign, while `pAnimDesc` points into the `.mdl` this port has
-already swapped to native. One flag cannot describe both, and both settings were
-tried on device:
-
-- **`false`** - `SrcNative( &pAnimDesc->numframes )` swaps an already-native
-  value. `numframes` of 1 becomes `0x01000000`, so
-  `while ( encodedFrames < totalFrames )` runs 16 million times over garbage.
-  This is the original hang.
-- **`true`** - `totalFrames` comes back correct (traced at 2 and 31), but
-  `SrcNative( &pAnimation->nextoffset )` becomes a no-op on a *foreign* short,
-  so the `mstudioanim_t` chain advances by a byte-swapped offset. Traced RLE
-  headers degrade exactly as that predicts - `valid=15 total=17`,
-  `valid=1 total=5`, `valid=7 total=9` while still near the real data, then
-  `valid=188 total=244`, `valid=249 total=229`, `valid=184 total=0` once the
-  walk has wandered. Still hangs.
-
-The control case proves the function itself is fine: `ByteswapMDLFile` calls the
-same `ByteswapAnimData` for animations stored inline in a `.mdl`, where both
-operands are foreign and consistent, and it traces clean - `valid=1 total=101`,
-`enc=101/101`, terminating.
-
-**So this is not a bug in `StudioByteSwap`.** It is an assumption: the offline
-pipeline runs on a little-endian PC reading little-endian `.mdl` and `.ani`
-files, so *everything* is host-native, `g_bNativeSrc` is `true` throughout, and
-the question never arises. This port is the case Valve never had - foreign
-source files plus a header it has already converted.
-
-Note this also rules out the obvious workaround. Passing a *foreign* (unswapped)
-header to make both operands consistent does not work either, because
-`ByteswapANIFile` reads `pHdr->numlocalanim`, `pAnimDesc->animblock` and
-`pAnimBlock->datastart` **raw**, without `SrcNative` - so those need the header
-native, while `ByteswapAnimData` needs it foreign. The file is self-consistent
-only when source and host share byte order.
-
-**So `ByteswapANI` cannot be used from this port at all** - not tuned, not
-narrowed, not called differently. What replaces it is a port-owned swap of the
-animation actually being decoded: `pAnimDesc` read from the native `.mdl`, the
-payload treated as little-endian, the `mstudioanim_t` chain walked swapping
-`nextoffset` and the RLE spans explicitly. That is the body of
-`ByteswapAnimData` with its two operands given separate treatment, and
-`ani_rle.py` - the host script that proved the data healthy - was already a
-working reference for the walk.
-
-It is worth being clear about what that costs against section 9.10.6's goal.
-The *decode* still comes from Valve - `ExtractAnimValue`, `CalcBoneQuaternion`,
-`InitPose`, `CalcPose` and the `virtualmodel_t` skeleton merge. What the port
-owns is the **swap schedule** for one file type, because Valve's is expressed in
-a form that assumes something untrue here. That is a far smaller concession than
-the 695-line decoder it retires.
+So `ByteswapANI` cannot be used here. The port owns the swap schedule for
+`.ani` only (the `mstudioanim_t` chain, `nextoffset` and the RLE spans,
+swapped explicitly; the host script `ani_rle.py` was the reference); the
+decode (`ExtractAnimValue`, `CalcBoneQuaternion`, `CalcPose`, the
+`virtualmodel_t` merge) stays Valve's.
 
 ### 9.10.11.2 Four wrong answers, and what actually found the right one
 
@@ -2739,192 +2406,33 @@ rather than sitting at bind, so whatever that fault is has a real pose behind it
 for the first time. And this is still one frame of one sequence baked at load -
 `AccumulatePose` can decode any cycle, but nothing advances one.
 
-### 9.10.13 Section 1's option B, re-measured
-
-Section 1 rejected the "vendored world slice" - compiling `gl_rsurf.cpp`,
-`matsys_interface.cpp` and `gl_matsysiface.cpp` - on the grounds that "every one
-of those files includes `client.h`, `server.h`, `host.h`, `cdll_engine_int.h`
-and reaches `host_state`, `cl`, `g_ClientDLL`, `EngineVGui()`,
-`g_pQueuedLoader`, `g_pMDLCache`, `OverlayMgr()`, `StaticPropMgr()`".
-
-That assessment was made by reading includes, which is the method 8.6.1 and
-9.10.6 both record producing confident wrong answers - about `gameui`, and about
-the studio code. So it was worth re-asking with a compiler.
-
-All three **compile with 0 errors**. The meaningful number is what they need
-that the linked image does not already provide:
-
-| file | symbols needed | **missing from the image** |
-|---|---|---|
-| `gl_matsysiface.cpp` | 45 | **17** |
-| `matsys_interface.cpp` | 121 | **51** |
-| `gl_rsurf.cpp` | 107 | **67** |
-
-The raw "undefined" count of a single object is not the cost - most of it
-resolves against tier0, tier1, mathlib and materialsystem, which are linked. And
-the three resolve a great deal of *each other*: `SurfSetupSurfaceContext`,
-`SurfComputeTextureCoordinate`, `BuildMSurfaceVertexArrays` and every
-`CMSurfaceSortList` method show as missing only because they were measured
-separately.
-
-**Section 1 was right about `gl_rsurf.cpp` and wrong about
-`gl_matsysiface.cpp`.** `gl_rsurf.cpp`'s 67 include exactly the subsystems
-section 1 named - `OverlayMgr()`, `DecalSurfaceAdd`, `R_DLightStartView`,
-`DispInfo_RenderList`, `R_MarkLights`, `CM_PointLeafnum`, `cl` - so bringing it
-up really does mean bringing up decals, overlays, dynamic lights and
-displacements. That part of the argument stands.
-
-`gl_matsysiface.cpp` reaches none of them. Its 17 are mostly
-`matsys_interface.cpp`'s own exports plus two view globals, `g_pFileSystem`,
-`developer`, and - startlingly - `g_p4factory`, a Perforce handle. Of
-`matsys_interface.cpp`'s 51, roughly twenty are debug wireframe material
-globals that a port would define as NULL and never use.
-
-**Not attempted, and the reason is specific rather than general.**
-`matsys_interface.cpp` defines `materialSortInfoArray`, which `bsp_load.cpp`
-already defines - the same duplicate-definition collision as
-`studiohdrstub.cpp` in 9.10.10, where the wrong winner would have failed
-silently rather than loudly. Linking it means deciding which copy owns the
-lightmap sort table and unpicking the loader's relationship to it. That is a
-real piece of work, not a drop-in, and it should follow a committed baseline
-rather than ride on top of unmerged changes.
-
-What this does settle is the *shape* of the remaining opportunity: the surface
-math and the sort list are reachable; the surface *renderer* is not, and will
-not be until decals, overlays and dynamic lights exist.
-
 ### 9.10.12 The skybox, handed back to `gl_warp.cpp`
 
-`sky_draw.cpp` was 199 lines that drew a textured cube around the camera.
-`engine/gl_warp.cpp` is that, written by Valve, and it compiles for this target
-unmodified - so the port's copy is now a 134-line adapter - about 60 of which are the
-three glue definitions and the notes on why they exist - and the engine file
-is linked.
-
-Measured before attempting it, which is the rule 8.6.1 and 9.10.6 both record
-learning the hard way. It compiles with 0 errors, and of the symbols it needs
-only **three** are not already in the image:
-
-| symbol | owned upstream by | why it is missing |
-|---|---|---|
-| `g_CurrentViewOrigin` | `engine/gl_draw.cpp` | not linked |
-| `g_CurrentViewForward` | `engine/gl_draw.cpp` | not linked |
-| `mat_loadtextures` | `engine/modelloader.cpp` | not linked |
-
-`ConDMsg`, `materials`, `g_pMaterialSystemHardwareConfig` and the
-`Generate*IndexBuffer` helpers all looked missing too, and were not: an
-undefined-symbol dump of a single object says what that object *needs*, not what
-the link lacks. They resolve against tier0, materialsystem and tier2. The three
-above are defined in `sky_draw.cpp`, the same arrangement `bsp_load.cpp` uses for
-`host_state`, and carry the same note to delete them if the owning engine file
-is ever linked.
-
-**What this buys beyond one fewer copy.** Face ordering now comes from
-`gl_warp.cpp`'s own `skytexorder` table rather than a mapping worked out by
-hand. Section 9.8.1 records getting that exactly wrong - "lf" and "rt" swapped -
-and why it was hard to see: the box stays closed and UV-continuous, so the only
-symptom is one vertical brightness step where two images that were never
-adjacent are stitched together. Nobody is choosing which image goes on which
-axis any more, so that class of bug is gone rather than fixed. `R_DrawSkyBox`
-also rejects faces pointing away from the view before binding their material, so
-a frame binds three or four rather than six; the port's version always drew all
-six.
-
-**Verified only at log level, and that is worth stating.** `sky: 'sky_day01_01'
-- 6 of 6 face(s)`, a sky material reaching `DrawMeshInternal`, no new warnings,
-frame time flat at 17.5 ms. What none of that shows is whether the sky *looks*
-right, because `requestFrameDump` reads zeroes under Cemu - and the one bug the
-old implementation ever had was visual. The reason for confidence here is
-structural rather than observational: the decision that was wrong is no longer
-being made.
+`sky_draw.cpp` is now a small adapter and Valve's `engine/gl_warp.cpp` is
+linked unmodified; it needed only three symbols not in the image
+(`g_CurrentViewOrigin`, `g_CurrentViewForward`, `mat_loadtextures`), defined
+in `sky_draw.cpp` with a note to delete them if their owning engine file is
+linked. (An object's undefined-symbol dump says what it needs, not what the
+link lacks.) Face order now comes from Valve's `skytexorder` (the hand-made
+mapping had lf/rt swapped, §9.8.1), and back faces are rejected before their
+material is bound. Verified at log level only.
 
 ### 9.10.11.4 The prop "stretch" is not a stretch
 
-The open bug below deferred itself on the grounds that the remaining suspect was
-"the strip assembly in `mdl_load.cpp` - which is code step 2 above deletes".
-Step 2 did **not** delete it; the strip assembly was kept byte-for-byte on
-purpose, so that reason expired and the question was worth reopening.
+Measured, not looked at (`requestFrameDump` reads zeroes under Cemu): every
+vertex run through `posedToModel * poseToBone` and compared with the VVD
+bounds. Of 15 skinned models only `breen_monitor` and
+`props_lab/blastwindow` leave their bounds, and both are **displaced by baked
+root motion** (root turned 180 and 68 degrees), not deformed; 72-bone
+citizens are clean, so the strip assembly is exonerated. (A discriminator
+that compares only translation misses a pure root turn: check rotation too.)
 
-It cannot be chased by eye - `requestFrameDump` reads zeroes under Cemu, which
-keeps render targets in host GPU memory - so it was measured instead. Every
-vertex is run through the skinning matrix the draw will use,
-`posedToModel * poseToBone`, and compared against the bounds the VVD gave. That
-product is the identity in the bind pose, which is why 9.10.4's pixel diff could
-never see this; with a real pose behind it, a vertex on the wrong bone goes
-somewhere its geometry never goes.
-
-Of 15 skinned models, 2 exceed half their own size:
-
-| model | outside bind | worst bone | root moved | root turned |
-|---|---|---|---|---|
-| `breen_monitor` | 72% | `Bip01_L_Wrist` | 59% | **180 deg** |
-| `props_lab/blastwindow` | 53% | `BlastWindow.Frame` (the root) | 0% | **68 deg** |
-
-**Neither is deformed. Both are displaced by baked root motion**, and the
-citizens - 72 bones each - are clean, as is `pushbroom`, which is one of the
-props the report named. So the strip assembly is exonerated: if it were
-mis-assembling vertices, a 72-bone character would show it long before a
-two-bone broom.
-
-Two things about how that was measured are worth keeping.
-
-**The first version of the discriminator was wrong, and said so itself.** It
-compared only the translation column, reported `blastwindow`'s root as "still",
-and simultaneously named bone 0 as the worst offender - which cannot both be
-true, because if a bone's posed transform equals its bind transform then its
-skinning matrix is the identity and its vertices cannot move at all. A
-self-contradictory reading means the instrument is wrong rather than the data.
-Adding the rotation term resolved it: the root turns 68 degrees without
-translating, and a turn throws every vertex of a wide flat object outside its
-*axis-aligned* bind box while deforming nothing.
-
-**`breen_monitor` was predicted to be a false positive and was not.** The
-reasoning was that a monitor showing a face carries a full ValveBiped rig, so
-its small visible geometry would make any arm swing look enormous - a rerun of
-the flat-40-unit mistake in 9.10.5. Its root had moved 59% and turned 180
-degrees. The prediction was comfortable and wrong, which is the same failure
-9.10.11.2 records four times over.
-
-**What this leaves is a design question rather than a defect**, and it is a real
-one. 9.9.6 states that the reference pose faces an arbitrary direction and that
-it is the *animation's* root bone which turns a character to face their entity
-yaw. So root motion is exactly what a character wants and exactly what a placed
-prop does not: the entity already carries `origin` and `angles`, and baking the
-root applies placement twice. Neutralising bone 0 when baking - rebasing every
-bone by `bind0 * inverse(posed0)` - fixes the props and reintroduces 9.9.6's
-complaint for the characters. Picking one is a decision about what the port
-wants from a pose, not a bug fix, and it is left open deliberately.
-
-**Open bug, deliberately not chased further:** multi-bone *props* (a pushbroom,
-a blast window, wasteland bars) stretch under the skinned path even in the bind
-pose, where every matrix is the instance matrix and a stretch should be
-impossible. Ruled out by measurement: the assembled vertices stay inside the
-VVD bounds, no vertex slot is out of range, every vertex is near its own bone,
-the UNORM bone-index round trip is exact for all 256 values, and filling all 53
-slots with the instance matrix does not fix it. The remaining suspect is the
-strip assembly in `mdl_load.cpp` - which is code step 2 above deletes, so
-finishing the diagnosis would be work spent on something already scheduled for
-removal.
-
----
-
-## 9.7 The original plan (kept)
-
-Deferred deliberately, and the largest remaining chunk of world geometry:
-terrain, cliffs and most outdoor surfaces in HL2 are displacements, so the map
-will have visible holes until this lands.
-
-`LUMP_DISPINFO` + `LUMP_DISP_VERTS` + `LUMP_DISP_TRIS`, tessellated from the base
-face's four corners. `disp_common.cpp` / `disp_helpers.cpp` carry the
-tessellation and are more self-contained than the rest of `disp*.cpp` — check
-before committing to a rewrite. Neighbour stitching (`CDispNeighbor`) only
-matters for cracks between adjacent displacements; ship without it and fix the
-seams after.
-
-Displacements also want `WorldVertexTransition`, which is already built and
-verified.
-
----
+Root motion is what a character wants (9.9.6: the animation's root turns it
+to its yaw) and what a placed prop does not (its entity already carries
+origin and angles). Neutralising bone 0 fixes props and breaks characters;
+left open as a design choice. A bind-pose stretch of some multi-bone props
+(pushbroom, blast window) was ruled out of every measured cause and not
+chased further; on the engine path Valve's own code draws these.
 
 ## 9.11 Phase 15 — Five reported faults, and what each one actually was
 
@@ -3015,54 +2523,20 @@ on, writes off) and `736` (both on).
 
 ### 9.11.3 Entities: two different populations, both missing
 
-"Not all entities are drawn" was two faults that look identical from the sofa.
+**Brush entities were not drawn.** vbsp moves an entity's brushes into a
+submodel (`"*N"`) whose faces no leaf references, so the leaf walk never
+reached them. `LoadSubmodels` keeps the list now (`world::Submodel_t`) and
+`DrawBrushEntities` draws each face run with the entity's origin and angles
+(as `R_DrawBrushModel` does), through the world's own `DrawSurfaceList`.
+background01: 237 faces never drawn before.
 
-**Brush entities were not drawn at all.** A mapper builds a door, a lift, a
-breakable window or a piece of `func_brush` detail out of brushes like the rest
-of the level and then turns it into an entity; vbsp moves those brushes into a
-submodel of their own and leaves the entity referencing it as `"*N"`. The faces
-stay in the same `LUMP_FACES` array - `bspfile.h` says it plainly, "submodels
-just draw faces without walking the bsp tree" - but no leaf's marksurfaces
-point at them any more. `RecurseWorld` visited every leaf it could reach and
-gathered every surface those leaves named, and was complete by its own measure
-while a third of the map's faces sat outside it. Nothing could report that,
-because from inside the traversal there is nothing to notice.
+**Studio-model entities were filtered by a classname whitelist.** Now
+`NamesStudioModel()`: a `model` key that is not `"*N"` and ends in `.mdl`
+(which also excludes `env_sprite`'s `.spr`).
 
-`LoadSubmodels` had thrown the list away, under a comment saying brush models
-need it and the world does not. It keeps it now (`world::Submodel_t`), and
-`DrawBrushEntities` draws each referenced submodel's face run with the entity's
-origin and angles as the model matrix - which is what `R_DrawBrushModel` does
-with `g_BrushToWorldMatrix`. The batching is the world's own: the surface loop
-was lifted out of `DrawWorld` unchanged into `DrawSurfaceList` and both callers
-use it, so a brush entity gets the same material batching, the same lightmap
-pages and the same skip rules for `NODRAW` and `SKY`.
-
-On `background01`: 32 submodels, **237 brush-entity faces** that had never been
-drawn, across 14 `func_brush`, 7 `func_door`, 5 `trigger_multiple`, 3
-`func_monitor` and more.
-
-**Studio-model entities were filtered by classname.** `IsDrawableClass` was a
-whitelist of prefixes - `prop_dynamic`, `prop_physics`, `npc_`, `item_`,
-`weapon_` and a few others. That is the wrong question asked of the wrong
-field. With no game DLL, a classname carries no behaviour worth branching on;
-what decides whether something can be drawn is whether it names a model. The
-whitelist silently dropped every `prop_door_rotating`, `prop_vehicle`,
-`combine_mine`, and anything a mod names differently. It is now
-`NamesStudioModel()`: a `model` key that is not `"*N"` and ends in `.mdl`. That
-also correctly excludes `env_sprite`, whose model is a `.spr` - a real file,
-but not one to hand to the MDL loader.
-
-**A measurement that looked like a third bug and was not.** The default
-`background01` camera reports `0 entity model(s) drawn of 353`, both before
-these changes and after. That number is correct: the map's only three NPCs
-stand 280 units off-axis at 56 units' range, which is outside a 75-degree
-frustum. Pointing at one (`lookat male_01`) gives `2 entity model(s) drawn`
-and `17 skinned batch(es)`. Worth recording because "0 drawn" was read as a
-fault twice, and the entity census - which says how many are drawable, not how
-many are in view - is what settles it.
-
-After the menu loads `d1_trainstation_01`: **20 entity models and 5 brush
-entities (78 surfaces, 46 PVS-culled)**, where both were previously zero.
+"0 entity models drawn" on background01's default camera is correct (its
+three NPCs are outside the frustum); the entity census says what is drawable,
+not what is in view.
 
 ### 9.11.4 Sound: there was none, and now there is
 
@@ -3257,85 +2731,22 @@ run away, and `with a button held` answers it.
 
 ### 9.12.2 Every vertex had one bone, and joints tear when they do
 
-`SetNumBoneWeights( 1 )`, pinned, in the model draw. And in the loader:
+The loader kept only each vertex's dominant bone and the draw pinned
+`SetNumBoneWeights(1)`, so joints tore as they bent. Now:
 
-> The dominant bone: the one carrying the most weight. Only the dominant one is
-> kept, which is what a rigid one-bone shader can use. At a joint, where a
-> vertex genuinely belongs to up to three bones, it snaps to one of them - **a
-> real quality loss with a real fix (the weighted combo, which exists)**,
-> recorded here rather than discovered at an elbow later.
+- `ModelVertex_t` carries three bone slots and the two largest weights,
+  sorted and renormalised (the shader derives the third as `1 - w0 - w1`).
+- The VTX strip walk gives a slot to every bone any vertex references
+  (bounded by studiomdl's `maxBonesPerStrip`).
+- `SetNumBoneWeights` is the batch's maximum; single-bone strips keep the
+  rigid combo.
+- `vertexlitweighted.vsh` clamped the scaled bone index to 45 (16 matrices);
+  this backend holds 53 (registers 58-217), so it is 156 now. 72-bone
+  characters had every bone past the 16th folded onto it.
 
-It was discovered at an elbow later. That is the stretching: at every joint the
-surface belongs partly to two bones, and giving each vertex wholly to one pulls
-the two halves apart as the joint bends. Shoulders, elbows, hips, waists.
-
-The weighted shader had existed the whole time and was exercised by
-`DrawWeightedStrip` in main.cpp, which is why it looked done. Nothing in the
-model path asked for it.
-
-What changed:
-
-- `ModelVertex_t` carries three bone slots and two weights instead of one bone.
-  The third weight is derived in the shader (`w0 + w1 + w2 == 1`), which is why
-  the two stored have to be the two largest — the loader sorts by weight
-  descending, and renormalises, because a rounded sum slightly under 1 leaves
-  the derived third weight slightly positive on a two-bone vertex and drags it
-  toward a bone it does not belong to.
-- The VTX strip walk assigns a slot to **every** bone a vertex references, not
-  only its dominant one. The batch's bone table has to name every bone any of
-  its vertices blends or a weighted vertex indexes a slot holding somebody
-  else's matrix. The bound is unchanged: studiomdl's `maxBonesPerStrip` counts
-  the bones the whole strip references, which is exactly this set.
-- `SetNumBoneWeights` takes the largest any vertex in the batch needs, per
-  batch. A strip of single-bone vertices still draws through the cheaper rigid
-  combo — on `d1_trainstation_01` that is 11 of 17 batches, which are the doors
-  and the broom.
-
-**And a clamp that would have made the fix worse than the bug.**
-`vertexlitweighted.vsh` clamped the scaled bone index to 45:
-
-```
-; MAX_BONE_MATRICES is 16, so 15 * 3 = 45 is the largest legal scaled index.
-```
-
-That is not what this backend holds. The constant file runs from register 58 to
-217 — 159 registers at three each, so **53** matrices — and
-`shaderapiwiiu.cpp` says `MAX_BONE_MATRICES = 53` outright. The 45 silently
-folded every bone past the sixteenth onto the sixteenth. Harmless for exactly as
-long as nothing drew a real character through the shader, and catastrophic the
-moment something did: `female_07` has 72 bones. Raised to 156.
-
-Verified on `d1_trainstation_01`:
-
-```
-HL2U: world: skinning ON - 17 skinned batch(es), 6 weighted
-HL2U: program 'wiiu_vertexlit_vs' (static 0, dynamic 3) resolved
-```
-
-Frame time unchanged at 16.8 ms.
-
-**What is NOT fixed, and is a decision rather than a bug.** The port's own
-posed-bounds check still reports two models displaced rather than deformed:
-
-```
-anim: models/breen_monitor.mdl   posed 72% outside its bind bounds
-anim:   root 'ValveBiped.Bip01_Pelvis' moved 59% / turned 180 deg -> DISPLACED by baked root motion
-anim: models/props_lab/blastwindow.mdl  posed 53% outside its bind bounds
-anim:   root 'BlastWindow.Frame' moved 0% / turned 68 deg -> DISPLACED by baked root motion
-```
-
-This is §9.10.11.4's open question and it is still open. Neutralising bone 0
-(`bind0 * inverse(posed0)`) puts both back where they belong and reintroduces
-§9.9.6's complaint, because the animation's root bone is also what turns a
-character to face their entity yaw. The two cannot both be satisfied without
-doing what the engine does — extracting root motion with `Studio_SeqMovement`
-and applying it to the entity rather than to the mesh — which needs a movement
-model this port does not have.
-
-Worth noting before anyone "fixes" `breen_monitor`: it is a ValveBiped
-skeleton (its bone 57 is `ValveBiped.Bip01_L_Wrist`), so it is Breen's body
-rigged inside a monitor prop, and a pelvis 59% of the way across the model's
-bounds may well be where that content puts it.
+Root motion on `breen_monitor` / `blastwindow` stays §9.10.11.4's open
+design question (it needs `Studio_SeqMovement` and a movement model, i.e.
+the engine path).
 
 ### 9.12.3 A false positive worth not chasing
 
@@ -3365,65 +2776,23 @@ the machinery underneath already existed and was idle.
 
 ### 9.13.1 Fog: implemented everywhere except where it is decided
 
-§9.8.4 recorded fog as open, saying "the port has no fog implementation of any
-kind". That was stale in both directions. The GX2 backend has `SceneFogMode`,
-`SceneFogColor3ub`, `FogStart`/`FogEnd`, and a `CommitFog` that packs linear
-fog into `VERTEX_SHADER_FOG_PARAMS` and the colour into pixel constant 0 on
-every draw submit; `lightmapped`, `vertexlit`, `vertexlitskinned`,
-`vertexlitweighted`, `vertexlitenvmap` and `worldvertextransition` all read
-them. RENDERER.md §2.1 said so. None of it had ever run, because the only code
-that touched fog was in main.cpp and read:
+The GX2 backend already had scene fog (`SceneFogMode`, `FogStart`/`FogEnd`,
+`CommitFog` into `VERTEX_SHADER_FOG_PARAMS` and pixel constant 0, read by
+every world and model shader), but `main.cpp` set `MATERIAL_FOG_NONE`
+whenever a map was loaded. Now `world::ApplyWorldFog`:
 
-```c
-if (!world::WorldBrush()) {
-    ... the test scene's green fog ...
-} else {
-    pRC->FogMode(MATERIAL_FOG_NONE);
-}
-```
+- Numbers from `env_fog_controller` (fogenable, fogcolor, fogstart, fogend);
+  colour accepted as 0..255 or 0..1 (any component above 1 means 0..255,
+  Valve's rule).
+- Which controller: Source takes the Master (spawnflag 1) or the first; HL2's
+  early maps set no Master, and switching is game logic. The port takes the
+  first with `fogenable 1` (two of `d1_trainstation_01`'s three are
+  disabled), and logs the choice.
+- The 3D skybox uses `sky_camera`'s own fog (background01: -2300..20000
+  against the world's 512..20000), swapped in by `DrawSky3D` through
+  `g_pActiveFog` because the sky pass calls back into `DrawWorld`.
 
-A map loaded meant fog off. The `else` is now `world::ApplyWorldFog(pRC)`.
-
-**Where the numbers come from.** `env_fog_controller` carries fogenable,
-fogcolor, fogstart, fogend; `sky_camera` carries its own set for the 3D
-skybox. Colour is accepted in both spellings Source accepts, 0..255 and 0..1,
-discriminated the way Valve does it: any component above 1 means the triple is
-in 0..255.
-
-**Which controller.** A level ships several and switches between them as the
-player moves - `d1_trainstation_01` has three, one per area - and switching is
-game-DLL logic. Source picks the one with spawnflag 1 (Master) and falls back
-to the first it finds; none of HL2's early maps sets that flag, so the fallback
-is what actually runs. The port takes **the first with `fogenable 1`**, which
-is the same rule with the switched-out ones skipped - and that matters, because
-two of trainstation's three are disabled and taking the first regardless would
-fog the level with a controller the map has turned off. The choice is logged,
-so a wrong pick is visible rather than mysterious.
-
-**The 3D skybox gets its own, and this is the point of the feature.** The
-miniature's far edge is a model of a horizon, and a horizon ending in a hard
-silhouette against the sky reads as a wall; fogging it to the sky colour is
-what makes it read as distance. `sky_camera`'s range is in miniature units and
-cannot share the world's - background01 asks for **-2300..20000** against the
-world's **512..20000**. A negative start means fog from behind the camera
-outwards, with no clear near band at all, which is not a number anyone arrives
-at by accident.
-
-Implemented as a `g_pActiveFog` pointer that `DrawSky3D` swaps around its own
-pass and restores afterwards, because the 3D skybox calls straight back into
-`DrawWorld` - a second camera AND a second fog, and the two have to move
-together or the miniature is fogged for the playable level's distances.
-
-Verified on background01:
-
-```
-HL2U: ent: fog 512..20000 colour (0.87 0.85 0.68)
-HL2U: ent: 3d sky fog -2300..20000 colour (0.87 0.85 0.68)
-```
-
-(223/255 = 0.874, so the 0..255 path is being taken correctly.) Frame time
-unchanged - fog is two vertex constants and a pixel constant that were being
-committed every draw anyway.
+Cost: none measurable (constants already committed per draw).
 
 ### 9.13.2 Sound: the soundscript layer, taken vendored
 
@@ -3445,8 +2814,7 @@ rule in this document, the vendored file was compiled first:
 
 The only thing that looked like a coupling was `interval.h` living under
 `game/shared`, which usually means the game DLL and `cbase.h` - and which is
-exactly the shape of the objection that §9.10.6 and §9.10.13 record getting
-wrong twice. It is a standalone two-function header. Compiling it settled the
+exactly the shape of the objection that §9.10.6 records getting wrong. It is a standalone two-function header. Compiling it settled the
 question in a minute; reading the include line would have got it wrong a third
 time.
 
@@ -3463,54 +2831,13 @@ NULL. Same trap as `cvar.cpp`.
 
 ### 9.13.3 ambient_generic, and two bugs found by one number
 
-An `ambient_generic` is a sound at a place: a train idling, wind over a
-platform, the hum of a shield wall. `message` names the sound, `health` is
-volume 0..10, and the spawnflags decide the rest - bit 16 START_SILENT (the map
-triggers it later, which needs a game DLL), bit 32 NOT_LOOPING, bit 1
-SF_AMBIENT_SOUND_EVERYWHERE (no falloff, no pan).
-
-The port starts the ones the map starts itself and holds the rest. Starting the
-held ones anyway would play every one-shot in the level simultaneously on the
-first frame.
-
-Looping went into the mixer for this: a looping channel wraps `m_flPos` back by
-the source length rather than stopping, **keeping the fractional part**, so the
-loop does not gain or lose a sample per pass and drift against the source rate.
-
-**The first run said `1 started, 19 held, 1 failed, of 21`, and the 1 was
-mine.** `ambience/wind1.wav` exists and decodes; what failed was the design.
-Gains were computed once, at `Play` time, from the listener position - and
-ambients are started during `FinishMapLoad`, before any frame has positioned
-the listener. So a sound bed got a volume measured from wherever the camera
-happened to be when the level finished loading, and **held it forever**. A
-train you walked up to never got louder. On top of that, a positioned sound
-whose gain came out zero was *refused*, which is how a perfectly good file
-became a failure.
-
-Both are the same mistake - treating a placed sound's gain as a property of the
-moment it started rather than of where the listener is - and both are fixed by
-keeping the origin, the attenuation and the base volume on the channel and
-re-levelling every positioned channel when the listener moves. That runs once a
-frame over at most 24 channels rather than in the 3 ms mix callback, which
-holds a lock the game thread also wants; a sound bed does not need its gain
-updated at 333 Hz. A positioned sound that is inaudible now is started anyway,
-because the listener moves. A one-shot at zero volume still is not - nothing
-will ever make it audible.
-
-```
-HL2U: snd: soundscripts loaded, 5140 entry(ies)
-HL2U: snd: ambients - 2 started, 19 held for a trigger, 0 failed, of 21
-HL2U: snd: device UP - 3 sound(s) resident, 2 active, 3 started, 0 dropped, 0 refused
-```
-
-Both beds still playing three seconds later, frame time 16.76 ms.
-
-**Still open.** The 19 held ambients need entity I/O to fire, which is the game
-DLL. `.mp3` is still refused, so the game's music does not play. And nothing
-re-evaluates which `env_fog_controller` is active as the camera moves, for the
-same reason.
-
----
+The port starts the `ambient_generic`s the map starts itself and holds the
+START_SILENT ones (they need entity I/O, i.e. a game DLL). Looping channels
+wrap `m_flPos` keeping the fractional part, so loops do not drift. Gains were
+first computed once at `Play` time, before the listener was positioned, and a
+zero gain refused the sound; now each positioned channel keeps origin,
+attenuation and base volume and is re-levelled once a frame (not in the mix
+callback). The engine path does all of this through Valve's code.
 
 ## 9.14 Phase 18 — Lighting models: the ambient cube and the map's own lights
 
@@ -3597,45 +2924,15 @@ That is exactly the shape of an outdoor HL2 map.
 
 ### 9.14.3 Mistake four: a falloff formula that does not apply
 
-With the lights loading correctly, every model still looked wrong, and the
-census said why: `light cull built - 1273 light(s), 1211 with no cutoff`.
-
-Reading the lump on the host explains it. 1210 of trainstation's 1273 lights
-store constant/linear/quadratic attenuation of **exactly zero** - they are the
-`emit_surface` lights, the patches vrad makes out of every glowing texture.
-Only the 63 point and spot lights carry a real `q = 1.0` inverse-square curve.
-
-So the obvious falloff - `1 / (c + l*d + q*d*d)` for everything - divides by
-zero for 95% of a level's lights. Clamping the denominator, which is what the
-first version did, made every surface light in the map look infinitely bright,
-and "the four brightest lights near this model" became "the first four in the
-lump".
-
-Valve does not use one formula. `Engine_WorldLightDistanceFalloff`
-(engine/l_studio.cpp:447) switches on the type: `emit_surface` is plain
-`InvRSquared`, ignoring the stored coefficients entirely; `emit_skylight`
-returns 1; only `emit_point` and `emit_spotlight` use the c/l/q expression.
-`LightDistanceFalloff` is now a transcription of that function, which is the
-rule this document keeps re-learning: the vendored answer was thirty lines away
-and correct, and the guess was wrong in a way that no amount of staring at the
-output would have explained.
-
-One deliberate divergence, marked in the code: `emit_skyambient` returns 0 here
-where Valve returns 1. The sky's diffuse term is already in the lightmaps and
-in the leaf ambient cubes that light these models; adding it again as a light
-would count it twice. The engine can afford to include it because its ambient
-cube comes from a different path.
-
-Selection is by contribution at the model's position, not by distance: a bright
-lamp across a room beats a dim one beside it, and that is what decides how a
-prop looks.
-
-Surface lights and spotlights are treated as point lights for the *upload*.
-Both really do point somewhere and a point behind one gets nothing, which is
-honoured in the scoring; but `LightDesc_t`'s spot needs stopdot/exponent
-handling in the shader that this backend does not have, so what they get is the
-right light in the right place with slightly too much spill. That is a better
-failure than an unlit prop.
+1210 of d1_trainstation_01's 1273 lights are `emit_surface` with c/l/q
+attenuation all zero, so `1 / (c + l*d + q*d*d)` divides by zero. Valve
+switches on the type (`Engine_WorldLightDistanceFalloff`,
+`engine/l_studio.cpp:447`): `emit_surface` plain inverse square,
+`emit_skylight` 1, only point and spot use c/l/q. `LightDistanceFalloff`
+transcribes it, except `emit_skyambient` returns 0 here (the sky's diffuse
+term is already in the lightmaps and ambient cubes). Lights are selected by
+contribution at the model, not distance; spots and surface lights are
+uploaded as point lights (no stopdot/exponent in this backend's shader).
 
 ### 9.14.4 The cost, which was real
 
@@ -3676,23 +2973,6 @@ scene.
 background01:        6 world lights, 52 props, luminance 0.037..0.550
 d1_trainstation_01:  1273 world lights, 29 props, luminance 0.147..0.171
 ```
-
-### 9.14.5 Still open
-
-- **A few props still fall back to grey** (the 0.550 in the range above). Source
-  searches neighbouring leaves when a leaf has no sample
-  (`Mod_LeafAmbientColorAtPos`); this takes the leaf it lands in or nothing.
-- **Spotlight cones** are spill, per above.
-- ~~**2.57 ms is still 2 ms above the unlit baseline.**~~ Superseded by §9.14.6:
-  selection now runs once per instance per map and is replayed from a cache,
-  so the steady-state cost is a lookup, not a scan.
-- **Leaf version 1 maps** store several samples per leaf with positions, and the
-  loader still collapses them to one per leaf. The nearest-sample walk in
-  `SampleAmbientCube` is written for the multi-sample case already, so this is a
-  loader change only. The v1 read also had a stride bug of its own -
-  `dleafambientlighting_t` is 28 bytes, not the cube's 24 - which is fixed here;
-  it had never fired because nothing sampled these and the guard only accepted a
-  one-sample-per-leaf map.
 
 ### 9.14.6 Mistake five: no visibility test - indoor models lit by the sun
 
@@ -3808,7 +3088,7 @@ lockers         0.62 ms        0.15 ms        5.11 ms, 12 instances
 train002        0.96 ms        0.21 ms        5.50 ms, 19 instances
 ```
 
-(6.03 rather than §9.14.4's 2.57: the map has gained skinned NPCs since.) The
+The
 one-time cost lands in the frame that first sees an instance - the boot frame,
 already ~40 ms for loading.
 
@@ -4052,57 +3332,19 @@ previous build produced, so the A/B is a frame diff against the old behaviour.
 
 ### 9.15.2 One cycle per model, a phase per instance
 
-*(Rewritten 2026-09-28. This section used to record that every instance of a
-model animates in lockstep.)*
+The cycle advances once per model (`AdvancePoses`, shared
+`m_PosedToModel`); each drawn instance adds a stable phase 0..1 (FNV-1a of
+model name, origin and angles, `HashInstancePhase`), and `DrawModelMeshes`
+asks `BuildInstancePose` (`mdl_anim.cpp`) for the pose at cycle + phase into
+a scratch array, standing in for a game DLL's per-entity `m_flCycle`. Three
+rules, each a bug in the first (uncommitted) version:
 
-The cycle still advances once per model, in `AdvancePoses`, and the shared
-`CStudioModel::m_PosedToModel` is still the pose at that cycle. On top of it
-each drawn instance gets a stable phase, 0..1 - an FNV-1a hash of the model
-name, origin and angles (`HashInstancePhase`, `bsp_render.cpp`) - and
-`DrawModelMeshes` asks `BuildInstancePose` (`mdl_anim.cpp`) for the pose at
-*cycle + phase* before its first skinned batch. That is the same
-`InitPose` / `AccumulatePose` / bind-seeded `Studio_BuildMatrices` decode,
-written into a scratch array, and the batch's bone slots read from it instead
-of from the shared matrices. It stands in for the per-entity `m_flCycle` a
-game DLL would own; it is not that.
-
-Three rules, each one a bug in the first version of this (never committed):
-
-- **Once per instance, not per skinned batch.** A citizen is eight or nine
-  skinned batches (one per mesh), so rebuilding at every batch did 17
-  decodes for the 2 citizens in the default `d1_trainstation_01` view and put
-  the `props` timing up from 2.33 ms to 3.49 ms - more than the whole shared
-  decode. Once per instance: 2 decodes, 0.12 ms, `props` 2.43-2.44 ms; in the
-  `lookat female_07,1.9,0.5` view (44 skinned batches, 5 instances) 5 decodes,
-  0.32 ms. The report line
-  `HL2U: anim:   instance phase: N instance pose(s) built last frame, X ms`
-  carries it.
-- **Never written back into the shared model.** `AdvancePoses` measures each
-  frame's bone step against `m_PosedToModel`; a phased pose left there reads
-  as a jump. Writing it back moved `last decode` from 53 bones / 0.074 units
-  to 138 bones / 1.85 units and `fastest bone` from 0.157 to 1.880
-  units/frame on an unchanged scene. With the scratch array the numbers are
-  back to 53 / 0.075 and 0.131-0.156.
-- **Only for models that animate.** `nopose` and `noanim` get the shared pose
-  (so `noanim` is still exactly cycle 0 - a `d1_trainstation_01` frame is
-  pixel-identical to the pre-change build, apart from the few window-corner
-  pixels that differ between any two Cemu launches; the first version moved
-  5,203 pixels on the two citizens), and so does a model whose idle has no
-  duration: its load-time pose is the answer. The first version reset those
-  to the bind pose instead. `d2_coast_04`'s buggy is one - a one-frame idle
-  that poses it 903% outside its bind bounds (see 9.12.2) - and a run with
-  the first version drew it as a black silhouette in front of the camera,
-  which neither the build before nor this one draws.
-
-Measured that it is visible, not just running: with the `noanim` guard lifted
-for one test build, the default view differs from cycle 0 in 5,203 pixels, all
-on the two citizens (the same count the first version produced), and the
-per-instance log gave the two `female_06` instances phases 0.0044 and 0.3789
-and pose checksums 19418.8 and 19326.8 (one run, one camera). A capture with
-both of one model's instances on screen was not obtained: the second
-`female_06` is behind a wall from the `lookat` view.
-With the guard back in, two captures 3 s apart differ in 5,109 pixels on the
-citizens, as they did before the change (5,746).
+- Once per instance, not per skinned batch (a citizen is 8-9 batches; per
+  batch cost 1.2 ms more).
+- Never written back into the shared model (`AdvancePoses` would read it as
+  a jump).
+- Only for models that animate: `nopose`, `noanim` and one-frame idles keep
+  the shared pose (`noanim` stays pixel-identical to cycle 0).
 
 ### 9.15.3 Culling a moving model against a still model's box
 
@@ -4128,20 +3370,6 @@ Kept separate from `m_vMins`/`m_vMaxs` deliberately. Those are what the
 load-time checks measure against - "furthest vertex from its own bone as a
 fraction of the model's size", "posed bounds vs bind bounds" - and widening
 them would have quietly moved the goalposts on every one of those numbers.
-
-### 9.15.4 Still open
-
-- **One cycle per model**, per above.
-- **No blending.** `AccumulatePose` takes a weight and this passes 1.0 always;
-  there is nothing to blend between without a game DLL choosing sequences.
-- **Sequences are chosen once, by name**, from a preference list. A character
-  with no recognisable idle is still left at bind and reported.
-- The posed-bounds and `mdl:` censuses still measure cycle 0 only, because they
-  run at load. They are load-time integrity checks rather than per-frame ones,
-  so that is the right scope - but it does mean a sequence that misbehaves only
-  at cycle 0.6 would not be caught by them.
-
----
 
 ## 9.16 Phase 20 — Looking at the screen
 
@@ -4179,48 +3407,15 @@ recorded the worry - "triggers use the tools texture, which is nodraw in-game"
 
 ### 9.16.2 Two separate reasons it was not handled
 
-**`SURFDRAW_NODRAW` was checked in three places and set in none.** The face
-loader translates `SURF_NOLIGHT`, `SURF_NOSHADOWS`, `SURF_WARP` and `SURF_SKY`
-into their `SURFDRAW_*` equivalents, and never did `SURF_NODRAW`. It had no
-visible consequence for the world pass, because nodraw faces sit inside solid
-brushes and the leaf walk does not reach them - which is precisely why it
-survived. `DrawBrushEntities` draws a submodel's whole face run with no tree
-between it and the geometry, so it was the first caller that could see the
-omission. Fixed, along with `SURF_SKIP` and `SURF_HINT`, which mean the same
-thing to a renderer.
-
-**And it made no difference, because triggers do not carry that flag.** Reading
-the texinfo lump directly:
-
-```
-TOOLS/TOOLSNODRAW      flags=0x0480 -> NODRAW, NOLIGHT
-TOOLS/TOOLSSKIP        flags=0x0680 -> NODRAW, SKIP, NOLIGHT
-TOOLS/TOOLSSKYBOX      flags=0x0404 -> SKY, NOLIGHT
-TOOLS/TOOLSTRIGGER     flags=0x0400 -> NOLIGHT
-TOOLS/TOOLSAREAPORTAL  flags=0x0400 -> NOLIGHT
-```
-
-A trigger's faces carry **no renderer-visible "do not draw" flag at all**. The
-engine never draws them for a reason that is invisible from inside the BSP:
-`trigger_*` is a server-side entity and the client is never given a renderable
-for one. With no game DLL the classname is the only information there is, so
-`IsNonRenderableVolume` is a list of prefixes - `trigger_`, `func_areaportal`,
-`func_occluder`, `func_ladder`, `env_`, and so on.
-
-That is a classname list, which §9.11.3 deleted one of. The difference is the
-direction. The one that was deleted decided what MAY be drawn, so anything not
-on it was silently lost; this one decides what must NOT be, so anything not on
-it still draws. A list that fails open is a different object from a list that
-fails closed.
-
-```
-before: 10 brush entit(ies) drawn, 42 surface(s)
-after:   6 brush entit(ies) drawn, 12 surface(s); 14 volume-only skipped
-```
-
-And the sky is the sky: the overcast cloud of `sky_day01_01`, with the 3D
-skybox's distant tower behind the catwalk. Confirmed against the VTF, decoded
-from the VPK to a PNG and compared by eye.
+- `SURF_NODRAW` (and `SURF_SKIP`, `SURF_HINT`) were never translated to
+  `SURFDRAW_NODRAW`; harmless for the leaf walk, visible once
+  `DrawBrushEntities` drew submodels directly. Fixed.
+- That made no difference: `TOOLS/TOOLSTRIGGER` and `TOOLSAREAPORTAL` carry
+  only `NOLIGHT`. The engine never draws triggers because the client never
+  gets a renderable for a server-side entity. With no game DLL the port uses
+  a deny list of classname prefixes (`IsNonRenderableVolume`: `trigger_`,
+  `func_areaportal`, `func_occluder`, `func_ladder`, `env_`, ...), which fails
+  open, unlike the allow list §9.11.3 removed.
 
 ### 9.16.3 Two ways the screenshot lied, and how to tell
 
@@ -4434,51 +3629,6 @@ unskinned draws that had quietly joined them. The fourth is this paragraph's own
 history - a *mechanism* was written down from that counter and from a symptom,
 without reading the file it was a claim about.
 
-### 9.17.6 What is still open
-
-- **The exact bound is between AR 91 and AR 92.** Only multiples of three were
-  testable while a matrix occupied three registers, and the row-major layout
-  caps AR at 52, so the shader can no longer reach the boundary to measure it.
-  What is measured is AR 90 good, AR 93 zero.
-- **Whether real hardware has the same limit is unknown.** Everything here was
-  measured under Cemu. The row-major layout is correct on either, uses the same
-  registers and costs the same, so it is not a workaround that has to be undone
-  - but the limit itself should be re-measured on device, because if it is
-  emulator-only it belongs in the Cemu notes rather than in the design.
-- ~~**Skinned models are darker than the unskinned path.**~~ **Closed.**
-  `vertexlit.vsh` evaluated two directional lights (C27/C28 and C32/C33) and the
-  two skinned shaders evaluated one. On `background01`, where the second light
-  carries most of the illumination, that was the whole remaining difference
-  between the skinned and `noskin` captures: 19,614 pixels over a threshold of
-  16, every one of them inside the citizen's silhouette, **3** outside it - the
-  silhouettes coinciding exactly is what said the geometry was already fixed.
-  The second light is now in both skinned shaders, and the same A/B
-  (`nopose` against `nopose noskin`) measures **8 pixels**, six of which are a
-  Cemu overlay artefact in the bottom-right corner. Both shaders still assemble
-  inside the 128-slot ALU clause limit with room to spare: `vertexlitweighted`
-  measures two clauses of **54 and 88** slots and `vertexlitskinned` one of
-  **91** (`python tools/gsh_dump.py` on the built `.gsh`).
-
----
-
-
----
-
-
----
-
-
----
-
-
----
-
-
----
-
-
----
-
 ## 9.18 The idle that stopped after two seconds
 
 §9.17's acceptance runs left one result nobody could account for. `nopose` and
@@ -4573,68 +3723,20 @@ descriptor, it is zeroed memory.
 
 ### 9.18.4 Two integers read in the wrong byte order
 
-`ByteswapMDLFile` (`common/studiobyteswap.cpp`, the vendored swapper the port
-runs over every `.mdl` at load):
+`ByteswapMDLFile` (`common/studiobyteswap.cpp`, vendored, run over every
+`.mdl` at load on both paths) computed
+`numsections = numframes / sectionframes + 2` from `pAnimDesc`, which
+`DECLARE_OBJECT_POINTERS` aliases to the *source* (little-endian) record.
+Read raw on a big-endian host, 280 / 30 became 402,718,720 / 503,316,480 =
+0, so 2 sections were written instead of 11 and the rest stayed zero. A
+zeroed section names inline block 0 at index 0, `panim` points at the
+animdesc header, its first byte reads as bone 255, and `CalcAnimation`'s
+loop never runs: the bind pose, every frame, silently.
 
-```c
-int numsections = 0;
-if ( pAnimDesc->sectionframes != 0 )
-{
-    numsections = pAnimDesc->numframes / pAnimDesc->sectionframes + 2;
-    SET_INDEX_POINTERS( pData, pAnimDesc, sectionindex )
-    DECLARE_OBJECT_POINTERS( pSection, pData, mstudioanimsections_t )
-    WriteObjects( pSectionDest, pSectionSrc, numsections );
-}
-```
-
-`DECLARE_OBJECT_POINTERS` aliases `pAnimDesc` to `pAnimDesc**Src**`, so those
-two fields are still in the *source* file's byte order - little-endian, on a
-big-endian host. Read raw:
-
-| field | true value | bytes in file | read big-endian |
-|---|---|---|---|
-| `sectionframes` | 30 | `1E 00 00 00` | 503,316,480 |
-| `numframes` | 280 | `18 01 00 00` | 402,718,720 |
-
-`402718720 / 503316480` is **0** in integer arithmetic, so `numsections` comes
-out **2** where it should be 11, and `WriteObjects` copies exactly two section
-entries into the native buffer. Sections 2..10 are never written and stay as the
-destination buffer found them, which is zero.
-
-This is not a bug in Valve's code so much as an assumption in it, the same one
-§9.10.11 hit from the other side: the offline pipeline runs little-endian over
-little-endian files, where the source order *is* the host order and a raw read
-is correct. `ByteswapAnimData` twenty lines away already reads the same field as
-`SrcNative( &pAnimDesc->sectionframes )`, which is what the fix does here.
-
-**Why the failure is silent, and why it is exactly the bind pose.** A zeroed
-section names animblock 0, and block 0 means "inline in the .mdl at this
-offset":
-
-```c
-if (block == 0) { panim = (mstudioanim_t *)(((byte *)this) + index); }
-```
-
-With `index` also zero, `panim` points at the animdesc header itself - not NULL,
-so none of Valve's "block not resident" fallbacks fire. `mstudioanim_t` opens
-with a one-byte bone index, the first byte there belongs to `baseptr`, and it
-reads as 255. `CalcAnimation`'s walk is `while (panim->bone < numbones)`, 255 is
-past a 56-bone citizen, and the loop body never runs. So the decode returns with
-`pos`/`q` exactly as `InitPose` left them: the bind pose, to the bit, every
-frame, with no warning anywhere.
-
-Two reads were corrected, both in `ByteswapMDLFile`:
-
-- `numsections`, through `SrcNative` - this is the one that was measured.
-- `pSection( i )->animblock` / `animindex` in the `animblock == 0` branch below
-  it, which compounds a raw `sectionindex` with a raw `animindex`. Reached only
-  by an animation that is both inline in the `.mdl` and sectioned; the human set
-  keeps sectioned data in the `.ani`, so unlike the first this one is corrected
-  by inspection and has **not** been exercised.
-
-The identical `numsections` expression in `ByteswapANIFile` was left alone: the
-port does not call it, for the reasons in `studio_glue.cpp`'s note above
-`GetAnimBlock`.
+Fixed by reading through `SrcNative` (as `ByteswapAnimData` already does
+twenty lines away): `numsections`, and the `animblock`/`animindex` pair in
+the `animblock == 0` branch (by inspection; not exercised by HL2's human
+set). The same expression in `ByteswapANIFile` is unused here (§9.10.11.1).
 
 ### 9.18.5 What it is worth
 
@@ -4669,20 +3771,6 @@ the only difference being the flag. A ValveBiped bind pose faces -y (§9.9.6) an
 the idle's root rotation turns the body, so "side-on" *is* the bind pose seen
 from this camera. That is also why the broken build's captures looked like the
 bind pose - taken three seconds in, they were.
-
-### 9.18.6 Still open
-
-- **Bone 51, `ValveBiped.Bip01_R_Finger11`, sits 31-32 units from its bind
-  position at every cycle** - about 35% of the model - and bone 26
-  `L_Finger4` reports a 180° local rotation from its bind local. Both are
-  *constant* across the sweep, so they are the shape of the decoded pose rather
-  than a decode that fails partway, and the fix above does not touch them. A
-  finger a third of a body from where the bind pose puts it is not obviously
-  right; it is also not visible at any camera used here, which is why it has not
-  been chased. The censuses name it on every run.
-- **The check is one-sided.** `mdl_anim.cpp` now warns when a section table
-  reads block 0 / index 0 past section 0, which catches this exact failure
-  loudly. It catches nothing about a section table that is complete and wrong.
 
 ## 9.19 Phase 21 — Models through the engine's model cache
 
@@ -4780,17 +3868,16 @@ Independent of the BSP work, and mostly small. These are the changes that stop
 
 | Change | Why now | Where |
 |---|---|---|
-| **`Present()` owns `WHBGfxFinishRender()`** | The engine calls `IShaderDevice::Present()`; `main.cpp` calls `wiiu::endFrame()`. Both is a hang, not a glitch — move them in one change | RENDERER.md §3.2 |
-| **Reconcile resolution** | The framebuffer reports the real TV surface (1080p) while `main.cpp` hardcodes 720p, which is why the VGUI root panel came up 1920×1080. Lock 720p before laying out anything | RENDERER.md §3.5 |
+| ~~**`Present()` owns `WHBGfxFinishRender()`**~~ | done: `Present` owns the swap | RENDERER.md §3.2 |
+| ~~**Reconcile resolution**~~ | done (2f2e863): the back buffer is 1280x720 on every console and everything sizes itself from it | RENDERER.md §3.5 |
 | **Sub-rect and stencil-obeying clears** | The engine clears sub-rectangles constantly — viewports, 3D skybox. `GX2ClearColor` clears the whole surface. Needs the full-screen-quad clear path | RENDERER.md §3.3 |
 | ~~**`ComputeVertexFormat`**~~ | ~~Returns `VERTEX_POSITION` regardless of snapshot~~ — done: aggregates the formats the passes' shaders declare, with the DX9 backend's logic (RENDERER.md §10) | `shaderapiwiiu.cpp` |
 | **`GetDynamicMesh` override args** | Ignores `pVertexOverride`/`pIndexOverride`, which is how the engine batches static props | `shaderapiwiiu.cpp` |
 | **`BeginCastBuffer` 32-bit indices** | Silently ignored. A large static world mesh is where 16 bits stops being enough | `gx2_mesh.cpp` |
 | ~~**`ModInit()` / `UpdateConfig()`**~~ | ~~Deliberately skipped~~ — done: `main.cpp` now runs them on Valve's route and in Valve's order (ENGINE_BRINGUP §9.9, task 7) | `main.cpp` |
-| **Render targets** | Blocks water reflection, refraction and monitors. `SetRenderTarget` only ever binds the back buffer. Also blocks `CopyRenderTargetToTexture` and `SetHeightClipMode` from RENDERER.md §10.1 | M6 |
+| ~~**Render targets**~~ | done: water reflection and refraction, monitors, `CopyRenderTargetToTexture`, `SetHeightClipMode` | RENDERER.md §5.12, §10.1 |
 
-The last row is the only genuinely large one, and no world phase above depends on
-it — `WaterWiiU` already stands in.
+The unstruck rows were not rechecked in this pass.
 
 ---
 
@@ -4829,58 +3916,3 @@ to hold a header rather than crashing, but it will sort first by size, so do not
 let "the smallest map" pick itself blindly.
 
 ---
-
-## 12. What this deliberately does not do
-
-Named so a later reader does not go looking for them: entities, AI, physics,
-sound, saved games, static props, dynamic lights, lightstyles, decals, overlays,
-area portals, water volumes, the 3D skybox, and anything requiring the client or
-server DLL. A map will render and you will be able to fly through it. Nothing in
-it will move.
-
-The handoff to the real engine is the point at which those become cheaper than
-continuing to re-implement — most likely at static props, since they need
-`studiorender` and the MDL/VVD/VTX loaders regardless. Building
-`worldbrushdata_t` rather than a port-owned structure is what keeps that handoff
-a link-time question instead of a rewrite.
-
----
-
-## 13. Dependency order
-
-```
-Phase 0  endianness + map pak mount        <- DONE, verified
-Phase 1  BSP -> worldbrushdata_t           <- DONE, verified
-Phase 2  materials                         <- DONE, verified
-Phase 3  lightmaps (fullbright, then lit)  <- DONE, verified
-Phase 4  first draw, unculled              <- DONE, verified (M4 MET)
-Phase 5  culling, sorting, batching        <- DONE, verified (static meshes deferred, 7.3)
-Phase 6  camera (via IInputSystem)         <- DONE, verified (readout, 8.6.7)
-Phase 8  static props: list                <- DONE, verified (8.5)
-Phase 8  static props: MDL/VVD/VTX models  <- DONE, verified (8.5.1)
-Phase 9  controller input end to end       <- DONE, verified (8.6)
-Phase 10 Valve's gameui, hosted            <- DONE, verified (8.7)
-Phase 11 map entities + NPCs (bind pose)   <- DONE, verified (8.8)
-Phase 12 static meshes for models           <- DONE, verified (8.9)
-Phase 7  displacements                     <- DONE, verified (9)
-NPC skinning / animation                   <- DONE, verified (9.10.11)
-Weighted (multi-bone) skinning             <- DONE, verified (9.12.2)
-Pro Controller / Classic / Wii Remote      <- DONE, log-level only (9.12.1)
-2D skybox (six faces)                      <- DONE, verified (9.8, 9.11.1)
-3D skybox (sky_camera pass)                <- DONE, verified (9.8.2)
-Brush entities (func_door, func_brush...)  <- DONE, verified (9.11.3)
-Sound: AX device + mixer + PCM WAV         <- DONE, verified (9.11.4)
-Soundscripts (Valve's soundemittersystem)  <- DONE, verified (9.13.2)
-ambient_generic beds                       <- DONE, verified (9.13.3)
-Fog (world + 3D skybox)                    <- DONE, verified (9.13.1)
-Per-model ambient cube + world lights      <- DONE, verified (9.14)
-Idle animation playing (not frame 0)       <- DONE, verified (9.15, visually 9.18.5)
-Visual inspection via screenshot            <- DONE (9.16) - the log is not enough
-```
-
-§10's renderer/engine items are independent of all of it except the two that
-block static world meshes (`ComputeVertexFormat` - done since - and 32-bit
-indices), which Phase 5 needs.
-
-M4 is met at the end of Phase 4. Everything after it is the difference between
-"a map renders" and "a map renders well".
