@@ -284,6 +284,8 @@ namespace gx2
             nBump = 0;
             chain.m_Pages[nPage].m_pData = pData;
             chain.m_Pages[nPage].m_nCapacity = nCapacity;
+            chain.m_Pages[nPage].m_nHL2UWhiteEnd = 0;     // HL2U: zeroes, not white
+            chain.m_Pages[nPage].m_nHL2UDirtyEnd = 0;
             ++chain.m_nPages;
             if (nPage > 0)
             {
@@ -549,6 +551,7 @@ namespace gx2
         }
 
         unsigned char* pBase = NULL;
+        DynamicPage_t* pHL2UPage = NULL;    // HL2U: the dynamic page locked
         if (nVertexCount > 0)
         {
             if (m_bIsDynamic)
@@ -560,6 +563,10 @@ namespace gx2
                     (uint32_t)nVertexCount, m_nFrameVertexCapacity,
                     GX2_VERTEX_STRIDE, GX2_VERTEX_BUFFER_ALIGNMENT, "vertex"));
                 m_SliceUseSerial[m_nFrameSlice] = PipeSerial();   // HL2U
+                if (pBase)
+                {
+                    pHL2UPage = &m_pVertexChains[m_nFrameSlice].m_Pages[m_nVertexPage];
+                }
             }
             else if (m_pVertexBuffer && m_pVertexBuffer->IsValid() &&
                      (uint32_t)nVertexCount <= m_nFrameVertexCapacity)
@@ -593,6 +600,50 @@ namespace gx2
         // On DX9 a shader whose format lacks colour simply does not read it;
         // white is that, expressed in data. A caller that does write colour
         // overwrites this.
+        //
+        // HL2U (perf): hl2u_dynmesh_fill_once. A caller locks the most it may
+        // write - decals and displacement decals 8192 vertices per batch
+        // (R_DecalsGetMaxMesh), overlays, particles - and writes a few dozen,
+        // and the bump moves on by what was written only, so the next lock
+        // starts inside the span this one just filled. Filling every locked
+        // vertex each time touched up to 1 MB per lock (128-byte stride): about
+        // 0.1 ms per decal batch on the console, 1-2 ms a frame (docs/
+        // HARDWARE_TEST.md 10.3). On a dynamic page, the vertices between the
+        // last one any caller may have written (m_nHL2UDirtyEnd) and the end
+        // of the last fill (m_nHL2UWhiteEnd) are still white, so only the rest
+        // of the lock is filled. Same contents at every lock: every locked
+        // vertex is white when the caller gets it. 0 = fill every lock.
+        if (pHL2UPage)
+        {
+            const uint32_t nBegin = m_nVertexBump;
+            const uint32_t nEnd = nBegin + (uint32_t)nVertexCount;
+            uint32_t nWhiteLo = pHL2UPage->m_nHL2UDirtyEnd > nBegin ? pHL2UPage->m_nHL2UDirtyEnd : nBegin;
+            uint32_t nWhiteHi = pHL2UPage->m_nHL2UWhiteEnd > nWhiteLo ? pHL2UPage->m_nHL2UWhiteEnd : nWhiteLo;
+            if (!g_bHL2UDynFillOnce)
+            {
+                nWhiteLo = nWhiteHi = nEnd;     // fill it all, as before
+            }
+            // [nBegin, nWhiteLo) and [nWhiteHi, nEnd) - the rest is white.
+            const uint32_t nFill1End = nWhiteLo < nEnd ? nWhiteLo : nEnd;
+            unsigned char* p = pBase + VTX_OFFSET_COLOR;
+            for (uint32_t i = nBegin; i < nFill1End; ++i, p += GX2_VERTEX_STRIDE)
+            {
+                *reinterpret_cast<uint32_t*>(p) = 0xFFFFFFFFu;
+            }
+            if (nWhiteHi < nEnd)
+            {
+                p = pBase + VTX_OFFSET_COLOR + (size_t)(nWhiteHi - nBegin) * GX2_VERTEX_STRIDE;
+                for (uint32_t i = nWhiteHi; i < nEnd; ++i, p += GX2_VERTEX_STRIDE)
+                {
+                    *reinterpret_cast<uint32_t*>(p) = 0xFFFFFFFFu;
+                }
+            }
+            if (nEnd > pHL2UPage->m_nHL2UWhiteEnd)
+            {
+                pHL2UPage->m_nHL2UWhiteEnd = nEnd;
+            }
+        }
+        else
         {
             unsigned char* p = pBase + VTX_OFFSET_COLOR;
             for (int i = 0; i < nVertexCount; ++i, p += GX2_VERTEX_STRIDE)
@@ -643,6 +694,24 @@ namespace gx2
         if (nVertexCount > 0 || m_bIsDynamic)
         {
             m_nWrittenVertexCount = nVertexCount > 0 ? nVertexCount : 0;
+        }
+
+        // HL2U (perf): hl2u_dynmesh_fill_once - what the caller may have
+        // written (one vertex past the count, for a vertex begun and never
+        // advanced) is no longer known to be white.
+        if (m_bIsDynamic && m_pLockVertices && m_nLockedVertexCount > 0)
+        {
+            DynamicPage_t& page = m_pVertexChains[m_nFrameSlice].m_Pages[m_nVertexPage];
+            const int nClaimed = nVertexCount > 0 ? nVertexCount : 0;
+            uint32_t nDirty = m_nVertexBump + (uint32_t)(nClaimed < m_nLockedVertexCount ? nClaimed : m_nLockedVertexCount) + 1;
+            if (nDirty > page.m_nCapacity)
+            {
+                nDirty = page.m_nCapacity;
+            }
+            if (nDirty > page.m_nHL2UDirtyEnd)
+            {
+                page.m_nHL2UDirtyEnd = nDirty;
+            }
         }
 
         if (m_pLockVertices && m_nLockedVertexCount > 0 && nVertexCount > 0)
@@ -1064,6 +1133,15 @@ namespace gx2
         m_nIndexPage = 0;
         m_nVertexBump = 0;
         m_nIndexBump = 0;
+
+        // HL2U (perf): hl2u_dynmesh_fill_once - this slice's pages hold the
+        // vertices of three frames ago: nothing in them is known white.
+        DynamicChain_t& chain = m_pVertexChains[m_nFrameSlice];
+        for (int i = 0; i < chain.m_nPages; ++i)
+        {
+            chain.m_Pages[i].m_nHL2UWhiteEnd = 0;
+            chain.m_Pages[i].m_nHL2UDirtyEnd = 0;
+        }
     }
 
     void CGX2Mesh::RenderPass()

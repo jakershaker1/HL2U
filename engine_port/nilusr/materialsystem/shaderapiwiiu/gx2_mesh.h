@@ -301,6 +301,12 @@ namespace gx2
         {
             void* m_pData;
             uint32_t m_nCapacity;      // vertices or indices
+            // HL2U (perf): hl2u_dynmesh_fill_once (vertex pages; gx2_mesh.cpp
+            // Lock). In the current slice cycle, vertices [m_nHL2UDirtyEnd,
+            // m_nHL2UWhiteEnd) still hold the opaque-white colour a lock
+            // filled in and no caller has written since.
+            uint32_t m_nHL2UWhiteEnd;
+            uint32_t m_nHL2UDirtyEnd;
         };
 
         struct DynamicChain_t

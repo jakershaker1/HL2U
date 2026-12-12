@@ -103,6 +103,9 @@ namespace gx2
     // stamps). Written only by FrameBegin (gx2_frame.cpp), on the thread
     // that runs Present, which is also the thread that draws.
     extern uint32_t g_nPipeSerial;
+    // HL2U (perf): hl2u_dynmesh_fill_once, read once per frame (gx2_frame.cpp
+    // FrameBegin, gx2_mesh.cpp Lock).
+    extern bool g_bHL2UDynFillOnce;
     inline uint32_t PipeSerial() { return g_nPipeSerial; }
 
     // Call before the CPU writes memory the GPU read in frame nUseSerial

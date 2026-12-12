@@ -40,6 +40,7 @@ extern "C"
 namespace gx2
 {
     uint32_t g_nPipeSerial = 1;     // PipeSerial(): the frame the CPU is building
+    bool g_bHL2UDynFillOnce = true; // HL2U (perf): hl2u_dynmesh_fill_once (gx2_frame.h)
 }
 
 namespace
@@ -108,9 +109,15 @@ namespace
         static ConVarRef s_Ref("hl2u_state_filter", true);
         return s_Ref;
     }
+    ConVarRef& DynFillOnceRef()
+    {
+        static ConVarRef s_Ref("hl2u_dynmesh_fill_once", true);
+        return s_Ref;
+    }
     uint32_t s_nPerfLogRetry = 0;
     uint32_t s_nPipelineRetry = 0;
     uint32_t s_nStateFilterRetry = 0;
+    uint32_t s_nDynFillOnceRetry = 0;
 
     //------------------------------------------------------------------------
     // Pipelining state.
@@ -741,6 +748,9 @@ namespace gx2
         // HL2U (perf): hl2u_state_filter, once per frame (gx2_stateshadow.h).
         StateShadowSetEnabled(ReadConVar(StateFilterRef(), "hl2u_state_filter", 1,
                                          s_nStateFilterRetry) != 0);
+        // HL2U (perf): hl2u_dynmesh_fill_once (gx2_mesh.cpp Lock).
+        gx2::g_bHL2UDynFillOnce = ReadConVar(DynFillOnceRef(), "hl2u_dynmesh_fill_once", 1,
+                                             s_nDynFillOnceRetry) != 0;
 
         FrameLock_t lock;
         const OSTime tNow = OSGetSystemTime();
