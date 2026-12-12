@@ -466,6 +466,10 @@ def fit(meas):
     # channel c is not at a rail (a clipped channel is censored data; the
     # patch's other channels still count). The correction is inv(F).
     rails = capture_rails(meas)
+    if meas.get("capture_kind") == "raw709":
+        # The raw decode is never clipped (YUY2 codes 1..254 decode to about
+        # -19..+278): no patch is censored, every channel counts.
+        rails = (np.full(3, -np.inf), np.full(3, np.inf))
     rows = [p for p in meas["patches"] if p["group"] in FIT_GROUPS_MATRIX and p["measured"] is not None
             and p["valid"] > 0.9]
     meas_rows = np.array([p["measured"] for p in rows], np.float64)

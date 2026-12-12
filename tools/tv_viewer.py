@@ -261,8 +261,9 @@ class VideoGrabber:
 
     def _open(self):
         a = self.args
-        return capture_io.open_capture(a.device, a.width, a.height, a.fps, a.fourcc, raw=not a.dshow,
-                                       calibrated=self.calib_on, calib_path=a.calib)
+        cap = capture_io.open_capture(a.device, a.width, a.height, a.fps, a.fourcc, raw=not a.dshow,
+                                      calibrated=self.calib_on, calib_path=a.calib)
+        return cap.start_reader() if cap is not None else None
 
     def run(self):
         cap = None

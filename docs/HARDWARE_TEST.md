@@ -400,6 +400,29 @@ it with `capture_io`, calibrates it, and checks that the video-rate path in
 2026-12-11: PASS, worst unclipped patch dE76 1.45 over the 4 synthetic
 scenarios, 0.06 in the YUY2 one; C and Python renderers identical.
 
+Live result (2026-12-11, console at 1080p, 60 frames, raw BT.709 path;
+`tools/capture_calibration.json`): geometry pixel-exact (scale 1.00003,
+offset -0.04 px, nothing cropped, all four edge lines seen); levels full
+range, black 0.0, white 253.8; tone curves a straight line (gain 1.004,
+within 0.53 code), so `capture_io` folds the calibration (FOLD_TOL is 1 code;
+folding changed the patch dE76 by 0.02). All 80 patches: dE76 mean 1.24 / max
+4.24 before, 0.57 / 2.30 after. The 36 saturated patches (a channel at 0 or
+255): 2.49 / 4.24 -> 0.87 / 2.30; the 44 others: 0.21 / 0.52 -> 0.33 / 0.71.
+What is left is not a per-channel curve or a 3x3: dark saturated colours
+arrive about 4 codes low in their own channel (blue 0,0,64 as 0,1,60;
+red 64,0,0 as 59,0,0) while greys are exact, a chroma nonlinearity in the
+card. Rail censoring is off for raw measurements (nothing is clipped).
+With calibration on, `Capture.read()` with `start_reader()` (what the viewer
+uses) keeps 60.0 fps; read-then-decode on one thread managed 55.
+
+Specks: single frames show short dark horizontal streaks inside the blue
+(most), magenta and red bars, 30-150 pixels per frame, in different places
+each frame. In the raw bytes they are wrong U (Cb) and some Y values where
+Cb is near its top (blue: Cb 236). They are card/link errors, not the
+console's picture: the 60-frame average has none above 20 codes (largest
+17, in the blue bar), and patch means are unaffected. Single grabs can
+show them.
+
 ## 10. 60 fps measurement session (plan, 2026-12-10)
 
 Everything below has only been run on Cemu so far. Cemu caps at 60 fps and

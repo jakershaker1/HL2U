@@ -49,6 +49,8 @@ docs/HARDWARE_TEST.md 9.5/9.6.
 
 import json
 import os
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 # Media Foundation's hardware transforms make opening the card take ~30 s;
@@ -139,7 +141,8 @@ class Corrector:
     value for captured code lut_x0 + i, linear in between, straight-line
     continued beyond), then a 3x3 matrix, all in RGB order."""
 
-    FOLD_TOL = 0.5   # codes: tone curves this close to a straight line are folded
+    FOLD_TOL = 1.0   # codes: tone curves this close to a straight line are folded
+                     # (live 2026-12-11: 0.53 off; folding changed patch dE76 by 0.02)
 
     def __init__(self, calib):
         self.lut = np.asarray(calib["lut"], np.float64)
@@ -229,6 +232,30 @@ class Capture:
     def __init__(self, cap, kind, width, height, corrector=None):
         self.cap, self.kind, self.width, self.height = cap, kind, width, height
         self.set_corrector(corrector)
+        self._thr = None
+
+    def start_reader(self):
+        """Read raw frames on a thread of their own, so the card is drained
+        while the caller decodes: read() then decodes the newest raw frame.
+        Without it, read-then-decode on one thread gave 55 fps from a 60 fps
+        card (2026-12-11); with it, 60."""
+        if self.kind != "raw709" or self._thr is not None:
+            return self
+        self._cv = threading.Condition()
+        self._slot, self._slot_seq, self._taken_seq, self._stop = None, 0, 0, False
+        self._thr = threading.Thread(target=self._reader, daemon=True)
+        self._thr.start()
+        return self
+
+    def _reader(self):
+        while not self._stop:
+            f = self._raw_direct()
+            with self._cv:
+                if f is not None:
+                    self._slot, self._slot_seq = f, self._slot_seq + 1
+                self._cv.notify_all()
+            if f is None:
+                time.sleep(0.005)
 
     def set_corrector(self, corrector):
         self.corrector = corrector
@@ -237,7 +264,17 @@ class Capture:
     def grab(self):
         return self.cap.grab()
 
-    def _raw(self):
+    def _raw(self, timeout=2.0):
+        if self._thr is None:
+            return self._raw_direct()
+        with self._cv:
+            self._cv.wait_for(lambda: self._slot_seq != self._taken_seq, timeout)
+            if self._slot_seq == self._taken_seq:
+                return None
+            self._taken_seq = self._slot_seq
+            return self._slot
+
+    def _raw_direct(self):
         ok, f = self.cap.read()
         if not ok or f is None or f.size != self.width * self.height * 2:
             return None
@@ -290,6 +327,9 @@ class Capture:
         return cv2.convertScaleAbs(cv2.transform(cv2.LUT(u8, c.lut_u16), c.m16))
 
     def release(self):
+        if self._thr is not None:
+            self._stop = True
+            self._thr.join(timeout=2)
         self.cap.release()
 
     def describe(self):
