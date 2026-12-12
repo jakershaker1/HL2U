@@ -1,25 +1,24 @@
 # Renderer and Shader Plan
 
-How HL2U gets from an animated clear colour to a drawn frame. This is the design
-for `materialsystem/shaderapiwiiu` and everything downstream of it — written
-after the backend was scaffolded and while it is being built out, so most of it
-is still a plan rather than a description — [§9 Milestones](#9-milestones) says
-which parts exist. Where today's code contradicts the plan, that is called out
-in [§10 Traps already in the tree](#10-traps-already-in-the-tree).
+How HL2U gets from Source's material system to a drawn frame on GX2: the
+design of `materialsystem/shaderapiwiiu` and the port's shaders
+(`materialsystem/shaderwiiu`). Sections 1-8 began as a plan and now describe
+what is built; §9 keeps the bring-up lessons; §10 lists traps and open
+rendering items; §12-§18 are the 60 fps work (CPU/GPU pipelining, threading,
+per-draw CPU cost), whose hardware results are in
+[HARDWARE_TEST.md](HARDWARE_TEST.md) §10-§11.
 
 Read [README.md](../README.md) for the port's overall state and
 [TESTING.md](TESTING.md) for how to run what you build.
 
-> **Status (2026-10-14).** The backend described here now serves **Valve's own
-> renderer** on the engine path (the word `engine` in `hl2u_map.txt`,
-> [ENGINE_BRINGUP.md](ENGINE_BRINGUP.md) "Current state") as well as the port's
-> default-path world renderer ([WORLD.md](WORLD.md)). Built since the plan below
-> was written: render targets, viewports, scissor and stencil (§8), dynamic-mesh
-> page chains and `GetDynamicMesh` overrides (§6.5), vertex formats computed from
-> the passes (§10), translucency and alpha-test taken from the snapshot, a
-> 1280x720 back buffer (§3.5), and the shader set inventoried in §5.10. Sections
-> that read as a plan are marked where they are now built. Open rendering bugs
-> are in §10 and the README.
+> **Status (2026-12-12).** The backend serves **Valve's own renderer** on the
+> engine path (the word `engine` in `hl2u_map.txt`) and the port's
+> default-path world renderer ([WORLD.md](WORLD.md)). It has render targets,
+> viewports, scissor and stencil (§8), fast-clip planes (water reflection and
+> refraction, §5.12), the unshadowed flashlight (§5.11), the GamePad screen
+> (§3.4), dynamic-mesh page chains (§6.5), vertex formats computed from the
+> passes, a 1280x720 back buffer (§3.5) and the shader set in §5.10. It runs
+> on the console; `hl2u_gpu_pipeline 1` (§12) is the default.
 
 ---
 
@@ -71,7 +70,7 @@ API earns its keep — see §4.
 
 | Piece | File | Real? |
 |---|---|---|
-| TV render pass, clear, present | `gx2_framebuffer.cpp` | Yes — TV only, no DRC |
+| TV render pass, clear, present | `gx2_framebuffer.cpp`, `gx2_frame.cpp` | Yes — TV, plus the GamePad (§3.4); pipelined present (§12) |
 | `ImageFormat` → `GX2SurfaceFormat` | `gx2_format.cpp` | Yes, incl. DXT→BC |
 | Texture alloc / upload / free | `gx2_texture.cpp` | Yes — mip chains, sub-rect blits, and all six cubemap faces. `LINEAR_ALIGNED`, so source data uploads untiled (§7.1) |
 | Sampler cache | `gx2_sampler.cpp` | Yes — built on demand, keyed on filter/clamp |
@@ -125,11 +124,13 @@ both work.
 > uses vertex colour, and select a combo whose attribute table substitutes a
 > constant (`GX2_SEL_MASK(SEL_1, ...)`) when it does not.
 
-What is genuinely missing, by feature: readback (`ReadPixels`, and nothing can
-test it under Cemu), HDR/sRGB/tonemapping (11), flashlight/shadows/morph/flex
-(10), clip planes (9), occlusion queries (5), plus pixel-shader combos and
-separate-alpha blending. Render targets, stencil and scissor exist since R16-R
-(§8).
+What is genuinely missing, by feature: readback (`ReadPixels`; the debug
+kit's screenshots read the colour buffer directly), HDR/sRGB/tonemapping,
+shadow-depth textures, morph and flex streams (`SupportsStreamOffset` false,
+so studiorender flexes in software; HARDWARE_TEST.md §11), occlusion queries
+(glows fall back to a trace), and separate-alpha blending. User clip planes
+are done as Valve's fast-clip oblique projection (`EnableFastClip`,
+`MaxUserClipPlanes` 0).
 
 ---
 
@@ -156,11 +157,10 @@ wiiu::beginFrame()                  WHBGfxBeginRender()
 wiiu::endFrame()                    WHBGfxFinishRender()   (flip)
 ```
 
-Today `main.cpp` drives this directly. When the engine layer lands it will call
-`IShaderDevice::Present()` instead, so `Present()` — currently empty — should
-become the owner of `WHBGfxFinishRender()`, and `main.cpp`'s explicit
-`wiiu::endFrame()` should go away in the same change. Do not split that: two
-places calling finish-render is a hang, not a glitch.
+On the engine path `IShaderDevice::Present()` owns the swap (WHB's
+finish/begin render, or the pipelined version of §12); the default path's
+`main.cpp` still drives `wiiu::beginFrame`/`endFrame` itself. Never both:
+two places calling finish-render is a hang, not a glitch.
 
 ### 3.3 Clears
 
@@ -185,12 +185,11 @@ Valve's `BufferClearObeyStencil` material through the material system.
 
 ### 3.4 The DRC (gamepad screen)
 
-Nothing renders to it today, so it holds whatever was last there. Three options,
-in increasing cost: leave it cleared to black; blit the TV colour buffer using
-the textured-quad shader M1 produces; render the frame twice. **Recommendation:
-blit.** One extra fullscreen draw, free to write once the M1 shader exists, and
-it makes the port look finished on hardware. Gamepad-specific UI is a later
-question.
+`Present` blits the TV image onto the DRC (a mirror) in menus, during loads
+and with no local player. In game the DRC shows Valve's weapon-selection HUD
+(`CHudWeaponSelection`, PC layout) painted a second time each frame into a
+small render target (`src/engine/drc_panel.cpp`); tapping a slot selects the
+weapon (touch, TESTING.md). The TV's HUD is unchanged.
 
 ### 3.5 Resolution
 
@@ -220,7 +219,8 @@ correctly; the port's own path has the same memory checkpoints and the same
 frame time as at 1080p (18.9 vs 19.2 ms - those are CPU milliseconds, and an
 emulated GPU is not fill-bound, so this says nothing about hardware); on the
 engine path the well-known render targets drop from 55.7 MB to 25.5 MB (§8.6).
-Not verified: the console's scaling on real hardware, and a 480 console.
+On the console the 720p buffer is scaled to the TV mode (captured at 1080p,
+HARDWARE_TEST.md 9.5). Not verified: a 480 console.
 
 ---
 
@@ -338,7 +338,10 @@ contract are sitting in the tree.
 | **B** | Small IR + emitter in-tree ("shadergen") producing Latte assembly from a readable description | One-time tool investment, then cheap per shader | Whatever you write | **Use from M3 on** |
 | **C** | `.vcs` reader + DX9 (SM2/3) bytecode → Latte translator | Large tool, weeks | Exact — every combo, correct by construction | The parity path, not the bring-up path |
 
-**Recommendation: A → B, with C as a later fidelity option.**
+**Recommendation: A → B, with C as a later fidelity option.** *As built:*
+A for the bring-up shaders, then a form of B: Python generators
+(`tools/gen_*_programs.py`) that emit Latte assembly for a shader family's
+combos from a hand transcription of Valve's HLSL. C was never needed.
 
 Reasoning. (A) is unavoidable for M1 anyway — you need one known-good hand-written
 pair to prove the loader, fetch shader and draw path before any generator is
@@ -377,7 +380,9 @@ END_OF_PROGRAM
 
 Build integration: sources live in `shaders/latte/`, a CMake custom command runs
 `tools/bin/latte-assembler assemble --align --vsh X.vsh --psh X.psh out.gsh` per
-pair, and the results are packed into one archive rather than shipped loose (SD
+pair. *As built*, every assembled program is embedded in the RPX
+(`tools/bin2c.cmake`, BUILD.md "Shaders"), so the pack below was never made.
+The plan was to pack them into one archive rather than ship them loose (SD
 I/O is slow and HL2 will want hundreds of programs):
 
 ```
@@ -444,9 +449,9 @@ Consequences for the backend:
    `SetStandardVertexShaderConstants`, `SetSkinningMatrices`,
    `SetVertexShaderStateAmbientLightCube`, `SetPixelShaderFogParams`, and the
    matrix stack (`MatrixMode`, `LoadMatrix`, `MultMatrix`, `PushMatrix`,
-   `LoadIdentity`, …) are all stubs today. Shaders read those registers; the
-   shader C++ never writes them. Stubbed means every model at the origin, or
-   nothing on screen at all.
+   `LoadIdentity`, …) were stubs at first and are all implemented now.
+   Shaders read those registers; the shader C++ never writes them. Stubbed
+   means every model at the origin, or nothing on screen at all.
 3. `GX2SetVertexUniformReg( offset, count, data )` — **both arguments are in
    dwords (single floats), not `vec4` registers.** Settled, having got it wrong
    once: the call maps to `SQ_ALU_CONSTANT0_256 + 4 * offset`, and those
@@ -484,7 +489,7 @@ Not "all of `stdshaders`". The order is driven by what each milestone can show:
 | `WorldVertexTransition` | M4 | Blended world materials — very common in HL2 |
 | `VertexLitGeneric` | M5, all models | Ambient cube + up to 4 lights + skinning |
 | `UnlitTwoTexture`, `Sprite`, `SpriteCard` | M6 | Effects |
-| `Water`, `Refract` | M6 | `Water`'s cheap path is ported (§5.12); its reflection/refraction pass needs clip planes |
+| `Water`, `Refract` | M6 | Both ported (§5.10, §5.12) |
 
 For each, the choice per §5.1 is: compile Valve's `.cpp` (correct parameter and
 fallback semantics, for free) and supply microcode for the combos it asks for.
@@ -500,7 +505,7 @@ drops it and the shader dictionary comes up empty.
 
 ### 5.7 The engine's own materials' shaders (R15-S, 2026-10-03)
 
-When Valve's engine starts (`engine` in `hl2u_map.txt`, ENGINE_BRINGUP Â§9.14) its
+When Valve's engine starts (`engine` in `hl2u_map.txt`, ENGINE_BRINGUP §9.14) its
 `InitDebugMaterials`, `CStudioRender::InitDebugMaterials` and `CMaterialSystem`
 create materials on eleven shaders the backend did not have, and each degraded
 to the wireframe fallback. All eleven are now registered, as bespoke port shaders
@@ -730,7 +735,7 @@ too (smooth orange), and that the bump path draws as streaks along the normal ma
 ### 5.10 Inventory: every shader registered in `shaderwiiu/`
 
 Derived from the registrations in `engine_port/nilusr/materialsystem/shaderwiiu/`
-(`BEGIN_SHADER*` and `DEFINE_FALLBACK_SHADER`) on 2026-10-14. A material's VMT
+(`BEGIN_SHADER*` and `DEFINE_FALLBACK_SHADER`), rechecked 2026-12-12. A material's VMT
 names the left-hand column; `alias` means the name is registered as a fallback
 to the shader in the third column and gets that shader's behaviour. Status:
 **ported** (transcribed from Valve's `stdshaders`, render state unchanged; the
@@ -741,15 +746,16 @@ early shaders).
 
 | VMT shader name(s) | File | Class / target | Status |
 |---|---|---|---|
-| `UnlitGeneric` | `wiiu_textured.cpp` | `TexturedWiiU` | simplified: the file header says it honours little of the contract; commit 3215ff7 made it honour `$color` and `$alpha`; `$additive` is not honoured (project note, not re-checked) |
+| `UnlitGeneric` | `wiiu_textured.cpp` | `TexturedWiiU` | simplified: the file header says it honours little of the contract; `$color` and `$alpha` (3215ff7), `$additive` (acbabfb), alpha test and fog fading for foliage (d06ad35c, 343b036e) |
 | `LightmappedGeneric` | `wiiu_lightmapped.cpp` | `LightmappedGenericWiiU` | simplified (§2 lists `$detail`; file header says bump mapping, self-illumination and env maps are outside it); unshadowed flashlight pass (§5.11) |
-| `WorldVertexTransition` | `wiiu_worldvertextransition.cpp` | `WorldVertexTransitionWiiU` | simplified; unshadowed flashlight pass (§5.11) |
-| `VertexLitGeneric`, `Eyeball` | `wiiu_vertexlit.cpp`, `wiiu_character.cpp` | `VertexLitGenericWiiU` (`Eyeball` is an alias; it is a dead shader in Valve) | simplified: ambient cube, four lights, `$envmap`, `$bumpmap` (Valve's bump path, 5.9), skinning; unshadowed flashlight pass (§5.11); no phong, rim, selfillum, detail, lightwarp; `$halflambert` open |
+| `WorldVertexTransition`; aliases `WorldVertexAlpha`, `WorldTwoTextureBlend`, `LightmappedTwoTexture` | `wiiu_worldvertextransition.cpp` | `WorldVertexTransitionWiiU` | simplified; unshadowed flashlight pass (§5.11); the aliases (d06ad35c) are stand-ins |
+| `ShatteredGlass` | `wiiu_lightmapped.cpp` | `ShatteredGlassWiiU` | ported (24e4faac) |
+| `VertexLitGeneric`, `Eyeball`; aliases `VortWarp`, `ParticleLitGeneric` | `wiiu_vertexlit.cpp`, `wiiu_character.cpp` | `VertexLitGenericWiiU` (`Eyeball` is an alias; it is a dead shader in Valve) | simplified: ambient cube, four lights, `$envmap`, `$bumpmap` (Valve's bump path, 5.9), skinning; unshadowed flashlight pass (§5.11); no phong, rim, selfillum, detail, lightwarp; `$halflambert` open |
 | `Modulate`, `DecalModulate` | `wiiu_modulate.cpp` | `ModulateWiiU` | alias of one port shader |
-| `UnlitTwoTexture` | `wiiu_modulate.cpp` | `UnlitTwoTextureWiiU` | simplified; translucency from the snapshot since 324a64e (ENGINE_BRINGUP §9.25); `$texture2` overlay open |
+| `UnlitTwoTexture`, `MonitorScreen` (alias, 9289cbfd: the live `_rt_Camera` feed) | `wiiu_modulate.cpp` | `UnlitTwoTextureWiiU` | dual transformed UVs, modulation, fog (d06ad35c); translucency from the snapshot (324a64e, ENGINE_BRINGUP §9.25) |
 | `Sky` | `wiiu_modulate.cpp` | alias of `UnlitGeneric` | alias |
-| `Water`, `Water_DX9_HDR`, `Water_DX90` (and `_DX60`..`_DX81` as fallbacks) | `wiiu_water.cpp` | `Water_DX90` | cheap path only, with `$forcecheap` forced (§5.12) |
-| `Refract`, `Refract_DX60` | `wiiu_character.cpp` | `Refract` -> `Refract_DX60` -> `UnlitGeneric` | alias chain; a VMT with `$fallbackmaterial` follows that instead |
+| `Water`, `Water_DX9_HDR`, `Water_DX90` (and `_DX60`..`_DX81`, `Water_dudv`, `LightmappedReflective` as fallbacks) | `wiiu_water.cpp` | `Water_DX90` | ported: reflection/refraction and cheap paths (§5.12) |
+| `Refract` (and `_DX60`..`_DX81`) | `wiiu_refract.cpp` | `Refract_DX90` | simplified (e09d9836): screen-space refraction of `_rt_PowerOfTwoFB`; **open**: on hl2u_testmap's refract bay the warp effects come out almost fully transparent, in Cemu and on the console |
 | `Eyes`, `Eyes_dx9`, `Eyes_DX8`, `Teeth` | `wiiu_eyes.cpp` | `Eyes_dx9`, `Teeth_DX9` (`Eyes_DX8` alias of `Eyes_dx9`) | ported, with listed omissions (§5.9) |
 | `EyeRefract` | `wiiu_eyerefract.cpp` | `EyeRefract` (Eyes vertex programs + `eyerefract.psh`) | simplified: iris colour and noise, pupil dilation, ambient-occlusion tint; no ray cast, parallax, cornea normal, reflection or specular (§5.9) |
 | `EyeGlint` | `wiiu_eyeglint.cpp` | `EyeGlint_dx9` | ported (§5.7) |
@@ -827,44 +833,36 @@ white against PC's 4.0%. The residue is the blend: PC blends in linear light,
 this framebuffer in gamma, so the cone adds slightly more over an already-lit
 surface.
 
-### 5.12 Water, cheap path (2026-10-19)
+### 5.12 Water (cheap path 2026-10-19, reflection/refraction 2026-11)
 
 `wiiu_water.cpp` is Valve's `water.cpp` (`Water_DX90`, `Water_DX9_HDR`)
-transcribed, with `DrawCheapWater` over programs generated by
-`tools/gen_watercheap_programs.py` from `watercheap_vs20.fxc` /
-`watercheap_ps2x.fxc`: the `$normalmap` texel (animated by `$bumpframe`; Valve's
-cheap vertex shader ignores `$bumptransform`) is taken to world space through
-the brush tangents, the eye is reflected through it into `$envmap`, and the
-result is `lerp( $fogcolor, envmap * $reflecttint, fresnel )`, fogged like any
-other surface. Static index `FRESNEL + 2 * MULTITEXTURE`; one program each.
+transcribed, both branches:
 
-**`$forcecheap` is forced in `SHADER_INIT_PARAMS`.** Both this shader and the
-client (`DetermineWaterRenderInfo`) read it, so the client renders no
-`_rt_WaterReflection` / `_rt_WaterRefraction` view and does not draw the world
-under the (now opaque) surface, and the shader takes Valve's `bBlend = false`
-branch. HL2's water materials say `"$forceexpensive" "1"`, so without this
-the client would render both extra views for nothing. It is exactly what PC
-draws for a material with `"$forcecheap" "1"`: checked on `d1_canals_01`
-(`setpos 600 1300 -40`, `setang 15 60 0`) against PC HL2 with that override
-and `mat_hdr_level 0`; 60 fps under Cemu.
+- **Reflection/refraction** (`DrawReflectionRefraction`, `$forceexpensive`
+  materials; programs from `tools/gen_water_programs.py`): samples
+  `_rt_WaterReflection` / `_rt_WaterRefraction` (1024x512), which the
+  client's `CAboveWaterView` renders with a clip plane at the water height.
+  The clip plane is Valve's fast-clip oblique projection
+  (`EnableFastClip` / `SetFastClipPlane` in shaderapiwiiu.cpp; the material
+  system converts height clipping into it because `MaxUserClipPlanes` is 0).
+  Enabled in c4f8d953; the static combo index reaches the vertex program
+  since a69ce070 (before, expensive water and the d2_coast sea drew black).
+- **Cheap water** (`DrawCheapWater`, `$forcecheap` materials and beyond
+  `water_lod_control`'s distance; programs from
+  `tools/gen_watercheap_programs.py`): the `$normalmap` texel (animated by
+  `$bumpframe`) taken to world space through the brush tangents, the eye
+  reflected through it into `$envmap`, `lerp( $fogcolor, envmap *
+  $reflecttint, fresnel )`, fogged like any other surface. Checked against
+  PC on `d1_canals_01` with `"$forcecheap" "1"`.
 
 Differences from Valve: the eye vector is normalised with ALU (no
 normalisation cubemap), `$fogcolor` is in pixel C4 because the backend owns C0
-(scene fog colour), `ENV_MAP_SCALE` is 1, and only `BLEND 0` / `HDRTYPE 0`
-exist. `$scroll1` (`MULTITEXTURE`) materials would not scroll: the backend's
-`CurrentTime()` returns 0.
+(scene fog colour), `ENV_MAP_SCALE` is 1, HDRTYPE 0 only. (The header comment
+of `wiiu_water.cpp` still describes the cheap-only stage.)
 
-**Stage 2 (reflection/refraction).** The engine side already works unchanged
-(`CAboveWaterView` sets up `_rt_WaterReflection` / `_rt_WaterRefraction`, which
-exist at 1024x512). What is missing is backend: a user clip plane for
-`DF_CLIP_Z` (`SetHeightClipMode` / `EnableClipping` / `SetClipPlane`, either
-GX2's `PA_CL_UCP` registers or an oblique projection - `UseFastClipping`
-selects the latter on PC), `water_vs20` / `water_ps2x` programs, and removing
-the forced `$forcecheap`. Cost: two extra world passes (reflection with entities
-off, refraction under the surface) into 1024x512 targets whenever water is
-within the `water_lod_control` distance; the Advanced Video dialog pins
-`r_waterforceexpensive 0` (f30137b), which still leaves refraction plus
-world-only reflection on for `$forceexpensive` materials.
+Cost: two extra world passes into the 1024x512 targets while expensive water
+is in view. The d2_coast_* maps skip the reflection view by default
+(`hl2u_coast_noreflect`, §14).
 
 ---
 
@@ -928,14 +926,14 @@ rather than trusting the default to do the right thing for the 8-8-8-8 case.
 
 ### 6.4 Buffers and cache coherency
 
-Espresso's caches are not coherent with the GPU. Two rules, both currently unmet:
+Espresso's caches are not coherent with the GPU. Two rules (both met now;
+§10 has the fixes):
 
 - **Alignment**: `GX2_VERTEX_BUFFER_ALIGNMENT` is `0x40` and
   `GX2_INDEX_BUFFER_ALIGNMENT` is `0x20`. `gx2_mesh.cpp:26` uses 32 for both.
 - **Invalidate after write**: every `Unlock` must
   `GX2Invalidate( GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, ptr, size )` over the
-  range written. There is no such call in `gx2_mesh.cpp` today. Without it the
-  GPU reads stale memory — which during bring-up looks like "the draw call does
+  range written. Without it the GPU reads stale memory — which during bring-up looks like "the draw call does
   nothing", the hardest failure mode to attribute.
 
 ### 6.5 The dynamic mesh: bump-allocated, slice-rotated
@@ -1039,17 +1037,20 @@ Allocation, format mapping and the handle table are done. What is left:
 
 ### 7.1 Tiling
 
-Surfaces are allocated `GX2_TILE_MODE_LINEAR_ALIGNED`, and untiled source data
-is uploaded straight into them. This was previously `GX2_TILE_MODE_DEFAULT`,
+Uncompressed textures (and cubes, which are stored decoded, §7.2) are
+allocated `GX2_TILE_MODE_LINEAR_ALIGNED`, and untiled source data is uploaded
+straight into them. **Block-compressed 2D textures are tiled**
+(`GX2_TILE_MODE_DEFAULT`, 926440f1): Latte cannot sample a linear BC surface
+(the console hung at the first textured draw; Cemu samples it happily). Each
+level goes into a linear staging surface and is tiled into place with
+`GX2CopySurface` (`UploadTiledLevel`). This was previously `GX2_TILE_MODE_DEFAULT`,
 which selects a *tiled* layout: texels get reordered into GPU-friendly blocks,
 so an untiled copy into one scrambles the image — quietly, since the texture
 still samples, it just looks like noise.
 
-The remaining option, for M6, is to upload into a linear staging surface and
-`GX2CopySurface` into a tiled one, letting the GPU retile. That buys sampling
-throughput, and it handles compressed formats. Lightmap pages should stay linear
-even then: they take partial sub-rect updates every frame, which is painful
-against a tiled layout.
+Tiling the uncompressed textures the same way would buy sampling throughput.
+Lightmap pages should stay linear even then: they take partial sub-rect
+updates every frame, which is painful against a tiled layout.
 
 ### 7.2 Mips and cubemaps
 
@@ -1160,12 +1161,12 @@ second surface, and `SupportsShadowDepthTextures()` is false, so nothing asks.
 ### 8.2 The back buffer's depth-stencil
 
 WHBGfx builds its TV depth buffer `FLOAT_R32`: no stencil bits. Source expects
-`D3DFMT_D24S8` on the back buffer. A D24S8 surface of the same size is the
-same 32 bits per pixel in the same tiled layout, so `CGX2Framebuffer::Initialize`
-lays one **over the TV depth buffer's memory** (8,355,840 bytes at 1920x1080,
-identical size and tile mode for both, logged at start-up) and binds that
-instead. No extra allocation. If GX2 ever computed a different layout the
-surface would get its own memory and say so in the log.
+`D3DFMT_D24S8` on the back buffer. **The back buffer has its own D24S8
+depth-stencil** (3.5 MiB at 1280x720; 60306a48). It used to be laid over the
+TV depth buffer's memory (same size and tile mode), but the TV context state
+keeps that memory bound under the float format and WHBGfx reallocates it
+across ProcUI; on the console the engine path then stopped at its first real
+draw.
 
 The depth format therefore changed for every path, from 32-bit float to
 24-bit unorm. Measured on `d1_trainstation_01 freeze`: the frame is
@@ -1290,9 +1291,8 @@ Under Cemu, with a scratch harness (not committed) drawing panels over the
 - a rectangle clear through a small viewport;
 - ShadowBuild and EyeGlint into their targets (§5.7).
 
-Not verified: anything on real hardware - in particular the `GX2Invalidate`
-flushes and the depth memory overlay, neither of which Cemu can get wrong;
-MSAA targets; float and 16-bit formats (`RGBA16161616F`, `R32F`, 565 - mapped,
+Not verified (the engine path's own use of targets runs on the console; this
+list is about the harness): MSAA targets; float and 16-bit formats (`RGBA16161616F`, `R32F`, 565 - mapped,
 never created); sRGB targets; multiple render targets; cube-map targets (a
 `TEXTURE_CREATE_RENDERTARGET` cubemap is allocated as a plain texture);
 `ReadPixels`; `CopyTextureToRenderTargetEx`, `PerformFullScreenStencilOperation`
@@ -1353,131 +1353,36 @@ the tooling:
 *Acceptance:* a triangle with correct per-vertex colours over the animated clear.
 Met.
 
-**M1.5 — Transform and uniform registers.** `shaders/latte/debug_transform.vsh` adds the port's first ALU
-clause: four `DOT4` groups multiplying the position by a matrix read from
-constants `C4..C7`. The debug path uploads a Z rotation there every frame with
-`GX2SetVertexUniformReg`, so the triangle spins.
+**M1.5 to M3.5 — done, verified on device.** Each step was proven directly
+before the material system depended on it, and each acceptance picture names
+its failure modes, which is still the quickest way to read a broken frame:
 
-This exists to settle the two §5.5 unknowns before the material path depends on
-them — that the uniform-register offset is a `vec4` index (so Source's
-`c0..c255` maps straight onto it) and that constants hold the rows each output
-component is dotted against, matching DX9's `dp4 oPos.x, v0, c4`. `c4` was
-chosen because that is where `common_vs_fxc.h` puts `cModelViewProj`: the same
-upload path then serves the real shaders.
-
-*Acceptance:* the triangle spins smoothly. A still triangle over a changing
-clear colour means constants are not reaching the GPU; a distorted or vanished
-one means the matrix convention is wrong. If the transform shader fails to
-load, the port falls back to the pass-through shader and logs it — the
-triangle then renders unrotated rather than disappearing.
-
-**M2 — First material draw. Structural half built; awaiting on-device
-verification.** `Bind` / `TakeSnapshot` / `BeginPass` / `RenderPass` are real,
-`CGX2Mesh::Draw` hands control to the material system per §1 and submits from
-`RenderPass`, shadow state becomes GX2 register objects, and constants and
-matrix stacks are live. `VertexColorWiiU` is the port's first `IShader` — until
-it existed no material could draw at all, because the shader dictionary was
-empty and every material resolved to the error material.
-
-Deliberately *not* named `UnlitGeneric`: claiming a Source shader name means
-inheriting its parameter contract and quietly ignoring most of it, which
-conflates "the material path works" with "UnlitGeneric works".
-
-*Acceptance:* a quad built with `CMeshBuilder` from a material created in code
-appears, with per-vertex colours. **Met.**
-
-**M2.5 — Textures. Built; awaiting on-device verification.** Surfaces are
-allocated in a sampleable tile mode (§7.1), `gx2_sampler.cpp` caches samplers
-(§7.3), and `shaders/latte/debug_textured.{vsh,psh}` adds the port's first TEX
-clause — a `SAMPLE` from unit 0 at an interpolated UV.
-
-Proven the same way M1 was: directly, before the material system is involved.
-`DebugDrawTexturedQuad` draws a quad sampling a checkerboard generated in code,
-so it needs no mounted content. A checkerboard rather than a flat colour because
-wrong tiling, wrong pitch and wrong UV interpolation are each visible at a
-glance; orange and blue rather than black and white so a wrong component map
-stays legible.
-
-*Acceptance:* a sharp orange/blue checkerboard, repeating twice across the quad,
-rotating with the triangle. Blurred or streaked means tiling or pitch; a single
-enormous square means UVs are not interpolating; wrong hues mean the component
-map.
-
-**M2.75 — Textures through the material path. Built; awaiting on-device
-verification.** `BindTexture` records per sampler unit and `RenderPass` binds
-texture *and* sampler for every unit the snapshot enabled;
-`BindStandardTexture` routes back to the material system, so the procedural
-white texture is available to solid fills. `TexturedWiiU` is a Source shader
-that enables a sampler and binds `$basetexture`, falling back to white when a
-material names none.
-
-It is also registered as the fallback for **`UnlitGeneric`**, which is what
-`vguimatsurface` names when it builds its materials in code. That is what makes
-VGUI able to draw at all — every one of its materials previously resolved to the
-error material. It is emphatically not an implementation of `UnlitGeneric`: that
-shader's parameter contract runs to a dozen options and this honours
-`$basetexture`. See §5.6.
-
-**M2.9 — The dynamic mesh ring (§6.5). Built; awaiting on-device
-verification.** What makes VGUI's many-small-draws-per-frame pattern correct
-rather than merely working.
-
-Still outstanding for M2: real Source shaders.
-
-**M3 — VGUI paints. Built; awaiting on-device verification.** HL2 content is
-mounted (three VPKs plus the loose tree), `SourceScheme.res` loads, and
-`FindMaterial` resolves to real materials rather than the error material.
-
-The missing piece turned out not to be the renderer at all: the port built a
-root panel and nothing else, so VGUI traversed an empty tree and painted
-nothing — which is indistinguishable from a broken backend, and cost a round of
-debugging saying so. `CHL2UTestPanel` in `main.cpp` fixes that. It is a
-diagnostic, not a menu:
-
-| What it draws | What that proves |
-|---|---|
-| Three overlapping filled rects | `UnlitGeneric` resolved to `TexturedWiiU`, the procedural white texture bound, and colour modulation works — a solid fill is white sampled through a colour |
-| One of them partly transparent | The blend state the shader's snapshot sets |
-| Text in the scheme's `Default` font | freetype rasterised a glyph sheet into an A8 texture, and the material texture path sampled a texture the port did not generate itself |
-| All of it in one frame | Many small draws stay correct, which is what the slice-rotating mesh allocator is for |
-
-Font textures are `IMAGE_FORMAT_A8`, mapped to `UNORM_R8` with a component map
-of `(1,1,1,R)` — colour reads white, alpha comes from the glyph. That is the
-swizzle this milestone was flagged as depending on, and it was already right.
-
-*Acceptance:* coloured rectangles and legible white text. Rectangles but no text
-means fonts; flicker between the overlapping rects means the mesh allocator.
-
-**M3.5 — First 3D. Built; awaiting on-device verification.** A rotating,
-perspective-projected, depth-tested cube drawn through the material system.
-Everything before it drew flat, with depth and culling off and geometry already
-in clip space — deliberately, since each of those is a way for correct geometry
-to become invisible.
-
-What it exercises that nothing before did:
-
-- **The full matrix stack.** Model, view and projection are all set and all
-  different, so `CommitViewProjection`'s composition order is under test for
-  the first time. The flat draws used identity everywhere, which is the one
-  case where getting the order wrong still looks right.
-- **A real projection**, so `w` is no longer 1 and the perspective divide does
-  something.
-- **The depth buffer**, which nothing had written to or read from.
-- **Winding order**, now that back faces are culled.
-
-`MatrixBuildPerspectiveX`'s bottom row is `[0 0 -1 0]`, so `w = -z_camera`:
-camera space is x right, y up, view down −z, depth range [0,1]. That is D3D's
-convention, not Source's x-forward world convention — Source reaches its own by
-folding a basis change into the view matrix.
-
-The cube tries a real HL2 material first (`brick/…`, `concrete/…`) and falls
-back to a material built in code. Resolving one is a much bigger test than it
-looks: it means the VMT parsed, its shader name mapped to something the port
-registers, and the VTF it names was found, byte-swapped, decoded and uploaded.
-
-*Acceptance:* a solid cube rotating in perspective, faces occluding correctly.
-A cube with faces showing through means depth; one missing face means winding;
-a smeared or absent cube means the matrix composition.
+- *M1.5, uniform registers*: a triangle spun by a matrix in `C4..C7`
+  (`debug_transform.vsh`). This settled that the uniform-register offset is
+  a `vec4` index (Source's `c0..c255` map straight onto it) and that the
+  constants hold the rows each output is dotted against, as DX9's
+  `dp4 oPos.x, v0, c4`. A still triangle = constants not reaching the GPU; a
+  distorted one = wrong matrix convention.
+- *M2, first material draw*: `Bind` / `TakeSnapshot` / `BeginPass` /
+  `RenderPass` through the material system (§1). The port's first `IShader`
+  was deliberately not named `UnlitGeneric`: claiming a Source shader name
+  inherits its whole parameter contract.
+- *M2.5 / M2.75, textures*: an orange/blue checkerboard generated in code,
+  then textures through the material path (`TexturedWiiU`, also the fallback
+  for `UnlitGeneric`, which is what lets VGUI draw). Blurred or streaked =
+  tiling or pitch; one huge square = UVs not interpolating; wrong hues =
+  component map.
+- *M2.9, the dynamic mesh ring* (§6.5): many small draws per frame stay
+  correct.
+- *M3, VGUI*: the missing piece was not the renderer but an empty panel tree
+  (VGUI painting nothing looks exactly like a broken backend). Font
+  textures are `IMAGE_FORMAT_A8` mapped to `UNORM_R8` with a component map of
+  `(1,1,1,R)`.
+- *M3.5, first 3D*: a perspective, depth-tested, culled cube.
+  `MatrixBuildPerspectiveX`'s bottom row is `[0 0 -1 0]`, so `w = -z_camera`:
+  camera space is x right, y up, view down -z, depth [0,1] (D3D's convention;
+  Source folds its x-forward basis into the view matrix). Faces showing
+  through = depth; a missing face = winding; a smeared cube = matrix order.
 
 **A trap worth knowing before M4.** A VMT naming a shader the port does not
 register still produces a material, and that material answers
@@ -1488,45 +1393,22 @@ the actual fault is material resolution. Check `GetShaderName()`, not just
 `IsErrorMaterial()`. Every brush face in HL2 is `LightmappedGeneric`, so this
 is the default outcome until that name is registered.
 
-**M4 — The world. Shader side done, verified on device; awaiting a map.**
-`LightmappedGeneric` renders unbumped with lightmap pages and fog, and with a
-`$detail` texture as static combo 1 - $detail is the most common world material
-option in the game, on 47.9% of the 2,007 `LightmappedGeneric` materials, ahead
-of `$envmap` at 25.2% and `$bumpmap` at 21.3%. `WorldVertexTransition` blends
-two base textures by vertex alpha. Decals draw multiply-blended with a depth
-bias, and the sky falls back to `UnlitGeneric` the way Valve's own low-end path
-does.
-*Acceptance:* a loaded map renders recognisably, lit. **Met, verified under
-Cemu.** `background01` renders as City 17 — correct geometry and depth, real
-textures at the right scale, and baked lighting whose shadow boundaries follow
-the geometry. 1811 surfaces, 4858 triangles.
+**M4 — The world. Done.** `LightmappedGeneric` with lightmap pages, fog and
+`$detail` (the most common world material option: 47.9% of the 2,007
+`LightmappedGeneric` materials, ahead of `$envmap` 25.2% and `$bumpmap`
+21.3%), `WorldVertexTransition`, decals, the sky. First met on the default
+path (`background01`, WORLD.md); the engine path draws the world through
+Valve's own `gl_rsurf.cpp` on the same shaders.
 
-The loader is the port's own (`engine_port/src/world/`), building Valve's
-`worldbrushdata_t` rather than a port-owned structure so that `gl_rsurf.cpp` and
-friends stay droppable later. See [WORLD.md](WORLD.md) for how it was built and
-what it does not yet do — culling, sorting and static meshes are Phase 5,
-displacements Phase 7. §10 there covers the renderer-side changes still
-outstanding.
+**M5 — Models. Done.** `VertexLitGeneric` with an ambient cube and up to four
+directional lights, rigid and weighted three-bone skinning, `$envmap`.
+Weighted skinning was measured, not eyeballed: a seam row shared between two
+bones moved 18.6 px against the rigid row's 37.6 (ratio 0.494, expected 0.5).
 
-**M5 — Models. Done, verified on device.** `VertexLitGeneric` with an ambient
-cube and up to four directional lights; rigid one-bone and weighted three-bone
-skinning, selected by the dynamic index; and `$envmap` cubemap reflections as
-static combo 1, which is the most common model material option at 44.4%.
-
-Weighted skinning was measured rather than eyeballed: the same three-row strip
-drawn twice side by side, once with the seam row shared between two bones and
-once rigid, needs no projection arithmetic to compare - the weighted seam has
-to move exactly half as far. It moved 18.6 px against 37.6, a ratio of 0.494,
-with the fully-bound top row matching at 81.0 px in both as a control.
-
-**M6 — Everything else, and performance.** Render targets (which gate water,
-refraction and monitors), bumped lightmaps, sprites and particles, HDR,
-stencil, clip planes, packed vertex formats, tiled texture upload, display
-lists, snapshot diffing.
-
-*Started:* water renders as a stand-in rather than the error material (§10),
-and all six cubemap faces upload. Render targets and stencil exist (§8); the
-reflective half of water now needs clip planes and the real `Water` shader.
+**M6 — Everything else, and performance.** Render targets, stencil, water,
+refraction, sprites, particles, the screen-space effects and the flashlight
+are in (§5, §8). Still missing: HDR, packed vertex formats, display lists,
+occlusion queries, flex streams (§2.1). Performance is §12-§18.
 
 ---
 
@@ -1547,31 +1429,35 @@ and verified on device; they are kept because the reasoning is the useful part.
 | ~~`imesh.h:1920` vertex colours are ARGB~~ | — handled by the attribute mask `.yzwx` with `GX2_ENDIAN_SWAP_NONE` (§6.3) |
 | ~~Model matrix overwrites bone 0~~ | ~~`VERTEX_SHADER_MODEL` is register 58, which is also bone slot 0~~ — fixed, `CommitModelMatrix` skips when skinning |
 | ~~`shaderapiwiiu.cpp` `ComputeVertexFormat`~~ | ~~Returns `VERTEX_POSITION` regardless of snapshots~~ — fixed, with the DX9 backend's own logic rather than new logic: each snapshot keeps the format its shader declared through `VertexShaderVertexFormat` (`CShaderShadowDX8::VertexShaderVertexFormat` + `CMeshMgr::ComputeVertexFormat`, transcribed into `gx2_shadowstate.cpp`), and `ComputeVertexUsage`/`ComputeVertexFormat` aggregate a material's passes the way `CShaderAPIDx8` does. `CGX2Mesh` still ignores the format - one fat vertex - so its consumers are the material system's and, later, the engine's (`gl_rsurf`, `matsys_interface`, `studiorender` read `IMaterial::GetVertexFormat`). Measured under Cemu only: world materials now report e.g. `0x240105` (position, colour, vertex shader, two 2D texcoords) where every material reported `0x1`, and `d1_trainstation_01`, `background01` and `d2_coast_01` render pixel-identically to before with identical `world:` census lines |
-| `gx2_framebuffer.cpp` | TV only; the DRC is never rendered |
-| `gx2_shader.cpp` | `FindShader` is a linear scan over 1024 slots, called per bind |
+| ~~`gx2_framebuffer.cpp`: TV only~~ | — the DRC is drawn (§3.4) |
+| ~~`gx2_shader.cpp`: `FindShader` a linear scan over 1024 slots per bind~~ | — constant-time slot tables (7dd50f7d) |
 | `CGX2Mesh::BeginCastBuffer` | Silently ignores 32-bit index requests |
-| Program cache combo space | `(static 1, dynamic ≥1)` has no program: a material that is both reflective and skinned draws the magenta marker |
-| `Water_DX90` | Cheap path only (§5.12): `$forcecheap` is forced, so water is opaque and reflects only its `env_cubemap`. The reflection/refraction pass needs clip planes |
+| Program cache combo space | A combo with no registered program draws the magenta marker (logged `drawing magenta`); in 2026-10 `(static 1, dynamic ≥1)` of VertexLitGeneric (reflective and skinned) was one. Not rechecked since the bump and flashlight combos were added |
+| ~~`Water_DX90`: cheap path only~~ | — reflection/refraction with fast-clip planes (§5.12) |
 | Render-target memory | The well-known targets cost 55.7 MB at the 1920x1080 the TV surface has under Cemu (§8.6). The 720p lock (§3.5, 2f2e863) is in: 25.5 MB on the engine path |
-| `clearScreens()` in `platform_wiiu.cpp` | `WHBGfxClearColor` clears WHBGfx's FLOAT_R32 view of the TV depth memory, which the backend now uses as D24S8 (§8.2). Harmless while it only runs outside material-system frames; do not call it mid-frame |
-| Cemu readback | The emulator never writes render targets back to emulated RAM, so no GPU readback path can be tested on it — not this one, and not a future `ReadPixels` |
+| ~~`clearScreens()` in `platform_wiiu.cpp` clears memory the backend used as D24S8~~ | — the back buffer has its own depth-stencil since 60306a48 (§8.2) |
+| Cemu readback | The emulator never writes render targets back to emulated RAM, so no GPU readback path can be tested on it (the debug kit's screenshots work only on the console) |
 
-**Open rendering items on the engine path** (user play tests, 2026-10-14, plus
-code comments; each is open unless a commit says otherwise, and none had one when
-this was written):
+**Rendering items on the engine path**, from user play tests (2026-10-14),
+the hl2u_testmap bays (`tools/testmap/README.md`) and code reading; status
+as of 2026-12-12:
 
-| Item | Evidence / note |
+| Item | Status |
 |---|---|
-| Queued/threaded rendering off by default | The launcher appends `+mat_queue_mode 0` unless the map file has `qms` (then 2). The old reasons (an empty `ComputeVertexDescription`, the MatQueue thread on the wrong core) are fixed; what is left is hardware verification. §13 |
-| `SetColorMesh` is a no-op | `gx2_mesh.h`, `SetColorMesh(...) override {}` |
-| Grass detail sprites float indoors and smear into streaks; smoke similar | User report |
-| `d1_trainstation_02` sunbeams wrong | User report (the `$additive` UnlitGeneric stand-in is the suspect named in the project notes, not verified) |
-| Reflection cubemap shows rainbow noise patches | User report |
-| No flashlight pass | User report; the Eyes and Teeth shaders omit it explicitly (§5.9) |
-| `$halflambert` not applied | User report; §5.9 lists it for Eyes |
-| Breen-screen scan-line overlay (`$texture2`) missing | User report |
-| Vortigaunt's eyes look wrong | User report, after the Eyes shader landed (§5.9) |
-| Fonts misaligned (vgui falls back to DejaVu Sans) | User report |
+| Refract warp effects (glass brick, heatwave sprite and particles, model refraction) | **Open.** `Refract_DX90` draws (e09d9836) but the surfaces come out almost fully transparent, in Cemu and on the console. Suspects named at the time: output alpha `normal.a * modulation.a` with translucent blending (stock Refract writes opaquely), an empty `_rt_PowerOfTwoFB` copy, `$refractamount`/`$bumpframe` not reaching the shader |
+| Materials with shaders the port does not have (`Cloud`, `GooInGlass`, `Camo`, `BaseTimesLightmapWet`, `BaseTimesLightmapTimesDetail`, `BaseTimesMod2xEnvMap`, `predator`, `DecalBaseTimesLightmapAlphaBlendSelfIllum`) | **Open.** They fall back to `Wireframe_DX9`: outlines on the console (solid white quads under Cemu, which ignores line mode). PC draws them differently |
+| Glows and lamp halos pop instead of fading | **Open.** No occlusion queries; `CPixelVisibilitySystem` falls back to a trace (HARDWARE_TEST.md §11) |
+| Blob shadows instead of render-to-texture shadows | By default (`r_shadowrendertotexture 0`; HARDWARE_TEST.md §11) |
+| `$halflambert` not applied | **Open.** VertexLitGeneric and Eyes ignore it (§5.9) |
+| `SetColorMesh` is a no-op | **Open.** `gx2_mesh.h` |
+| Breen-screen scan-line overlay (`$texture2`) | UnlitTwoTexture samples `$texture2` since d06ad35c; not rechecked on the Breen screens |
+| Queued/threaded rendering | `mat_queue_mode 0` by default; `qms` (2) works but gives no gain on the console (§13, §16) |
+| Grass sprites floating and smearing; smoke similar | Fixed in 1a49640 (an empty dynamic-mesh lock drew stale indices) |
+| `d1_trainstation_02` sunbeams as black slabs | Fixed in acbabfb (`$additive`) |
+| Reflection cubemap rainbow noise | Fixed in f3ee0539 (block-compressed cubes stored decoded) |
+| No flashlight pass | Done (§5.11, unshadowed); Eyes/Teeth/EyeRefract have none |
+| Vortigaunt's eyes | EyeRefract shader (80c624a, §5.9) |
+| Fonts misaligned | Sizing fixed (4ae222d2, ENGINE_BRINGUP §9.28); vgui still uses a DejaVu Sans fallback |
 
 ---
 
@@ -1584,7 +1470,7 @@ ones still missing:
 
 | Method | Consequence |
 |---|---|
-| `SetHeightClipMode` | Water clipping. No clip planes yet |
+| ~~`SetHeightClipMode`~~ | — done as fast-clip planes (§5.12) |
 | `Translate` | Untraced — may be handled by `CMatRenderContext`'s matrix stack |
 
 Two notes that cost time to establish, so they are written down:
@@ -1599,15 +1485,16 @@ Two notes that cost time to establish, so they are written down:
 
 ---
 
-## 11. Decisions to make before M2
+## 11. Decisions taken
 
-1. **720p lock** — recommended yes (§3.5). Adopted (2f2e863).
-2. **HDR off, water reflections off to start** — recommended yes (§8).
-3. **Vertex compression off** — recommended yes (§6.7).
-4. **Compile Valve's `stdshaders` C++ selectively vs. write bespoke `IShader`s** —
-   recommended: Valve's where it compiles clean, bespoke behind
-   `DEFINE_FALLBACK_SHADER` where it does not (§5.6).
-5. **DRC: blit, black, or off** — recommended blit (§3.4).
+1. **720p back buffer** on every console (§3.5, 2f2e863).
+2. **No HDR**: the backend reports `HDR_TYPE_NONE`; HDR-only maps load their
+   HDR lighting lumps as LDR (a69ce070, 24e4faac).
+3. **Vertex compression off** (§6.7).
+4. **Valve's `stdshaders` transcribed into the port's own `IShader`s**,
+   registered under Valve's names with `DEFINE_FALLBACK_SHADER` (§5.6, §5.10),
+   not compiled as-is.
+5. **DRC: mirror plus the weapon panel** (§3.4).
 
 ---
 
@@ -1706,9 +1593,10 @@ the CPU builds N+1. Line numbers as of this commit.
 **Not covered / to watch on hardware:** no occlusion queries, Bink video or
 GX2 display lists exist in the engine path today (checked: no `GX2Query*`,
 no video service), so none is audited; anything added later that hands the
-GPU CPU memory needs a guard or `PipeFree`. Mode 1 is verified only under
-Cemu, which models neither the cache non-coherence nor the GPU running
-asynchronously the way Latte does, so a clean Cemu run proves little.
+GPU CPU memory needs a guard or `PipeFree`. Cemu models neither the cache
+non-coherence nor the GPU running asynchronously the way Latte does; mode 1
+has since run every hardware session as the default without a fault traced
+to it.
 
 ---
 
@@ -1748,7 +1636,7 @@ thread, core 1 (`platform/wiiu/platform_wiiu.cpp`). So:
   priorities can livelock in `CThreadFastMutex`'s yield spin - checks its
   core, and registers it with the debug kit. Logged once:
   `HL2U: matqueue: MatQueue thread 0x... on core 1 (main thread's core 1), priority 16 -> 16 (main thread 16)`.
-- `Present` (and with it `gx2_frame.cpp`'s timing, the pipelining of Â§12, the
+- `Present` (and with it `gx2_frame.cpp`'s timing, the pipelining of §12, the
   DRC blit and the debug kit's screenshots) runs on the MatQueue thread in
   mode 2. `gx2_frame.cpp`'s log window, overlay average and deferred-free
   queue are shared with the main thread's readers and guarded by one mutex.
@@ -1847,9 +1735,12 @@ warnings/errors as mode 0, 60 fps where mode 0 has it. A cmdscript run under
 toggles (also rapid ones, with the pipeline on). **Cemu's threading is
 loose** - every PPC core is a host thread, with no model of Espresso's
 cache or of the cost of two threads sharing core 1 - so none of this shows
-the queued path is right, or faster, on the console. Hardware runs still
-needed: the bench with `qms`, HOME in and out with `qms`, and a long session
-watching the matqueue peak line.
+the queued path is right, or faster, on the console. **On the console
+(2026-12-10/11):** `qms` runs the tour with no owner-check violation, and is
+no faster than mode 0 - the two threads take turns on core 1. Moving the
+main thread elsewhere was tried twice (below and §16); neither paid off, so
+`qms` stays opt-in. Not tested on the console: HOME in and out with `qms`,
+and a long session watching the matqueue peak line.
 
 ### Moving the main thread off core 1 (`coremove`, `hl2u_qms_main_core`, 2026-12-11) - withdrawn
 
@@ -1940,8 +1831,8 @@ The per-stage shader filter rarely fires (consecutive programs seldom share a
 stage); the register and vertex-buffer filters remove 40-65% of those calls.
 Items 1-5 do not change any GX2 call count; their saving is CPU work per
 constant/matrix/texture commit, which Cemu cannot measure (its CPU ms are the
-host's). The hardware A/B is `hl2u_state_filter 0` vs `1` in one session,
-and the `build_hw` image (docs/BUILD.md) for absolute numbers.
+host's). On the console (`build_hw`, 2026-12-10) `hl2u_state_filter 0` vs
+`1` showed no measurable CPU difference; the filter stays on.
 
 ### How it was checked (Cemu 2.6 only)
 
