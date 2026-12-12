@@ -166,6 +166,12 @@ static CUtlVector<SurfaceHandle_t>	s_DecalSurfaces[ MAX_MAT_SORT_GROUPS + 1 ];
 static ConVar r_drawdecals( "r_drawdecals", "1", FCVAR_CHEAT, "Render decals." );
 static ConVar r_drawbatchdecals( "r_drawbatchdecals", "1", 0, "Render decals batched." );
 
+#if defined( __WIIU__ )
+static void HL2U_DecalStaticDestroyAll();			// HL2U: hl2u_decal_static (before R_DrawDecalsAll)
+static void HL2U_DecalStaticNoteJoin( decal_t *pDecal );
+#endif
+
+
 #ifndef SWDS
 static void R_DecalCreate( decalinfo_t* pDecalInfo, SurfaceHandle_t surfID, float x, float y, bool bForceForDisplacement );
 static bool R_DecalUnProject( decal_t *pdecal, decallist_t *entry);
@@ -617,6 +623,10 @@ void R_DecalTerm( worldbrushdata_t *pBrushData, bool term_permanent_decals )
 			Assert( MSurf_DecalPointer( surfID ) == NULL );
 		}
 	}
+#if defined( __WIIU__ )
+	if ( term_permanent_decals )
+		HL2U_DecalStaticDestroyAll();	// HL2U: hl2u_decal_static - every decal is gone
+#endif
 }
 
 void R_DecalTermAll()
@@ -1531,6 +1541,9 @@ int									g_nDispDecalSortCheckCount;
 //-----------------------------------------------------------------------------
 void R_DecalSortInit( void )
 {
+#if defined( __WIIU__ )
+	HL2U_DecalStaticDestroyAll();	// HL2U: the buckets are rebuilt below
+#endif
 	g_aDecalFormats.Purge();
 
 	g_aDecalSortTrees.Purge();
@@ -1658,6 +1671,9 @@ static void R_DecalMaterialSort( decal_t *pDecal, SurfaceHandle_t surfID )
 		pDecal->m_iSortTree = iSortTree;
 		pDecal->m_iSortMaterial = g_aDecalSortTrees[iSortTree].m_pTrees[iTreeType]->Element( iSort ).m_iBucket;
 	}
+#if defined( __WIIU__ )
+	HL2U_DecalStaticNoteJoin( pDecal );	// HL2U: hl2u_decal_static
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -1700,6 +1716,9 @@ static void R_DecalCreate( decalinfo_t* decalinfo, SurfaceHandle_t surfID, float
 	}
 
 	pdecal = R_DecalAlloc( decalinfo->m_Flags );
+#if defined( __WIIU__ )
+	pdecal->m_nHL2UStaticId = 0;	// HL2U: hl2u_decal_static - a reused decal_t holds nothing
+#endif
 	
 	pdecal->flags = decalinfo->m_Flags;
 	pdecal->color = decalinfo->m_Color;
@@ -2614,6 +2633,391 @@ void R_DrawDecalsAll_Gathered( IMatRenderContext *pRenderContext, decal_t **ppDe
 }
 
 
+#if defined( __WIIU__ )
+//-----------------------------------------------------------------------------
+// HL2U (perf): hl2u_decal_static. R_DrawDecalsAll writes every visible world
+// decal's vertices into a dynamic mesh at every call (8-23 calls a frame;
+// 0.9-1.4 ms of main thread on the console, docs/HARDWARE_TEST.md 10.2
+// candidate 3). Here each sort bucket (vertex format, tree type, material +
+// lightmap page) gets one static vertex mesh holding the vertices of its
+// decals, written exactly as R_DrawDecalsAll writes them; a bucket is then
+// drawn as dynamic indices over it - the way gl_rsurf draws the world over
+// g_WorldStaticMeshes and Overlay.cpp's hl2u_overlay_static draws overlays.
+//
+// Same decals, same order, same material, proxy and lightmap binds, same
+// vertex values: the bucket takes the static path only if every visible decal
+// in it is in the mesh and R_DrawDecalsAll would write it exactly as stored -
+// its per-call state (the lightmap offset only on the first decal of a
+// surface, the normal and tangents of the last surface seen) is followed decal
+// by decal, and is left as Valve's loop would leave it. Anything else takes
+// Valve's path for that bucket: fading (FDECAL_DYNAMIC) and distance-scaled
+// decals, brush-model fades (flFade != 1), wireframe, a decal added since the
+// build. Pending dynamic batches are drawn before a static bucket, so the
+// draw order stays Valve's.
+//
+// Decals added at run time (bullet holes, blood) join their bucket; it is
+// rebuilt once it has not changed for hl2u_decal_static_settle frames (at
+// most one build a frame), and draws Valve's way until then. Removed decals
+// are simply no longer in the sort lists (their vertices stay unused until
+// the next build); a decal_t reused for a new decal starts with no slot.
+// Everything is dropped at R_DecalSortInit (map load, ReSortMaterials) and
+// when all decals go (R_DecalTerm).
+//-----------------------------------------------------------------------------
+static ConVar hl2u_decal_static( "hl2u_decal_static", "1", 0,
+	"1 = draw world decals from per-bucket static vertex meshes (same picture); 0 = rebuild their vertices every draw (Valve)" );
+static ConVar hl2u_decal_static_settle( "hl2u_decal_static_settle", "30", 0,
+	"Frames a decal bucket must stay unchanged (no decal added) before its static mesh is rebuilt" );
+static ConVar hl2u_decal_static_log( "hl2u_decal_static_log", "0", 0,
+	"1 = log 'HL2U: decals:' every 2 s: decals drawn static/dynamic, buckets, builds" );
+
+struct HL2UDecalStatic_t
+{
+	IMesh	*m_pMesh;			// NULL = none
+	int		m_nMeshId;			// stamped into the decals it holds
+	int		m_nChange;			// bumped when a decal joins the bucket
+	int		m_nBuiltChange;		// m_nChange at the build
+	int		m_nChangeFrame;		// r_framecount of the last join
+	int		m_nVerts;
+};
+
+struct HL2UDecalStaticTree_t
+{
+	CUtlVector<HL2UDecalStatic_t> m_aBuckets[DECALSORT_TYPE_COUNT];
+};
+
+static CUtlVector<HL2UDecalStaticTree_t> s_HL2UDecalStatic;
+static int s_nHL2UDecalMeshId = 0;
+static int s_nHL2UDecalBuildFrame = -1;
+static int s_nHL2UDecalMeshVerts = 0;	// in all meshes
+
+// hl2u_decal_static_log
+static int s_nHL2UDecStatDecals = 0, s_nHL2UDecDynDecals = 0, s_nHL2UDecStatBuckets = 0, s_nHL2UDecDynBuckets = 0;
+static int s_nHL2UDecBuilds = 0, s_nHL2UDecCalls = 0, s_nHL2UDecFrames = 0, s_nHL2UDecLastFrame = -1;
+static float s_flHL2UDecLastLog = 0.0f;
+
+static int HL2U_DecalTreeType( const decal_t *pDecal )
+{
+	// As DecalSurfaceAdd.
+	if ( pDecal->material->GetPropertyFlag( MATERIAL_PROPERTY_NEEDS_LIGHTMAP ) )
+		return ( pDecal->flags & FDECAL_PERMANENT ) ? PERMANENT_LIGHTMAP : LIGHTMAP;
+	return NONLIGHTMAP;
+}
+
+static HL2UDecalStatic_t *HL2U_DecalStaticSlot( int iSortTree, int iTreeType, int iBucket, bool bCreate )
+{
+	if ( iSortTree < 0 || iBucket < 0 || iTreeType < 0 || iTreeType >= DECALSORT_TYPE_COUNT )
+		return NULL;
+	if ( iSortTree >= s_HL2UDecalStatic.Count() )
+	{
+		if ( !bCreate )
+			return NULL;
+		s_HL2UDecalStatic.EnsureCount( iSortTree + 1 );
+	}
+	CUtlVector<HL2UDecalStatic_t> &aBuckets = s_HL2UDecalStatic[iSortTree].m_aBuckets[iTreeType];
+	if ( iBucket >= aBuckets.Count() )
+	{
+		if ( !bCreate )
+			return NULL;
+		const int nOld = aBuckets.Count();
+		aBuckets.EnsureCount( iBucket + 1 );
+		memset( &aBuckets[nOld], 0, ( iBucket + 1 - nOld ) * sizeof( HL2UDecalStatic_t ) );
+	}
+	return &aBuckets[iBucket];
+}
+
+static void HL2U_DecalStaticDestroyAll()
+{
+	for ( int iTree = 0; iTree < s_HL2UDecalStatic.Count(); ++iTree )
+	{
+		for ( int iType = 0; iType < DECALSORT_TYPE_COUNT; ++iType )
+		{
+			CUtlVector<HL2UDecalStatic_t> &aBuckets = s_HL2UDecalStatic[iTree].m_aBuckets[iType];
+			for ( int i = 0; i < aBuckets.Count(); ++i )
+			{
+				if ( aBuckets[i].m_pMesh )
+				{
+					// Only touches the material system when there is a mesh.
+					CMatRenderContextPtr pRenderContext( materials );
+					pRenderContext->DestroyStaticMesh( aBuckets[i].m_pMesh );
+					aBuckets[i].m_pMesh = NULL;
+				}
+			}
+		}
+	}
+	s_HL2UDecalStatic.Purge();
+	s_nHL2UDecalMeshVerts = 0;
+}
+
+static void HL2U_DecalStaticNoteJoin( decal_t *pDecal )
+{
+	pDecal->m_nHL2UStaticId = 0;
+	if ( !pDecal->material )
+		return;
+	HL2UDecalStatic_t *pStatic = HL2U_DecalStaticSlot( pDecal->m_iSortTree, HL2U_DecalTreeType( pDecal ), pDecal->m_iSortMaterial, true );
+	if ( pStatic )
+	{
+		pStatic->m_nChange++;
+		pStatic->m_nChangeFrame = r_framecount;
+	}
+}
+
+// R_DecalSetupVerts for a decal that is not distance-scaled, without storing
+// into the vertex cache (a build reads decals that are not on screen; storing
+// them would push out the ones that are).
+static CDecalVert *HL2U_DecalVertsNoStore( decalcontext_t &context, decal_t *pDecal )
+{
+	CDecalVert *v = g_DecalVertCache.GetCachedVerts( pDecal );
+	if ( !v )
+	{
+		context.InitSurface( pDecal->surfID );
+		v = R_DecalVertsClip( NULL, pDecal, pDecal->surfID, pDecal->material );
+		if ( !pDecal->clippedVertCount )
+			return NULL;
+		R_DecalVertsLight( v, context, pDecal->surfID, pDecal->clippedVertCount );
+	}
+	return v;
+}
+
+static void HL2U_DecalStaticBuild( HL2UDecalStatic_t &s, int iSortTree, int iTreeType, int iBucket, IMaterial *pMaterial,
+	VertexFormat_t vertexFormat, IMatRenderContext *pRenderContext, const Vector &vModelOrg )
+{
+	if ( s.m_pMesh )
+	{
+		pRenderContext->DestroyStaticMesh( s.m_pMesh );
+		s.m_pMesh = NULL;
+		s_nHL2UDecalMeshVerts -= s.m_nVerts;
+	}
+	s.m_nBuiltChange = s.m_nChange;
+	s.m_nMeshId = ++s_nHL2UDecalMeshId;
+	s.m_nVerts = 0;
+	++s_nHL2UDecBuilds;
+
+	static CUtlVector<decal_t *> s_List;
+	static CUtlVector<CDecalVert> s_Verts;
+	s_List.RemoveAll();
+	s_Verts.RemoveAll();
+	decalcontext_t context( pRenderContext, vModelOrg );
+	const int nPool = s_aDecalPool.Count();
+	for ( int i = 0; i < nPool; ++i )
+	{
+		decal_t *pDecal = s_aDecalPool[i];
+		if ( !pDecal || !IS_SURF_VALID( pDecal->surfID ) || !pDecal->material )
+			continue;
+		if ( pDecal->m_iSortTree != iSortTree || pDecal->m_iSortMaterial != iBucket || HL2U_DecalTreeType( pDecal ) != iTreeType )
+			continue;
+		if ( pDecal->flags & ( FDECAL_DYNAMIC | FDECAL_DISTANCESCALE ) )
+			continue;
+		CDecalVert *pVerts = HL2U_DecalVertsNoStore( context, pDecal );
+		const int nCount = pDecal->clippedVertCount;
+		if ( !pVerts || nCount < 3 )
+			continue;
+		if ( s_Verts.Count() + nCount > 65535 )
+			break;	// 16-bit indices; the rest draw Valve's way
+		pDecal->m_nHL2UStaticVert = (unsigned short)s_Verts.Count();
+		pDecal->m_nHL2UStaticCount = (unsigned short)nCount;
+		s_Verts.AddMultipleToTail( nCount, pVerts );
+		s_List.AddToTail( pDecal );
+	}
+	if ( !s_Verts.Count() )
+		return;
+
+	IMesh *pMesh = pRenderContext->CreateStaticMesh( vertexFormat, TEXTURE_GROUP_STATIC_VERTEX_BUFFER_WORLD, pMaterial );
+	if ( !pMesh )
+		return;
+
+	// As R_DrawDecalsAll writes them (flFade 1, no fading: those never get here).
+	CMeshBuilder meshBuilder;
+	meshBuilder.Begin( pMesh, MATERIAL_TRIANGLES, s_Verts.Count(), 0 );
+	Vector vecNormal( 0.0f, 0.0f, 1.0f ), vecTangentS( 1.0f, 0.0f, 0.0f ), vecTangentT( 0.0f, 1.0f, 0.0f );
+	for ( int i = 0; i < s_List.Count(); ++i )
+	{
+		decal_t *pDecal = s_List[i];
+		const float flOffset = pDecal->lightmapOffset;
+		if ( vertexFormat & ( VERTEX_NORMAL | VERTEX_TANGENT_SPACE ) )
+		{
+			vecNormal = MSurf_Plane( pDecal->surfID ).normal;
+			if ( vertexFormat & VERTEX_TANGENT_SPACE )
+			{
+				Vector tVect;
+				bool bNegate = TangentSpaceSurfaceSetup( pDecal->surfID, tVect );
+				TangentSpaceComputeBasis( vecTangentS, vecTangentT, vecNormal, tVect, bNegate );
+			}
+		}
+		byte color[4] = { pDecal->color.r, pDecal->color.g, pDecal->color.b, pDecal->color.a };
+		const CDecalVert *pVerts = &s_Verts[pDecal->m_nHL2UStaticVert];
+		for ( int iVert = 0; iVert < pDecal->m_nHL2UStaticCount; ++iVert, ++pVerts )
+		{
+			meshBuilder.Position3fv( pVerts->m_vPos.Base() );
+			if ( vertexFormat & VERTEX_NORMAL )
+			{
+				meshBuilder.Normal3fv( vecNormal.Base() );
+			}
+			meshBuilder.Color4ubv( color );
+			meshBuilder.TexCoord2f( 0, pVerts->m_ctCoords.x, pVerts->m_ctCoords.y );
+			meshBuilder.TexCoord2f( 1, pVerts->m_cLMCoords.x, pVerts->m_cLMCoords.y );
+			meshBuilder.TexCoord1f( 2, flOffset );
+			if ( vertexFormat & VERTEX_TANGENT_SPACE )
+			{
+				meshBuilder.TangentS3fv( vecTangentS.Base() );
+				meshBuilder.TangentT3fv( vecTangentT.Base() );
+			}
+			meshBuilder.AdvanceVertexF<VTX_HAVEALL, 3>();
+		}
+	}
+	meshBuilder.End();
+
+	s.m_pMesh = pMesh;
+	s.m_nVerts = s_Verts.Count();
+	s_nHL2UDecalMeshVerts += s.m_nVerts;
+	for ( int i = 0; i < s_List.Count(); ++i )
+	{
+		s_List[i]->m_nHL2UStaticId = s.m_nMeshId;
+	}
+}
+
+// One bucket's visible decals (the sort list from iHead) from its static mesh.
+// False (nothing drawn, nothing changed) if any of them is not there exactly
+// as R_DrawDecalsAll would write it now. The state arguments are
+// R_DrawDecalsAll's; they are left as its loop would leave them.
+static bool HL2U_DecalStaticDrawBucket( IMatRenderContext *pRenderContext, const HL2UDecalStatic_t &s, intp iHead, decal_t *pDecalHead,
+	VertexFormat_t vertexFormat, int nMaxIndices, SurfaceHandle_t &lastSurf, SurfaceHandle_t &normalSurf, SurfaceHandle_t &tangentSurf,
+	Vector &vecNormal, Vector &vecTangentS, Vector &vecTangentT, bool &bMeshInit, CMeshBuilder &dynBuilder, DecalMeshList_t &meshList )
+{
+	const bool bNormalOrTangent = ( vertexFormat & ( VERTEX_NORMAL | VERTEX_TANGENT_SPACE ) ) != 0;
+	const bool bNormal = ( vertexFormat & VERTEX_NORMAL ) != 0;
+	const bool bTangent = ( vertexFormat & VERTEX_TANGENT_SPACE ) != 0;
+	const bool bTexCoord2 = TexCoordSize( 2, vertexFormat ) > 0;
+
+	SurfaceHandle_t eLast = lastSurf, eNormal = normalSurf, eTangent = tangentSurf;
+	int nIndices = 0, nDecals = 0;
+	for ( intp iElement = iHead; iElement != g_aDecalSortPool.InvalidIndex(); iElement = g_aDecalSortPool.Next( iElement ) )
+	{
+		decal_t *pDecal = g_aDecalSortPool.Element( iElement );
+		if ( !pDecal || !pDecal->surfID )
+			continue;
+		// In this mesh (so not fading, not distance-scaled), same vertex count.
+		if ( pDecal->m_nHL2UStaticId != s.m_nMeshId || pDecal->m_nHL2UStaticCount != pDecal->clippedVertCount )
+			return false;
+		float flOffset = 0;
+		if ( pDecal->surfID != eLast )
+		{
+			eLast = pDecal->surfID;
+			flOffset = pDecal->lightmapOffset;
+			if ( bNormalOrTangent )
+			{
+				eNormal = eLast;
+				if ( bTangent )
+					eTangent = eLast;
+			}
+		}
+		if ( bTexCoord2 && flOffset != pDecal->lightmapOffset )
+			return false;
+		if ( bNormal && eNormal != pDecal->surfID )
+			return false;
+		if ( bTangent && eTangent != pDecal->surfID )
+			return false;
+		nIndices += 3 * ( pDecal->clippedVertCount - 2 );
+		++nDecals;
+	}
+	if ( !nDecals )
+		return false;
+
+	// Draw what Valve's loop has gathered so far first: same draw order.
+	if ( !bMeshInit )
+	{
+		dynBuilder.End();
+		R_DrawDecalMeshList( meshList );
+		bMeshInit = true;
+	}
+
+	// The state Valve's loop would have after these decals.
+	if ( eNormal != normalSurf )
+	{
+		vecNormal = MSurf_Plane( eNormal ).normal;
+		normalSurf = eNormal;
+	}
+	if ( eTangent != tangentSurf )
+	{
+		Vector tVect;
+		bool bNegate = TangentSpaceSurfaceSetup( eTangent, tVect );
+		TangentSpaceComputeBasis( vecTangentS, vecTangentT, MSurf_Plane( eTangent ).normal, tVect, bNegate );
+		tangentSurf = eTangent;
+	}
+	lastSurf = eLast;
+
+	// As R_DrawDecalMeshList draws one batch.
+	if ( g_pMaterialSystemConfig->nFullbright == 1 )
+	{
+		pRenderContext->BindLightmapPage( MATERIAL_SYSTEM_LIGHTMAP_PAGE_WHITE );
+	}
+	else
+	{
+		pRenderContext->BindLightmapPage( materialSortInfoArray[MSurf_MaterialSortID( pDecalHead->surfID )].lightmapPageID );
+	}
+	pRenderContext->Bind( pDecalHead->material, pDecalHead->userdata );
+
+	IMesh *pMesh = pRenderContext->GetDynamicMesh( false, s.m_pMesh );
+	CMeshBuilder meshBuilder;
+	int nLeft = nIndices;
+	int nChunk = MIN( nLeft, nMaxIndices );
+	int nCurr = 0;
+	meshBuilder.Begin( pMesh, MATERIAL_TRIANGLES, 0, nChunk );
+	for ( intp iElement = iHead; iElement != g_aDecalSortPool.InvalidIndex(); iElement = g_aDecalSortPool.Next( iElement ) )
+	{
+		decal_t *pDecal = g_aDecalSortPool.Element( iElement );
+		if ( !pDecal || !pDecal->surfID )
+			continue;
+		const int nCount = pDecal->m_nHL2UStaticCount;
+		const int nIndexCount = 3 * ( nCount - 2 );
+		if ( nCurr + nIndexCount > nChunk )
+		{
+			meshBuilder.End();
+			pMesh->Draw();
+			nLeft -= nCurr;
+			nCurr = 0;
+			nChunk = MIN( nLeft, nMaxIndices );
+			meshBuilder.Begin( pMesh, MATERIAL_TRIANGLES, 0, nChunk );
+		}
+		// The fan FastPolygon writes, from the decal's first vertex.
+		const int nBase = pDecal->m_nHL2UStaticVert;
+		for ( int v = 0; v < nCount - 2; ++v )
+		{
+			meshBuilder.FastIndex( nBase );
+			meshBuilder.FastIndex( nBase + v + 1 );
+			meshBuilder.FastIndex( nBase + v + 2 );
+		}
+		nCurr += nIndexCount;
+	}
+	meshBuilder.End();
+	pMesh->Draw();
+	s_nHL2UDecStatDecals += nDecals;
+	return true;
+}
+
+static void HL2U_DecalStaticLog()
+{
+	if ( r_framecount != s_nHL2UDecLastFrame )
+	{
+		s_nHL2UDecLastFrame = r_framecount;
+		++s_nHL2UDecFrames;
+	}
+	++s_nHL2UDecCalls;
+	const float flNow = Plat_FloatTime();
+	if ( flNow - s_flHL2UDecLastLog < 2.0f )
+		return;
+	if ( hl2u_decal_static_log.GetBool() && s_nHL2UDecFrames > 0 )
+	{
+		const float f = 1.0f / s_nHL2UDecFrames;
+		Msg( "HL2U: decals: per frame calls %.1f | decals static %.1f dynamic %.1f | buckets static %.1f dynamic %.1f | builds %d in %d frames | mesh verts %d | static %d\n",
+			s_nHL2UDecCalls * f, s_nHL2UDecStatDecals * f, s_nHL2UDecDynDecals * f, s_nHL2UDecStatBuckets * f, s_nHL2UDecDynBuckets * f,
+			s_nHL2UDecBuilds, s_nHL2UDecFrames, s_nHL2UDecalMeshVerts, hl2u_decal_static.GetInt() );
+	}
+	s_flHL2UDecLastLog = flNow;
+	s_nHL2UDecStatDecals = s_nHL2UDecDynDecals = s_nHL2UDecStatBuckets = s_nHL2UDecDynBuckets = 0;
+	s_nHL2UDecBuilds = s_nHL2UDecCalls = s_nHL2UDecFrames = 0;
+}
+#endif
+
 void R_DrawDecalsAll( IMatRenderContext *pRenderContext, int iGroup, int iTreeType, const Vector &vModelOrg, int nCheckCount, float flFade )
 {
 	DecalMeshList_t		meshList;
@@ -2631,6 +3035,15 @@ void R_DrawDecalsAll( IMatRenderContext *pRenderContext, int iGroup, int iTreeTy
 
 	bool bWireframe = ShouldDrawInWireFrameMode() || (r_drawdecals.GetInt() == 2);
 	float localClientTime = cl.GetTime();
+
+#if defined( __WIIU__ )
+	// HL2U (perf): hl2u_decal_static. normalSurf/tangentSurf: the surface
+	// whose normal/tangents vecNormal/vecTangentS,T hold (NULL = the initial
+	// values), kept beside Valve's loop.
+	const bool bHL2UStatic = hl2u_decal_static.GetBool() && !bWireframe && flFade == 1.0f;
+	SurfaceHandle_t hl2uNormalSurf = NULL, hl2uTangentSurf = NULL;
+	HL2U_DecalStaticLog();
+#endif
 
 	int nSortTreeCount = g_aDecalSortTrees.Count();
 
@@ -2660,6 +3073,32 @@ void R_DrawDecalsAll( IMatRenderContext *pRenderContext, int iGroup, int iTreeTy
 			VertexFormat_t vertexFormat = GetUncompressedFormat( pDecalHead->material );
 			if ( vertexFormat == 0 )
 				continue;
+
+#if defined( __WIIU__ )
+			// HL2U (perf): this bucket from its static mesh, if it can be.
+			if ( bHL2UStatic )
+			{
+				HL2UDecalStatic_t *pStatic = HL2U_DecalStaticSlot( iSortTree, iTreeType, iBucket, false );
+				if ( pStatic )
+				{
+					if ( ( !pStatic->m_pMesh || pStatic->m_nBuiltChange != pStatic->m_nChange ) &&
+						 r_framecount - pStatic->m_nChangeFrame >= hl2u_decal_static_settle.GetInt() &&
+						 s_nHL2UDecalBuildFrame != r_framecount )
+					{
+						s_nHL2UDecalBuildFrame = r_framecount;
+						HL2U_DecalStaticBuild( *pStatic, iSortTree, iTreeType, iBucket, pDecalHead->material, vertexFormat, pRenderContext, vModelOrg );
+					}
+					if ( pStatic->m_pMesh &&
+						 HL2U_DecalStaticDrawBucket( pRenderContext, *pStatic, iHead, pDecalHead, vertexFormat, nDecalSortMaxIndices,
+							lastSurf, hl2uNormalSurf, hl2uTangentSurf, vecNormal, vecTangentS, vecTangentT, bMeshInit, meshBuilder, meshList ) )
+					{
+						++s_nHL2UDecStatBuckets;
+						continue;
+					}
+				}
+				++s_nHL2UDecDynBuckets;
+			}
+#endif
 
 			// New bucket = new batch.
 			DecalBatchList_t *pBatch = NULL;
@@ -2695,11 +3134,17 @@ void R_DrawDecalsAll( IMatRenderContext *pRenderContext, int iGroup, int iTreeTy
 					if ( vertexFormat & ( VERTEX_NORMAL | VERTEX_TANGENT_SPACE ) )
 					{
 						vecNormal = MSurf_Plane( pDecal->surfID ).normal;
+#if defined( __WIIU__ )
+						hl2uNormalSurf = pDecal->surfID;	// HL2U: hl2u_decal_static
+#endif
 						if ( vertexFormat & VERTEX_TANGENT_SPACE )
 						{
 							Vector tVect;
 							bool bNegate = TangentSpaceSurfaceSetup( pDecal->surfID, tVect );
 							TangentSpaceComputeBasis( vecTangentS, vecTangentT, vecNormal, tVect, bNegate );
+#if defined( __WIIU__ )
+							hl2uTangentSurf = pDecal->surfID;	// HL2U: hl2u_decal_static
+#endif
 						}
 					}
 				}
@@ -2707,6 +3152,9 @@ void R_DrawDecalsAll( IMatRenderContext *pRenderContext, int iGroup, int iTreeTy
 				if ( !pVerts )
 					continue;
 				nCount = pDecal->clippedVertCount;
+#if defined( __WIIU__ )
+				++s_nHL2UDecDynDecals;	// HL2U: hl2u_decal_static_log
+#endif
 				
 				// Overflow - new mesh, batch.
 				if ( ( ( nVertCount + nCount ) > nDecalSortMaxVerts ) || ( nIndexCount + ( nCount - 2 ) > nDecalSortMaxIndices ) )

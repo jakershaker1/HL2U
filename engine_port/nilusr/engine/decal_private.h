@@ -55,6 +55,14 @@ struct decal_t
 
 	int			m_iSortTree;			// MaterialSort tree id
 	int			m_iSortMaterial;		// MaterialSort id.
+
+#if defined( __WIIU__ )
+	// HL2U (perf): hl2u_decal_static (r_decal.cpp) - which bucket static mesh
+	// holds this decal's vertices (0 = none), where, and how many.
+	int				m_nHL2UStaticId;
+	unsigned short	m_nHL2UStaticVert;
+	unsigned short	m_nHL2UStaticCount;
+#endif
 };
 
 
