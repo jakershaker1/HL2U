@@ -5,6 +5,10 @@ anywhere. It is also the reference for the workaround this port builds with
 (`-fno-gcse -fno-cse-follow-jumps`, root `CMakeLists.txt`) and for
 `tools/cemu_cr_audit.py`.
 
+The workaround is for Cemu only: the console runs the same code correctly,
+and the hardware profile (`-DHL2U_HW_RELEASE=ON`) builds without it
+(`HL2U_CEMU_WORKAROUNDS OFF`; docs/BUILD.md).
+
 ## Summary
 
 In Cemu's PowerPC recompiler, a condition-register field that is set by a
