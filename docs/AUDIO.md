@@ -34,12 +34,17 @@ under `__WIIU__`, falling back to the null device if AX will not start.
   AX rate and frame size are read once, in `Init`. Pause stops the count.
   Drift against the DSP is the rounding of AX's fixed-point ratio: about a
   tenth of a sample per second.
-- **Cost.** `PaintBegin` to `PaintEnd`, the whole mixer on the main thread:
-  200 to 300 us a frame in the scripted walk, with bursts to 5 ms when a dozen
-  ADPCM or streamed channels are mixing. Cemu's title bar stayed at 52 to 60 fps.
+- **Cost.** `PaintBegin` to `PaintEnd`: 200 to 300 us a paint under Cemu in
+  the scripted walk, with bursts to 5 ms when a dozen ADPCM or streamed
+  channels are mixing. On the console the paint runs on the mixer thread
+  (below), 0.15-0.84 ms per main-thread frame; the main thread keeps only the
+  spatialisation (0.3-0.8 ms) and waits 0.00-0.03 ms for the mixer's lock
+  (docs/HARDWARE_TEST.md 10.2).
 - **Census.** One line five seconds after start, then every thirty:
   `HL2U: snd: 300 paints, 224772 pairs submitted (5096.9 ms of audio), mixer 229 us/frame, ...`
   Paints running at 1.00 times real time is the check that the clock is right.
+  The stats are timed with the 64-bit `OSGetSystemTime` (the 32-bit system
+  tick wraps every ~138 s and once printed a mixer time of 2^64; e09f37be).
 
 ### Debug tap
 
@@ -153,5 +158,7 @@ A 150 s capture of the device's ring, analysed on the host:
   control maximum of 0.070), so this is the log's evidence more than the
   capture's.
 
-Not verified: real hardware (in particular that the frame-counted clock holds
-against the DSP over hours); how it sounds to a person.
+On the console the engine path has run with sound in every hardware session
+(docs/HARDWARE_TEST.md); `tools/tv_viewer.py` shows the TV's audio levels
+from the capture card. Not measured: that the frame-counted clock holds
+against the DSP over hours.

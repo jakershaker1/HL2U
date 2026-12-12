@@ -1,14 +1,27 @@
 # Physics: vphysics over IVP, running on Espresso
 
-> **Status (2026-10-14).** This file records the *smoke test*: the port's own
+> **Status (2026-12-12).** This file records the *smoke test*: the port's own
 > harness (`src/physics/phys_smoke.cpp`, default path, switched on by `physics`
 > words in `hl2u_map.txt`) that first made vphysics execute on this target. On the
-> **engine path** vphysics now runs for real inside Valve's server code and the
-> smoke test is not involved: the player's physics shadows are created at the
-> spawn (ENGINE_BRINGUP §9.15), the turnstile (`func_physbox` on a `phys_hinge`)
-> turns and luggage props are physical (§9.21). The byte-order fixes in §2 apply to both. Sections 4-6
-> are the smoke test's measurements and are unchanged; the "not verified" list in
-> §6 is annotated where the engine path has since covered an item.
+> **engine path** vphysics runs for real inside Valve's server and client code,
+> on Cemu and on the console, and the smoke test is not involved. The byte-order
+> fixes in §2 apply to both. Later engine-path fixes, not covered below:
+>
+> - **Ragdolls** spun at thousands of degrees a second and flew apart until the
+>   build used `-fno-strict-aliasing`, as upstream does: IVP and Havana pun
+>   types everywhere (2113b813; root `CMakeLists.txt`).
+> - **Legacy `.phy` headers**: `ByteswapPHY` read `legacysurfaceheader_t::
+>   byte_size` through a bitfield laid out for the 360, so on big-endian GCC
+>   it got the wrong bits and the header walk ran off the file. Usually the
+>   prop silently lost its collision; sometimes `VCollideLoad` threw
+>   `bad_alloc`, which froze the whole console (d2_prison_06). Fixed and
+>   bounds-checked in 1183beb7.
+> - **`host_thread_mode`**: client and server physics run concurrently; the
+>   shared box-collide cache takes a mutex (RENDERER.md §17).
+>
+> Sections 4-6 are the smoke test's measurements and are unchanged; the "not
+> verified" list in §6 is annotated where the engine path has since covered an
+> item.
 
 Valve's physics had never executed on this target (ENGINE_BRINGUP.md §6:
 "vphysics actually running"). This is the record of the first time it did:
@@ -18,8 +31,7 @@ found at runtime, and what the simulation measured once it ran.
 Everything here ran under Cemu (instance B), on `d1_trainstation_01`, with
 the image built from a scratch copy of the tree plus the changes below: runs
 1-8 on `52ad458`/`a4e5de3`, and a confirmation run (run 9) on `aadb466` that
-reproduced run 3's verdicts to the hundredth of a unit. Nothing has run on
-hardware.
+reproduced run 3's verdicts to the hundredth of a unit.
 
 ## 1. The smoke test
 
@@ -83,7 +95,7 @@ floor by more than 2 units, never exceeded 2000 units/s, and is still.
 ## 2. Byte order: what was wrong, and how it was found
 
 The PC content is little-endian and the port reads it directly. Host-side,
-`r13p_scratch/phys_host.py` parsed d1's `LUMP_PHYSCOLLIDE` and three `.phy`
+a throwaway script (not committed) parsed d1's `LUMP_PHYSCOLLIDE` and three `.phy`
 files both ways: read little-endian, the first solid's `vphysicsID` is
 `VPHY` and `version` 0x0100; read big-endian they are `0x56504859` / 0x0001
 and every size is nonsense. So the data is little-endian, as expected, and
@@ -244,12 +256,6 @@ that started from a fresh environment (A at -11.57/-11.57/-11.58 in runs 3, 5
 and 8). Run 8 (`physicsall`) ran 102 cycles, 35,700 ticks, about 22 minutes:
 every cycle 4 PASS, 0 FAIL, no crash.
 
-**Screenshots** (run 5, `physslow 6`), in `C:\Users\jscha\r13p_scratch\shots`:
-`run5_fall_sheet.png` is twelve frames of one drop (A and C falling, D
-tumbling, B arriving and landing on A); `run5_seq_00.png` is the scene at rest,
-B on A, C to the right, D to the left; `run9_rest_00.png` is the same scene
-on `aadb466`, with Valve's model lighting. Not committed.
-
 ### `physicsall` (run 8)
 
 296 static props became static objects (2 have no `.phy`), 174 `prop_physics`
@@ -289,9 +295,11 @@ bodies, in both the scenario and `physicsall`.
 
 ## 6. Not verified
 
-- **Real hardware.** Everything above is Cemu.
-- **Constraints, ragdolls** (multi-solid `.phy`: only solid 0 of a model is
-  created here), **vehicles, shadow controllers** (the player's physics
+- **Real hardware**, for the smoke test itself (everything above is Cemu).
+  The engine path's physics runs on the console.
+- **Constraints, ragdolls** in the smoke test (multi-solid `.phy`: only solid
+  0 of a model is created here; ragdolls on the engine path work, see the
+  status note), **vehicles, shadow controllers** (the player's physics
   shadow: created on the engine path, ENGINE_BRINGUP §9.15, not examined here), **motion controllers, fluids** (the world's `fluid` blocks are
   skipped), **friction snapshots, collision events** (no handlers are set:
   vphysics' empty listener receives them), **save/restore**.
