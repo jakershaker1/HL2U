@@ -2779,8 +2779,18 @@ ITexture *CMaterialSystem::CreateProceduralTexture(
 //-----------------------------------------------------------------------------
 // Create new materials	(currently only used by the editor!)
 //-----------------------------------------------------------------------------
+#if defined( __WIIU__ )
+// HL2U: engine_port platform_wiiu.cpp - the off-main-thread watch
+// (host_thread_mode, docs/RENDERER.md 17).
+extern "C" void HL2U_NoteOffMainThread( const char *pszWhat, const char *pszName );
+#define HL2U_NOTE_OFF_MAIN( what, name ) HL2U_NoteOffMainThread( what, name )
+#else
+#define HL2U_NOTE_OFF_MAIN( what, name ) ((void)0)
+#endif
+
 IMaterial *CMaterialSystem::CreateMaterial( const char *pMaterialName, KeyValues *pVMTKeyValues )
 {
+	HL2U_NOTE_OFF_MAIN( "CreateMaterial", pMaterialName );	// HL2U
 	// For not, just create a material with no default settings
 	IMaterialInternal* pMaterial = IMaterialInternal::CreateMaterial( pMaterialName, TEXTURE_GROUP_OTHER, pVMTKeyValues );
 	pMaterial->IncrementReferenceCount();
@@ -2855,6 +2865,7 @@ IMaterial* CMaterialSystem::FindMaterial( char const *pMaterialName, const char 
 //-----------------------------------------------------------------------------
 IMaterial* CMaterialSystem::FindMaterialEx( char const* pMaterialName, const char *pTextureGroupName, int nContext, bool bComplain, const char *pComplainPrefix )
 {
+	HL2U_NOTE_OFF_MAIN( "FindMaterial", pMaterialName );	// HL2U
 	// We need lower-case symbols for this to work
 	int nLen = Q_strlen( pMaterialName ) + 1;
 	char *pFixedNameTemp = (char*)stackalloc( nLen );
@@ -2979,6 +2990,7 @@ static char const *TextureAliases[] =
 
 ITexture *CMaterialSystem::FindTexture( char const *pTextureName, const char *pTextureGroupName, bool bComplain /* = false */, int nAdditionalCreationFlags /* = 0 */ )
 {
+	HL2U_NOTE_OFF_MAIN( "FindTexture", pTextureName );	// HL2U
 	if ( m_hAsyncLoadFileCache && !TextureManager()->IsTextureLoaded( pTextureName ) )
 	{
 		bool bIsUNCName = ( pTextureName[0] == '/' && pTextureName[1] == '/' && pTextureName[2] != '/' );

@@ -55,6 +55,14 @@ void HL2U_LogWrite(const char* pszText);
 void HL2U_LogPrintf(const char* pszFormat, ...) __attribute__((format(printf, 1, 2)));
 void HL2U_LogFlush(void);
 
+// HL2U: the off-main-thread watch (platform_wiiu.cpp; docs/RENDERER.md 17,
+// host_thread_mode). HL2U_NoteOffMainThread: called by main-thread-only engine
+// entry points; off the main thread it counts the call and logs the first
+// few ("HL2U: offmain: ..."), on it it does nothing. HL2U_OffMainThreadCount:
+// the running count (the perf line's "offm").
+void HL2U_NoteOffMainThread(const char* pszWhat, const char* pszName);
+unsigned int HL2U_OffMainThreadCount(void);
+
 // HL2U: the console's own message pump and exit (platform_wiiu.cpp, "ProcUI").
 // C linkage for the same reason as the log: vendored engine files declare
 // these themselves.

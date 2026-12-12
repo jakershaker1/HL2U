@@ -3492,7 +3492,15 @@ void _Host_RunFrame (float time)
 			// set net_time once before running the server
 			NET_SetTime( Plat_FloatTime() );
 			pGameJob = new CFunctorJob( CreateFunctor( _Host_RunFrame_Server_Async, serverticks ) );
+			// HL2U: as on the 360, the server frame goes to one chosen worker
+			// (g_nServerThread, Host_Init: the worker created on core 2)
+			// instead of the shared queue, where the core-0 worker beside the
+			// sound mixer could take it. docs/RENDERER.md 17.
+#if defined( __WIIU__ )
+			if ( true )
+#else
 			if ( IsX360() )
+#endif
 			{
 				pGameJob->SetServiceThread( g_nServerThread );
 			}
@@ -3567,6 +3575,17 @@ void _Host_RunFrame (float time)
 		{
 			{
 				VPROF_BUDGET( "WaitForAsyncServer", "AsyncServer" );
+#if defined( __WIIU__ )
+				// HL2U: host_thread_mode figures for the perf log
+				// (src/engine/debug_overlay.cpp, "| htm"): the main thread's
+				// time here, and whether the worker had not even started the
+				// job (then ExecuteAndRelease runs it inline: no overlap).
+				extern float g_HL2UHtmWaitMs;
+				extern unsigned int g_nHL2UHtmFrames, g_nHL2UHtmInline;
+				const double flHL2UWait0 = Plat_FloatTime();
+				if ( pGameJob->GetStatus() == JOB_STATUS_PENDING )
+					++g_nHL2UHtmInline;
+#endif
 				if ( Host_IsSinglePlayerGame() )
 				{
 					// This should change to a YieldWait if the server starts wanting to parallel process. If
@@ -3579,8 +3598,18 @@ void _Host_RunFrame (float time)
 				{
 					pGameJob->WaitForFinishAndRelease();
 				}
+#if defined( __WIIU__ )
+				g_HL2UHtmWaitMs += (float)( ( Plat_FloatTime() - flHL2UWait0 ) * 1000.0 );
+				++g_nHL2UHtmFrames;
+#endif
 			}
 			SV_FrameExecuteThreadDeferred();
+#if defined( __WIIU__ )
+			// HL2U: console text the server frame printed on the worker
+			// (console.cpp, Con_ColorPrint) goes to the console now.
+			extern void HL2U_ConFlushDeferred();
+			HL2U_ConFlushDeferred();
+#endif
 		}
 
 		//-------------------
@@ -4146,7 +4175,10 @@ void Host_Init( bool bDedicated )
 		// Core 2 (1MB L2): Worker 0 (Render Queue, Bone Setup, Particle update).
 		// Core 0 (512KB L2): Worker 1 (Particle update, bone setup, IO/file load, OS tasks).
 		startParams.nThreads = 2;
-		startParams.nStackSize = 256*1024;
+		// HL2U: 1 MB, not the 360's 256 KB: with host_thread_mode the whole
+		// server frame (AI, vphysics, entity think) runs on a worker, and
+		// this compiler's frames are not the 360's. docs/RENDERER.md 17.
+		startParams.nStackSize = 1024*1024;
 		startParams.fDistribute = TRS_TRUE;
 		startParams.bUseAffinityTable = true;
 		startParams.iAffinityTable[0] = 1 << 2; // Core 2
@@ -4162,6 +4194,10 @@ void Host_Init( bool bDedicated )
 		{
 			ThreadSetAffinity( NULL, 1 << 1 );      // Core 1 (Main Thread)
 		}
+		// HL2U: host_thread_mode's server job goes to worker 0: core 2 (1 MB
+		// L2) in the default layout, core 0 with core2main (both workers are
+		// there then). The 360 used worker 1. docs/RENDERER.md 17.
+		g_nServerThread = 0;
 	}
 #endif
 	if ( g_pThreadPool )

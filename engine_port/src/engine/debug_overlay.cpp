@@ -326,6 +326,11 @@ CON_COMMAND( hl2u_vprof_dump, "hl2u_vprof_dump <tag>: log every VPROF site's ms/
 // "// HL2U:"), summed every frame for the perf log.
 float g_HL2UHostSegMs[7];
 unsigned int g_nHL2UHostSegFrames;
+// host_thread_mode (engine/host.cpp, WaitForAsyncServer; docs/RENDERER.md
+// 17): the main thread's wait for the server job, the frames that ran one,
+// and the jobs no worker had started by then (run inline, no overlap).
+float g_HL2UHtmWaitMs;
+unsigned int g_nHL2UHtmFrames, g_nHL2UHtmInline;
 
 static ConVar hl2u_debug_overlay( "hl2u_debug_overlay", "0", 0,
     "On-screen debug overlay on the TV: 0 = off, 1 = compact, 2 = full "
@@ -602,6 +607,8 @@ static void HL2U_PerfLog()
         wiiu::getPerfWindow( discard );
         memset( g_HL2UHostSegMs, 0, sizeof( g_HL2UHostSegMs ) );
         g_nHL2UHostSegFrames = 0;
+        g_HL2UHtmWaitMs = 0.0f;
+        g_nHL2UHtmFrames = g_nHL2UHtmInline = 0;
         return;
     }
     if ( OSTicksToMilliseconds( tNow - s_tLast ) < 2000 )
@@ -616,6 +623,24 @@ static void HL2U_PerfLog()
         flHost[i] = nHostFrames ? g_HL2UHostSegMs[i] / (float)nHostFrames : 0.0f;
     memset( g_HL2UHostSegMs, 0, sizeof( g_HL2UHostSegMs ) );
     g_nHL2UHostSegFrames = 0;
+    // host_thread_mode: threaded host frames / all host frames, the main
+    // thread's wait for the server job per threaded frame, jobs run inline,
+    // and calls the off-main-thread watch caught (platform_wiiu.cpp,
+    // HL2U_NoteOffMainThread) since the last line. Absent when no frame of
+    // the window was threaded and nothing was caught.
+    char szHtm[96] = "";
+    {
+        static unsigned int s_nOffMainPrev = 0;
+        const unsigned int nOffMain = HL2U_OffMainThreadCount();
+        if ( g_nHL2UHtmFrames || nOffMain != s_nOffMainPrev )
+            V_snprintf( szHtm, sizeof( szHtm ), " | htm %u/%u wait %.2f inl %u offm %u",
+                        g_nHL2UHtmFrames, nHostFrames,
+                        g_nHL2UHtmFrames ? g_HL2UHtmWaitMs / (float)g_nHL2UHtmFrames : 0.0f,
+                        g_nHL2UHtmInline, nOffMain - s_nOffMainPrev );
+        s_nOffMainPrev = nOffMain;
+        g_HL2UHtmWaitMs = 0.0f;
+        g_nHL2UHtmFrames = g_nHL2UHtmInline = 0;
+    }
     if ( !bHave )
         return;
 
@@ -678,7 +703,7 @@ static void HL2U_PerfLog()
     Msg( "HL2U: perf: %s pos %d %d %d | fps %.1f | frame avg %.1f p95 %.1f max %.1f | "
          "cpu avg %.1f max %.1f | wait avg %.1f | %s | draws %u prims %uk | "
          "host in/sv/cl/rend/snd/cldll/exec %.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f | "
-         "pipe %d gw %u df %u | n %u | gx sh %u snap %u reg %u ufm %u tex %u vb %u%s%s%s\n",
+         "pipe %d gw %u df %u | n %u | gx sh %u snap %u reg %u ufm %u tex %u vb %u%s%s%s%s\n",
          szMap[0] ? szMap : "(none)", (int)g_MainViewOrigin.x, (int)g_MainViewOrigin.y,
          (int)g_MainViewOrigin.z, w.m_flFrameAvg > 0.0f ? 1000.0f / w.m_flFrameAvg : 0.0f,
          w.m_flFrameAvg, w.m_flFrameP95, w.m_flFrameMax, w.m_flCpuAvg, w.m_flCpuMax,
@@ -686,7 +711,7 @@ static void HL2U_PerfLog()
          flHost[0], flHost[1], flHost[2], flHost[3], flHost[4], flHost[5], flHost[6],
          w.m_nPipe, w.m_nGuardWaits, w.m_nDeferredFrees, w.m_nFrames,
          w.m_nShaderSets, w.m_nSnapApplies, w.m_nStateRegs, w.m_nUniformUploads, w.m_nTexBinds,
-         w.m_nAttribSets, szClock, szQueue, szFwd );
+         w.m_nAttribSets, szClock, szQueue, szFwd, szHtm );
     HL2U_VProfReport( szMap[0] ? szMap : "(none)" );
 }
 

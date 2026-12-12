@@ -1408,3 +1408,41 @@ void endFrame() {
 }
 
 }
+
+//------------------------------------------------------------------------------
+// HL2U: the off-main-thread watch (platform_wiiu.h, HL2U_NoteOffMainThread).
+// host_thread_mode (docs/RENDERER.md 17) runs the server frame on a job
+// worker. A few engine entry points that are main-thread-only by design
+// (material and texture lookup, model loads) call this when they are reached
+// from another thread; the first kMaxOffMainLogged distinct (what, thread)
+// pairs are logged with the name, every call is counted (the perf line's
+// "offm"). Nothing is stopped: it is evidence for the test campaign.
+//------------------------------------------------------------------------------
+namespace {
+const unsigned kMaxOffMainLogged = 32;
+volatile uint32_t s_nOffMain = 0;
+volatile uint32_t s_nOffMainLogged = 0;
+}
+
+extern "C" void HL2U_NoteOffMainThread(const char* pszWhat, const char* pszName) {
+    if (OnMainThread()) {
+        return;
+    }
+    __sync_add_and_fetch(&s_nOffMain, 1);
+    if (s_nOffMainLogged >= kMaxOffMainLogged) {
+        return;
+    }
+    if (__sync_add_and_fetch(&s_nOffMainLogged, 1) > kMaxOffMainLogged) {
+        return;
+    }
+    OSThread* pSelf = OSGetCurrentThread();
+    const char* pszThread = OSGetThreadName(pSelf);
+    HL2U_LogPrintf("HL2U: offmain: %s '%s' from thread %p '%s' on core %u%s\n",
+                   pszWhat ? pszWhat : "?", pszName ? pszName : "", (void*)pSelf,
+                   pszThread ? pszThread : "?", (unsigned)OSGetCoreId(),
+                   s_nOffMainLogged == kMaxOffMainLogged ? " (last one logged; the rest are counted)" : "");
+}
+
+extern "C" unsigned int HL2U_OffMainThreadCount(void) {
+    return s_nOffMain;
+}

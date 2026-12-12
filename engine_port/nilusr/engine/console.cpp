@@ -485,8 +485,86 @@ void Con_Printf( const char *fmt, ... );
 
 extern ConVar spew_consolelog_to_debugstring;
 
+#if defined( __WIIU__ )
+// HL2U: host_thread_mode (docs/RENDERER.md 17) runs the server frame on a job
+// worker, at the same time as the main thread paints vgui. Text printed off
+// the main thread must not go into the vgui console and notify panels from
+// there, so it goes to the port's log at once (a hang must not lose it) and
+// into these slots; the main thread prints it to the console after the
+// server job's join (host.cpp) or at its own next print. Fixed slots, no
+// allocation; overflow is counted and reported.
+extern "C" void HL2U_LogWrite( const char *pszText );
+bool g_bHL2UConReplaying = false;	// engine_port engine_launcher.cpp: skip the log, it has the line
+void Con_ColorPrint( const Color& clr, char const *msg );
+void Con_ColorPrintf( const Color& clr, const char *fmt, ... );
+namespace
+{
+	const int kHL2UConDeferSlots = 32;
+	const int kHL2UConDeferLen = 256;
+	struct HL2UConDeferred_t
+	{
+		Color m_Color;
+		char m_szText[kHL2UConDeferLen];
+	};
+	HL2UConDeferred_t s_aHL2UConDeferred[kHL2UConDeferSlots];
+	volatile int s_nHL2UConDeferred = 0;
+	int s_nHL2UConDropped = 0;
+	CThreadFastMutex s_HL2UConDeferMutex;
+}
+
+static void HL2U_ConDefer( const Color &clr, const char *msg )
+{
+	HL2U_LogWrite( msg );
+	AUTO_LOCK( s_HL2UConDeferMutex );
+	if ( s_nHL2UConDeferred < kHL2UConDeferSlots )
+	{
+		HL2UConDeferred_t &slot = s_aHL2UConDeferred[s_nHL2UConDeferred];
+		slot.m_Color = clr;
+		V_strncpy( slot.m_szText, msg, sizeof( slot.m_szText ) );
+		s_nHL2UConDeferred = s_nHL2UConDeferred + 1;
+	}
+	else
+	{
+		++s_nHL2UConDropped;
+	}
+}
+
+void HL2U_ConFlushDeferred()
+{
+	if ( s_nHL2UConDeferred == 0 || !ThreadInMainThread() || g_bHL2UConReplaying )
+		return;
+	static HL2UConDeferred_t s_aCopy[kHL2UConDeferSlots];	// main thread only
+	int nCopy, nDropped;
+	{
+		AUTO_LOCK( s_HL2UConDeferMutex );
+		nCopy = s_nHL2UConDeferred;
+		nDropped = s_nHL2UConDropped;
+		memcpy( s_aCopy, s_aHL2UConDeferred, nCopy * sizeof( s_aCopy[0] ) );
+		s_nHL2UConDeferred = 0;
+		s_nHL2UConDropped = 0;
+	}
+	g_bHL2UConReplaying = true;
+	const bool bWasInSpew = g_bInSpew;
+	g_bInSpew = true;	// as when it was printed: no second pass through the spew func
+	for ( int i = 0; i < nCopy; ++i )
+		Con_ColorPrint( s_aCopy[i].m_Color, s_aCopy[i].m_szText );
+	g_bInSpew = bWasInSpew;
+	g_bHL2UConReplaying = false;
+	if ( nDropped )
+		Con_ColorPrintf( Color( 255, 90, 90, 255 ), "HL2U: console: %d line(s) printed off the main thread were not shown here (see the log)\n", nDropped );
+}
+#endif
+
 void Con_ColorPrint( const Color& clr, char const *msg )
 {
+#if defined( __WIIU__ )
+	if ( !ThreadInMainThread() )
+	{
+		HL2U_ConDefer( clr, msg );
+		return;
+	}
+	HL2U_ConFlushDeferred();
+#endif
 	if ( IsPC() )
 	{
 		if ( g_bInColorPrint )

@@ -85,6 +85,9 @@ void S_BlockSound( void );
 void S_UnblockSound( void );
 void FinishAsyncSave();
 void Host_WriteConfiguration( const char *filename, bool bAllVars );
+// HL2U: engine/console.cpp - set while the console replays text printed off
+// the main thread (host_thread_mode, docs/RENDERER.md 17).
+extern bool g_bHL2UConReplaying;
 
 namespace
 {
@@ -115,6 +118,11 @@ private:
     static void Out( const char *pMessage )
     {
         if ( !pMessage || !pMessage[0] )
+            return;
+        // HL2U: a line printed off the main thread went to the log when it
+        // was printed; this is the console replaying it (engine console.cpp,
+        // host_thread_mode, docs/RENDERER.md 17).
+        if ( g_bHL2UConReplaying )
             return;
         char szEscaped[2048];
         size_t o = 0;

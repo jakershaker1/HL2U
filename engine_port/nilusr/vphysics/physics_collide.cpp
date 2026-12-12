@@ -143,6 +143,12 @@ private:
 	CPhysicsTrace		m_traceapi;
 	CUtlVector<bboxcache_t>	m_bboxCache;
 	byte				m_bboxVertMap[8];
+#if defined( __WIIU__ )
+	// HL2U: the box cache is shared by the client's and the server's physics;
+	// with host_thread_mode they run at the same time (the server frame on a
+	// job worker, docs/RENDERER.md 17), so lookups and inserts take this.
+	CThreadFastMutex	m_HL2UBBoxCacheMutex;
+#endif
 };
 
 CPhysicsCollision g_PhysicsCollision;
@@ -1304,6 +1310,9 @@ CPhysCollide *CPhysicsCollision::BBoxToCollide( const Vector &mins, const Vector
 		return NULL;
 	}
 
+#if defined( __WIIU__ )
+	AUTO_LOCK( m_HL2UBBoxCacheMutex );	// HL2U: see the member
+#endif
 	// find this bbox in the cache
 	CPhysCollide *pCollide = GetBBoxCache( mins, maxs );
 	if ( pCollide )
@@ -1327,6 +1336,9 @@ CPhysCollide *CPhysicsCollision::BBoxToCollide( const Vector &mins, const Vector
 
 bool CPhysicsCollision::IsBBoxCache( CPhysCollide *pCollide )
 {
+#if defined( __WIIU__ )
+	AUTO_LOCK( m_HL2UBBoxCacheMutex );	// HL2U: see the member
+#endif
 	// UNDONE: Sort the list so it can be searched spatially instead of linearly?
 	for ( int i = m_bboxCache.Count()-1; i >= 0; i-- )
 	{

@@ -1978,6 +1978,23 @@ static int HL2UMainBody(int argc, char** argv) {
                         psz += 3;
                     }
                 }
+                // "htm": the engine's threaded host (host_thread_mode 1, as
+                // the 360 shipped; engine/host.cpp): the server frame runs as
+                // a job on the core-2 worker beside rendering. Off without
+                // the word; "host_thread_mode 0/1" switches at run time.
+                // docs/RENDERER.md 17. Whole word only.
+                {
+                    const char* psz = pszFile;
+                    while ((psz = Q_stristr(psz, "htm")) != NULL) {
+                        const bool bStart = psz == pszFile || (unsigned char)psz[-1] <= ' ';
+                        const bool bEnd = (unsigned char)psz[3] <= ' ';
+                        if (bStart && bEnd) {
+                            CommandLine()->AppendParm("+host_thread_mode", "1");
+                            break;
+                        }
+                        psz += 3;
+                    }
+                }
                 // "core2main" (or the old word "coremove"): main() created
                 // the engine thread on core 2 and this runs on it, with GX2
                 // calls forwarded to the default thread on core 1 (main()

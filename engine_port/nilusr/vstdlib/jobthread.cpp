@@ -375,6 +375,15 @@ public:
 		return m_DirectQueue;
 	}
 
+#ifdef __WIIU__
+	// HL2U: see Wait(). Set by the pool after it queues a job this thread
+	// may take (its direct queue, or the shared one).
+	void HL2UWake()
+	{
+		m_HL2UWakeEvent.Set();
+	}
+#endif
+
 private:
 	unsigned Wait()
 	{
@@ -404,6 +413,25 @@ private:
 #else
 		waitResult = WaitForMultipleObjects( ARRAYSIZE(waitHandles), waitHandles, FALSE, INFINITE );
 #endif
+#elif defined( __WIIU__ )
+		// HL2U: the POSIX loop below waits up to 100 ms on the shared queue
+		// before it looks at the direct queue, so a job queued to one thread
+		// (host_thread_mode's server frame, SetServiceThread; docs/
+		// RENDERER.md 17) sat there until the main thread ran it itself at
+		// the join: no overlap at all. Here: look at both queues and the
+		// master's call without blocking, then sleep on this thread's own
+		// wake event (auto-reset, so a Set between the looks and the sleep
+		// is not lost), which the pool sets after queueing work for it
+		// (InsertJobInQueue). The 10 ms timeout only bounds the latency of
+		// the master's calls (suspend, exit), which do not set it.
+		for ( ;; )
+		{
+			if ( m_DirectQueue.GetEventHandle().Wait( 0 ) || m_SharedQueue.GetEventHandle().Wait( 0 ) ||
+				 GetCallHandle().Wait( 0 ) )
+				break;
+			m_HL2UWakeEvent.Wait( 10 );
+		}
+		waitResult = WAIT_OBJECT_0;
 #else // !win32
 		bool bSet = false;
 		int nWaitTime = 100;
@@ -549,6 +577,9 @@ private:
 	CThreadManualEvent	m_IdleEvent;
 	int					m_iThread;
 	uint32_t			m_nAffinityMask;
+#ifdef __WIIU__
+	CThreadEvent		m_HL2UWakeEvent;	// HL2U: see Wait()
+#endif
 };
 
 //-----------------------------------------------------------------------------
@@ -793,6 +824,22 @@ void CThreadPool::InsertJobInQueue( CJob *pJob )
 	}
 
 	m_nJobs -= pQueue->Push( pJob );
+#ifdef __WIIU__
+	// HL2U: wake whoever may take it (CJobThread::Wait).
+	if ( pQueue == &m_SharedQueue )
+	{
+		for ( int i = 0; i < m_Threads.Count(); i++ )
+			m_Threads[i]->HL2UWake();
+	}
+	else
+	{
+		for ( int i = 0; i < m_Threads.Count(); i++ )
+		{
+			if ( pQueue == &( m_Threads[i]->AccessDirectQueue() ) )
+				m_Threads[i]->HL2UWake();
+		}
+	}
+#endif
 }
 
 //---------------------------------------------------------

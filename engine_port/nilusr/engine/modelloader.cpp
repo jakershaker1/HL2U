@@ -59,6 +59,9 @@
 #if defined( __WIIU__ )
 // HL2U: the game lump and detail prop types, for the BSP byte swap below.
 #include "gamebspfile.h"
+// HL2U: engine_port platform_wiiu.cpp - the off-main-thread watch
+// (host_thread_mode, docs/RENDERER.md 17).
+extern "C" void HL2U_NoteOffMainThread( const char *pszWhat, const char *pszName );
 #endif
 
 // memdbgon must be the last include file in a .cpp file!!!
@@ -3952,6 +3955,12 @@ model_t	*CModelLoader::LoadModel( model_t *mod, REFERENCETYPE *pReferencetype )
 
 	// model needs to be loaded
 	double st = Plat_FloatTime();
+#if defined( __WIIU__ )
+	// HL2U: a model load off the main thread (the server frame on a job
+	// worker with host_thread_mode) is logged and counted by the port's
+	// off-main-thread watch (platform_wiiu.cpp; docs/RENDERER.md 17).
+	HL2U_NoteOffMainThread( "LoadModel", mod->strName.String() );
+#endif
 
 	// Set the name of the current model we are loading
 	Q_FileBase( mod->strName, m_szLoadName, sizeof( m_szLoadName ) );
