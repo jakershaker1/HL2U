@@ -890,6 +890,25 @@ only)**, 60 s into the map:
   with all of them off. What is common to both hangs is `htm` (the server
   frame on worker 0, core 2).
 
+**Third hang (11:48), segment fb3, d2_coast_08, stretch `_t06` = all
+fixes off (htm only)**:
+- The run was 89 s into the map, at the cmdscript's `setang 0 180 0`. The last frame came right after that line.
+- Before it, six alternating 10 s stretches had all run at 59.2-59.9 fps:
+  - fixes off: cpu 9.3 / 8.7 / 8.9 ms
+  - fixes on: cpu 6.8 / 6.6 / 7.0 ms
+  - So coast_08 saves 2.0-2.5 ms with the fixes on, the same as segment fa3.
+- One frame of 83.8 ms appeared in the stretch before the hang.
+
+The three hangs side by side:
+
+| time | map | fixes | when |
+|---|---|---|---|
+| 05:08 | breen_01 | all on | about 4 s after a `setang 0 180 0` |
+| 11:30 | coast_08 | all off | `_t04`, soon after its `setang 0 180 0` (65 s) |
+| 11:48 | coast_08 | all off | `_t06`, at its `setang 0 180 0` |
+
+All three were with `htm` on and `hl2u_vprof 0`. The same turn ran without a hang in earlier stretches of the same maps. So the turn is not a deterministic trigger, but it is the common moment (a big change in what is drawn and in the PVS).
+
 **Still to run:**
 - the rest of fa3 (coast_08's last off/on pair, and breen_01 as a clean
   alternating pair);
