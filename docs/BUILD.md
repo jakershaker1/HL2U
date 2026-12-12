@@ -78,12 +78,10 @@ This produces, under `build/engine_port/`:
 - `hl2u.rpx` — the Wii U executable format (via `wut_create_rpx`)
 - `hl2u.wuhb` — a homebrew bundle runnable via the Homebrew Launcher (via `wut_create_wuhb`)
 
-Sizes of the files in this tree's `build/engine_port/` as listed on 2026-10-13
-(the build at the head of that day's work): `hl2u.rpx` 21.1 MB, `hl2u.wuhb`
-21.1 MB, `hl2u.elf` 651 MB (with debug info; not deployed). Earlier docs gave
-~2.9 MB for the rpx, which was before the real engine was linked in
-(docs/ENGINE_BRINGUP.md §9.13). A from-scratch build time is **not measured**
-in any doc; the old "1-2 minutes" in TESTING.md was for the pre-engine image.
+Sizes: `hl2u.rpx` and `hl2u.wuhb` about 21 MB each, `hl2u.elf` about 650 MB
+(with debug info; not deployed, but keep it: `tools/hw_symbolize.py` needs the
+`.elf` of the build that ran). A build tree needs about 4 GB of disk. A
+from-scratch build time is not measured.
 
 The one image contains both paths: the engine path (Valve's engine, selected at
 run time by the word `engine` in `hl2u_map.txt`) and the port's own
@@ -109,15 +107,19 @@ measures. The link also uses `-Wl,--wrap=realloc` (below).
 ### Compiler and linker flags, and why
 
 Set in the root `CMakeLists.txt` (before `add_subdirectory`, so every target
-gets them, the vendored engine included) when `WIIU_BUILD` is on. Each works
-around a Cemu emulator fault; real hardware does not need them.
+gets them, the vendored engine included) when `WIIU_BUILD` is on. The first
+two rows are the Cemu workarounds (`HL2U_CEMU_WORKAROUNDS`); the rest are in
+every build.
 
 | Flag | Why | Where explained |
 |---|---|---|
-| `-fno-gcse -fno-cse-follow-jumps` | Cemu's recompiler loses a CR field set in one block and read by `mfcr` in a later one. These flags cut the sites in code this build compiles from 599 to 36, for +0.35% image size | [CEMU_RECOMPILER_CR_BUG.md](CEMU_RECOMPILER_CR_BUG.md); TESTING.md §4 (audit tool `tools/cemu_cr_audit.py`) |
-| `-fno-isolate-erroneous-paths-dereference -fno-isolate-erroneous-paths-attribute` | GCC plants PowerPC `tw`/`twi` trap instructions on paths it proves undefined; Cemu 2.6 hangs on any of them (commit 7877ca3) | root `CMakeLists.txt` comment; [AUDIO.md](AUDIO.md) "Faults found" |
-| `-Wl,--wrap=realloc` | Cemu's recompiler drops a word in newlib's moving `realloc` copy of a 40-byte block | ENGINE_BRINGUP.md §9.12 (commit 76c3b08) |
+| `-fno-gcse -fno-cse-follow-jumps` | Cemu workaround. Cemu's recompiler loses a CR field set in one block and read by `mfcr` in a later one. These flags cut the sites in code this build compiles from 599 to 36, for +0.35% image size | [CEMU_RECOMPILER_CR_BUG.md](CEMU_RECOMPILER_CR_BUG.md); TESTING.md §4 (audit tool `tools/cemu_cr_audit.py`) |
+| `-fno-isolate-erroneous-paths-dereference -fno-isolate-erroneous-paths-attribute` | Cemu workaround. GCC plants PowerPC `tw`/`twi` trap instructions on paths it proves undefined; Cemu 2.6 hangs on any of them (commit 7877ca3) | root `CMakeLists.txt` comment; [AUDIO.md](AUDIO.md) "Faults found" |
+| `-fno-strict-aliasing` | As upstream's build. IVP/Havana and tier0/mathlib pun types; without it every ragdoll spun and flew apart (2113b813) | root `CMakeLists.txt` comment |
+| `-O2`, never `-O3` | `-O3` was tried (7dd50f7d) and broke model byte-swapping: loading `d1_canals_06` crashed in `StudioByteSwap::ByteswapMDLFile`, and the interpreter showed it was a code bug, not Cemu's. The configure replaces `-O3` with `-O2` (b892725a) | root `CMakeLists.txt` |
+| `-Wl,--wrap=realloc` | Cemu's recompiler drops a word in newlib's moving `realloc` copy of a 40-byte block; kept on hardware (correct there, one copy per moving realloc) | ENGINE_BRINGUP.md §9.12 (commit 76c3b08) |
 | `-Wl,--wrap=GX2GetSystemTVScanMode` | Chooses the render resolution | RENDERER.md §3.5 |
+| `-Wl,--wrap=OSCreateThread` and the GX2 core-guard wraps (`HL2U_GX2_COREGUARD_WRAPS`) | Thread creation on a chosen core, and the trampolines that check (and, with `core2main`, forward) GX2 calls made off GX2's core | RENDERER.md §13, §16 |
 
 Changing either of the first two rows needs a **full rebuild**: they alter code
 generation in every object, and the engine path fails at the player's spawn
@@ -246,9 +248,10 @@ into `sd:/wiiu/hl2u/hl2u_map.txt`, and run under Cemu with
 - **Cemu** (Wii U emulator): load `hl2u.rpx` directly, or the `.wuhb`.
   **Enable *Debug → Logging → OSReport*** or you will see none of the port's
   output.
-- **Real hardware** (Aroma/Tiramisu homebrew environment): copy the `.wuhb`
-  to `sd:/wiiu/apps/` and launch from the Homebrew Launcher. Run
-  `udplogserver` on the same network first — OSReport is invisible on hardware.
+- **Real hardware** (Aroma): `tools/stage_hardware.sh` builds the whole card
+  image, and `tools/hw_run.sh` sends a new build to a running console; see
+  [HARDWARE_TEST.md](HARDWARE_TEST.md). Run `udplogserver` on the same
+  network first — OSReport is invisible on hardware.
 
 For what a healthy run looks like, expected log output, and crash triage, see
 [docs/TESTING.md](TESTING.md).

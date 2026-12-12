@@ -159,7 +159,16 @@ Things the console does that Cemu does not show:
   heartbeat for 10 s`, then silence: no register report, no 30 s exit, rcon
   and FTP dead, picture frozen, ping still answering. Not specific to the
   profiler. Finding the cause is open; until then a long hardware run can end
-  this way, so keep the UDP log of every run.
+  this way, so keep the UDP log of every run. Builds of 2026-11 froze the
+  same way at random (d1_canals_06, d2_coast_01, before the terminate hook
+  existed); whether those were the terminate case or this one is not known.
+  One launch of 2026-11-18 reset the whole console to the Aroma loader just
+  after reaching the map, with no report; not seen again.
+- **Memory.** About 430 MiB is malloc'd on `hl2u_testmap` on both the console
+  and Cemu, and an in-session map reload keeps it flat. Over long sessions
+  with several level changes MEM2 fragments (the largest free block fell from
+  about 186 MB to about 93-105 MB); nothing has run out yet, but watch the
+  `HL2U: memlog` line in long runs.
 - **Screen dimming and auto power-off** would turn the TV dark after about
   3.5 minutes and power the console off in a remote-driven run (no pad
   input). They are held off only on test runs: `hl2u_map.txt` with a
