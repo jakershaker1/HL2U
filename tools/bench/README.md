@@ -1,8 +1,8 @@
 # tools/bench - the benchmark tour and the perf log
 
 Measures where the frame time goes, map by map, on Cemu or a real Wii U, and
-A/B-tests the CPU/GPU pipelining switch (`hl2u_gpu_pipeline`, docs/RENDERER.md
-"CPU/GPU pipelining").
+A/B-tests the optimisation switches (table at the end). Only console numbers
+mean anything; the results so far are in docs/HARDWARE_TEST.md 10-11.
 
 | File | What |
 |---|---|
@@ -14,6 +14,8 @@ A/B-tests the CPU/GPU pipelining switch (`hl2u_gpu_pipeline`, docs/RENDERER.md
 | `prof2_tour.txt`, `vprof_dump.py` | Per map: profile stretches at `hl2u_vprof` 1, 2 and 0 with `hl2u_vprof_dump`; reads the dumps (see "The VPROF dump") |
 | `htm_ab.txt`, `htm_ab.py` | `host_thread_mode` A/B (docs/RENDERER.md 17): per map of the prof2 set, stretches at 0, 1, 0, 1 with `hl2u_vprof 0`; `htm_ab.py <log>` prints per map and mode fps, cpu, wait, gpu, host split and the `htm` figures, then the 0>1 change |
 | `vprof_summary.py` | Reads the `HL2U: vprof` lines of a log, prints per map the ms/frame by budget group, the largest scopes, and the job-thread figures |
+| `fix_ab.txt` | The four main-thread fixes A/B on top of `htm` (docs/HARDWARE_TEST.md 10.3): d2_coast_01 and d3_breen_01, stretches with all off, all on, and all on but one; markers `fixab`; read with `htm_ab.py <log> --marker fixab` |
+| `x360_ab.txt` | The Xbox 360 server settings A/B on top of `htm`: `sv_alternateticks`, `ai_strong_optimizations`, `ai_default_efficient` one at a time (set by the script only; their defaults in code are unchanged); markers `x360ab` |
 
 ## The perf log
 
@@ -65,7 +67,7 @@ All times in milliseconds, over the frames of the last 2 s spent in the map
 - `| gclk <stated>/<measured> MHz` is appended when the timestamp rate could
   be measured (see "GPU clock" below).
 - `| qms main <ms> wait <ms> rt busy <ms> (<main frames>/<queued frames>)`
-  is appended with `mat_queue_mode 2` only (docs/RENDERER.md ง13). Then
+  is appended with `mat_queue_mode 2` only (docs/RENDERER.md ยง13). Then
   Present runs on the MatQueue thread, so **frame**, **cpu** and **wait**
   above are that thread's; `main` is the main thread's frame (EndFrame to
   EndFrame), `wait` the part of it spent waiting for the previous queue to
@@ -177,7 +179,8 @@ per main-thread frame, and as a share of the wall time; for the main thread
 the rest of the wall time is time it was blocked (GPU/vsync waits, locks) or
 preempted by another thread on its core; `busy` is the thread's own timing of
 its work (jobs, mixer paints). Threads appear once they have run a job or a
-paint with the profiler on.
+paint with the profiler on. On the console's firmware `coreTimeConsumedNs`
+reads 0 for every thread, so only the `busy` figures are usable there.
 
 `hl2u_vprof 2` also records the engine's detail-1 scopes (`VPROF()`, about
 470 sites; compiled in on Wii U, one load and a branch each while off). A
@@ -224,15 +227,16 @@ cmake .. -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/WiiU.cmake -DWIIU_BUILD=ON -DHL
 cmake --build . -j8
 ```
 
-and deploy `build_hw/engine_port/hl2u.rpx`. That image is not for Cemu's
+and deploy `build_hw/engine_port/hl2u.wuhb`. That image is not for Cemu's
 recompiler.
 
 ## Running the tour
 
 ### Real Wii U
 
-1. Build (`docs/BUILD.md`) and copy `build/engine_port/hl2u.wuhb` (or `.rpx`)
-   as usual (docs/HARDWARE_TEST.md).
+1. Build the hardware profile (`build_hw`, below) and send
+   `build_hw/engine_port/hl2u.wuhb` (`tools/hw_run.sh --file ...`,
+   docs/HARDWARE_TEST.md 9.1).
 2. Copy `tools/bench/bench_tour_p0.txt` and `tools/bench/bench_tour_p1.txt`
    to `sd:/wiiu/hl2u/`.
 3. Set `sd:/wiiu/hl2u/hl2u_map.txt` to **one line, no BOM**:
@@ -251,8 +255,7 @@ recompiler.
 
 Same files, in `%APPDATA%\Cemu\sdcard\wiiu\hl2u\`; the log is
 `%APPDATA%\Cemu\log.txt` (truncated at every launch - copy it before the next
-run). Cemu does not implement the GPU timestamps meaningfully (see the commit
-report), so expect `gpu n/a`; and Cemu's frame times say nothing about the
+run). Cemu does not implement the GPU timestamps meaningfully, so expect `gpu n/a`; and Cemu's frame times say nothing about the
 console's.
 
 ### What the tour does at each map
@@ -268,16 +271,27 @@ on, so the CPU load is the real one), `hl2u_perflog 1`, `hl2u_gpu_pipeline
 post-load hitch; `--skip-first N` changes it) and lists the maps whose
 frame-weighted average is under `--target-fps` (default 59).
 
-## Optimisation switches (2026-12-10)
+## Optimisation switches
 
-Each is on by default and has an off value for a hardware A/B in one session
-(put the command in the tour script before the map's stops):
+Each is on by default (unless noted) and has an off value for a hardware A/B
+in one session (put the command in the tour script before the map's stops).
+Results: docs/HARDWARE_TEST.md 10.
+
 
 | ConVar | Off | What it moves | Doc |
 |---|---|---|---|
 | `snd_mix_async` | 0 | the mixer's paint from `_Host_RunFrame_Sound` to a thread on `hl2u_snd_mix_core` (default 0) | docs/AUDIO.md |
 | `hl2u_mesh_primlist_batch` | 0 | one material draw per `Draw( CPrimList* )` (displacements) instead of one per list | docs/RENDERER.md |
 | `hl2u_overlay_static` | 0 | overlay vertices from static meshes instead of rebuilt per draw | docs/RENDERER.md |
-| `hl2u_qms_main_core` | 1 | with `mat_queue_mode 2`: the main thread on core 2 (value 2) while the MatQueue thread owns GX2 on core 1; the word `coremove` sets 2 and qms at launch | docs/RENDERER.md |
 | `hl2u_gx2_coreguard` | 0 | (diagnostic, default 1) every command-writing GX2 call checks its core; 0 saves ~50 cycles per GX2 call | docs/RENDERER.md |
 | `hl2u_coast_noreflect` | 0 | no water reflection view on d2_coast_* (visible; approved for the coast only) | docs/RENDERER.md |
+| `hl2u_gpu_pipeline` | 0 | CPU/GPU overlap: the GPU draws frame N while the CPU builds N+1 | docs/RENDERER.md 12 |
+| `hl2u_state_filter` | 0 | skip state registers, shaders and vertex buffers equal to the last issued | docs/RENDERER.md 14 |
+| `host_thread_mode` | (default 0; map word `htm` sets 1) | the server frame as a job on the core-2 worker | docs/RENDERER.md 17 |
+| `hl2u_pp_onejob` | 0 | a two-item `ParallelProcess` queues one job for a worker | docs/RENDERER.md 18 |
+| `hl2u_vismark_restore` | 0 | `Map_VisMark` restores the previous cache entry's marks instead of re-marking (`2` checks each restore) | docs/RENDERER.md 18 |
+| `hl2u_dynmesh_fill_once` | 0 | a dynamic-mesh lock fills white only into vertices not already white | docs/RENDERER.md 18 |
+| `hl2u_decal_static` | 0 | settled world-decal buckets drawn from one static mesh | docs/RENDERER.md 18 |
+
+The `core2main` and `qms` map words (docs/RENDERER.md 16, 13) are layouts,
+not switches: they are chosen at launch.
