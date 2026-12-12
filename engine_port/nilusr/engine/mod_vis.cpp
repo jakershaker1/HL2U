@@ -73,10 +73,147 @@ public:
 	int originclusters[MAX_VIS_LEAVES];
 	CUtlVector< unsigned short > leaflist;
 	CUtlVector< unsigned short > nodelist;
+#if defined( __WIIU__ )
+	int nHL2UStamp;			// HL2U: the visframe value this entry last marked with
+	unsigned nHL2UGen;		// HL2U: bumped at every VisCache_Build of this entry
+#endif
 };
 
 
 static CUtlLinkedList< VisCacheEntry > viscache( 0, VISCACHE_SIZE );
+
+#if defined( __WIIU__ )
+//-----------------------------------------------------------------------------
+// HL2U (perf): hl2u_vismark_restore. A frame sets up vis twice - the main
+// view and the 3D skybox (sky camera) - so the cluster set alternates and
+// Map_VisMark re-marks the whole cached leaf/node list on every call, even
+// though both lists are in the cache (0.25-0.5 ms per call on the console,
+// scattered stores into the leaf and node arrays; docs/HARDWARE_TEST.md
+// 10.2 candidate 6).
+//
+// The only reader of the marks is "visframe == r_visframecount" (gl_rsurf.cpp),
+// so a set of leaves/nodes is fully described by a stamp value that only they
+// carry. Stamps here come from a counter that only grows. When the setup
+// switches back from entry B to the entry A marked just before it, every leaf
+// and node of A still carries A's stamp except those B's mark overwrote,
+// which are exactly A n B. So: re-stamp only A n B with A's stamp and set
+// r_visframecount back to it. The leaves/nodes equal to r_visframecount are
+// then exactly A's - the same set a full re-mark gives, so the same picture.
+// A n B is found once per pair (A's leaves/nodes that carry B's stamp) and
+// kept until either entry is rebuilt. Main view and sky camera share only the
+// tree's top nodes, so a switch costs a few stores instead of thousands.
+// Anything else (a third setup in between, mark-all, a rebuild) takes Valve's
+// full mark.
+static ConVar hl2u_vismark_restore( "hl2u_vismark_restore", "1", 0,
+	"1 = when vis switches back to the setup marked just before (main view <-> 3D skybox), "
+	"re-stamp only the leaves/nodes the two share instead of re-marking the whole PVS; 0 = Valve's full re-mark; "
+	"2 = 1 plus a check after every restore that exactly the entry's leaves/nodes carry the stamp (logs a mismatch)" );
+
+static int s_nHL2UVisStamp = 0;			// last stamp handed out
+static unsigned s_nHL2UVisGen = 0;		// last build generation handed out
+static int s_iHL2UVisCur = -1;			// viscache index marked last (-1 = none/unknown)
+static unsigned s_nHL2UVisGenCur = 0;
+static int s_iHL2UVisPrev = -1;			// the one marked before it
+static unsigned s_nHL2UVisGenPrev = 0;
+static int s_iHL2UPairA = -1, s_iHL2UPairB = -1;	// the cached intersection
+static unsigned s_nHL2UPairGenA = 0, s_nHL2UPairGenB = 0;
+static CUtlVector< unsigned short > s_HL2UPairLeaves;
+static CUtlVector< unsigned short > s_HL2UPairNodes;
+
+static void HL2U_VisMarkForget()
+{
+	s_iHL2UVisCur = s_iHL2UVisPrev = -1;
+	s_iHL2UPairA = s_iHL2UPairB = -1;
+}
+
+// After a full mark of entry i with the current r_visframecount.
+static void HL2U_VisMarkNoteFull( int i )
+{
+	VisCacheEntry &cache = viscache[i];
+	cache.nHL2UStamp = r_visframecount;
+	if ( i != s_iHL2UVisCur )
+	{
+		s_iHL2UVisPrev = s_iHL2UVisCur;
+		s_nHL2UVisGenPrev = s_nHL2UVisGenCur;
+	}
+	s_iHL2UVisCur = i;
+	s_nHL2UVisGenCur = cache.nHL2UGen;
+}
+
+// Entry i is wanted (cache hit). True if it was restored without a full mark.
+static bool HL2U_VisMarkRestore( int i, const worldbrushdata_t &worldbrush )
+{
+	if ( !hl2u_vismark_restore.GetBool() )
+		return false;
+	if ( i != s_iHL2UVisPrev || s_iHL2UVisCur < 0 || i == s_iHL2UVisCur )
+		return false;
+	VisCacheEntry &a = viscache[i];
+	VisCacheEntry &b = viscache[s_iHL2UVisCur];
+	if ( a.nHL2UGen != s_nHL2UVisGenPrev || b.nHL2UGen != s_nHL2UVisGenCur )
+		return false;
+
+	const bool bPair =
+		( s_iHL2UPairA == i && s_nHL2UPairGenA == a.nHL2UGen && s_iHL2UPairB == s_iHL2UVisCur && s_nHL2UPairGenB == b.nHL2UGen ) ||
+		( s_iHL2UPairB == i && s_nHL2UPairGenB == a.nHL2UGen && s_iHL2UPairA == s_iHL2UVisCur && s_nHL2UPairGenA == b.nHL2UGen );
+	if ( !bPair )
+	{
+		// A n B: the leaves/nodes of A that B's mark overwrote.
+		const int nStampB = b.nHL2UStamp;
+		s_HL2UPairLeaves.RemoveAll();
+		s_HL2UPairNodes.RemoveAll();
+		for ( int k = 0; k < a.leaflist.Count(); k++ )
+		{
+			if ( worldbrush.leafs[a.leaflist[k]].visframe == nStampB )
+				s_HL2UPairLeaves.AddToTail( a.leaflist[k] );
+		}
+		for ( int k = 0; k < a.nodelist.Count(); k++ )
+		{
+			if ( worldbrush.nodes[a.nodelist[k]].visframe == nStampB )
+				s_HL2UPairNodes.AddToTail( a.nodelist[k] );
+		}
+		s_iHL2UPairA = i;
+		s_nHL2UPairGenA = a.nHL2UGen;
+		s_iHL2UPairB = s_iHL2UVisCur;
+		s_nHL2UPairGenB = b.nHL2UGen;
+	}
+
+	const int nStampA = a.nHL2UStamp;
+	for ( int k = 0; k < s_HL2UPairLeaves.Count(); k++ )
+		worldbrush.leafs[s_HL2UPairLeaves[k]].visframe = nStampA;
+	for ( int k = 0; k < s_HL2UPairNodes.Count(); k++ )
+		worldbrush.nodes[s_HL2UPairNodes[k]].visframe = nStampA;
+	r_visframecount = nStampA;
+
+	if ( hl2u_vismark_restore.GetInt() >= 2 )
+	{
+		// Test mode: the marked set must be exactly A's lists.
+		static int s_nChecks = 0, s_nBad = 0;
+		int nBadIn = 0, nLeafMarked = 0, nNodeMarked = 0;
+		for ( int k = 0; k < a.leaflist.Count(); k++ )
+			nBadIn += ( worldbrush.leafs[a.leaflist[k]].visframe != nStampA );
+		for ( int k = 0; k < a.nodelist.Count(); k++ )
+			nBadIn += ( worldbrush.nodes[a.nodelist[k]].visframe != nStampA );
+		for ( int k = 0; k < worldbrush.numleafs; k++ )
+			nLeafMarked += ( worldbrush.leafs[k].visframe == nStampA );
+		for ( int k = 0; k < worldbrush.numnodes; k++ )
+			nNodeMarked += ( worldbrush.nodes[k].visframe == nStampA );
+		const bool bBad = nBadIn || nLeafMarked != a.leaflist.Count() || nNodeMarked != a.nodelist.Count();
+		s_nChecks++;
+		if ( bBad )
+			s_nBad++;
+		if ( bBad || ( s_nChecks % 600 ) == 1 )
+			Msg( "HL2U: vismark check %d: %s (bad %d) entry %d leaves %d/%d nodes %d/%d unmarked-in-list %d, shared %d/%d\n",
+				s_nChecks, bBad ? "MISMATCH" : "ok", s_nBad, i, nLeafMarked, a.leaflist.Count(), nNodeMarked, a.nodelist.Count(),
+				nBadIn, s_HL2UPairLeaves.Count(), s_HL2UPairNodes.Count() );
+	}
+
+	s_iHL2UVisPrev = s_iHL2UVisCur;
+	s_nHL2UVisGenPrev = s_nHL2UVisGenCur;
+	s_iHL2UVisCur = i;
+	s_nHL2UVisGenCur = a.nHL2UGen;
+	return true;
+}
+#endif
 
 
 static void SortVisViewClusters()
@@ -179,6 +316,10 @@ static void VisCache_Build( VisCacheEntry &cache, const worldbrushdata_t &worldb
 	mleaf_t		*leaf;
 	int			cluster;
 
+#if defined( __WIIU__ )
+	cache.nHL2UGen = ++s_nHL2UVisGen;	// HL2U: hl2u_vismark_restore
+#endif
+
 	cache.nClusters = vis.nClusters;
 	for (i = 0; i < vis.nClusters; ++i)
 	{
@@ -264,7 +405,13 @@ void Map_VisMark( bool forcenovis, model_t *worldmodel )
 	}
 
 	// Update vis frame marker
+#if defined( __WIIU__ )
+	// HL2U: from a counter that only grows - r_visframecount itself can go
+	// back to an older stamp (HL2U_VisMarkRestore).
+	r_visframecount = ++s_nHL2UVisStamp;
+#else
 	r_visframecount++;
+#endif
 
 	// Update cluster history
 	vis.oldnClusters = vis.nClusters;
@@ -291,6 +438,9 @@ void Map_VisMark( bool forcenovis, model_t *worldmodel )
 		{
 			worldmodel->brush.pShared->nodes[i].visframe = r_visframecount;
 		}
+#if defined( __WIIU__ )
+		HL2U_VisMarkForget();	// HL2U: every entry's marks are gone
+#endif
 		return;
 	}
 #endif
@@ -335,7 +485,14 @@ void Map_VisMark( bool forcenovis, model_t *worldmodel )
 		}
 
 		viscache.LinkToHead( i );
+#if defined( __WIIU__ )
+		if ( HL2U_VisMarkRestore( i, *worldmodel->brush.pShared ) )	// HL2U
+			return;
+#endif
 		VisMark_Cached( cache, *worldmodel->brush.pShared );
+#if defined( __WIIU__ )
+		HL2U_VisMarkNoteFull( i );	// HL2U
+#endif
 
 		return;
 
@@ -354,6 +511,9 @@ next_cache_check:;
 
 	// this also will mark the visleafs in order to build the cache data
 	VisCache_Build( viscache[viscache.Head()], *worldmodel->brush.pShared );
+#if defined( __WIIU__ )
+	HL2U_VisMarkNoteFull( viscache.Head() );	// HL2U
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -411,6 +571,9 @@ void Map_VisClear( void )
 		vis.rgVisClusters[ i ].viewcluster = -2;
 	}
 	viscache.RemoveAll();
+#if defined( __WIIU__ )
+	HL2U_VisMarkForget();	// HL2U
+#endif
 }
 
 //-----------------------------------------------------------------------------
