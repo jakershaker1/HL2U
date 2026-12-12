@@ -767,5 +767,31 @@ Hardware A/B (tools/bench/fix_ab.txt, `htm` on):
 - Then tools/bench/x360_ab.txt (marker `x360ab`) for `sv_alternateticks` / `ai_strong_optimizations` / `ai_default_efficient`. These are set from the cmdscript only; their defaults in code are unchanged.
 - Note on `sv_alternateticks` with `htm`: `_Host_RunFrame` rounds `numticks` to an even end tick before the server job is queued (engine/host.cpp). So with `htm` the job runs an even number of ticks per frame (0, 2, ...), and `CServerGameDLL::GameFrame` simulates entities on the even tick only.
 
-Status 2026-12-12 03:30: **not run yet**.
-- The console sat on the Wii U Menu's controller-settings screen ("(B) Back"). The Wiiload launch was held there for over 30 minutes; a person has to press B.
+Status 2026-12-12 05:10. The fix_ab run started at 05:00 from the remote console (`!launch` of an FTP-uploaded copy of build_hw).
+
+The console **froze** on d3_breen_01 about 2 minutes in, during `_t11` (all fixes on, `htm`, `hl2u_vprof 0`).
+- The last perf line was normal: 58.7 fps, htm wait 0.01, offm 0.
+- Then: `watchdog: HANG - no main-thread heartbeat for 10097 ms`.
+- After that: no watchdog report, no 30 s emergency exit, no further log lines, the picture frozen, and FTP down. Ping still answered.
+- This is the whole-console freeze family (§9.4 and the `mat_vsync 0` freezes), not a game hang the watchdog can recover from.
+- Not yet known whether a fix, `htm`, or neither causes it.
+
+What was measured before the freeze (UDP log, perf lines between the markers, first line dropped):
+
+| map | stretch | fps | frame | cpu | p95 | rend |
+|---|---|---|---|---|---|---|
+| d2_coast_01 | t00 all off (24 s) | 44.8 | 22.3 | 21.0 | 24.9 | 19.1 |
+| d2_coast_01 | t11 all on (24 s) | 49.7 | 20.1 | 17.6 | 23.1 | 17.4 |
+| d2_coast_01 | t22 all but pp_onejob | 53.4 | 18.7 | 17.8 | 21.6 | 15.8 |
+| d2_coast_01 | t33 all but vismark_restore | 54.5 | 18.4 | 17.5 | 21.8 | 15.6 |
+| d2_coast_01 | t44 all but dynmesh_fill_once | 50.0 | 20.0 | 18.8 | 25.8 | 17.1 |
+| d2_coast_01 | t55 all but decal_static | 57.2 | 17.5 | 16.6 | 20.6 | 14.9 |
+| d2_coast_01 | t06 all off (12 s) | 49.0 | 20.4 | 19.0 | 25.9 | 17.6 |
+| d2_coast_01 | t17 all on (12 s) | 52.6 | 19.0 | 18.1 | 21.5 | 16.1 |
+| d3_breen_01 | t00 all off (24 s) | 51.3 | 19.5 | 17.7 | 23.5 | 14.7 |
+| d3_breen_01 | t11 all on (24 s, froze near its end) | 56.7 | 17.6 | 15.1 | 19.6 | 13.4 |
+
+Reading:
+- All fixes on against all off: main-thread cpu is 0.9-3.4 ms lower on coast_01 (the two pairs) and 2.6 ms lower on breen_01. Breen's scripted scene changes over time, so its pair is not a clean A/B.
+- `hl2u_dynmesh_fill_once` is the only fix whose removal shows clearly, at about +1.2 ms on coast_01.
+- The other three are within the stretch-to-stretch noise of a single run.
