@@ -7,8 +7,9 @@ when it does not.
 `hl2u_map.txt`) runs Valve's real engine and is what the project is aimed at:
 see [4.0 Running the engine path](#40-running-the-engine-path) and
 [4.3 Cemu instances](#43-cemu-instances-for-parallel-testing). The *default
-path* (no `engine` word) is the port's own renderer; section 5 below was written
-for its earliest bring-up screen and is labelled as such.
+path* (no `engine` word) is the port's own renderer, kept for A/B comparisons.
+Running on the console is in [HARDWARE_TEST.md](HARDWARE_TEST.md); this file
+is mostly Cemu.
 
 If you are chasing a crash, jump to [Triaging a crash](#6-triaging-a-crash);
 that workflow resolved every failure during bring-up.
@@ -33,7 +34,7 @@ it from PowerShell.
 ## 2. Build
 
 ```sh
-cd /c/Users/jscha/Documents/HL2U
+cd <repo>
 cmake -S . -B build -G "Unix Makefiles" \
       -DCMAKE_TOOLCHAIN_FILE=tools/wiiu_toolchain.cmake \
       -DCMAKE_BUILD_TYPE=Release
@@ -42,10 +43,9 @@ cmake --build build -j8
 
 Or just `./tools/build_wiiu.sh`.
 
-**Expected:** no errors and the two final lines below. The "21 targets,
-~1-2 min on 8 cores" this section used to give was measured before the real
-engine was linked in (ENGINE_BRINGUP §9.13); no doc records a from-scratch time
-since, and a changed compiler flag needs a full rebuild (docs/BUILD.md).
+**Expected:** no errors and the two final lines below. No doc records a
+from-scratch build time for the whole engine; a changed compiler flag needs a
+full rebuild (docs/BUILD.md).
 
 ```
 [100%] Built target hl2u
@@ -56,9 +56,9 @@ Artifacts in `build/engine_port/`:
 
 | File | Size | Use |
 |---|---|---|
-| `hl2u.rpx` | 21.1 MB (build listed 2026-10-13) | Cemu, or `sd:/wiiu/apps/hl2u/` |
-| `hl2u.wuhb` | 21.1 MB (same) | Aroma / Wii U Menu bundle |
-| `hl2u.elf` | 651 MB (same; with debug info) | symbols for debugging; not deployed |
+| `hl2u.rpx` | about 21 MB | Cemu |
+| `hl2u.wuhb` | about 21 MB | Aroma bundle; what the console runs |
+| `hl2u.elf` | hundreds of MB (debug info) | symbols (`tools/hw_symbolize.py`, gdb); not deployed |
 
 ### Build-level checks worth running
 
@@ -130,9 +130,8 @@ at the filesystem group with "gameinfo.txt is missing". The port writes
 2. `sd:/wiiu/hl2u/hl2u_map.txt` holds one line, e.g.
    `d1_trainstation_01 engine` (section 4.1 for the words, and for which of
    them the engine path reads).
-3. Run `hl2u.rpx` under Cemu (Option A below). Timing in the recorded runs:
-   about 50 s to the first map frame under the interpreter (CPU-mode table
-   below).
+3. Run `hl2u.rpx` under Cemu (Option A below) or the `.wuhb` on the console
+   (Option B).
 4. Read the log: the engine path prints `HL2U: engine: ...` lines from
    `src/engine/engine_launcher.cpp` (app system group, `SetStartupInfo`,
    `+map`, ConVar count, `engine group Run() -> N`), then the engine's own
@@ -164,10 +163,13 @@ Cemu run is evidence, not proof.
 
 #### Cemu's CPU modes, and which one the engine path needs
 
-The `engine` path (§4.1) only runs to the map under Cemu's **interpreter**.
-Both recompiler modes fail before the first map frame, in emulator faults
-that the interpreter does not have (docs/ENGINE_BRINGUP.md §9.15, §9.16).
-The default path is not affected in any run so far.
+With the codegen workarounds in docs/BUILD.md (next subsection) the engine
+path runs under Cemu's default multi-core recompiler, which is what every
+run since uses. The table below is from **before** those options: then the
+engine path only reached the map under the **interpreter** (docs/
+ENGINE_BRINGUP.md §9.15, §9.16). It is kept because the method (rerun under
+the interpreter, below) is still how an emulator fault is told from a port
+bug.
 
 | mode | how to select it | `d1_trainstation_01 engine`, Cemu 2.6 |
 |---|---|---|
@@ -176,7 +178,7 @@ The default path is not affected in any run so far.
 | multi-core recompiler (the default) | game profile, `cpuMode = 3`, or no profile | 6 runs: 4 crashes at the spawn, 1 hang, 1 silent exit of Cemu |
 
 The interpreter is slow but usable: about 50 s to the first map frame, then
-7 to 27 frames a second.
+7 to 27 frames a second (measured then).
 
 `--force-interpreter` is a command-line switch and needs nothing else. The
 two recompiler modes can only be chosen per title, and a bare `.rpx` has no
@@ -273,17 +275,11 @@ Default-path cost (`d1_trainstation_01 freeze`, 3 runs each, the first
 
 ### Option B — Real hardware (Aroma)
 
-1. Copy `hl2u.wuhb` to `sd:/wiiu/apps/`.
-2. Launch **HL2U** from the Wii U Menu under Aroma.
-3. Start the UDP log server on a PC on the same network **before** launching:
-
-   ```sh
-   /opt/devkitpro/tools/bin/udplogserver.exe
-   ```
-
-   `platform_wiiu.cpp` calls both `WHBLogCafeInit()` (OSReport — Cemu only)
-   and `WHBLogUdpInit()` (port 4405). On hardware the UDP sink is the only way
-   to see any output; OSReport goes nowhere without a debugger.
+See [HARDWARE_TEST.md](HARDWARE_TEST.md): staging the card
+(`tools/stage_hardware.sh`), sending the `.wuhb` over Wiiload
+(`tools/hw_run.sh`), the UDP log (port 4405; OSReport goes nowhere on the
+console), the remote console and screenshots, and the capture card.
+Hardware-only behaviour (core moves, `mat_vsync 0`, freezes) is in its §8.
 
 ### 4.1 `hl2u_map.txt` — the only runtime switch there is
 
@@ -296,7 +292,9 @@ and nothing else. So a one-line file on the card does the job instead —
 from `main()` before the default path's flag parsing, and acts on only these
 words (found in `main.cpp`, `engine_launcher.cpp`, `appsystem_group.cpp` and
 `inputsystem_wiiu.cpp`): the map name, `engine`, `enginepark`, `padscript`,
-`cmdscript`, `qms`, `debug`, `gputest`/`nogputest` and `vguimessages`. Every other word below (`freeze`, `lookat`,
+`cmdscript`, `qms`, `htm`, `core2main`/`coremove`, `nodim`, `debug`,
+`gputest`/`nogputest` and `vguimessages`. `engine` alone (no map name) boots
+to the main menu. Every other word below (`freeze`, `lookat`,
 `nopvs`, `noskin`, the bone probes, `uitest`, ...) is read by the default path
 only. (`freeze` is parsed at `main.cpp` line 2087, after the engine path has
 already returned.) `enginepark` holds the engine inside `Sys_InitGame` once
@@ -337,7 +335,12 @@ background01 nopvs freeze
 | `uitest` (audio) | The scripted sequence is also the audio test: arming a menu item plays `UI/buttonrollover.wav` and activating it plays `UI/buttonclick.wav`, so `snd:` reporting `started` above zero proves the device, the mixer, the WAV decoder and the vgui sound hook in one run (WORLD.md §9.11.4) |
 | `padscript <file>` | **Engine path only.** Plays a scripted pad from a text file in the card's `wiiu/hl2u` directory (format below). The state replaces what the real pads reported, at the one place they are merged in `PollInputState`, so events, analog values, the stick-as-button codes and the client's bindings are the real path; only VPAD and KPAD themselves are left out. The log names each step as it starts (`HL2U: padscript: 102.00 s, step 10 of 29: ly=1`). |
 | `cmdscript <file>` | **Engine path only.** Issues console commands at set times from a text file in the card's `wiiu/hl2u` directory (format below) - the way to reach a place in a level without walking there. Each goes into the engine's command buffer through `IVEngineClient::ClientCmd_Unrestricted`, as if typed at the console. The log names each as it is issued (`HL2U: cmdscript: 7.01 s, line 3 of 5: setpos -4236 -1154 64`). Can be combined with `padscript`. |
-| `qms` | **Engine path only.** Leaves the queued material system on: `mat_queue_mode 2`, the frame's draws played back by the MatQueue thread (on core 1, beside the main thread). Without it the launcher forces `mat_queue_mode 0`. Either way `mat_queue_mode 0` / `2` switch at run time. Opt-in until verified on hardware; RENDERER.md §13 |
+| `qms` | **Engine path only.** Leaves the queued material system on: `mat_queue_mode 2`, the frame's draws played back by the MatQueue thread (on core 1, beside the main thread). Without it the launcher forces `mat_queue_mode 0`. Either way `mat_queue_mode 0` / `2` switch at run time. Works on the console but gains nothing there (both threads share core 1); RENDERER.md §13 |
+| `htm` | **Engine path only.** `host_thread_mode 1`: the server frame runs as a job on the core-2 worker beside the client and rendering, as the 360 shipped. Opt-in; on the console faster on every bench map measured. `host_thread_mode 0`/`1` switch at run time. RENDERER.md §17 |
+| `core2main` (old word `coremove`) | **Engine path only.** The engine runs on a thread created on core 2, queued, with GX2 calls forwarded to the default thread on core 1 and the job workers on core 0. Opt-in; slower on most maps on the console (core 2's smaller L2). RENDERER.md §16. (`coremove` once moved the default thread to core 2 at run time; that freezes the console, HARDWARE_TEST.md §8, and the word is now an alias) |
+| `nodim` | **Engine path only.** Holds off screen dimming and auto power-off for the run. `cmdscript` and `padscript` do the same; normal play keeps the console's settings |
+| `debug` | **Engine path only.** The on-screen debug overlay (`hl2u_debug_overlay 1`) |
+| `gputest` / `nogputest` | **Engine path only.** Force the start-up GPU self-test (`HL2U: gpu-selftest:` lines) on or off; without either word the build's default applies |
 | `vguimessages` | Turns on vgui's own message trace. Loud, and the only practical way to find a message loop — it is what found the `vgui_nav_lock` hang |
 
 The default path echoes each flag it recognised at startup, so a typo is
@@ -549,7 +552,7 @@ set-up notes and were not re-measured here.
 
 | Instance | Folder | Version | Data |
 |---|---|---|---|
-| A | `C:\Users\jscha\Desktop\Cemu_2.6\Cemu.exe` | 2.6 | `%APPDATA%\Cemu` (the user's own; log `%APPDATA%\Cemu\log.txt`) |
+| A | `<Desktop>\Cemu_2.6\Cemu.exe` | 2.6 | `%APPDATA%\Cemu` (the user's own; log `%APPDATA%\Cemu\log.txt`) |
 | B | `...\Desktop\Cemu_2.6_B\` | 2.6 portable | `portable\` beside the exe |
 | C | `...\Desktop\Cemu_2.6_C\` | 2.6 portable | `portable\` |
 | D | `...\Desktop\Cemu_2.5_D\` | 2.5 portable | `portable\` |
@@ -590,8 +593,8 @@ file).
   `0xc0000005`, faulting module with no name, which is the recompiler's
   generated code (ENGINE_BRINGUP §9.16 and §9.26 record such cases).
 - **Cemu truncates `log.txt` on every launch**: copy it before relaunching.
-- **Disk.** A full build tree is about 20 GB (project notes, 2026-10-13, when C:
-  filled up); keep one build tree and delete scratch binaries.
+- **Disk.** Build trees are large (size in docs/BUILD.md) and a full disk
+  has stopped builds before; keep few build trees and delete scratch binaries.
 
 ### 4.4 The A/B method: census plus screenshot
 
@@ -629,185 +632,27 @@ censuses.
 - `python tools/gsh_dump.py <file.gsh>` : what an assembled shader contains
   (docs/BUILD.md).
 
-## 5. What success looks like (default path, earliest bring-up screen)
+## 5. What success looks like
 
-> **Scope.** This section describes the bring-up screens the default path draws
-> (clear colour, triangle, quad, vgui test panel; `main.cpp` still contains
-> them) and the log of that stage. It was written at M1-M2 and was not
-> re-walked in this documentation pass. For the engine path, success is: the
-> `HL2U: engine:` lines of 4.0, `host_initialized == true`, the map loading,
-> and the picture of the level (ENGINE_BRINGUP §9.15-§9.26 record what each
-> stage looked like and the frame rate: 60 frames a second in §9.18, §9.21 and
-> §9.26).
+On the engine path: the `HL2U: engine:` lines of 4.0, then the engine's own
+console output, `host_initialized == true`, and either the main menu
+(`engine` alone) or the map loading behind Valve's loading dialog and the
+level drawn. With `hl2u_perflog 1` (tools/bench/README.md) one `HL2U: perf`
+line every few seconds gives fps and the CPU/GPU split. On the console a
+capture-card frame (`tools/capture_tv.py`) is the check of what is on
+screen; under Cemu a screenshot (4.2).
 
-**On screen:** the TV shows a solid colour that **animates smoothly**. That is
-the pass/fail signal, and it is a stronger one than it looks — the colour comes
-from a `QAngle`/`VectorRotate` spin through the real compiled mathlib, so a
-*changing* colour proves this whole chain works end to end:
+The default path's early bring-up screens (an animated clear colour, a
+triangle, a vgui test panel) are still in `main.cpp` but are not a test of
+anything current; ENGINE_BRINGUP.md and WORLD.md record those stages.
 
-```
-VectorRotate (compiled mathlib on Espresso)
-  -> IMatRenderContext::ClearColor4ub / ClearBuffers
-    -> CWiiUShaderAPI::ClearBuffers
-      -> CGX2Framebuffer::Clear + RestoreContextState
-        -> GX2ClearColor on the TV colour buffer
-          -> WHBGfxBeginRenderTV / FinishRenderTV -> scan buffer
-```
-
-A *static* colour would be a much weaker result — it would not prove mathlib.
-
-**The GamePad (DRC) is not driven.** The GX2 backend owns only the TV render
-pass; expect the GamePad to be black or stale.
-
-**A spinning triangle over the clear colour.** As of milestone M1 the port
-draws one hardcoded triangle: red at the top, green bottom-left, blue
-bottom-right, rotating about the centre of the screen. It is drawn straight to
-GX2, bypassing the material system, and it is the port's first real geometry.
-
-The rotation is a second test riding along with the first. It comes from a
-matrix uploaded to the vertex uniform registers every frame, so a triangle that
-renders but sits still means constants are not reaching the GPU — the same
-reasoning as the animated clear colour, one layer up.
-
-Its colours are the interesting part. The vertices are packed byte-for-byte the
-way `CVertexBuilder::Color4ub` packs them, which on this big-endian target
-lands in memory as ARGB rather than the BGRA every PC build assumes, and the
-positions are big-endian floats. So:
-
-| What you see | What it means |
-|---|---|
-| Red / green / blue corners | Attribute endian swap and component select are both right |
-| Right shape, wrong colours | The colour attribute's `mask` is wrong (`gx2_debugdraw.cpp`) |
-| Nothing, or garbage geometry | Position endian swap, or the vertex buffer was not invalidated to the GPU |
-| Nothing at all, and no shader log line | The build had no `latte-assembler`; see step 2 |
-| Nothing, and `carries NO attribute metadata` in the log | The `.gsh` lost its `$ATTRIB_VARS`. Run `python tools/gsh_dump.py` on it — see [BUILD.md](BUILD.md#two-traps-in-the-assembler) |
-| Correct triangle, but not spinning | The matrix is not reaching the uniform registers. Check for `falling back to the pass-through` in the log |
-| Triangle gone entirely once a transform is involved | Constants written to the wrong offset. `GX2SetVertexUniformReg` counts in dwords, not `vec4` registers — see `UniformRegOffset()` |
-| Spinning but stretched, skewed, or gone | The matrix convention is wrong — constants must hold the rows each output component is dotted against |
-| Triangle fine, no quad, `mesh drawn with no material bound` | `IShaderAPI::Bind` never ran — the render context binds before drawing |
-| Triangle fine, no quad, no complaint in the log | The material resolved to a shader with no passes; check the `debug material shader` line |
-
-**A four-colour quad in the top-left.** That one goes through the material
-system rather than straight to GX2: a material created in code, bound, built
-with `CMeshBuilder`, and submitted one pass at a time. It is the M2 test, and
-it exercises snapshots, shadow state, the matrix stacks and constant upload.
-
-Its corners are red, green, blue and yellow. Look for
-`HL2U: debug material shader = VertexColorWiiU` in the log — if it says
-`Wireframe` or the material failed, the shader did not register, which almost
-always means its object file was dropped from the `--whole-archive` list.
-
-**A checkerboard quad on the right.** Orange and blue squares, repeating twice
-across the quad, rotating with the triangle. Like the triangle it is drawn
-straight to GX2, and its texture is generated in code, so it needs no mounted
-content. It is the texture path's smoke test:
-
-| What you see | What it means |
-|---|---|
-| Sharp orange/blue checks, two repeats | Surface layout, upload, sampler and the shader's TEX clause all agree |
-| Blurred, streaked or noise-like | The surface tile mode does not match how the data was written (§7.1) |
-| One enormous square, or a flat colour | UVs are not reaching the pixel shader — check the vertex shader's PARAM0 export |
-| Right pattern, wrong colours | The texture's component map, not the vertex colour swizzle — these are separate paths |
-| Only one repeat, edges smeared | The sampler is clamping instead of wrapping |
-
-**A VGUI test panel: three overlapping coloured rectangles and a line of white
-text**, upper left. This is `CHL2UTestPanel`, built in `main.cpp` — the port
-constructs no menu, so without it VGUI has nothing to paint and an empty screen
-would look exactly like a broken renderer.
-
-| What you see | What it means |
-|---|---|
-| Rects and text | The whole UI path works: material, white texture, fonts, blending |
-| Rects but no text, log says `scheme has 0 font(s)` | The scheme loaded but is **empty**. `SourceScheme.res` is a one-line `#base` include; if `platform/` is missing from the SD card the include silently resolves to nothing and the scheme comes back with no fonts, colours or borders |
-| Rects but no text, log lists fonts | They parsed under names the panel does not ask for — the log prints each one |
-| Rects and glyphs tinted by some unrelated image | A sampler was enabled with nothing bound, so the unit still held the previous draw's texture. The log says `sampler N enabled with no texture bound`; the usual cause is the standard textures never being allocated |
-| A solid object renders as its own interior — more faces visible than geometrically possible | Either front-face winding, or the material is running a shader whose state you did not set. **Check the shader name first.** A VMT naming an unregistered shader still yields a material, `IsErrorMaterial()` still answers false, and the substitute is `shader_error` — so none of the intended render state applies |
-| Rects flickering against each other | The dynamic mesh allocator is handing out memory the GPU still has in flight (docs/RENDERER.md section 6.5) |
-| Nothing at all | Check `test panel created` in the log; if absent the panel was never constructed |
-
-**Older note, still true of everything else.** Its materials
-resolve to a real shader for the first time (`UnlitGeneric` falls back to
-`TexturedWiiU`), so its draws reach the GPU. Two caveats, both expected:
-
-- **Flicker or torn geometry should not happen.** Dynamic geometry is
-  bump-allocated per draw and rotated across three frames (docs/RENDERER.md
-  section 6.5). If UI does flicker, that allocator is the first suspect.
-- **`geometry dropped` in the log** means a frame asked for more dynamic
-  vertices or indices than one slice holds. The fix is to raise the per-frame
-  capacity in `EnsureManagers`, not to make the allocator wrap.
-- **No text until content is mounted.** `LoadSchemeFromFile` still fails, so
-  there are no fonts or colours.
-
-### Expected log, in order
-
-```
-HL2U: WiiU platform layer initialized (ProcUI + GX2 via WHBGfx).
-HL2U: Nilusr vendor tree detected by CMake.
-HL2U: tier0 spew online, cpu=... cores=...
-HL2U: command line: ...
-HL2U: tier0 allocator returned 0x... (size 4100)
-HL2U: tier1 KeyValues parsed, platform=wiiu 1280x720
-HL2U: tier1 CUtlVector count=8 last=49
-HL2U: SD card mounted at /vol/external01
-HL2U: filesystem search path -> /vol/external01/wiiu/hl2u
-HL2U: filesystem round-trip ok, 22 bytes: "hl2u filesystem online"
-HL2U: GX2TextureManager initialized (4096 slots)
-HL2U: GX2ShaderManager initialized (1024 slots)
-HL2U: materialsystem connected on shaderapiwiiu (GX2 backend)
-HL2U: GX2Framebuffer initialized (1920x1080 format=0x0000001a)
-HL2U: GX2 device up at 1280x720
-HL2U: program loaded (2 attributes, ...-byte fetch shader)
-HL2U: bring-up triangle ready (48-byte vertex buffer)
-HL2U: FindMaterial -> ___error (error material: yes)
-HL2U: vgui interfaces connected
-HL2U: vgui up, root panel 1920x1080
-HL2U: LoadSchemeFromFile(resource/SourceScheme.res) -> FAILED (content not mounted?)
-```
-
-Then silence — the render loop logs nothing per frame by design.
-
-Each line is load-bearing:
-
-| Line | Proves |
-|---|---|
-| `tier0 allocator returned` | Valve's allocator works on Espresso |
-| `tier1 KeyValues parsed` | the parser every VMT/config depends on |
-| `filesystem round-trip ok` | `CreateInterface` static registry + real SD I/O |
-| `GX2TextureManager initialized` | backend managers exist *before* the material system needs them |
-| `materialsystem connected` | all six shader interfaces resolved, including `IShaderShadow` |
-| `GX2 device up` | `SetMode` ran; framebuffer bound to WHBGfx's TV buffers |
-| `vgui interfaces connected` | tier3 connect + `CVGui::Connect` populated vgui2's internal globals |
-| `vgui up, root panel` | `ISurface::Init` succeeded and the panel tree is alive |
-
-**A `%` in a log message used to eat the rest of the line.** Worth knowing
-because the symptom looks like a truncated write rather than a formatting
-problem: the message stops dead at the `%`, the newline is lost, and the *next*
-message is concatenated onto it.
-
-tier0 has already run `vsnprintf` by the time a message reaches the port's spew
-handler, so the string holds literal text — but `WHBLogPrintf` formats it into
-its own buffer and hands that buffer to `OSReport` as a *format string*, where a
-surviving `%` is reinterpreted. `HL2USpewOutput` now doubles every `%` before
-handing the message over, so all of Source's own spew is safe too.
-
-This went unnoticed until the world material census printed the first
-percentage in the port's history — nothing else in `main.cpp` or the backend
-had ever logged a literal `%`.
-
-**Known-benign messages:**
-
-- `LoadSchemeFromFile(...) -> FAILED` — expected; `SourceScheme.res` lives in
-  HL2 content that is not mounted. Reported rather than treated as fatal.
-- `Vgui is losing input messages! Call brian!` — fires once. The stub input
-  system starts its poll counter at 1, so the first frame looks like a skipped
-  poll to `CMatSystemSurface::RunFrame`. Harmless; the tidy fix is
-  `SetAppDrivesInput(true)` since we drive the pump ourselves.
-
-**Resolved (was a "known cosmetic mismatch"):** the log lines above show the
-1080p/720p disagreement of the early days. Since 2f2e863 the back buffer is
-1280x720 on every console and everything sizes itself from it
-(`HL2U_RENDER_HEIGHT`, docs/RENDERER.md §3.5), so a current log's
-`GX2Framebuffer initialized` line is not expected to read 1920x1080.
+**A `%` in a log message used to eat the rest of the line.** tier0 has
+already run `vsnprintf` by the time a message reaches the port's spew
+handler, but `WHBLogPrintf` hands its buffer to `OSReport` as a *format
+string*, where a surviving `%` is reinterpreted: the message stopped dead at
+the `%` and the next one was concatenated onto it. `HL2USpewOutput` now
+doubles every `%`, so all of Source's spew is safe; a new logging path that
+bypasses it is not.
 
 ---
 
@@ -1034,8 +879,9 @@ Every lost wakeup had `Set()` blocked for the full timeout.
 **If it comes back:** run `nm hl2u.elf | grep pthread_cond`. Today it should
 show only `pthread_cond_wait` and `pthread_cond_broadcast`, both pulled in by
 `guard.o`. Anything that adds another pthread or `std::condition_variable`
-wait brings the race back under Cemu. Real hardware runs Nintendo's own coreinit, which
-this was never tested on.
+wait brings the race back under Cemu. The console runs Nintendo's own
+coreinit; the `OSEvent` version has been in every hardware build without a
+start-up stall.
 
 ---
 
