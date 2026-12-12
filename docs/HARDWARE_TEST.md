@@ -1,20 +1,25 @@
-# First run on a real Wii U
+# Running HL2U on a real Wii U
 
-No run on real hardware is recorded yet; this is the first. Everything below
-was verified under Cemu only. See [TESTING.md](TESTING.md) for background.
+How to put a build on the console, drive and watch it from the PC, and
+measure it. The console (Aroma) is the main test target now: the engine path
+runs the whole bench tour on it, and the remote debug kit (section 9) and a
+USB capture card on the TV output (9.5-9.6) mean nobody has to touch it. See
+[TESTING.md](TESTING.md) for Cemu.
 
 ## 1. Stage the card image (on the PC)
 
 ```sh
-sh tools/stage_hardware.sh                 # map defaults to d1_trainstation_02
-sh tools/stage_hardware.sh d1_trainstation_01   # or name another map
+sh tools/stage_hardware.sh                      # boots to the main menu
+sh tools/stage_hardware.sh d1_trainstation_02   # or boots that map
 ```
 
-This builds `C:\Users\jscha\hl2u_sd_stage\` (about 2.2 GB), mirroring the SD
-root. It reads the unmodified Steam HL2 folder (never changes it) and the
-`.wuhb` in `build/engine_port/`. The only hand-made files are the port's
-`gameinfo.txt` (from `assets/gameinfo/`) and `hl2u_map.txt`; the script writes
-both.
+This builds `$STAGE` (about 2.2 GB; the script's default is a folder in the
+developer's home, so set `STAGE` on another PC), mirroring the SD root. It
+reads the Steam HL2 folder (`STEAM`; never changes it) and the `.wuhb` in
+`build/engine_port/`, and adds the port's own files: `gameinfo.txt` (from
+`assets/gameinfo/`, replacing Steam's on the card), `resource/
+OptionsSubWiiU.res`, `cfg/autoexec.cfg` (`sv_unlockedchapters 15`, every
+chapter in New Game) and `hl2u_map.txt`.
 
 ## 2. Copy to the SD card
 
@@ -30,18 +35,17 @@ both.
 1. Boot the console into Aroma and open the Aroma home menu.
 2. Choose **HL2U** (the `.wuhb`) from the homebrew list.
 3. Optional but recommended: start `udplogserver` on a PC on the same network
-   before launching (see section 6).
+   before launching (see section 7).
 
 ## 4. What to expect
 
-- The load is slow. Under Cemu's interpreter it took about 50 s to the first
-  map frame; real hardware is untested, so allow **one to several minutes** with
-  a black or static screen. Do not power off for the first 5 minutes.
-- The engine path boots into the map named in `hl2u_map.txt` (the word
-  `engine` selects Valve's start-up). The game mounts a lot of VPK data from
-  the card, so SD speed matters.
+- Level loads show Valve's "LOADING..." dialog with a moving bar (RENDERER.md
+  §15); HOME works during a load. The game mounts a lot of VPK data from the
+  card, so SD speed matters.
+- `hl2u_map.txt` with the word `engine` alone boots to the main menu; with a
+  map name first (`d1_trainstation_02 engine`) it boots that map.
 - On first run the engine writes to the card: `steam_appid.txt`,
-  `cfg/touch.cfg`, `videoconfig_linux.cfg`, `modelsounds.cache`, saves. That is
+  `cfg/touch.cfg`, `videoconfig_wiiu.cfg`, `modelsounds.cache`, saves. That is
   expected.
 
 ## 5. Changing maps
@@ -129,13 +133,41 @@ run's is `hl2u_log_prev.txt`), pushed to the card every few lines and at once
 for breadcrumb, watchdog and crash lines. To drive and watch a running game
 from the PC, see section 9.
 
-## 8. Known risks
+## 8. Hardware facts and open problems
 
-- Memory: the port is tuned against Cemu's memory limits; MEM1/MEM2 behaviour
-  on the real console is unmeasured. Watch for out-of-memory on larger maps.
-- Cemu-only workarounds in [BUILD.md](BUILD.md) (`-fno-gcse` and friends, the
-  `realloc` wrap) should be harmless on hardware, but are unproven there.
-- Real VPAD/KPAD input and the touch panel have not been run on hardware.
+Things the console does that Cemu does not show:
+
+- **The default thread must never change cores.** The app's default thread
+  (core 1, the engine's main thread) calling `OSSetThreadAffinity` on itself
+  froze the whole console 3 times out of 3; a thread the app created does not
+  move at all (it stays on its creation core). Decide a thread's core when it
+  is created. `wiiu::moveCurrentThreadToCore` and tier0's `ThreadSetAffinity`
+  refuse the default thread (RENDERER.md §13 "withdrawn", §16).
+- **`mat_vsync 0` freezes the console** within seconds to minutes (3 of 3
+  runs; whole-console, no watchdog report). Vsync is forced on
+  (`SyncVSyncState`); keep it on in every test.
+- **An uncaught C++ exception froze the whole console**: `std::terminate`
+  -> `abort()` halts everything. The debug kit now catches `std::terminate`
+  (crash report, emergency exit). The d2_prison_06 load freezes of 2026-12-10
+  (§10.1) were this: a `.phy` header bitfield read wrong on big-endian GCC
+  gave `VCollideLoad` a garbage size and `new[]` threw `bad_alloc` (fixed in
+  1183beb7).
+- **Whole-console freezes in game, cause unknown.** Two so far, both on
+  `build_hw` with vsync on, after the terminate hook was in: d3_c17_01
+  (`hl2u_vprof 2`, §10.2) and d3_breen_01 (`htm` and the §10.3 fixes,
+  `hl2u_vprof 0`). Each time the watchdog logs `HANG - no main-thread
+  heartbeat for 10 s`, then silence: no register report, no 30 s exit, rcon
+  and FTP dead, picture frozen, ping still answering. Not specific to the
+  profiler. Finding the cause is open; until then a long hardware run can end
+  this way, so keep the UDP log of every run.
+- **Screen dimming and auto power-off** would turn the TV dark after about
+  3.5 minutes and power the console off in a remote-driven run (no pad
+  input). They are held off only on test runs: `hl2u_map.txt` with a
+  `cmdscript`, a `padscript` or the word `nodim` (`wiiu::holdPowerForTestRun`,
+  src/main.cpp); the exit restores what was turned off. Normal play keeps the
+  user's settings.
+- The Cemu workarounds in [BUILD.md](BUILD.md) (`-fno-gcse` and friends, the
+  `realloc` wrap) run on hardware without known harm.
 
 ## 9. Remote debug kit (a PC session drives the console)
 
@@ -218,19 +250,17 @@ the main thread has made no progress in that time (its wake count and CPU
 time, or else its stack, are unchanged): the normal exit sequence runs from a
 thread on core 1 with the main thread suspended. A main thread that is busy
 only logs `no heartbeat for N ms, but the main thread is still getting
-somewhere`. Until 2026-12-10 a level load presented no frame (and gave no
-heartbeat) for 25-70 s on hardware; since then the loading dialog is drawn,
-and the heartbeat given, at least every `hl2u_loading_refresh_ms` (200) at
-each progress update and load step (docs/RENDERER.md section 15) - the gaps
-left are single long steps (the world's physics collision), expected to be a
-few seconds on the console, so a HANG report during a load now means a step
-that long.
+somewhere`. During level loads the loading dialog is drawn, and the
+heartbeat given, at least every `hl2u_loading_refresh_ms` (200) at each
+progress update and load step (docs/RENDERER.md section 15); the gaps left
+are single long steps (the world's physics collision), so a HANG report
+during a load means one step that long.
 
 The registers come from a snapshot thread on core 1 (the main thread's core),
 not from `OSSuspendThread` on core 0: suspending a thread that is running on
 another core only posts a request, which the main thread (cancel state
-nonzero) never honours, so until 2026-12-10 the watchdog blocked forever in
-its first report and never exited on hardware (Cemu suspends at once). DSI/ISI/program exceptions log the same report under
+nonzero) never honours, so a watchdog that did that would block forever in
+its first report on hardware (Cemu suspends at once). DSI/ISI/program exceptions log the same report under
 `HL2U: crash:` and take the same way out, and so does `std::terminate` (an
 uncaught C++ exception, which otherwise aborts and halts the whole console). Turn them off with `nowatchdog` /
 `nocrashhandler` in `hl2u_map.txt`. Test them with `hl2u_debug_hang
@@ -266,6 +296,15 @@ python -m venv <scratch>/venv
 black frames. `HL2U_CAPTURE_DEVICE` sets the default index. One frame
 (`--seconds 0`) is enough to see what a frozen console shows.
 
+`tools/tv_viewer.py` is a live window on the same card (1080p60) with L/R
+audio meters from the card's audio input (needs `sounddevice` and `numpy`
+too). It survives the card being unplugged and replugged; keys `q` quit, `s`
+save a PNG, `r` reopen the card, `c` calibration on/off. 60 fps needs
+Windows' "allow multiple apps to use camera" off for the card, so only one
+program can open it: the viewer then writes its newest frame about every
+0.5 s to `%TEMP%\hl2u_tv_latest.png` (+ `.txt`), and `capture_tv.py` reads
+that file when it cannot open the card itself.
+
 **Colour path (2026-12-11).** The card always sends YUY2 4:2:2: it ignores an
 MJPG request (MJPG and YUY2 measurements were identical), and OpenCV's own
 YUY2 -> BGR conversion uses the BT.601 matrix, which shifts saturated colours
@@ -285,23 +324,13 @@ that off (`c` toggles it in the viewer, whose status bar shows the path, the
 card's fps and the window's). The viewer's shared-frame header now names the
 path (`raw709`, `raw709+cal`, `dshow`).
 
-What it showed on 2026-12-10: during a level load the TV holds a flat dark
-slate colour (RGB about 23,27,30, no loading plaque) for the whole 25-70 s
-load - the "black screen" - then a few game frames, and the next load goes
-back to the flat colour. At a whole-console load freeze the card saw a black
-frame (mean 0) a few minutes after the freeze; hours after an earlier one it
-showed the Wii U Menu, dimmed (probably the screen-burn dimming). Neither was
-an error screen.
-
-The flat colour was the engine opening no loading dialog for a `map`,
-a trigger_changelevel or the start-up map (Valve shows it only after
-`progress_enable` or on the 360/Deck) - fixed 2026-12-10, docs/RENDERER.md
-section 15. To check on the console: capture a load (`--every 0.5`) and
-expect the "LOADING..." dialog over the menu background with the bar
-advancing; press HOME during a load and expect the HOME menu within a few
-seconds (and the load to continue after closing it); compare the load time
-with an earlier log (`HL2U: cmdscript: level loaded after N s` with a
-`@waitload` script); and watch for `watchdog: HANG` during loads.
+The capture is how a frozen console is diagnosed: at a whole-console freeze
+the card has shown the last game frame, a black frame (mean 0), or, hours
+later, the dimmed Wii U Menu; never an error screen. It is also how the
+loading-screen fix (docs/RENDERER.md section 15) was found: before it, the TV
+held a flat dark colour (RGB about 23,27,30) for a whole load. To check a
+load: capture it (`--every 0.5`) and expect the "LOADING..." dialog over the
+menu background with the bar advancing.
 
 ### 9.6 Capture card calibration (`tools/colorbars_wiiu`, `tools/capture_calibrate.py`)
 
@@ -423,56 +452,38 @@ console's picture: the 60-frame average has none above 20 codes (largest
 17, in the blue bar), and patch means are unaffected. Single grabs can
 show them.
 
-## 10. 60 fps measurement session (plan, 2026-12-10)
+## 10. 60 fps on the console: method and status
 
-Everything below has only been run on Cemu so far. Cemu caps at 60 fps and
-does not model the console's CPU, caches or threads, so these runs are the
-first real numbers. Do them in order; each step says what to keep.
+The goal is 60 fps on the console across the game, or measured proof that a
+scene cannot get there. Cemu caps at 60 fps and does not model the console's
+CPU, caches or threads, so only hardware numbers count.
 
-Build: the hardware profile (`build_hw`, `-DHL2U_HW_RELEASE=ON`, docs/BUILD.md
-"Hardware build profile"). Keep vsync on (`mat_vsync 0` freezes the console).
-Never use d1_trainstation_01 for timing. Capture the UDP log for every run and
-copy `sd:/wiiu/hl2u/hl2u_log.txt` afterwards (long perf lines are whole there).
+**How to measure.** The hardware build profile (`build_hw`,
+`-DHL2U_HW_RELEASE=ON`, docs/BUILD.md "Hardware build profile"). Vsync on.
+Never time d1_trainstation_01. Capture the UDP log for every run and copy
+`sd:/wiiu/hl2u/hl2u_log.txt` afterwards (long perf lines are whole there).
+Check once per build that the perf line's `gclk <stated>/<measured>` pair
+agrees and `gpu` does not read `n/a`. The tours and readers are in
+tools/bench/README.md (`bench_tour_p*.txt` + `perf_summary.py`; `prof*` +
+`vprof_dump.py`; `htm_ab.txt` / `fix_ab.txt` + `htm_ab.py`).
 
-1. **Smoke test.** `hw_run.sh --file build_hw/engine_port/hl2u.wuhb --map
-   "hl2u_testmap engine debug cmdscript agtm.txt"`. Needs no crash, no
-   `VIOLATION`, no new error lines compared with a Cemu log of the same build.
-   If the hardware build misbehaves, repeat with the Cemu image (`build/`) to
-   split "HW profile" from "console".
-2. **GPU clock.** In the first map's perf line, the `gclk <stated>/<measured>`
-   pair should agree within 10%, and `gpu` must not read `n/a`. Without
-   it the CPU-vs-GPU split below means nothing.
-3. **Baseline tour.** `bench_tour_p0.txt`, then `bench_tour_p1.txt`
-   (tools/bench/README.md "Running the tour"). Then
-   `perf_summary.py <p0> <p1>`. Keep the per-map rows: fps, cpu, wait, gpu,
-   host split, gx counts.
-4. **State filter A/B.** Re-run `bench_short_p1.txt` once with
-   `hl2u_state_filter 0` (add it to the script) and compare cpu ms per map.
-   Look at the screen during the filter-on runs for wrong blending, depth or
-   culling: those would mean a missed invalidation site (RENDERER.md §14).
-   Also watch d2_coast_01 for a distant city skyline appearing or missing; Cemu
-   showed it once in 13 runs, cause unknown.
-5. **Queued mode.** Add `qms` to the map line and re-run `bench_short_p1.txt`.
-   It is not expected to be faster yet: the main thread still shares core 1
-   with the render thread. It must show no `VIOLATION` and no hang. Press HOME
-   and come back once on each map.
-6. **Decide the next step from step 3's numbers**, per map under 60 fps:
-   - `gpu` near or over 16.7 ms: GPU-bound. Look at draws/prims and fill (post
-     effects, water, refract), not CPU work.
-   - `cpu` over 16.7 ms with `host sv` (server: AI, physics) large: the
-     simulation alone is the floor. That is the evidence for the "cannot be
-     done" case if it stays over 16.7 ms.
-   - `cpu` over 16.7 ms with `rend`/`cldll` large: client/render CPU. The
-     main-thread move off core 1 (RENDERER.md §13 plan) is the next lever,
-     then more backend work.
-   - `wait` large while `cpu` + `gpu` < 16.7 ms: pipelining (`p1`) should
-     close it. If it doesn't, the flip timing needs a look.
-7. **Core probe** (only after steps 1-5 pass): the main thread on core 2 in
-   qms mode, per RENDERER.md §13 step 1. The owner checks list every GX2 call
-   left on the wrong core.
+**What has been done, in order** (details in the sections named):
 
-Send back: the two tour logs, the filter A/B log, the qms log and the
-`perf_summary.py` output.
+| Step | Result on the console |
+|---|---|
+| CPU/GPU pipelining, `hl2u_gpu_pipeline` (RENDERER.md §12) | **Default on.** 15-map tour without a hang; 7 of 15 maps went from 21-52 fps to ~60. Every map left under 60 is main-thread-CPU-bound (gpu 5-12 ms). |
+| Backend per-draw work and the state filter (RENDERER.md §14) | In. `hl2u_state_filter 0` vs `1` showed no measurable CPU difference on the console. |
+| Queued material system, `qms` (`mat_queue_mode 2`, RENDERER.md §13) | Works (no owner-check violation), **no gain**: the MatQueue thread shares core 1 with the main thread. Opt-in only. |
+| Main thread moved off core 1 at run time, `coremove` (RENDERER.md §13) | **Withdrawn**: the default thread changing cores froze the console (section 8). |
+| Engine on a thread created on core 2, `core2main` (RENDERER.md §16) | Works, **slower** on 5 of 6 slow maps: the engine thread alone on core 2 (1 MB L2) takes as long as the whole frame did on core 1. Opt-in only (map word). |
+| Threaded mixer (AUDIO.md), primitive-list batching, static overlays, coast no-reflection (RENDERER.md §14) | In, defaults on; together 3-8 ms off the frame (§10.2). |
+| Main-thread profile (`hl2u_vprof`, §10.1-10.2) | The frame is accounted to ~0.2 ms; ranked candidates below. |
+| Threaded host, `htm` (`host_thread_mode 1`, RENDERER.md §17) | **Faster on all 7 maps measured** (main-thread CPU 1.7-3.6 ms lower). Opt-in (map word) until a long play session on hardware. |
+| Four main-thread fixes on top of `htm` (§10.3, RENDERER.md §18) | Partial A/B before a console freeze: about 1-3 ms lower main-thread CPU; `hl2u_dynmesh_fill_once` is the one clearly measurable fix. |
+
+Still open from the first plan: d2_coast_01 showed a distant city skyline
+appear or go missing once in 13 Cemu runs (cause unknown, not seen on the
+console so far). The remaining candidates are in section 11.
 
 ### 10.1 Main-thread CPU profile (`hl2u_vprof`, 2026-12-10)
 
@@ -506,6 +517,8 @@ and at most 0.17 ms of join wait; the workers on cores 0 and 2 are busy
 The fifth run (prof_tour_v1, build 5d5f1eaf) froze the console while
 loading d2_prison_06 (vsync on): UDP log silent, no watchdog report, FTP
 dead, ping answering. The same map loaded fine in the four runs before it.
+Cause found later: an uncaught `bad_alloc` from a misread `.phy` header
+(section 8; fixed in 1183beb7).
 
 ### 10.2 Site-level main-thread profile (`hl2u_vprof_dump`, 2026-12-11)
 
@@ -521,14 +534,10 @@ stretches at the spawn point over yaws 0/90/180/270 - `hl2u_vprof 1`
 stretch: `watchdog: HANG - no main-thread heartbeat for 10089 ms`, then
 nothing (no register report, no exit at 30 s); rcon accepts the TCP connect
 but answers nothing (`!ping`, `!quit`), FTP and UDP dead, ping answering, TV
-frozen on the frame. Same signature as the 12-10 prison_06 freeze (§10.1),
-which happened with `hl2u_vprof 1`. Cause unknown; whether the profiler is
-involved is open (the detail-1 scopes had run 3.5 maps without trouble).
+frozen on the frame. Cause unknown (section 8); a later freeze on
+d3_breen_01 without the profiler (§10.3) says the profiler is not required.
 So d1_canals_11 and the d2_coast_08 control were **not measured**, and
 d3_c17_01 has no `v0` stretch and only 11 s of `v2`.
-
-Raw logs: the session scratchpad `prof2/udp_run1.log` (UDP log; the SD log
-could not be fetched), `prof2/sites.csv` (every site of every dump).
 
 #### Stretches (perf lines between the markers, frame-weighted)
 
@@ -638,7 +647,9 @@ Below the big lumps (`vprof 2`, detail-1 scopes; c17_01 missing):
 #### Ranked fix candidates
 
 Savings in ms/frame of main-thread time, from the figures above. "Same
-picture" = identical to the PC build frame for frame unless noted.
+picture" = identical to the PC build frame for frame unless noted. Status as
+of 2026-12-12: 1 done (opt-in), 3, 6 and part of 4 done (§10.3); 5, 7, 8, 9
+open; what is left is ranked again in section 11.
 
 1. **Server tick off the main thread: the engine's own `host_thread_mode`
    path** (engine/host.cpp: `_Host_RunFrame_Server_Async` as a thread-pool
@@ -654,8 +665,7 @@ picture" = identical to the PC build frame for frame unless noted.
    latency). Risk **high**: PC-side code reached from the server thread that
    is not thread-safe on this port (MDL cache, vphysics, our allocator
    wrappers, the debug kit's logging); needs a test campaign. Effort
-   medium-high. Not A/B-tested: the console froze before the run that was to
-   try `host_thread_mode 1`.
+   medium-high.
    **Done 2026-12-11** (docs/RENDERER.md 17, word `htm`, default off): main-
    thread CPU 1.7-3.6 ms lower on the seven prof2 maps, fps coast_01 41.7 ->
    47.3, breen_01 40.6 -> 43.3, eli_01 44.1 -> 52.3, town_01 53.0 -> 54.8,
@@ -670,6 +680,9 @@ picture" = identical to the PC build frame for frame unless noted.
    1.4-2.3 ms. 60% realistic: **coast 1.2, breen 0.85, eli 1.2, town 1.4**
    (c17 not measured). Same picture. Risk low-medium (decals added at run
    time - bullet holes - must invalidate). Effort medium.
+   **Done 2026-12-12** (§10.3): the root cause was the dynamic mesh's white
+   fill of every locked vertex (`hl2u_dynmesh_fill_once`), plus settled
+   decal buckets drawn from one static mesh (`hl2u_decal_static`).
 4. **ThreadedBoneSetup / flex on the workers**: main-thread bone work
    1.2-1.3 ms plus `R_StudioFlexVerts` 0.9-1.2 ms on breen_01 and c17_01
    (Breen, Alyx faces), with the workers idle. Split the heavy model's
@@ -677,6 +690,11 @@ picture" = identical to the PC build frame for frame unless noted.
    1.3, coast 0.3, eli 0.2, town 0.05**. Same picture. Risk medium (flex
    state and the MDL cache across threads; the 12-10 heap corruption came
    from this area, d9df86f2). Effort medium.
+   **Partly done 2026-12-12** (§10.3): two-item `ParallelProcess` calls now
+   give the second item to a worker (`hl2u_pp_onejob`). Flex on the workers
+   is not done (bit-identical results need a serial pass first; 0.2-0.4 ms on
+   breen_01 and c17_01 only); moving flex to the GPU is the bigger lever
+   (section 11).
 5. **HUD (vgui) cost**: `CEngineVGui::Paint` 1.8-2.0 ms (breen 0.85), of
    which `PaintTraverse` walks every HUD panel each frame; plus
    `CEngineVGui::Simulate` 0.2. Skipping unchanged panels / caching the HUD's
@@ -688,10 +706,12 @@ picture" = identical to the PC build frame for frame unless noted.
    on every call (~0.5 ms each on coast). Keeping the last two marks
    (per-view visframe) saves one: **coast 0.5, breen 0.43, eli 0.25, town 0,
    c17 ~0**. Same picture. Risk low, effort low-medium.
+   **Done 2026-12-12** (§10.3, `hl2u_vismark_restore`).
 7. **Coast detail sprites**: `RenderTranslucentDetailObjects` 1.1 ms on
    coast_01 (per-frame sort/build of the grass sprites) - a job on a worker
    or a cached sort when the view moves little: **coast 0.8**, others ~0.
-   Same picture. Risk low, effort medium.
+   Same picture. Risk low, effort medium. Superseded by expanding the
+   sprites in the vertex shader (section 11).
 8. **Single-player networking** (only if 1 is not done): the local client
    already gets entities through `PackEntities_NetworkBackDoor` (0.4-0.8)
    but still pays CheckTransmit / ComputeClientPacks (0.7-1.7 incl),
@@ -795,3 +815,68 @@ Reading:
 - All fixes on against all off: main-thread cpu is 0.9-3.4 ms lower on coast_01 (the two pairs) and 2.6 ms lower on breen_01. Breen's scripted scene changes over time, so its pair is not a clean A/B.
 - `hl2u_dynmesh_fill_once` is the only fix whose removal shows clearly, at about +1.2 ms on coast_01.
 - The other three are within the stretch-to-stretch noise of a single run.
+
+## 11. Remaining candidates (2026-12-12)
+
+The next options after §10.3, ranked. They come from reading the engine's
+own Xbox 360 / original Xbox code paths, a study of what can move to the
+GPU, and public console-threading material (Valve's GDC 2007 talk on Source
+multicore). Estimates are main-thread ms per frame on the console, derived
+from the §10.2 profile; **none is measured yet**. "Same picture" = identical
+to the PC build. Line numbers are as of this writing.
+
+On Wii U `IsX360()` and `IsConsole()` are false and `_XBOX` is never
+defined, so no 360 or Xbox branch is live by accident; each item below has
+to be enabled on purpose.
+
+| # | Candidate | Where | Est. ms | Picture |
+|---|---|---|---|---|
+| 1 | **Flex on the GPU via a second vertex stream.** The backend says `SupportsStreamOffset` false and has no flex mesh, so studiorender flexes faces in software, which also forces software skinning and a full mesh rebuild for every flexed face every frame. A flex stream as in the dx9 backend returns flexed faces (and their eyeballs) to GPU skinning. | `shaderapiwiiu_stubs.h:421` (`SupportsStreamOffset`), `:257` (`GetFlexMesh`), `gx2_mesh.h:175` (`SetFlexMesh` empty) | breen_01 0.9-1.3, c17_01 0.7-1.0 | Same |
+| 2 | **Grass sprites expanded in the vertex shader** instead of four CPU-built vertices per sprite per frame (supersedes §10.2 candidate 7). | `game/client/detailobjectsystem.cpp:2131` `BuildOutSortedSprites` | coast_01 ~0.65 | Same |
+| 3 | **Rope quads in the vertex shader.** | `game/client/c_rope.cpp` `CRopeManager::DrawRenderCache` | eli_01 0.4, coast_01 0.18 | Same |
+| 4 | Particle quad helpers in the vertex shader. | particle render ops | eli_01 ~0.2 | Same |
+| 5 | **The 360's prefetches, on PPC** (`__builtin_prefetch`, 32-byte lines): the vis-mark walk, BSP/trace walks. | `engine/mod_vis.cpp` `_X360` blocks (~243-290); `engine/cmodel.cpp:1456` `PREFETCH_ELEMENT`; `engine/gl_rsurf.cpp` (~4844) | mod_vis 0.1-0.2 (coast, breen); walks 0.05-0.2 | Same |
+| 6 | **Paired-single bone math**: the `_X360` SIMD paths of bone setup run on a paired-single backend. Today `fltx4` on PPC is the scalar emulation in `sse2c.h`; a paired-single `fltx4` is the long-term version. | `public/bone_setup.cpp` (~439, ~1457-1530) | 0.1-0.3 | Same up to float rounding |
+| 7 | Small 360-sweep items: HUD `Clip2D` fast path; `SetIdealPitch` traces only while pitch drift is active; spritecard instancing; dlight lightmap rebuild (firefights only); `r_occluderminarea 70` experiment (sign unknown). | `Clip2D.cpp` (73-79, 387-395); `prediction.cpp` (941, 1699); `builtin_particle_render_ops.cpp:35`; `gl_lightmap.cpp:630`; `engine/OcclusionSystem.cpp:46` | 0.02-0.08; 0.02-0.05; <=0.1; -; 0-0.2 | Same |
+| 8 | **Lock contention under `htm`** (measure first): spatial-partition locks, trace-context pools against `g_CModelMutex`, the allocator/`realloc` wrapper's lock per call, `ExecuteParallel` batching; building the reflection/refraction view lists on a worker. Could be part of the 1.3-3.9 ms the render segment grows with `htm` (RENDERER.md §17). | `engine/spatialpartition.cpp`, `engine/cmodel.cpp`, platform allocator wrappers | unknown | Same |
+| 9 | **Load-hit-store / float-int conversion.** On the in-order Espresso a float->int conversion goes through memory (`fctiwz` + `stfd` + `lwz`), and members used as loop counters (`bf_write::m_iCurBit`, `CUtlVector::m_Size`) and struct returns stall the same way. Paired-single `psq_l`/`psq_st` with GQR quantisation convert float<->u8/s16 without the round trip; `dcbt`/`dcbz` work at 32-byte lines. Microbenchmark the LHS cost on Espresso first. | hot loops found by `hl2u_vprof 2` | unknown | Same |
+| 10 | **IVP in floats (experiment).** `IVP_NO_DOUBLE` is defined only for PSXII/GEKKO/_XBOX, so IVP uses doubles on Wii U; later Valve branches ran VPhysics in floats. | `ivp/ivp_utility/ivu_types.hxx:37` | unknown | Behaviour risk: physics may differ |
+| 11 | `r_hwmorph` on top of 1. High effort, not bit-exact, never shipped by Valve. | studiorender | breen_01 +0.5 | Not bit-exact |
+
+Not recommended: GX2 display lists (0.1-0.3 ms), instancing, GPU occlusion
+culling, projected shadows, a skybox cubemap. The whole draw submit costs
+1.3-2.0 ms a frame, GX2's own part about 4 us a draw.
+
+Estimated main-thread CPU after the §10.3 fixes and items 1-4 (with `htm`):
+coast_01 15.7, breen_01 17.0-17.5, eli_01 15.4, town_01 12.9, c17_01 12.0 ms.
+breen_01 stays the hardest map.
+
+Threading defaults, checked: `sv_parallel_packentities 1`,
+`sv_parallel_sendsnapshot 0`, `studio_queue_mode 1`, `r_queued_ropes 1`,
+`r_threaded_particles 1`, `net_queued_packet_thread 1`,
+`cl_threaded_bone_setup 1`, `r_threaded_renderables 1`,
+`cl_threaded_client_leaf_system 0`, `r_threaded_client_shadow_manager 0`.
+
+**Fidelity notes (not speed).**
+
+- **Glow occlusion queries.** The backend has no occlusion queries
+  (`shaderapiwiiu_stubs.h:232-236`), so `CPixelVisibilitySystem` falls back
+  to a trace (`game/client/c_pixel_visibility.cpp:567`): glows and lamp
+  halos pop on and off where PC fades them. Implementing GX2 queries fixes
+  this.
+- **Blob shadows.** `r_shadowrendertotexture` is 0 (Valve's ConVar default;
+  no `dxsupport.cfg` raises it on Wii U), so models cast blob shadows where a
+  PC config uses render-to-texture shadows.
+- **`RoundFloatToInt` is wrong on PPC** (`public/mathlib/mathlib.h:1189-1205`):
+  `(int)(f + 0.5f)` rounds negative values toward zero (-1.7 gives -1) and
+  halves differently from x86's round-to-nearest. `__builtin_lrintf` (or
+  `fctiw`, as the 360 path does) is the fix; every caller is affected.
+
+**Visual or behaviour cutbacks (options only, each needs the user's
+approval).** The 360 build: water LOD (`game/client/viewrender.cpp`, the
+`_X360` block near 2421), ragdoll timescale 0.9, lower flashlight depth
+resolution, antlion impact effects off. The original Xbox build: corpses
+always fade, `g_ragdoll_maxcount 4`, a 0.5 s NPC visibility cache
+(`game/server/basecombatcharacter.cpp` ~328), halved explosions
+(`fx_explosion.cpp`), `muzzleflash_light 0`, cheaper impacts and rotor wash,
+no rain, `EF_NOSHADOW` on some NPCs, particle collision retest off.
