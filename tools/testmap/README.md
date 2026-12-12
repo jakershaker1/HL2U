@@ -17,6 +17,7 @@ appears when you enter it.
 | `pc_tour.cfg` | PC tour: F8 steps through the cameras, or `hl2u_auto0` runs them all unattended |
 | `wiiu_cmdscript.txt` | The same tour in the port's `cmdscript` format |
 | `pc_reference/` | PC HL2 screenshots of every camera (960x540, HDR on, cubemaps **not** built) |
+| `compare/` | Side-by-side crops kept from HL2U-vs-PC comparisons |
 
 ## Layout
 
@@ -229,4 +230,7 @@ picks up the item_suit at spawn). The script ends with `echo bay_tour_done` at a
   and the zip passes its integrity test. The final bsp loads and runs on PC at both
   `mat_hdr_level 2` and `mat_hdr_level 0`.
   `pc_reference/` was shot before the cubemaps existed.
-- Not run on HL2U or Cemu, by design: another session owns them.
+- On HL2U the tour has been run on Cemu and the console (builds d2b3719 and e09d983);
+  the bay-by-bay differences found there (refract warp effects nearly invisible,
+  unregistered shaders falling back to wireframe) are tracked in docs/RENDERER.md §10.
+  Compare each element of a bay with the PC shot, zoomed in, not the whole frame.
