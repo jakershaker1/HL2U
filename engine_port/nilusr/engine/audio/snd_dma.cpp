@@ -6138,7 +6138,16 @@ void S_Update( const AudioState_t *pAudioState )
 	if ( !g_AudioDevice->IsActive() )
 		return;
 
+#if defined( __WIIU__ )
+	{
+		// HL2U: hl2u_vprof - how long the main thread waits here for the
+		// snd_mix_async mixer thread's paint (it holds the same lock).
+		VPROF_BUDGET( "HL2U S_Update g_SndMutex wait", VPROF_BUDGETGROUP_OTHER_SOUND );
+		g_SndMutex.Lock();
+	}
+#else
 	g_SndMutex.Lock();
+#endif
 
 	// Update any client side sound fade
 	S_UpdateSoundFade();
@@ -6569,6 +6578,13 @@ ConVar snd_ShowThreadFrameTime( "snd_ShowThreadFrameTime", "0" );
 
 bool g_bMixThreadExit;
 ThreadHandle_t g_hMixThread;
+#if defined( __WIIU__ )
+// HL2U: hl2u_vprof's thread figures (platform/wiiu/vprof_lite_wiiu.cpp): the
+// mixer thread's own busy time per paint, for hl2u_vprof_dump.
+extern bool g_bHL2UVProf;
+unsigned long long HL2U_VProfTicks();
+void HL2U_VProfAddThreadBusy( const char *pszName, unsigned long long nTicks );
+#endif
 void S_Update_Thread()
 {
 	float frameTime = THREADED_MIX_TIME * 0.001f;
@@ -6594,7 +6610,16 @@ void S_Update_Thread()
 		// large update times causes the mixer to demand more audio data
 		// the 360 decoder has finite latency and cannot fulfill spike requests
 		float t0 = Plat_FloatTime();
+#if defined( __WIIU__ )
+		// HL2U: hl2u_vprof - the mixer thread's busy time.
+		const bool bHL2UProf = g_bHL2UVProf;
+		const unsigned long long nHL2UT0 = bHL2UProf ? HL2U_VProfTicks() : 0;
+#endif
 		S_Update_Guts( frameTime + snd_mixahead.GetFloat() );
+#if defined( __WIIU__ )
+		if ( bHL2UProf )
+			HL2U_VProfAddThreadBusy( "snd mixer", HL2U_VProfTicks() - nHL2UT0 );
+#endif
 		int updateTime = ( Plat_FloatTime() - t0 ) * 1000.0f;
 
 		// try to maintain a steadier rate by compensating for fluctuating mix times

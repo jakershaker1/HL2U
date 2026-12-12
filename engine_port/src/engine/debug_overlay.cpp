@@ -299,9 +299,28 @@ CON_COMMAND( hl2u_coremove_selftest, "hl2u_coremove_selftest <core 0-2|same|thre
 static ConVar hl2u_vprof( "hl2u_vprof", "0", 0,
     "1 = log 'HL2U: vprof' lines every 2 s in a map: main-thread ms/frame per VPROF budget "
     "group and per scope, ParallelProcess join waits, job-worker busy time (needs hl2u_perflog 1); "
-    "0 = off (each scope then costs one load and a branch)", true, 0, true, 1 );
-void HL2U_VProfFrame( bool bOn );           // platform/wiiu/vprof_lite_wiiu.cpp
+    "2 = the same plus the detail-1 scopes (VPROF()); "
+    "0 = off (each scope then costs one load and a branch)", true, 0, true, 2 );
+void HL2U_VProfFrame( bool bOn, bool bDetail );  // platform/wiiu/vprof_lite_wiiu.cpp
 void HL2U_VProfReport( const char *pszMap );
+void HL2U_VProfResetSums();
+void HL2U_VProfDumpSums( const char *pszTag, const char *pszMap );
+
+// Long-window sums (tools/bench/README.md "The VPROF dump"): reset, play,
+// dump. Every site, one line each.
+CON_COMMAND( hl2u_vprof_reset, "Start hl2u_vprof's long-window sums again (see hl2u_vprof_dump)" )
+{
+    HL2U_VProfResetSums();
+}
+CON_COMMAND( hl2u_vprof_dump, "hl2u_vprof_dump <tag>: log every VPROF site's ms/frame since hl2u_vprof_reset, "
+                              "plus job and thread CPU time" )
+{
+    char szMap[64] = "";
+    const char *pszLevel = engineClient ? engineClient->GetLevelName() : NULL;
+    if ( pszLevel && *pszLevel )
+        V_FileBase( pszLevel, szMap, sizeof( szMap ) );
+    HL2U_VProfDumpSums( args.ArgC() > 1 ? args.Arg( 1 ) : "-", szMap[0] ? szMap : "(none)" );
+}
 
 // host_speeds' per-segment times (engine/host.cpp, CFrameTimer::MarkFrame,
 // "// HL2U:"), summed every frame for the perf log.
@@ -567,7 +586,7 @@ static void HL2U_PerfLog()
     const bool bOn = hl2u_perflog.GetBool();
     const bool bInGame = bOn && engineClient && engineClient->IsInGame();
     wiiu::perfSetInGame( bInGame );
-    HL2U_VProfFrame( bInGame && hl2u_vprof.GetBool() );
+    HL2U_VProfFrame( bInGame && hl2u_vprof.GetBool(), hl2u_vprof.GetInt() >= 2 );
     const OSTime tNow = OSGetSystemTime();
     if ( !bInGame )
     {

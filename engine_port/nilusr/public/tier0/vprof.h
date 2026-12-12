@@ -221,8 +221,15 @@
 
 #else
 
+#if defined( __WIIU__ ) && !defined( HL2U_NO_VPROF_LITE )
+// HL2U: VPROF lite also takes the detail-1 scopes (VPROF(), as a PC build
+// with VPROF_LEVEL 1), recorded only at hl2u_vprof 2 (see below).
+#define	VPROF( name )						VPROF_(name, 1, VPROF_BUDGETGROUP_OTHER_UNACCOUNTED, false, 0)
+#define	VPROF_ASSERT_ACCOUNTED( name )		VPROF_(name, 1, VPROF_BUDGETGROUP_OTHER_UNACCOUNTED, true, 0)
+#else
 #define	VPROF( name )									((void)0)
 #define	VPROF_ASSERT_ACCOUNTED( name )					((void)0)
+#endif
 #if defined( __WIIU__ ) && !defined( HL2U_NO_VPROF_LITE )
 // HL2U: "VPROF lite" - the engine's own budget scopes (VPROF_BUDGET,
 // VPROF_BUDGET_FLAGS and detail-0 VPROF_, the ones a retail PC build with
@@ -232,7 +239,10 @@
 // Off, a scope costs one load and a branch; the site record is a zeroed
 // function-local static (no guard). Full VPROF (VPROF_ENABLED: CVProfile,
 // tier0/vprof.cpp, the vgui budget panels) is not built for Wii U. Detail
-// levels 1-4 stay compiled out, as in a stock build.
+// level 1 (VPROF(), VPROF_( ..., 1, ... )) is compiled in too but records
+// only while g_bHL2UVProfDetail is set (hl2u_vprof 2): a detail-1 scope with
+// the "Unaccounted" group takes its parent scope's group, as CVProfNode
+// does. Detail levels 2-4 stay compiled out, as in a stock build.
 struct HL2UVProfSite_t
 {
 	const char *m_pszName;		// first name seen at this site
@@ -241,9 +251,15 @@ struct HL2UVProfSite_t
 	unsigned long long m_nExclTicks;	// minus time in nested scopes
 	unsigned int m_nCalls;
 	int m_nIndex;				// 1 + position in the site table, 0 = not registered
+	unsigned long long m_nSumInclTicks;	// the same since hl2u_vprof_reset (hl2u_vprof_dump)
+	unsigned long long m_nSumExclTicks;
+	unsigned int m_nSumCalls;
+	int m_nDetail;				// 0 = budget / detail-0 scope, 1 = detail-1 scope
 };
 extern bool g_bHL2UVProf;
+extern bool g_bHL2UVProfDetail;
 HL2UVProfSite_t *HL2U_VProfEnter( HL2UVProfSite_t *pSite, const char *pszName, const char *pszGroup );
+HL2UVProfSite_t *HL2U_VProfEnterDetail( HL2UVProfSite_t *pSite, const char *pszName, const char *pszGroup );
 void HL2U_VProfExit();
 class CHL2UVProfScope
 {
@@ -259,8 +275,12 @@ private:
 	static HL2UVProfSite_t HL2U_VPROF_CAT( HL2UVProfSite_, __LINE__ ); \
 	CHL2UVProfScope HL2U_VPROF_CAT( HL2UVProfScope_, __LINE__ )( g_bHL2UVProf ? \
 		HL2U_VProfEnter( &HL2U_VPROF_CAT( HL2UVProfSite_, __LINE__ ), ( name ), ( group ) ) : (HL2UVProfSite_t *)0 )
+#define HL2U_VPROF_SCOPE_DETAIL( name, group ) \
+	static HL2UVProfSite_t HL2U_VPROF_CAT( HL2UVProfSite_, __LINE__ ); \
+	CHL2UVProfScope HL2U_VPROF_CAT( HL2UVProfScope_, __LINE__ )( g_bHL2UVProfDetail ? \
+		HL2U_VProfEnterDetail( &HL2U_VPROF_CAT( HL2UVProfSite_, __LINE__ ), ( name ), ( group ) ) : (HL2UVProfSite_t *)0 )
 #define HL2U_VPROF_D0( name, group )	HL2U_VPROF_SCOPE( name, group )
-#define HL2U_VPROF_D1( name, group )	((void)0)
+#define HL2U_VPROF_D1( name, group )	HL2U_VPROF_SCOPE_DETAIL( name, group )
 #define HL2U_VPROF_D2( name, group )	((void)0)
 #define HL2U_VPROF_D3( name, group )	((void)0)
 #define HL2U_VPROF_D4( name, group )	((void)0)

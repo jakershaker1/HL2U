@@ -29,6 +29,14 @@
 // HL2U_VProfFrame (once per frame, main thread) arms or disarms it;
 // HL2U_VProfReport (from the perf log's 2 s window, debug_overlay.cpp) prints
 // "HL2U: vprof ..." lines and starts the next window.
+//
+// Long windows (2026-12-11): every figure is also summed from the last
+// hl2u_vprof_reset; hl2u_vprof_dump <tag> prints the sums as one line per
+// site ("HL2U: vsite: ..."), every site, so a steady stretch of a map can be
+// read site by site (tools/bench/vprof_dump.py). The dump also prints the
+// CPU time each known thread was charged (OSThread::coreTimeConsumedNs) over
+// the same stretch: the main thread, the job workers and the sound mixer.
+// hl2u_vprof 2 adds the detail-1 scopes (VPROF()), g_bHL2UVProfDetail.
 //=============================================================================
 
 #include "tier0/platform.h"
@@ -43,6 +51,7 @@
 #include <stdlib.h>
 
 bool g_bHL2UVProf = false;
+bool g_bHL2UVProfDetail = false;
 
 namespace
 {
@@ -81,6 +90,87 @@ namespace
     unsigned s_nFrames = 0;
     OSTime s_tWindowStart = 0;
     bool s_bArmed = false;
+
+    // Sums since hl2u_vprof_reset (the dump).
+    unsigned s_nSumFrames = 0;
+    OSTime s_tSumStart = 0;
+    unsigned long long s_nSumEnters = 0;
+    int s_nSumOverflow = 0;
+    unsigned long long s_nSumPPWork[kMaxPP], s_nSumPPJoin[kMaxPP];
+    unsigned s_nSumPPCalls[kMaxPP], s_nSumPPItems[kMaxPP];
+    volatile unsigned long long s_nSumWorkerBusy[3];
+    volatile unsigned s_nSumWorkerJobs[3];
+
+    // Threads whose CPU time the dump reports: the main thread, plus every
+    // thread that called HL2U_VProfAddWorkerBusy / HL2U_VProfAddThreadBusy.
+    const int kMaxThreads = 8;
+    struct Thread_t
+    {
+        OSThread *m_pThread;
+        const char *m_pszName;
+        uint64_t m_nCpuNsAtReset;
+        volatile unsigned long long m_nBusy;    // ticks reported by the thread itself
+        volatile unsigned m_nCount;
+        unsigned m_nCore;
+    };
+    Thread_t s_Threads[kMaxThreads];
+    volatile int s_nThreads = 0;
+    uint64_t s_nMainCpuNsAtReset = 0;
+
+    Thread_t *FindThread( OSThread *p, const char *pszName )
+    {
+        const int n = s_nThreads;
+        for ( int i = 0; i < n; ++i )
+        {
+            if ( s_Threads[i].m_pThread == p )
+                return &s_Threads[i];
+        }
+        // Registration races are harmless enough here (a diagnostic, and the
+        // workers start long before a reset): take a slot.
+        if ( n >= kMaxThreads )
+            return NULL;
+        Thread_t &t = s_Threads[n];
+        t.m_pThread = p;
+        t.m_pszName = pszName;
+        t.m_nCpuNsAtReset = p->coreTimeConsumedNs;
+        t.m_nBusy = 0;
+        t.m_nCount = 0;
+        t.m_nCore = OSGetCoreId();
+        s_nThreads = n + 1;
+        return &t;
+    }
+
+    void ResetSums()
+    {
+        for ( int i = 0; i < s_nSites; ++i )
+        {
+            s_Sites[i]->m_nSumInclTicks = 0;
+            s_Sites[i]->m_nSumExclTicks = 0;
+            s_Sites[i]->m_nSumCalls = 0;
+        }
+        for ( int i = 0; i < kMaxPP; ++i )
+        {
+            s_nSumPPWork[i] = s_nSumPPJoin[i] = 0;
+            s_nSumPPCalls[i] = s_nSumPPItems[i] = 0;
+        }
+        for ( int i = 0; i < 3; ++i )
+        {
+            s_nSumWorkerBusy[i] = 0;
+            s_nSumWorkerJobs[i] = 0;
+        }
+        for ( int i = 0; i < s_nThreads; ++i )
+        {
+            s_Threads[i].m_nCpuNsAtReset = s_Threads[i].m_pThread->coreTimeConsumedNs;
+            s_Threads[i].m_nBusy = 0;
+            s_Threads[i].m_nCount = 0;
+        }
+        if ( s_pMainThread )
+            s_nMainCpuNsAtReset = s_pMainThread->coreTimeConsumedNs;
+        s_nSumEnters = 0;
+        s_nSumOverflow = 0;
+        s_nSumFrames = 0;
+        s_tSumStart = OSGetSystemTime();
+    }
 
     inline unsigned long long Ticks()
     {
@@ -133,13 +223,14 @@ unsigned long long HL2U_VProfTicks()
     return Ticks();
 }
 
-HL2UVProfSite_t *HL2U_VProfEnter( HL2UVProfSite_t *pSite, const char *pszName, const char *pszGroup )
+static inline HL2UVProfSite_t *VProfEnter( HL2UVProfSite_t *pSite, const char *pszName, const char *pszGroup, int nDetail )
 {
     if ( OSGetCurrentThread() != s_pMainThread )
         return NULL;
     if ( s_nDepth >= kMaxDepth )
     {
         ++s_nOverflow;
+        ++s_nSumOverflow;
         return NULL;
     }
     if ( !pSite->m_nIndex )
@@ -147,7 +238,14 @@ HL2UVProfSite_t *HL2U_VProfEnter( HL2UVProfSite_t *pSite, const char *pszName, c
         if ( s_nSites >= kMaxSites )
             return NULL;
         pSite->m_pszName = pszName;
-        pSite->m_pszGroup = pszGroup ? pszGroup : "Unaccounted";
+        if ( !pszGroup )
+            pszGroup = "Unaccounted";
+        // A detail-1 scope in "Unaccounted" counts to its parent's group,
+        // as CVProfNode does (tier0/vprof.h); taken from the first parent.
+        if ( nDetail && s_nDepth > 0 && !strcmp( pszGroup, "Unaccounted" ) )
+            pszGroup = s_Stack[s_nDepth - 1].m_pSite->m_pszGroup;
+        pSite->m_pszGroup = pszGroup;
+        pSite->m_nDetail = nDetail;
         s_Sites[s_nSites++] = pSite;
         pSite->m_nIndex = s_nSites;
     }
@@ -155,8 +253,19 @@ HL2UVProfSite_t *HL2U_VProfEnter( HL2UVProfSite_t *pSite, const char *pszName, c
     f.m_pSite = pSite;
     f.m_nChild = 0;
     ++s_nEnters;
+    ++s_nSumEnters;
     f.m_nStart = Ticks();
     return pSite;
+}
+
+HL2UVProfSite_t *HL2U_VProfEnter( HL2UVProfSite_t *pSite, const char *pszName, const char *pszGroup )
+{
+    return VProfEnter( pSite, pszName, pszGroup, 0 );
+}
+
+HL2UVProfSite_t *HL2U_VProfEnterDetail( HL2UVProfSite_t *pSite, const char *pszName, const char *pszGroup )
+{
+    return VProfEnter( pSite, pszName, pszGroup, 1 );
 }
 
 void HL2U_VProfExit()
@@ -167,9 +276,13 @@ void HL2U_VProfExit()
     Frame_t &f = s_Stack[--s_nDepth];
     const unsigned long long nIncl = nNow - f.m_nStart;
     HL2UVProfSite_t *p = f.m_pSite;
+    const unsigned long long nExcl = nIncl > f.m_nChild ? nIncl - f.m_nChild : 0;
     p->m_nInclTicks += nIncl;
-    p->m_nExclTicks += nIncl > f.m_nChild ? nIncl - f.m_nChild : 0;
+    p->m_nExclTicks += nExcl;
     ++p->m_nCalls;
+    p->m_nSumInclTicks += nIncl;
+    p->m_nSumExclTicks += nExcl;
+    ++p->m_nSumCalls;
     if ( s_nDepth > 0 )
         s_Stack[s_nDepth - 1].m_nChild += nIncl;
 }
@@ -207,6 +320,10 @@ void HL2U_VProfAddParallel( const char *pszDescription, unsigned long long nWork
     s_PP[i].m_nJoin += nJoinTicks;
     ++s_PP[i].m_nCalls;
     s_PP[i].m_nItems += nItems;
+    s_nSumPPWork[i] += nWorkTicks;
+    s_nSumPPJoin[i] += nJoinTicks;
+    ++s_nSumPPCalls[i];
+    s_nSumPPItems[i] += nItems;
 }
 
 void HL2U_VProfAddWorkerBusy( unsigned long long nTicks )
@@ -216,12 +333,29 @@ void HL2U_VProfAddWorkerBusy( unsigned long long nTicks )
     {
         s_nWorkerBusy[nCore] += nTicks;
         ++s_nWorkerJobs[nCore];
+        s_nSumWorkerBusy[nCore] += nTicks;
+        ++s_nSumWorkerJobs[nCore];
+    }
+    if ( Thread_t *t = FindThread( OSGetCurrentThread(), "job worker" ) )
+    {
+        t->m_nBusy += nTicks;
+        ++t->m_nCount;
+    }
+}
+
+// Any other thread's own busy time (the sound mixer, snd_dma.cpp), for the dump.
+void HL2U_VProfAddThreadBusy( const char *pszName, unsigned long long nTicks )
+{
+    if ( Thread_t *t = FindThread( OSGetCurrentThread(), pszName ) )
+    {
+        t->m_nBusy += nTicks;
+        ++t->m_nCount;
     }
 }
 
 // Once per frame on the main thread (debug_overlay.cpp). bOn: hl2u_vprof is
-// set and the client is in a map.
-void HL2U_VProfFrame( bool bOn )
+// set and the client is in a map; bDetail: hl2u_vprof 2.
+void HL2U_VProfFrame( bool bOn, bool bDetail )
 {
     if ( bOn && !s_bArmed )
     {
@@ -230,8 +364,10 @@ void HL2U_VProfFrame( bool bOn )
         // after a quick off/on, while on (their exits still come and drain
         // the stack): s_nDepth is left alone either way.
         ResetWindow();
+        ResetSums();
         s_bArmed = true;
         g_bHL2UVProf = true;
+        g_bHL2UVProfDetail = bDetail;
         return;
     }
     if ( !bOn && s_bArmed )
@@ -239,11 +375,109 @@ void HL2U_VProfFrame( bool bOn )
         // Scopes open now still exit through their pointer, so the stack
         // drains on its own.
         g_bHL2UVProf = false;
+        g_bHL2UVProfDetail = false;
         s_bArmed = false;
         return;
     }
     if ( s_bArmed )
+    {
+        // Detail scopes switch at a frame boundary; open ones drain as above.
+        g_bHL2UVProfDetail = bDetail;
         ++s_nFrames;
+        ++s_nSumFrames;
+    }
+}
+
+// hl2u_vprof_reset: the sums start again from here.
+void HL2U_VProfResetSums()
+{
+    if ( !s_bArmed )
+    {
+        Msg( "HL2U: vprof: hl2u_vprof_reset: hl2u_vprof is off (or not in a map)\n" );
+        return;
+    }
+    ResetSums();
+    Msg( "HL2U: vprof: sums reset\n" );
+}
+
+// hl2u_vprof_dump <tag>: every site's sums since the last reset, one line
+// each, largest exclusive first; then the jobs and the threads.
+// tools/bench/vprof_dump.py reads these lines; keep the format in step.
+void HL2U_VProfDumpSums( const char *pszTag, const char *pszMap )
+{
+    if ( !s_bArmed || !s_nSumFrames )
+    {
+        Msg( "HL2U: vprof: hl2u_vprof_dump: nothing summed (hl2u_vprof off, or no frame since the reset)\n" );
+        return;
+    }
+    if ( !pszTag || !*pszTag )
+        pszTag = "-";
+    const unsigned nFrames = s_nSumFrames;
+    const float flPer = 1.0f / (float)nFrames;
+    const unsigned long long nWallTicks = (unsigned long long)( OSGetSystemTime() - s_tSumStart );
+    const float flWall = TicksToMs( nWallTicks ) * flPer;
+
+    static HL2UVProfSite_t *s_Sorted[kMaxSites];
+    int nSorted = 0;
+    unsigned long long nExclSum = 0;
+    for ( int i = 0; i < s_nSites; ++i )
+    {
+        if ( !s_Sites[i]->m_nSumCalls )
+            continue;
+        s_Sorted[nSorted++] = s_Sites[i];
+        nExclSum += s_Sites[i]->m_nSumExclTicks;
+    }
+    qsort( s_Sorted, nSorted, sizeof( s_Sorted[0] ), []( const void *a, const void *b ) -> int {
+        const unsigned long long na = ( *(HL2UVProfSite_t *const *)a )->m_nSumExclTicks;
+        const unsigned long long nb = ( *(HL2UVProfSite_t *const *)b )->m_nSumExclTicks;
+        return na < nb ? 1 : ( na > nb ? -1 : 0 );
+    } );
+    const float flScoped = TicksToMs( nExclSum ) * flPer;
+    Msg( "HL2U: vdump: %s map %s frames %u secs %.1f | frame %.3f scoped %.3f unscoped %.3f | detail %d | scopes %.0f overflow %d | sites %d\n",
+         pszTag, pszMap, nFrames, TicksToMs( nWallTicks ) / 1000.0f, flWall, flScoped, flWall - flScoped,
+         g_bHL2UVProfDetail ? 1 : 0, (double)s_nSumEnters * flPer, s_nSumOverflow, nSorted );
+    // One line per site, all of them: excl/incl ms per frame, calls per
+    // frame, detail level, group | name. Names and groups as the engine
+    // spells them (spaces kept; '|' separates the group from the name).
+    for ( int i = 0; i < nSorted; ++i )
+    {
+        HL2UVProfSite_t *p = s_Sorted[i];
+        Msg( "HL2U: vsite: %s %.4f %.4f %.2f d%d %s|%s\n", pszTag,
+             TicksToMs( p->m_nSumExclTicks ) * flPer, TicksToMs( p->m_nSumInclTicks ) * flPer,
+             p->m_nSumCalls * flPer, p->m_nDetail, p->m_pszGroup ? p->m_pszGroup : "?",
+             p->m_pszName ? p->m_pszName : "?" );
+    }
+    for ( int i = 0; i < s_nPP; ++i )
+    {
+        if ( !s_nSumPPCalls[i] )
+            continue;
+        Msg( "HL2U: vpp: %s work %.4f join %.4f calls %.2f items %.2f | %s\n", pszTag,
+             TicksToMs( s_nSumPPWork[i] ) * flPer, TicksToMs( s_nSumPPJoin[i] ) * flPer,
+             s_nSumPPCalls[i] * flPer, s_nSumPPItems[i] * flPer, s_PP[i].m_pszDesc ? s_PP[i].m_pszDesc : "?" );
+    }
+    Msg( "HL2U: vworkers: %s core0 %.4f (%.2f jobs) core1 %.4f (%.2f jobs) core2 %.4f (%.2f jobs)\n", pszTag,
+         TicksToMs( s_nSumWorkerBusy[0] ) * flPer, s_nSumWorkerJobs[0] * flPer,
+         TicksToMs( s_nSumWorkerBusy[1] ) * flPer, s_nSumWorkerJobs[1] * flPer,
+         TicksToMs( s_nSumWorkerBusy[2] ) * flPer, s_nSumWorkerJobs[2] * flPer );
+    // Thread CPU time charged by the OS over the stretch, as ms per main
+    // frame and as a share of the wall time.
+    const double flWallNs = (double)nWallTicks * 1.0e9 / (double)OSTimerClockSpeed;
+    if ( s_pMainThread )
+    {
+        const double flCpu = (double)( s_pMainThread->coreTimeConsumedNs - s_nMainCpuNsAtReset );
+        Msg( "HL2U: vthread: %s main core %u cpu %.4f ms/f (%.1f%% of wall)\n", pszTag,
+             (unsigned)OSGetCoreId(), flCpu / 1.0e6 * flPer, flWallNs > 0 ? 100.0 * flCpu / flWallNs : 0.0 );
+    }
+    for ( int i = 0; i < s_nThreads; ++i )
+    {
+        Thread_t &t = s_Threads[i];
+        const double flCpu = (double)( t.m_pThread->coreTimeConsumedNs - t.m_nCpuNsAtReset );
+        const char *pszOSName = OSGetThreadName( t.m_pThread );
+        Msg( "HL2U: vthread: %s %s core %u cpu %.4f ms/f (%.1f%% of wall) busy %.4f ms/f count %.2f/f | %s\n", pszTag,
+             t.m_pszName, t.m_nCore, flCpu / 1.0e6 * flPer, flWallNs > 0 ? 100.0 * flCpu / flWallNs : 0.0,
+             TicksToMs( t.m_nBusy ) * flPer, t.m_nCount * flPer, pszOSName ? pszOSName : "" );
+    }
+    Msg( "HL2U: vdump end: %s\n", pszTag );
 }
 
 // From the perf log at the end of its 2 s window. Prints the window and

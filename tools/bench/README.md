@@ -11,6 +11,7 @@ A/B-tests the CPU/GPU pipelining switch (`hl2u_gpu_pipeline`, docs/RENDERER.md
 | `make_tours.py` | Writes the four `.txt` files. Edit the map list and timings there |
 | `perf_summary.py` | Reads a log, prints one row per map and the maps under 60 fps |
 | `prof_tour_v0.txt`, `prof_tour_v1.txt` | The 8 maps under 60 fps with pipelining, `hl2u_vprof` 0 / 1 (main-thread CPU profile, and its A/B for the profiler's cost) |
+| `prof2_tour.txt`, `vprof_dump.py` | Per map: profile stretches at `hl2u_vprof` 1, 2 and 0 with `hl2u_vprof_dump`; reads the dumps (see "The VPROF dump") |
 | `vprof_summary.py` | Reads the `HL2U: vprof` lines of a log, prints per map the ms/frame by budget group, the largest scopes, and the job-thread figures |
 
 ## The perf log
@@ -143,6 +144,43 @@ the cost is two clock reads and a few stores per scope entry - compare fps of
 
 Read a log with `python tools/bench/vprof_summary.py hl2u_log.txt` (the SD
 log: the lines are long).
+
+### The VPROF dump (`hl2u_vprof_dump`, `hl2u_vprof 2`)
+
+For a long steady stretch, site by site: `hl2u_vprof_reset` starts sums of
+every figure above (they run beside the 2 s windows), `hl2u_vprof_dump <tag>`
+logs them, every site that was entered, one line each:
+
+```
+HL2U: vdump: d2_coast_01_v1 map d2_coast_01 frames 650 secs 24.0 | frame 36.9 scoped 36.8 unscoped 0.1 | detail 0 | scopes 1300 overflow 0 | sites 210
+HL2U: vsite: d2_coast_01_v1 2.9100 6.9900 3.00 d0 World Rendering|DrawWorld
+HL2U: vpp: d2_coast_01_v1 work 0.32 join 0.03 calls 0.50 items 2.90 | C_BaseAnimating::ThreadedBoneSetup
+HL2U: vworkers: d2_coast_01_v1 core0 1.35 (3.50 jobs) core1 0.00 (0.00 jobs) core2 0.81 (3.40 jobs)
+HL2U: vthread: d2_coast_01_v1 main core 1 cpu 30.1 ms/f (81.0% of wall)
+HL2U: vthread: d2_coast_01_v1 snd mixer core 0 cpu 1.2 ms/f (3.3% of wall) busy 1.1 ms/f count 0.6/f | SndMix
+HL2U: vdump end: d2_coast_01_v1
+```
+
+`vsite`: exclusive and inclusive ms per frame, calls per frame, `d0` (budget
+or detail-0 scope) / `d1` (detail-1), then `group|name`. `vthread`: the CPU
+time the OS charged each thread over the stretch (`OSThread::coreTimeConsumedNs`)
+per main-thread frame, and as a share of the wall time; for the main thread
+the rest of the wall time is time it was blocked (GPU/vsync waits, locks) or
+preempted by another thread on its core; `busy` is the thread's own timing of
+its work (jobs, mixer paints). Threads appear once they have run a job or a
+paint with the profiler on.
+
+`hl2u_vprof 2` also records the engine's detail-1 scopes (`VPROF()`, about
+470 sites; compiled in on Wii U, one load and a branch each while off). A
+detail-1 scope in the "Unaccounted" group counts to its first parent's group,
+as `CVProfNode` does. They cost more (more scopes per frame); use them for
+breakdowns inside a site, and `hl2u_vprof 1` for the main figures.
+
+`prof2_tour.txt` (from `make_tours.py`): per map, 12 s after the load, three
+24 s stretches over yaws 0/90/180/270 - `hl2u_vprof 1` (dump `<map>_v1`),
+`2` (`<map>_v2`), `0` (no dump; `HL2U: prof2 begin/end <map>_v0` markers
+around it, for the fps with the profiler off). Read it with
+`python tools/bench/vprof_dump.py hl2u_log.txt [--top 25] [--families] [--tag d2_coast_01]`.
 
 ### GPU clock
 
