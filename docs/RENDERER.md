@@ -395,6 +395,21 @@ shaders/latte/*.vsh|*.psh  --[latte-assembler]-->  *.gsh  --[pack]-->  hl2u_shad
 size)` + concatenated GFD blobs. One `fopen`, one read of the table, blobs read
 on demand. Fields written big-endian, which is native here.
 
+**Read ports: a rule only the console enforces (a9b2b3b8).** Real Latte
+reads an ALU group's operands through limited read ports: one GPR per
+(cycle, channel) as the slot's `BANK_SWIZZLE` says, and two constant-file
+ports, each one address and one channel pair (the R700 rules; Mesa's
+`r600_asm.c`). latte-assembler encodes whatever the source says and Cemu
+ignores read ports, so a group that breaks the rule runs right on Cemu and
+reads wrong operands on the console (props lit white, bump-lit bodies wrong,
+reflections off: 89 groups in 36 programs when found). Every program must
+pass `tools/latte_readport_check.py`, which picks a legal bank swizzle,
+splits a group where none exists, and sets `USES_WATERFALL` on clauses that
+index constants by AR (bone palettes). The program generators run it on what
+they write; check a hand-written `.vsh`/`.psh` with it before committing.
+The start-up GPU self-test (`gx2_gpudebug.cpp`, `HL2U: gpu-selftest:`) reads
+back 21 draws on the console (Cemu does not write targets back).
+
 ### 5.4 Runtime: name + index → GX2 shader group
 
 `CGX2ShaderManager` grows a resolver:
