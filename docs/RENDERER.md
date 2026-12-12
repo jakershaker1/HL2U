@@ -2199,3 +2199,32 @@ many forwards had to sleep (tools/bench/README.md).
 
 **Verified (Cemu 2.6, 2026-12-11).** See the commit report; Cemu exercises
 the concurrency but neither Espresso's speed nor its cache ordering.
+
+**Hardware (2026-12-11, build_hw at 0888fd42, pipeline on, 8-map script,
+fps / cpu ms, frame-weighted, first two lines per map dropped).** Default vs
+`core2main` (`main` = engine thread's frame, `rt` = MatQueue busy):
+
+| Map | default fps / cpu | core2main fps / main / rt |
+|---|---|---|
+| d2_coast_01 | 41.2 / 25.9 | 37.9 / 29.6 / 8.6 |
+| d3_breen_01 | 42.5 / 23.1 | 37.9 / 26.6 / 4.2 |
+| d1_eli_01 | 42.8 / 20.9 | 44.1 / 22.8 / 7.3 |
+| d1_town_01 | 49.2 / 20.1 | 46.0 / 24.2 / 14.4 |
+| d3_c17_01 | 50.0 / 19.8 | 49.2 / 20.9 / 5.9 |
+| d1_canals_11 | 51.8 / 16.4 | 50.7 / 20.5 / 12.3 |
+| d1_trainstation_02 | 59.5 / 12.0 | 59.5 / 16.9 / 16.3 |
+| d2_coast_08 | 59.8 / 11.1 | 59.7 / 16.8 / 16.3 |
+
+**Verdict: no gain.** On core 2 the engine thread *alone* takes as long as,
+or longer than, the whole single-threaded frame (simulation + render) did on
+core 1: moving 4-14 ms of playback to the MatQueue thread is more than eaten
+by the engine work running slower on core 2 (1 MB L2 vs core 1's 2 MB; the
+queue recording adds some too). Only d1_eli_01 gained (+1.3 fps). No hang,
+no core-guard violation, 0 HANG lines; pictures match per element (the only
+pixel differences are animated effects). In play 1 forward per frame (the
+ProcUI pump, 0.02 ms); the pause menu stays queued (1 forward per frame). A
+level load forwards every GX2 call (~3.8 us each on the console, up to ~29000
+in the post-load window) and takes 0.1-0.5 s longer (5.3-6.1 s vs 5.2-5.6 s).
+`!quit`: ProcUI exit cycle 931 ms (default 954 ms), clean. HOME not tested
+(needs a hand on the pad); the foreground-release path ran on the servant
+during the quit.
