@@ -12,6 +12,7 @@ A/B-tests the CPU/GPU pipelining switch (`hl2u_gpu_pipeline`, docs/RENDERER.md
 | `perf_summary.py` | Reads a log, prints one row per map and the maps under 60 fps |
 | `prof_tour_v0.txt`, `prof_tour_v1.txt` | The 8 maps under 60 fps with pipelining, `hl2u_vprof` 0 / 1 (main-thread CPU profile, and its A/B for the profiler's cost) |
 | `prof2_tour.txt`, `vprof_dump.py` | Per map: profile stretches at `hl2u_vprof` 1, 2 and 0 with `hl2u_vprof_dump`; reads the dumps (see "The VPROF dump") |
+| `htm_ab.txt`, `htm_ab.py` | `host_thread_mode` A/B (docs/RENDERER.md 17): per map of the prof2 set, stretches at 0, 1, 0, 1 with `hl2u_vprof 0`; `htm_ab.py <log>` prints per map and mode fps, cpu, wait, gpu, host split and the `htm` figures, then the 0>1 change |
 | `vprof_summary.py` | Reads the `HL2U: vprof` lines of a log, prints per map the ms/frame by budget group, the largest scopes, and the job-thread figures |
 
 ## The perf log
@@ -73,6 +74,14 @@ All times in milliseconds, over the frames of the last 2 s spent in the map
   the main (engine) thread's core at the end of the window (2 with
   `core2main`), GPU invalidates it deferred from a core other than GX2's, and
   GX2 core-guard violations in the window (must be 0; docs/RENDERER.md 13).
+- `| htm <threaded>/<frames> wait <ms> inl <n> offm <n>` when any host frame of
+  the window ran the server as a job (`host_thread_mode`, docs/RENDERER.md 17)
+  or the off-main-thread watch caught something: host frames that ran the
+  server frame as a job / all host frames; the main thread's wait for the job
+  at the join, per threaded frame; jobs no worker had started by the join
+  (run inline by the main thread: no overlap); and calls of main-thread-only
+  material/model entry points from another thread (`HL2U: offmain:` lines).
+  With it `host sv` is the server's time on the worker, not in `cpu`.
 - `| c2m eng core <n> fwd <x>/f <y> ms/f sl <n>` with `core2main` only
   (docs/RENDERER.md 16): the engine thread's core, GX2/ProcUI calls forwarded
   to the core-1 servant per frame (1 in play: the ProcUI pump), the engine

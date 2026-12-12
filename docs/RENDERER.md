@@ -2228,3 +2228,153 @@ in the post-load window) and takes 0.1-0.5 s longer (5.3-6.1 s vs 5.2-5.6 s).
 `!quit`: ProcUI exit cycle 931 ms (default 954 ms), clean. HOME not tested
 (needs a hand on the pad); the foreground-release path ran on the servant
 during the quit.
+
+## 17. Threaded host: `host_thread_mode` (`htm`, 2026-12-11)
+
+The engine's own Xbox 360 path, unchanged in shape: with `host_thread_mode`
+on, `_Host_RunFrame` (engine/host.cpp) runs the client ticks and input on the
+main thread, queues `_Host_RunFrame_Server_Async` (all of this frame's server
+ticks: `SV_Frame` - entity think, NPCs, vphysics, player) as a thread-pool
+job, and then renders, runs sound and `ClientDLL_Update` while the job runs.
+At the end of the frame it joins the job (`WaitForAsyncServer`;
+`ExecuteAndRelease` in single player, which runs the job itself if no worker
+has started it) and only then runs `SV_SendClientUpdates`, which `SV_Frame`
+deferred (`g_pDeferredServerWork`), so the pack/back-door writes into client
+entities happen on the main thread with the server idle. The client renders
+the previous tick's state: one frame of extra latency, as on the 360. The
+path is skipped during loads and save/restore (`scr_drawloading`,
+`sv.m_bLoadgame`).
+
+This is ranked fix 1 in HARDWARE_TEST.md 10.2 (the server frame cost the
+main thread 4.8-8.3 ms per frame).
+
+**Switch.** The ConVar `host_thread_mode` (0 off, 1 if the pool has
+threads, 2 forced); default 0 on Wii U (the engine's default is
+`IsX360() ? 1 : 0`). The word `htm` in `hl2u_map.txt` (src/main.cpp) adds
+`+host_thread_mode 1`; it can be switched at run time either way (the
+engine re-reads it every frame).
+
+**What had to change** (all `// HL2U:`):
+
+- **The job never overlapped** (vstdlib/jobthread.cpp). Valve's POSIX
+  `CJobThread::Wait` waits up to 100 ms on the shared queue's event before it
+  looks at the thread's direct queue. A job pinned to a thread
+  (`SetServiceThread`) was therefore still pending when the main thread
+  reached the join, 121 frames out of 121, and ran inline: no overlap at
+  all (first Cemu run, `inl 121`). On Wii U the worker now looks at both
+  queues and the master's call without blocking, then sleeps on its own
+  auto-reset wake event, which `CThreadPool::InsertJobInQueue` sets for
+  the thread that can take the job (all threads for the shared queue). A set
+  between the looks and the sleep is not lost; the 10 ms timeout only
+  bounds the latency of the master's suspend/exit calls. This also wakes
+  workers at once for `ParallelProcess` jobs.
+- **Which worker** (engine/host.cpp). The server job is pinned to one worker
+  as on the 360 (`g_nServerThread`, `SetServiceThread`), now worker 0: on
+  core 2 (1 MB L2) in the default layout. Core 0 has the sound mixer, the
+  watchdog and the smallest L2; core 1 is the main thread. With `core2main`
+  (section 16) both workers are on core 0 and the engine thread is on core 2,
+  so `htm` and `core2main` together put the server on core 0 (untested).
+  Nothing changes a thread's affinity: the worker was created on core 2
+  (`HL2U_SetNextThreadCore`), and the job only picks the thread.
+- **Worker stacks 1 MB** (were the 360's 256 KB): the whole server frame
+  (AI, IVP, entity think) now runs on a worker.
+- **Console text off the main thread** (engine/console.cpp). `Con_ColorPrint`
+  from the server job would write into the vgui console and notify panels
+  while the main thread paints them. Off the main thread the text goes to the
+  port's log at once (a hang keeps it) and into 32 fixed slots; the main
+  thread prints them to the console after the join (host.cpp) or at its next
+  print (`g_bHL2UConReplaying` keeps the log from getting the line twice;
+  overflow is counted and reported).
+- **vphysics' box-collide cache** (vphysics/physics_collide.cpp) is shared by
+  the client's and the server's physics; `BBoxToCollide` and `IsBBoxCache`
+  take a mutex.
+- **Off-main-thread watch** (platform_wiiu.cpp `HL2U_NoteOffMainThread`):
+  `CMaterialSystem::FindMaterialEx`, `FindTexture`, `CreateMaterial` and a
+  real model load in `CModelLoader::LoadModel` are main-thread-only by design
+  (the material dictionary asserts it). Reached from another thread they log
+  `HL2U: offmain: <what> '<name>' from thread ...` (first 32) and count. A
+  runtime precache of a model nothing loaded at map start, from the server
+  frame, would show here; none has (below).
+
+Shared state the 360 already guarded is left as Valve wrote it: the MDL
+cache and data cache locks, `Cbuf_AddText` from the server thread
+(cmd.cpp), server sounds (they go to the client as messages, sent after the
+join), the client's `ParallelProcess` (shared queue, the main thread takes
+items itself, so it never waits behind the server job).
+
+**Perf line.** `| htm <threaded>/<frames> wait <ms> inl <n> offm <n>`
+(tools/bench/README.md): host frames that ran the server as a job, the main
+thread's wait at the join per such frame, jobs no worker had started by then
+(run inline: no overlap), and off-main-thread watch hits. `host sv` is the
+server frame wherever it ran (on the worker with `htm`), so `cpu` no longer
+contains it. The VPROF profile sees `WaitForAsyncServer` instead of
+`_Host_RunFrame_Server` (scopes on other threads are not recorded).
+
+**Cemu 2.6 (multi-core recompiler, build/ at 3ee0eb28).** Stability only:
+Cemu caps at 60 fps and does not model the console's CPU.
+
+- 15-map tour (`htm` word; per map 20 s at `host_thread_mode 1`, then 20 s
+  at 0, map changes with 1): no crash, hang, core-guard violation or
+  off-main-thread hit; `inl 0` on every line, main-thread wait 0.00-0.04 ms
+  per frame. Main-thread `cpu` 0.4-2.0 ms lower with 1 on every map.
+- Behaviour run (`htm`): save; a real `trigger_changelevel` crossed inside
+  the threaded server frame (setpos into the trigger: d1_canals_01 ->
+  01a, d1_town_01 -> 01a, d3_c17_01 -> 02); load; `kill` and load; 11
+  physics props (explosive barrels, crates, a container) and a zombie
+  spawned on d1_town_01, then every prop broken (`ent_fire prop_physics
+  break`: explosions, gibs, physics); load of a save made after that;
+  d3_breen_01 90 s of its opening scenes, d1_eli_01 70 s. All passed, threaded
+  on every map, `offm 0`. The log's errors are the same content messages as
+  without `htm` (unknown decal shader, gibs without collision models, no
+  `.HL1` for a level not visited yet).
+
+**Hardware (2026-12-11, build_hw at 3ee0eb28, vsync on, `hl2u_gpu_pipeline
+1`, `hl2u_vprof 0`, `tools/bench/htm_ab.txt`: per map 0, 1, 0, 1 stretches of
+24, 24, 12, 12 s at the spawn point over yaws 0/90/180/270; frame-weighted,
+`tools/bench/htm_ab.py`).**
+
+| Map | fps 0 / 1 | cpu 0 / 1 | host sv 0 / 1 | host rend 0 / 1 | wait 0 / 1 | gpu |
+|---|---|---|---|---|---|---|
+| d2_coast_01 | 41.7 / **47.3** | 23.4 / 19.8 | 4.6 / 2.5 | 17.8 / 18.1 | 0.4 / 1.2 | 9.2 |
+| d3_breen_01 | 40.6 / **43.3** | 24.3 / 22.6 | 8.8 / 5.3 | 14.3 / 18.2 | 0.2 / 0.3 | 8.4 |
+| d1_eli_01 | 44.1 / **52.3** | 20.4 / 17.5 | 4.9 / 2.6 | 16.2 / 15.9 | 2.2 / 1.5 | 12.2 |
+| d1_town_01 | 53.0 / **54.8** | 17.8 / 15.0 | 6.0 / 3.0 | 11.5 / 14.1 | 0.9 / 3.1 | 5.5 |
+| d3_c17_01 | 53.9 / **59.2** | 17.5 / 14.1 | 4.6 / 2.9 | 12.0 / 13.4 | 0.9 / 2.6 | 5.8 |
+| d1_canals_11 | 56.0 / **56.7** | 13.3 / 11.1 | 3.8 / 2.2 | 12.7 / 15.0 | 4.5 / 6.4 | 6.7 |
+| d2_coast_08 | 59.6 / 59.9 | 11.6 / 9.2 | 4.2 / 2.2 | 11.4 / 13.9 | 5.0 / 7.3 | 5.4 |
+
+(`cpu`: main thread, end of Present to the next Present; `host sv`: per host
+frame, on the main thread with 0 and on the core-2 worker with 1; `host
+rend`: the main thread's render segment.) With 1: `inl 0` and wait 0.01 ms
+on all 155 threaded perf lines (the worker always finishes before the main
+thread gets to the join), `offm 0`, no hang, no crash, no watchdog report,
+no core-guard violation; `!quit` clean (ProcUI exit cycle 949 ms).
+
+- **Every map gains**: main-thread CPU 1.7-3.6 ms lower, fps +0.3 to +8.2.
+  The server frame per host frame is about half on the worker (more
+  frames, fewer ticks each), and it costs the main thread nothing at the
+  join.
+- **The gain is smaller than the server cost**: the main thread's render
+  segment grows 1.3-3.9 ms with the server running beside it (not on breen
+  and eli, where the scene also changes between stretches). Each core has its
+  own L2, so the likely cause is the shared bus and memory (bandwidth and
+  latency), not cache eviction; not measured. On
+  canals_11 and coast_08 the remaining frame is now mostly `wait` (flip and
+  GPU), so the CPU saving no longer shows as fps there.
+- **Picture**: no change expected beyond the one-frame lag; not checked by
+  capture in this run.
+
+**Not done / risks.**
+- A model or material first loaded at run time from the server frame would
+  run the material system off the main thread at the same time as rendering:
+  the `offm` count would show it. None in the Cemu runs or the hardware A/B;
+  HL2 precaches at map start, so it needs an entity that loads a model it
+  never precached.
+- Physics: client and server IVP environments run concurrently. Valve
+  shipped this on the 360; beyond the box cache nothing in vphysics was
+  audited. The hardware A/B had little physics; the physics/explosion test
+  ran on Cemu only.
+- HOME menu and level transitions with `htm` on the console are not tested
+  (Cemu only); the A/B changed maps with `host_thread_mode 0`.
+- `htm` with `core2main` or `qms` not tested.
+- Default stays off until a longer play session on hardware.

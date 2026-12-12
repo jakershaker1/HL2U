@@ -656,6 +656,11 @@ picture" = identical to the PC build frame for frame unless noted.
    wrappers, the debug kit's logging); needs a test campaign. Effort
    medium-high. Not A/B-tested: the console froze before the run that was to
    try `host_thread_mode 1`.
+   **Done 2026-12-11** (docs/RENDERER.md 17, word `htm`, default off): main-
+   thread CPU 1.7-3.6 ms lower on the seven prof2 maps, fps coast_01 41.7 ->
+   47.3, breen_01 40.6 -> 43.3, eli_01 44.1 -> 52.3, town_01 53.0 -> 54.8,
+   c17_01 53.9 -> 59.2; less than the server's cost because the main
+   thread's render segment grows 1.3-3.9 ms with the worker busy.
 2. **Free: fewer server ticks per frame at 60 fps.** The server runs 1.2-1.6
    ticks per frame now (66 Hz ticks at 40-53 fps); at 60 fps it is 1.11.
    Per-tick server cost x the difference: **coast 1.5, breen 2.2, eli 1.5,
