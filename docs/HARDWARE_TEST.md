@@ -909,6 +909,79 @@ The three hangs side by side:
 
 All three were with `htm` on and `hl2u_vprof 0`. The same turn ran without a hang in earlier stretches of the same maps. So the turn is not a deterministic trigger, but it is the common moment (a big change in what is drawn and in the PVS).
 
+#### Xbox 360 settings, `htm` OFF, all four fixes on (11:54-12:17)
+
+Settings for every segment:
+- The segments fix2_xa1-4 run with map line `<map> engine cmdscript ...` and
+  `host_thread_mode 0`, so the server frame is on the main thread.
+- The settings were set from the cmdscript only; their defaults in code are
+  unchanged.
+- Each map runs eight stretches: none, alternateticks, strong_opt,
+  default_efficient, then the same four again (16 s, then 12 s).
+
+Reading the tables:
+- Values are main-thread cpu ms / fps, averaged over both rounds where they
+  agree.
+- `sv` is the host's server segment per frame (ms).
+
+| map | none | sv_alternateticks 1 | ai_strong_optimizations 1 | ai_default_efficient 1 |
+|---|---|---|---|---|
+| d2_coast_01 | 31.3 / 31.8, sv 5.0 | 28.5 / 34.9, sv 3.9 | 30.7 / 32.4, sv 4.6 | 31.1 / 32.0, sv 4.8 |
+| d1_eli_01 | 19.9 / 44.9, sv 4.8 | 18.6 / 46.8, sv 3.6 | 19.9 / 44.9, sv 4.9 | 19.9 / 45.0, sv 4.9 |
+| d1_town_01 | 26.1 / 38.0, sv 7.7 | 24.5 / 40.1, sv 6.2 | 26.1 / 38.0, sv 7.5 | 26.3 / 37.8, sv 7.6 |
+
+d3_breen_01's scripted scene changes from stretch to stretch, so its rounds
+are not an A/B:
+
+| round | none | alternateticks | strong_opt | default_efficient |
+|---|---|---|---|---|
+| 1 | 22.3, sv 8.1 | 20.6, sv 6.1 | 24.0, sv 8.3 | 35.9, sv 11.0 |
+| 2 | 36.3, sv 10.6 | 38.2, sv 10.0 | 36.3, sv 10.4 | 39.3, sv 11.0 |
+
+d3_c17_01 only got through one round before the hang below. Its scene also
+drifted, so these are not an A/B either: none 26.5 / 37.4, alternateticks
+20.8 / 46.1, strong_opt 17.0 / 57.3.
+
+Results:
+- **`sv_alternateticks 1`** cuts the server frame by 1.1-1.5 ms a frame and
+  main-thread cpu by 1.3-2.8 ms (eli_01, town_01, coast_01).
+  - This is how the setting works: with an even tick count each frame, entity
+    simulation runs on every second tick at twice the frametime.
+  - Behaviour: entities think and move at 33 Hz instead of 66 Hz. Visible
+    smoothness then depends on client interpolation.
+- **`ai_strong_optimizations 1` and `ai_default_efficient 1`**: no
+  measurable change on these maps (within 0.6 ms).
+- Behaviour:
+  - In breen_01 the scripted scene played on through all stretches. Captures
+    6 s into each stretch (hw/cap_x0) show the teleport and Breen/Eli scene
+    advancing normally.
+  - eli_01 and town_01's fixed views show no NPCs, so their AI settings had
+    nothing visible to change.
+  - No frame-by-frame smoothness check was possible from 2 frames/s captures.
+- Absolute fps with `htm` off is lower than §10.2's htm-off figures on
+  coast_01 (31.8 against 44) and town_01 (38 against 53.6). These stretches
+  use other views (four yaws over 16 s; coast_01 at 492 draws against 176 in
+  the htm runs at the same position) and the busier part of the scenes.
+  Compare inside this table only.
+
+**Fourth hang (12:16), `htm` OFF**, all fixes on, d3_c17_01:
+- It happened in stretch `_t72` (`ai_strong_optimizations 1`), about 6 s
+  after the cmdscript's `setang 0 180 0`.
+- The perf lines just before were normal: about 57 fps, no `| htm` field.
+- Then `watchdog: HANG - no main-thread heartbeat for 10027 ms`, with nothing
+  after it. FTP went down within a minute.
+
+So the main-thread hang happens:
+- **with `htm` off as well as on**;
+- **with the fixes on as well as off**.
+
+What all four hangs share is a hardware run with `hl2u_vprof 0` and a
+`setang` turn a few seconds before. In the earlier hardware sessions
+(§10.1-10.2) the console froze with the profiler on, and before that with
+`mat_vsync 0`.
+
+The planned decal captures (fix2_dec.txt, c17_01, htm off) were not reached.
+
 **Still to run:**
 - the rest of fa3 (coast_08's last off/on pair, and breen_01 as a clean
   alternating pair);
