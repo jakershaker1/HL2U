@@ -85,39 +85,31 @@ extern "C" void __cxa_pure_virtual() {
 // from main.cpp's HL2USpewOutput, the engine console display, HL2U_LogWrite -
 // lands in the file too.
 //
-// HL2U (2026-12-12): no thread but the writer touches the card. The sink
-// only copies the line into a RAM ring (a memcpy under a fast mutex); the
-// writer thread ("hl2u_sdlog", core 0, low priority) writes the ring out in
-// one batch every kWriteIntervalMs, sooner when asked (a breadcrumb line,
-// HL2U_LogFlush), and fsyncs only when HL2U_LogFlush asks.
-//
-// Why: the game used to fflush from the logging thread every 4 lines and
-// fsync every 32 lines and on every breadcrumb - several card writes a
-// second from the main thread, beside the VPK reads. On the console an SD
-// write then sometimes never came back from IOS: the main thread hung inside
-// the log's fflush, and every later card access (VPK reads, the watchdog's
-// own log line, FTP) hung behind it - the "whole-console freeze" of
-// docs/HARDWARE_TEST.md 8 (hang dump of 2026-12-12, 10.3). With the batch
-// writer the card sees one write every 15 s, and a stuck write blocks only
-// the writer. "nosdlog" in hl2u_map.txt turns the SD log off altogether.
+// Cost: a fwrite into a 16 KiB stdio buffer per line. The buffer goes to the
+// card (fflush) every kLinesPerFlush lines, and is fsync'd - the step that
+// makes it survive a power-off, since FAT's file size is only rewritten then -
+// for breadcrumb lines, every kLinesPerSync lines, or after a second without
+// one. In steady-state play the engine logs a handful of lines a second, so
+// none of this shows up in a frame.
 //------------------------------------------------------------------------------
 namespace {
 
 FILE*        g_pLogFile = NULL;
 char         g_LogFileBuffer[16 * 1024];
-OSFastMutex  g_LogFileMutex;            // the ring and its counters, never the FILE
-const uint32_t kLogRing = 512 * 1024;   // power of two
-char         g_LogRing[kLogRing];
-uint32_t     g_nLogHead = 0;            // bytes ever put in (wraps)
-uint32_t     g_nLogTail = 0;            // bytes ever taken out by the writer
-uint32_t     g_nLogDropped = 0;         // lines that found the ring full
-volatile uint32_t g_nLogWriteAsked = 0; // 1: write soon, 2: write and fsync
-volatile bool g_bLogWriterUp = false;
-volatile bool g_bLogWriterStop = false;
-const uint32_t kWriteIntervalMs = 15000;
-OSThread     g_LogWriter __attribute__((aligned(16)));
-uint8_t      g_LogWriterStack[32 * 1024] __attribute__((aligned(16)));
-char         g_LogWriterChunk[64 * 1024];
+OSFastMutex  g_LogFileMutex;
+unsigned     g_nLogLinesSinceFlush = 0;
+unsigned     g_nLogLinesSinceSync = 0;
+OSTime       g_LogLastSync = 0;
+const unsigned kLinesPerFlush = 4;
+const unsigned kLinesPerSync = 32;
+
+void LogFileSyncLocked() {
+    fflush(g_pLogFile);
+    fsync(fileno(g_pLogFile));
+    g_nLogLinesSinceFlush = 0;
+    g_nLogLinesSinceSync = 0;
+    g_LogLastSync = OSGetTime();
+}
 
 // HL2U: the debug kit's emergency mode (HL2U_LogSetEmergency). Once set, a
 // sink lock that is not free within 200 ms is skipped: the thread holding it
@@ -167,87 +159,47 @@ void SdLogHandler(const char* pszMsg) {
     // which reads its message as a format string; undo that here.
     char szLine[2048];
     size_t o = 0;
-    for (const char* p = pszMsg; *p && o + 2 < sizeof(szLine); ++p) {
+    for (const char* p = pszMsg; *p && o + 1 < sizeof(szLine); ++p) {
         szLine[o++] = *p;
         if (p[0] == '%' && p[1] == '%') {
             ++p;
         }
     }
-    if (o == 0 || szLine[o - 1] != '\n') {
-        szLine[o++] = '\n';
-    }
     szLine[o] = '\0';
 
-    // In emergency mode a ring that cannot be had within 200 ms is skipped.
+    HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'L', 'k'), (unsigned)o);
     const bool bLocked = LockLog(&g_LogFileMutex);
+    // HL2U: not without the lock. Writing unlocked still takes newlib's own
+    // FILE lock, which the holder of g_LogFileMutex has too: a watchdog or
+    // rcon thread that did that after a hang blocked there for good, so the
+    // HANG report stopped after its first line (2026-12-12). Drop the line;
+    // the hang dump goes out over its own socket anyway.
     if (!bLocked) {
+        HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'L', 's'), 0);
         return;
     }
-    if (kLogRing - (g_nLogHead - g_nLogTail) < o) {
-        ++g_nLogDropped;
-    } else {
-        const uint32_t nPos = g_nLogHead & (kLogRing - 1);
-        const uint32_t nFirst = (o <= kLogRing - nPos) ? (uint32_t)o : kLogRing - nPos;
-        memcpy(g_LogRing + nPos, szLine, nFirst);
-        if (o > nFirst) {
-            memcpy(g_LogRing, szLine + nFirst, o - nFirst);
+    if (g_pLogFile) {
+        HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'L', 'w'), (unsigned)o);
+        fputs(szLine, g_pLogFile);
+        if (o == 0 || szLine[o - 1] != '\n') {
+            fputc('\n', g_pLogFile);
         }
-        g_nLogHead += (uint32_t)o;
+        ++g_nLogLinesSinceFlush;
+        ++g_nLogLinesSinceSync;
+        const OSTime now = OSGetTime();
+        if (IsBreadcrumb(szLine) || g_nLogLinesSinceSync >= kLinesPerSync) {
+            HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'S', 'y'), 0);
+            LogFileSyncLocked();
+        } else if (g_nLogLinesSinceFlush >= kLinesPerFlush ||
+                   OSTicksToMilliseconds(now - g_LogLastSync) >= 1000) {
+            HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'F', 'l'), 0);
+            fflush(g_pLogFile);
+            g_nLogLinesSinceFlush = 0;
+            g_LogLastSync = now;
+        }
     }
-    const bool bSoon = IsBreadcrumb(szLine) || g_nLogHead - g_nLogTail > kLogRing / 2;
     UnlockLog(&g_LogFileMutex, bLocked);
-    if (bSoon && g_nLogWriteAsked == 0) {
-        g_nLogWriteAsked = 1;
-    }
-}
-
-// Writer side: everything in the ring to the FILE (the writer thread, or the
-// final close with the writer stopped). The only code that touches the FILE.
-void LogDrainToFile(bool bSync) {
-    for (;;) {
-        uint32_t n = 0;
-        {
-            OSFastMutex_Lock(&g_LogFileMutex);
-            const uint32_t nAvail = g_nLogHead - g_nLogTail;
-            n = nAvail < sizeof(g_LogWriterChunk) ? nAvail : (uint32_t)sizeof(g_LogWriterChunk);
-            for (uint32_t i = 0; i < n; ++i) {
-                g_LogWriterChunk[i] = g_LogRing[(g_nLogTail + i) & (kLogRing - 1)];
-            }
-            g_nLogTail += n;
-            OSFastMutex_Unlock(&g_LogFileMutex);
-        }
-        if (n == 0) {
-            break;
-        }
-        HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'W', 'r'), n);
-        fwrite(g_LogWriterChunk, 1, n, g_pLogFile);
-    }
-    if (g_nLogDropped) {
-        fprintf(g_pLogFile, "HL2U: log: %u lines dropped (SD log ring full)\n",
-                (unsigned)g_nLogDropped);
-        g_nLogDropped = 0;
-    }
-    HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'F', 'l'), bSync);
-    fflush(g_pLogFile);
-    if (bSync) {
-        fsync(fileno(g_pLogFile));
-    }
-    HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'W', 'x'), 0);
-}
-
-int LogWriterThread(int, const char**) {
-    OSTime tLast = OSGetTime();
-    while (!g_bLogWriterStop) {
-        OSSleepTicks(OSMillisecondsToTicks(100));
-        const uint32_t nAsked = g_nLogWriteAsked;
-        if (nAsked == 0 && OSTicksToMilliseconds(OSGetTime() - tLast) < kWriteIntervalMs) {
-            continue;
-        }
-        g_nLogWriteAsked = 0;
-        LogDrainToFile(nAsked == 2);
-        tLast = OSGetTime();
-    }
-    return 0;
+    HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'L', 'x'), 0);
 }
 
 void OpenSdLog() {
@@ -260,7 +212,9 @@ void OpenSdLog() {
     }
     const char* pszMount = WHBGetSdCardMountPath();
     char szPath[256], szPrev[256];
-    // HL2U: "nosdlog" in hl2u_map.txt: no SD log this run.
+    // HL2U: "nosdlog" in hl2u_map.txt: no SD log this run (the hang hunt of
+    // 2026-12-12: the main thread hung inside the log's fflush, an SD write
+    // IOS never answered; docs/HARDWARE_TEST.md 8).
     {
         snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/hl2u_map.txt", pszMount);
         char szMap[512] = { 0 };
@@ -283,17 +237,10 @@ void OpenSdLog() {
         return;
     }
     setvbuf(pFile, g_LogFileBuffer, _IOFBF, sizeof(g_LogFileBuffer));
+    g_LogLastSync = OSGetTime();
     g_pLogFile = pFile;
-    if (OSCreateThread(&g_LogWriter, LogWriterThread, 0, NULL,
-                       g_LogWriterStack + sizeof(g_LogWriterStack), sizeof(g_LogWriterStack), 28,
-                       OS_THREAD_ATTRIB_AFFINITY_CPU0)) {
-        OSSetThreadName(&g_LogWriter, "hl2u_sdlog");
-        OSResumeThread(&g_LogWriter);
-        g_bLogWriterUp = true;
-    }
     WHBAddLogHandler(SdLogHandler);
-    WHBLogPrintf("HL2U: log: writing %s (batched every %u s by hl2u_sdlog)%s", szPath,
-                 (unsigned)(kWriteIntervalMs / 1000), g_bLogWriterUp ? "" : " - NO WRITER THREAD");
+    WHBLogPrintf("HL2U: log: writing %s", szPath);
 }
 
 void CloseSdLog() {
@@ -301,15 +248,12 @@ void CloseSdLog() {
         return;
     }
     WHBRemoveLogHandler(SdLogHandler);
-    if (g_bLogWriterUp) {
-        g_bLogWriterStop = true;
-        OSJoinThread(&g_LogWriter, NULL);
-        g_bLogWriterUp = false;
-    }
-    LogDrainToFile(true);
+    const bool bLocked = LockLog(&g_LogFileMutex);
     FILE* pFile = g_pLogFile;
     g_pLogFile = NULL;
+    fflush(pFile);
     fclose(pFile);
+    UnlockLog(&g_LogFileMutex, bLocked);
 }
 
 //------------------------------------------------------------------------------
@@ -457,11 +401,18 @@ extern "C" void HL2U_LogPrintf(const char* pszFormat, ...) {
 }
 
 extern "C" void HL2U_LogFlush(void) {
-    // HL2U: asks the writer thread (OpenSdLog) to write and fsync at its next
-    // turn, within 100 ms; never touches the card from the calling thread.
-    if (g_pLogFile) {
-        g_nLogWriteAsked = 2;
+    if (!g_pLogFile) {
+        return;
     }
+    const bool bLocked = LockLog(&g_LogFileMutex);
+    if (!bLocked) {
+        return;     // HL2U: as SdLogHandler - never the FILE without the mutex
+    }
+    if (g_pLogFile) {
+        HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'S', 'y'), 1);
+        LogFileSyncLocked();
+    }
+    UnlockLog(&g_LogFileMutex, bLocked);
 }
 
 extern "C" void HL2U_LogSetEmergency(void) {
