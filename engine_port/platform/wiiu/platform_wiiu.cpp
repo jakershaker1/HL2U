@@ -212,6 +212,21 @@ void OpenSdLog() {
     }
     const char* pszMount = WHBGetSdCardMountPath();
     char szPath[256], szPrev[256];
+    // HL2U: "nosdlog" in hl2u_map.txt: no SD log this run (the hang hunt of
+    // 2026-12-12: the main thread hung inside the log's fflush, an SD write
+    // IOS never answered; docs/HARDWARE_TEST.md 8).
+    {
+        snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/hl2u_map.txt", pszMount);
+        char szMap[512] = { 0 };
+        if (FILE* fp = fopen(szPath, "r")) {
+            szMap[fread(szMap, 1, sizeof(szMap) - 1, fp)] = '\0';
+            fclose(fp);
+        }
+        if (strstr(szMap, "nosdlog")) {
+            WHBLogPrintf("HL2U: log: nosdlog - no SD log this run");
+            return;
+        }
+    }
     snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/hl2u_log.txt", pszMount);
     snprintf(szPrev, sizeof(szPrev), "%s/wiiu/hl2u/hl2u_log_prev.txt", pszMount);
     remove(szPrev);
