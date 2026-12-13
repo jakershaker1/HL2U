@@ -1802,6 +1802,12 @@ if(HL2U_USE_VENDORED_NILUSR)
         # drops its 8th word. docs/ENGINE_BRINGUP.md section 9.12.
         target_link_options(hl2u PRIVATE -Wl,--wrap=realloc)
 
+        # HL2U: who has interrupts off on each core, for the hang dump
+        # (platform/wiiu/debugkit_wiiu.cpp, end; docs/HARDWARE_TEST.md 10.4).
+        target_link_options(hl2u PRIVATE -Wl,--wrap=OSUninterruptibleSpinLock_Acquire
+                            -Wl,--wrap=OSUninterruptibleSpinLock_Release
+                            -Wl,--wrap=OSDisableInterrupts -Wl,--wrap=OSRestoreInterrupts)
+
         # __wrap_GX2GetSystemTVScanMode (platform/wiiu/platform_wiiu.cpp) is
         # how the render resolution is chosen: WHBGfxInit sizes the TV buffers
         # from that call and takes no parameters. HL2U_RENDER_HEIGHT

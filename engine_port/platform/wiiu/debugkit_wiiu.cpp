@@ -89,6 +89,15 @@
 #include <exception>
 #include <typeinfo>
 
+// HL2U: the interrupts-off slots (end of this file).
+extern "C" const void* HL2U_IrqSlot(int nCore);
+struct HL2UIrqView_t {
+    volatile uint32_t a;
+    void* volatile b;
+    OSThread* volatile c;
+    volatile uint32_t d, e, f;
+};
+
 namespace {
 
 uint32_t NowMs() {
@@ -1069,6 +1078,17 @@ void HangDump(uint32_t nAgeMs, int nRound) {
                  (unsigned)g_nHL2ULastGX2Caller, (void*)pGt, szThr,
                  (unsigned)OSTicksToMicroseconds((uint32_t)OSGetTime() - g_nHL2ULastGX2Time));
     }
+    {
+        for (int i = 0; i < 3; ++i) {
+            const HL2UIrqView_t& q = *(const HL2UIrqView_t*)HL2U_IrqSlot(i);
+            char szT[32];
+            SafeStr(q.c && PtrOk(q.c, sizeof(OSThread)) ? q.c->name : NULL, szT, sizeof(szT));
+            DumpLine("HL2U: hd: irq-off core %d: depth %u, last %s %p by %p '%s' from %08x, %s, "
+                     "%u us ago", i, (unsigned)q.a, q.b ? "spinlock" : "OSDisableInterrupts", q.b,
+                     (void*)q.c, szT, (unsigned)q.d, q.f ? "held" : "SPINNING in Acquire",
+                     (unsigned)OSTicksToMicroseconds((uint32_t)OSGetTime() - q.e));
+        }
+    }
     if (m) {
         DumpLine("HL2U: hd: main:");
         DumpThread(m, 40);
@@ -1825,3 +1845,80 @@ extern "C" void HL2U_Crumb(unsigned int nId, unsigned int nArg) {
     k.m_nId = nId;
     k.m_nArg = nArg;
 }
+
+//------------------------------------------------------------------------------
+// HL2U: who has interrupts off on each core (2026-12-12 hang hunt). Every hang
+// dump so far shows the main thread RUNNING with a context frozen at a random
+// point and core 1 answering no reschedule: core 1 is spinning with
+// interrupts disabled. The link wraps (-Wl,--wrap, engine_port/CMakeLists.txt)
+// the uninterruptible spinlock and OSDisableInterrupts so the dump can say
+// which lock, taken by whom and from where, each core is inside.
+//------------------------------------------------------------------------------
+#include <coreinit/interrupts.h>
+#include <coreinit/spinlock.h>
+
+extern "C" {
+struct HL2UIrqSlot_t {
+    volatile uint32_t m_nDepth;     // nesting of the wrapped calls on this core
+    void* volatile    m_pLock;      // last spinlock acquired (NULL: OSDisableInterrupts)
+    OSThread* volatile m_pThread;
+    volatile uint32_t m_nCaller;
+    volatile uint32_t m_nTime;
+    volatile uint32_t m_nAcquired;  // 0 while spinning in Acquire, 1 once held
+};
+HL2UIrqSlot_t g_HL2UIrq[3];
+
+BOOL __real_OSUninterruptibleSpinLock_Acquire(OSSpinLock* p);
+BOOL __real_OSUninterruptibleSpinLock_Release(OSSpinLock* p);
+BOOL __real_OSDisableInterrupts(void);
+BOOL __real_OSRestoreInterrupts(BOOL b);
+
+const void* HL2U_IrqSlot(int nCore) {
+    return &g_HL2UIrq[nCore % 3];
+}
+
+static inline HL2UIrqSlot_t& IrqSlot() {
+    return g_HL2UIrq[OSGetCoreId() % 3];
+}
+
+BOOL __wrap_OSUninterruptibleSpinLock_Acquire(OSSpinLock* p) {
+    HL2UIrqSlot_t& s = IrqSlot();
+    s.m_pLock = p;
+    s.m_pThread = OSGetCurrentThread();
+    s.m_nCaller = (uint32_t)(uintptr_t)__builtin_return_address(0);
+    s.m_nTime = (uint32_t)OSGetTime();
+    s.m_nAcquired = 0;
+    ++s.m_nDepth;
+    const BOOL r = __real_OSUninterruptibleSpinLock_Acquire(p);
+    s.m_nAcquired = 1;
+    return r;
+}
+
+BOOL __wrap_OSUninterruptibleSpinLock_Release(OSSpinLock* p) {
+    HL2UIrqSlot_t& s = IrqSlot();
+    if (s.m_nDepth) {
+        --s.m_nDepth;
+    }
+    return __real_OSUninterruptibleSpinLock_Release(p);
+}
+
+BOOL __wrap_OSDisableInterrupts(void) {
+    const BOOL r = __real_OSDisableInterrupts();
+    HL2UIrqSlot_t& s = IrqSlot();
+    s.m_pLock = NULL;
+    s.m_pThread = OSGetCurrentThread();
+    s.m_nCaller = (uint32_t)(uintptr_t)__builtin_return_address(0);
+    s.m_nTime = (uint32_t)OSGetTime();
+    s.m_nAcquired = 1;
+    ++s.m_nDepth;
+    return r;
+}
+
+BOOL __wrap_OSRestoreInterrupts(BOOL b) {
+    HL2UIrqSlot_t& s = IrqSlot();
+    if (s.m_nDepth) {
+        --s.m_nDepth;
+    }
+    return __real_OSRestoreInterrupts(b);
+}
+} // extern "C"
