@@ -61,7 +61,10 @@ the 360 shipped with): `MIX_PaintChannels` runs on its own thread
 the main thread's sound frame. The main thread keeps the spatialisation
 (`S_Update` under `g_SndMutex`); the mixer takes the same lock around its
 paint, as on the 360. The thread pins itself to `hl2u_snd_mix_core` (default
-0; read when the thread starts). `snd_mix_async 0` (default 1 on Wii U)
+0; read when the thread starts). **Default 0 since 2026-12-13**: with the thread on, the real Wii U
+freezes in game (core 1 stops taking interrupts, on either mixer core;
+HARDWARE_TEST.md §8), so mixing is back on the main thread (0.6-0.9 ms per
+frame). `snd_mix_async 1` starts the thread again; `0`
 stops the thread and mixes on the main thread again, at once. The census line
 then counts 33 ms paints instead of per-frame ones. The device side is
 unchanged: only the mixer thread writes the rings (`TransferSamples` runs

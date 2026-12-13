@@ -471,7 +471,10 @@ ConVar snd_mixahead( "snd_mixahead", "0.1", FCVAR_ARCHIVE );
 // HL2U: the Wii U takes the 360's threaded-mix path (S_Update_ below): the
 // mixer runs on its own thread on an otherwise idle core instead of inside
 // the main thread's sound frame. 0 = mix on the main thread, as on PC.
-ConVar snd_mix_async( "snd_mix_async", "1" );
+// Default 0: with the thread on (core 0 or 2) the real Wii U freezes in game
+// (core 1 stops taking interrupts; HARDWARE_TEST.md section 8). Off, the
+// turn soak ran 40 min clean. Costs 0.6-0.9 ms of main thread per frame.
+ConVar snd_mix_async( "snd_mix_async", "0" );
 ConVar hl2u_snd_mix_core( "hl2u_snd_mix_core", "0", 0, "HL2U: core (0-2) the snd_mix_async mixer thread runs on; read when the thread starts", true, 0, true, 2 );
 #else
 ConVar snd_mix_async( "snd_mix_async", "0" );
