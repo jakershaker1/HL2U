@@ -106,6 +106,14 @@ void HL2U_LogClearEmergency(void);
 // HL2U: the next OSCreateThread this thread makes with ANY affinity (wut's
 // pthreads) gets core nCore (0-2) instead; -1 clears it (gx2_servant_wiiu.cpp).
 void HL2U_SetNextThreadCore(int nCore);
+// HL2U: hang breadcrumbs (debugkit_wiiu.cpp). One entry in a lock-free ring
+// of the last 128: time, calling thread, a four-character id, an argument.
+// Put one before every place a thread can wait (GPU, flip, SD log, ...); the
+// watchdog's HANG dump prints the ring, so the last crumb of the hung thread
+// says what it was waiting for. About 20 cycles; any thread, any time.
+void HL2U_Crumb(unsigned int nId, unsigned int nArg);
+#define HL2U_CRUMB_ID(a, b, c, d) \
+    ((unsigned int)(a) << 24 | (unsigned int)(b) << 16 | (unsigned int)(c) << 8 | (unsigned int)(d))
 #ifdef __cplusplus
 }
 #endif

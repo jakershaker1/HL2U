@@ -167,8 +167,19 @@ void SdLogHandler(const char* pszMsg) {
     }
     szLine[o] = '\0';
 
+    HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'L', 'k'), (unsigned)o);
     const bool bLocked = LockLog(&g_LogFileMutex);
+    // HL2U: not without the lock. Writing unlocked still takes newlib's own
+    // FILE lock, which the holder of g_LogFileMutex has too: a watchdog or
+    // rcon thread that did that after a hang blocked there for good, so the
+    // HANG report stopped after its first line (2026-12-12). Drop the line;
+    // the hang dump goes out over its own socket anyway.
+    if (!bLocked) {
+        HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'L', 's'), 0);
+        return;
+    }
     if (g_pLogFile) {
+        HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'L', 'w'), (unsigned)o);
         fputs(szLine, g_pLogFile);
         if (o == 0 || szLine[o - 1] != '\n') {
             fputc('\n', g_pLogFile);
@@ -177,15 +188,18 @@ void SdLogHandler(const char* pszMsg) {
         ++g_nLogLinesSinceSync;
         const OSTime now = OSGetTime();
         if (IsBreadcrumb(szLine) || g_nLogLinesSinceSync >= kLinesPerSync) {
+            HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'S', 'y'), 0);
             LogFileSyncLocked();
         } else if (g_nLogLinesSinceFlush >= kLinesPerFlush ||
                    OSTicksToMilliseconds(now - g_LogLastSync) >= 1000) {
+            HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'F', 'l'), 0);
             fflush(g_pLogFile);
             g_nLogLinesSinceFlush = 0;
             g_LogLastSync = now;
         }
     }
     UnlockLog(&g_LogFileMutex, bLocked);
+    HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'L', 'x'), 0);
 }
 
 void OpenSdLog() {
@@ -376,7 +390,11 @@ extern "C" void HL2U_LogFlush(void) {
         return;
     }
     const bool bLocked = LockLog(&g_LogFileMutex);
+    if (!bLocked) {
+        return;     // HL2U: as SdLogHandler - never the FILE without the mutex
+    }
     if (g_pLogFile) {
+        HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'S', 'y'), 1);
         LogFileSyncLocked();
     }
     UnlockLog(&g_LogFileMutex, bLocked);

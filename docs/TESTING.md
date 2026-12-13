@@ -409,8 +409,8 @@ issued once when the time is reached.
   `sv_cheats 1` first, from the script itself: the engine refuses to set it
   before a map is active, so it cannot go in a config file.
 - One command is issued per frame, in file order. `#` starts a comment, so
-  a command cannot contain one. Times must not go backwards; at most 256
-  lines of up to 199 characters.
+  a command cannot contain one. Times must not go backwards; at most 2048
+  lines of up to 199 characters (the limit was 256 before 2026-12-12).
 - `@waitload` as the command (not sent to the engine): wait until the level
   change a preceding `map`/`changelevel` line started is complete - the client
   out of the game (or on a different level) and back in - then restart the

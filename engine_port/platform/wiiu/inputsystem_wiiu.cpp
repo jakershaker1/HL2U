@@ -924,7 +924,7 @@ namespace
         bool  m_bWaitLoad;      // "@waitload" (see above)
     };
 
-    const int        kMaxCmdScriptSteps = 256;
+    const int        kMaxCmdScriptSteps = 2048;  // HL2U: long turn soaks (HARDWARE_TEST 10.4)
     CmdScriptStep_t  s_CmdScript[kMaxCmdScriptSteps];
     int              s_nCmdScriptSteps = 0;
     int              s_iCmdScriptNext = 0;

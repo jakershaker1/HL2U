@@ -2651,6 +2651,16 @@ Runs all active servers
 ==================
 */
 
+#if defined( __WIIU__ )
+// HL2U: hang breadcrumbs (engine_port/include/platform_wiiu.h; the debug
+// kit's HANG dump prints the last ones of each thread).
+extern "C" void HL2U_Crumb( unsigned int nId, unsigned int nArg );
+#define HL2U_HCRUMB( a, b, c, d, arg ) \
+	HL2U_Crumb( (unsigned)(a) << 24 | (unsigned)(b) << 16 | (unsigned)(c) << 8 | (unsigned)(d), (unsigned)(arg) )
+#else
+#define HL2U_HCRUMB( a, b, c, d, arg )
+#endif
+
 void _Host_RunFrame_Input( float accumulated_extra_samples, bool bFinalTick )
 {
 	VPROF_BUDGET( "_Host_RunFrame_Input", _T("Input") );
@@ -2693,6 +2703,7 @@ void _Host_RunFrame_Input( float accumulated_extra_samples, bool bFinalTick )
 
 void _Host_RunFrame_Server( bool finaltick )
 {
+	HL2U_HCRUMB( 'S', 'v', 'F', '0', finaltick );
 	VPROF_BUDGET( "_Host_RunFrame_Server", VPROF_BUDGETGROUP_GAME );
 	VPROF_INCREMENT_COUNTER( "ticks", 1 );
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s", __FUNCTION__ );
@@ -3080,6 +3091,7 @@ extern ConVar sv_alternateticks;
 
 void _Host_RunFrame (float time)
 {
+	HL2U_HCRUMB( 'H', 'R', 'F', '0', host_framecount );
 	MDLCACHE_COARSE_LOCK_(g_pMDLCache);
 	static double host_remainder = 0.0f;
 	double prevremainder;
@@ -3491,6 +3503,7 @@ void _Host_RunFrame (float time)
 			// -------------------
 			// set net_time once before running the server
 			NET_SetTime( Plat_FloatTime() );
+			HL2U_HCRUMB( 'H', 't', 'm', 'Q', serverticks );
 			pGameJob = new CFunctorJob( CreateFunctor( _Host_RunFrame_Server_Async, serverticks ) );
 			// HL2U: as on the 360, the server frame goes to one chosen worker
 			// (g_nServerThread, Host_Init: the worker created on core 2)
@@ -3531,12 +3544,15 @@ void _Host_RunFrame (float time)
 			//-------------------
 			// rendering
 			//-------------------
+			HL2U_HCRUMB( 'R', 'n', 'd', '0', 0 );
 			_Host_RunFrame_Render();
 
 			//-------------------
 			// sound
 			//-------------------
+			HL2U_HCRUMB( 'S', 'n', 'd', '0', 0 );
 			_Host_RunFrame_Sound();
+			HL2U_HCRUMB( 'S', 'n', 'd', '1', 0 );
 
 #ifndef DEDICATED
 			if ( g_bVCRSingleStep )
@@ -3585,6 +3601,7 @@ void _Host_RunFrame (float time)
 				const double flHL2UWait0 = Plat_FloatTime();
 				if ( pGameJob->GetStatus() == JOB_STATUS_PENDING )
 					++g_nHL2UHtmInline;
+				HL2U_HCRUMB( 'H', 't', 'm', 'W', pGameJob->GetStatus() );
 #endif
 				if ( Host_IsSinglePlayerGame() )
 				{
@@ -3601,6 +3618,7 @@ void _Host_RunFrame (float time)
 #if defined( __WIIU__ )
 				g_HL2UHtmWaitMs += (float)( ( Plat_FloatTime() - flHL2UWait0 ) * 1000.0 );
 				++g_nHL2UHtmFrames;
+				HL2U_HCRUMB( 'H', 't', 'm', 'D', 0 );
 #endif
 			}
 			SV_FrameExecuteThreadDeferred();

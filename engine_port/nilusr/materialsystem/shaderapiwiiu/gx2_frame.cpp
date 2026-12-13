@@ -23,6 +23,11 @@
 
 #include "gx2_stateshadow.h"   // HL2U (perf)
 
+// HL2U: hang breadcrumbs (platform_wiiu.h; the debug kit's HANG dump).
+extern "C" void HL2U_Crumb(unsigned int nId, unsigned int nArg);
+#define HL2U_FCRUMB(a, b, c, d, arg) \
+    HL2U_Crumb((unsigned)(a) << 24 | (unsigned)(b) << 16 | (unsigned)(c) << 8 | (unsigned)(d), (unsigned)(arg))
+
 // In libgx2 (wut's import stubs carry them) but not declared by wut's
 // headers. Signatures as decaf-emu implements them (gx2_query.cpp, gx2_
 // state.cpp): each Sample call queues a PM4 packet that makes the GPU write a
@@ -176,6 +181,7 @@ namespace
     // The GPU is drained (GX2DrawDone): nothing can be in flight any more.
     void DrainAll()
     {
+        HL2U_FCRUMB('D', 'r', 'n', 'A', 0);
         GX2DrawDone();
         DrainDeferred();
         s_bPipeActive = false;
@@ -605,6 +611,7 @@ namespace gx2
         const OSTime ts = s_FrameTimestamp[nUseSerial & 3];
         if (ts != 0 && GX2GetRetiredTimeStamp() < ts)
         {
+            HL2U_FCRUMB('G', 'W', 'T', 's', nUseSerial);
             GX2WaitTimeStamp(ts);
             ++s_nGuardWaits;
         }
@@ -657,6 +664,7 @@ namespace gx2
     void FramePresentEnter()
     {
         s_tEnter = OSGetSystemTime();
+        HL2U_FCRUMB('P', 'r', 's', 'E', s_nSerial);
         if (!s_nTicksPerSecond)
         {
             s_nTicksPerSecond = OSTimerClockSpeed;
@@ -691,6 +699,7 @@ namespace gx2
                     break;
                 }
                 ++nWaits;
+                HL2U_FCRUMB('F', 'l', 'p', 'W', nSwap - nFlip);
                 GX2WaitForVsync();
             }
             s_nEntryWait = OSGetSystemTime() - s_tEnter;
@@ -723,14 +732,17 @@ namespace gx2
         // waiting for this whole frame - becomes a wait for the PREVIOUS
         // frame's last submitted timestamp, so at most this one frame is on
         // the GPU when Present returns.
+        HL2U_FCRUMB('S', 'w', 'a', 'p', s_nSerial);
         GX2SwapScanBuffers();
         GX2Flush();
         s_FrameTimestamp[s_nSerial & 3] = GX2GetLastSubmittedTimeStamp();
         const OSTime tsPrev = s_FrameTimestamp[(s_nSerial - 1) & 3];
         if (tsPrev != 0 && GX2GetRetiredTimeStamp() < tsPrev)
         {
+            HL2U_FCRUMB('P', 'W', 'T', 's', s_nSerial);
             GX2WaitTimeStamp(tsPrev);
         }
+        HL2U_FCRUMB('P', 'F', 'i', 'n', s_nSerial);
         GX2SetTVEnable(TRUE);
         GX2SetDRCEnable(TRUE);
     }
@@ -741,10 +753,12 @@ namespace gx2
         // left of it is restoring WHB's TV context state.
         GX2SetContextState(WHBGfxGetTVContextState());
         StateShadowInvalidate();    // HL2U (perf): gx2_stateshadow.h
+        HL2U_FCRUMB('P', 'B', 'e', 'g', s_nSerial);
     }
 
     void FrameBegin()
     {
+        HL2U_FCRUMB('F', 'B', 'g', '0', s_nSerial);
         // HL2U (perf): hl2u_state_filter, once per frame (gx2_stateshadow.h).
         StateShadowSetEnabled(ReadConVar(StateFilterRef(), "hl2u_state_filter", 1,
                                          s_nStateFilterRetry) != 0);

@@ -64,6 +64,7 @@
 #include <coreinit/debug.h>
 #include <coreinit/exception.h>
 #include <coreinit/fastmutex.h>
+#include <coreinit/mutex.h>
 #include <coreinit/thread.h>
 #include <coreinit/time.h>
 #include <gx2/event.h>
@@ -79,6 +80,7 @@
 #include <unistd.h>
 
 #include <malloc.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -826,6 +828,281 @@ bool LogGpuStatus(const char* pszTag) {
     return bHung;
 }
 
+//------------------------------------------------------------------------------
+// HL2U: the raw hang dump (2026-12-12). Four hardware hangs printed the HANG
+// line and nothing more: the report's next log line went to the SD sink, which
+// in emergency mode wrote without its mutex and so blocked on newlib's FILE
+// lock (or on the card) held by the hung thread. This dump goes out first,
+// over a UDP socket of its own (opened at start), formatted on the stack:
+// no log sink, no mutex, no malloc, no file. Every thread of the process
+// (OSThread::activeLink) with its state, what it waits on and who owns that,
+// and its back chain; then the breadcrumb ring (HL2U_Crumb). Lines start with
+// "HL2U: hd:"; tools/hw_symbolize.py resolves the addresses.
+//------------------------------------------------------------------------------
+struct Crumb_t {
+    uint32_t  m_nTime;      // OSGetTime, low word
+    OSThread* m_pThread;
+    uint32_t  m_nId;
+    uint32_t  m_nArg;
+};
+const uint32_t    kCrumbs = 1024;   // power of two
+Crumb_t           g_Crumbs[kCrumbs];
+volatile uint32_t g_nCrumbHead = 0;
+
+int         g_nDumpSock = -1;
+sockaddr_in g_DumpAddr;
+
+void DumpOpen() {
+    if (g_nDumpSock >= 0) {
+        return;
+    }
+    const int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s < 0) {
+        return;
+    }
+    int nOne = 1;
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, &nOne, sizeof(nOne));
+    memset(&g_DumpAddr, 0, sizeof(g_DumpAddr));
+    g_DumpAddr.sin_family = AF_INET;
+    g_DumpAddr.sin_port = htons(4405);
+    g_DumpAddr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    g_nDumpSock = s;
+}
+
+void DumpLine(const char* pszFormat, ...) __attribute__((format(printf, 1, 2)));
+void DumpLine(const char* pszFormat, ...) {
+    char sz[480];
+    va_list args;
+    va_start(args, pszFormat);
+    int n = vsnprintf(sz, sizeof(sz) - 2, pszFormat, args);
+    va_end(args);
+    if (n < 0) {
+        return;
+    }
+    if (n > (int)sizeof(sz) - 3) {
+        n = (int)sizeof(sz) - 3;
+    }
+    sz[n++] = '\n';
+    sz[n] = '\0';
+    if (g_nDumpSock >= 0) {
+        sendto(g_nDumpSock, sz, n, 0, (sockaddr*)&g_DumpAddr, sizeof(g_DumpAddr));
+    }
+}
+
+// The app's data and heaps (0x10000000-0x50000000) and the Aroma modules'
+// memory (0x80000000-0x90000000: their threads - FTP, Wiiload - are in the
+// process's active thread list too).
+bool PtrOk(const void* p, uint32_t nBytes) {
+    const uint32_t a = (uint32_t)(uintptr_t)p;
+    if (a + nBytes <= a) {
+        return false;
+    }
+    return (a >= 0x10000000u && a + nBytes <= 0x50000000u) ||
+           (a >= 0x80000000u && a + nBytes <= 0x90000000u);
+}
+
+// A C string at p, copied safely (printable ASCII only, at most n-1 chars).
+void SafeStr(const char* p, char* pszOut, int n) {
+    int o = 0;
+    if (p && PtrOk(p, 1)) {
+        for (; o < n - 1 && PtrOk(p + o, 1); ++o) {
+            const char ch = p[o];
+            if (ch == '\0') {
+                break;
+            }
+            pszOut[o] = (ch >= ' ' && ch < 127) ? ch : '?';
+        }
+    }
+    pszOut[o] = '\0';
+}
+
+// The name of what a thread queue belongs to: mutex, event, message queue,
+// condition, semaphore... (tag + name at +4 for all of them).
+void DescribeObject(const void* pObj, char* pszOut, int n) {
+    if (!pObj || !PtrOk(pObj, 8)) {
+        snprintf(pszOut, n, "%p", pObj);
+        return;
+    }
+    const uint32_t nTag = *(const volatile uint32_t*)pObj;
+    char szTag[5];
+    for (int i = 0; i < 4; ++i) {
+        const char ch = (char)(nTag >> (24 - 8 * i));
+        szTag[i] = (ch >= ' ' && ch < 127) ? ch : '.';
+    }
+    szTag[4] = '\0';
+    char szName[40];
+    SafeStr(*(const char* const volatile*)((const uint8_t*)pObj + 4), szName, sizeof(szName));
+    snprintf(pszOut, n, "%p[%s '%s']", pObj, szTag, szName);
+}
+
+void DumpThread(OSThread* t, int nMaxChain) {
+    char szName[40];
+    SafeStr(t->name, szName, sizeof(szName));
+    const OSContext& c = t->context;
+    char szQueue[96] = "-";
+    if (t->queue && PtrOk(t->queue, sizeof(OSThreadQueue))) {
+        DescribeObject(t->queue->parent, szQueue, sizeof(szQueue));
+    } else if (t->queue) {
+        snprintf(szQueue, sizeof(szQueue), "q%p", (void*)t->queue);
+    }
+    char szMutex[96] = "-";
+    if (t->mutex && PtrOk(t->mutex, sizeof(OSMutex))) {
+        char szOwner[40];
+        OSThread* pOwner = t->mutex->owner;
+        SafeStr(pOwner && PtrOk(pOwner, sizeof(OSThread)) ? pOwner->name : NULL, szOwner,
+                sizeof(szOwner));
+        char szObj[64];
+        DescribeObject(t->mutex, szObj, sizeof(szObj));
+        snprintf(szMutex, sizeof(szMutex), "%s owner %p '%s'", szObj, (void*)pOwner, szOwner);
+    }
+    char szFast[96] = "-";
+    if (t->fastMutex && PtrOk(t->fastMutex, sizeof(OSFastMutex))) {
+        char szObj[64];
+        DescribeObject(t->fastMutex, szObj, sizeof(szObj));
+        const uint32_t* w = (const uint32_t*)t->fastMutex;
+        // Words 7-8 (after tag, name, unk, queue, link) hold the lock word
+        // (owner thread | flags) and the count.
+        snprintf(szFast, sizeof(szFast), "%s lock %08x %08x", szObj, (unsigned)w[7],
+                 (unsigned)w[8]);
+    }
+    DumpLine("HL2U: hd: T %p id %u '%s' st %u pri %d/%d sus %d aff %x req %u | pc %08x lr %08x "
+             "sp %08x | wait %s | mutex %s | fmutex %s | wakes %u cpu %u us",
+             (void*)t, (unsigned)t->id, szName, (unsigned)t->state, (int)t->priority,
+             (int)t->basePriority, (int)t->suspendCounter, (unsigned)(t->attr & 7),
+             (unsigned)t->requestFlag, (unsigned)c.srr0, (unsigned)c.lr, (unsigned)c.gpr[1],
+             szQueue, szMutex, szFast, (unsigned)t->wakeCount,
+             (unsigned)(t->coreTimeConsumedNs / 1000u));
+    // Back chain from the saved sp.
+    uint32_t lo, hi;
+    StackBounds(t, c.gpr[1], lo, hi);
+    char szChain[400];
+    int o = snprintf(szChain, sizeof(szChain), "HL2U: hd:   chain");
+    uint32_t sp = c.gpr[1];
+    for (int i = 0; i < nMaxChain && o < (int)sizeof(szChain) - 12; ++i) {
+        if (!StackWordOk(sp, lo, hi)) {
+            break;
+        }
+        const uint32_t back = *(const volatile uint32_t*)sp;
+        if (back <= sp || !StackWordOk(back, lo, hi)) {
+            break;
+        }
+        o += snprintf(szChain + o, sizeof(szChain) - o, " %08x",
+                      (unsigned)*(const volatile uint32_t*)(back + 4));
+        sp = back;
+        if (o > 300) {
+            DumpLine("%s", szChain);
+            o = snprintf(szChain, sizeof(szChain), "HL2U: hd:   chain+");
+        }
+    }
+    DumpLine("%s", szChain);
+}
+
+void DumpOneCrumb(const char* pszWhat, uint32_t i, uint32_t nNow) {
+    const Crumb_t& k = g_Crumbs[i & (kCrumbs - 1)];
+    char szId[5];
+    for (int j = 0; j < 4; ++j) {
+        const char ch = (char)(k.m_nId >> (24 - 8 * j));
+        szId[j] = (ch >= ' ' && ch < 127) ? ch : '.';
+    }
+    szId[4] = '\0';
+    char szName[32];
+    SafeStr(k.m_pThread && PtrOk(k.m_pThread, sizeof(OSThread)) ? k.m_pThread->name : NULL,
+            szName, sizeof(szName));
+    DumpLine("HL2U: hd:  %s %u: -%u us %p '%s' %s %u", pszWhat, (unsigned)i,
+             (unsigned)OSTicksToMicroseconds(nNow - k.m_nTime), (void*)k.m_pThread, szName, szId,
+             (unsigned)k.m_nArg);
+}
+
+void DumpCrumbs(int nMax) {
+    // The last crumb of each thread first (the ring fills with the busy
+    // ones), then the last nMax in order.
+    {
+        const uint32_t nHead = g_nCrumbHead;
+        const uint32_t nNow = (uint32_t)OSGetTime();
+        const uint32_t nAll = nHead < kCrumbs ? nHead : kCrumbs;
+        OSThread* aSeen[32];
+        int nSeen = 0;
+        for (uint32_t n = 0; n < nAll && nSeen < 32; ++n) {
+            const uint32_t i = nHead - 1 - n;
+            OSThread* t = g_Crumbs[i & (kCrumbs - 1)].m_pThread;
+            bool bSeen = false;
+            for (int j = 0; j < nSeen; ++j) {
+                bSeen = bSeen || aSeen[j] == t;
+            }
+            if (!bSeen) {
+                aSeen[nSeen++] = t;
+                DumpOneCrumb("last", i, nNow);
+            }
+        }
+    }
+    const uint32_t nHead = g_nCrumbHead;
+    const uint32_t nCount = nHead < (uint32_t)nMax ? nHead : (uint32_t)nMax;
+    const uint32_t nNow = (uint32_t)OSGetTime();
+    DumpLine("HL2U: hd: crumbs: last %u of %u (age in us, thread, id, arg)", (unsigned)nCount,
+             (unsigned)nHead);
+    for (uint32_t i = nHead - nCount; i != nHead; ++i) {
+        DumpOneCrumb("crumb", i, nNow);
+    }
+}
+
+extern "C" {
+extern const char* volatile g_pszHL2ULastGX2;     // gx2_coreguard_wiiu.cpp
+extern volatile uint32_t g_nHL2ULastGX2Caller;
+extern OSThread* volatile g_pHL2ULastGX2Thread;
+extern volatile uint32_t g_nHL2ULastGX2Time;
+}
+
+void HangDump(uint32_t nAgeMs, int nRound) {
+    DumpOpen();
+    OSThread* m = g_pMain;
+    DumpLine("HL2U: hd: BEGIN round %d: no heartbeat for %u ms; main thread %p; anchor "
+             "HL2U_LogPrintf=0x%08x; gpu submitted %llu retired %llu; core %u",
+             nRound, (unsigned)nAgeMs, (void*)m, (unsigned)(uintptr_t)&HL2U_LogPrintf,
+             (unsigned long long)GX2GetLastSubmittedTimeStamp(),
+             (unsigned long long)GX2GetRetiredTimeStamp(), (unsigned)OSGetCoreId());
+    {
+        char szGx2[40], szThr[32];
+        SafeStr(g_pszHL2ULastGX2, szGx2, sizeof(szGx2));
+        OSThread* pGt = g_pHL2ULastGX2Thread;
+        SafeStr(pGt && PtrOk(pGt, sizeof(OSThread)) ? pGt->name : NULL, szThr, sizeof(szThr));
+        DumpLine("HL2U: hd: last GX2 call %s from %08x by %p '%s', %u us ago", szGx2,
+                 (unsigned)g_nHL2ULastGX2Caller, (void*)pGt, szThr,
+                 (unsigned)OSTicksToMicroseconds((uint32_t)OSGetTime() - g_nHL2ULastGX2Time));
+    }
+    if (m) {
+        DumpLine("HL2U: hd: main:");
+        DumpThread(m, 40);
+        const OSContext& c = m->context;
+        for (int i = 0; i < 32; i += 8) {
+            DumpLine("HL2U: hd:   r%-2d %08x %08x %08x %08x %08x %08x %08x %08x", i,
+                     (unsigned)c.gpr[i], (unsigned)c.gpr[i + 1], (unsigned)c.gpr[i + 2],
+                     (unsigned)c.gpr[i + 3], (unsigned)c.gpr[i + 4], (unsigned)c.gpr[i + 5],
+                     (unsigned)c.gpr[i + 6], (unsigned)c.gpr[i + 7]);
+        }
+        DumpLine("HL2U: hd:   ctr %08x cr %08x", (unsigned)c.ctr, (unsigned)c.cr);
+    }
+    DumpCrumbs(nRound == 0 ? 96 : 24);
+    // Every thread: back to the head of the active list, then forward.
+    OSThread* t = m ? m : OSGetCurrentThread();
+    for (int i = 0; i < 256 && t->activeLink.prev && PtrOk(t->activeLink.prev, sizeof(OSThread)) &&
+                    t->activeLink.prev->tag == OS_THREAD_TAG;
+         ++i) {
+        t = t->activeLink.prev;
+    }
+    int nThreads = 0;
+    for (; t && nThreads < 96; t = t->activeLink.next) {
+        if (!PtrOk(t, sizeof(OSThread)) || t->tag != OS_THREAD_TAG) {
+            DumpLine("HL2U: hd: (thread list ends at %p)", (void*)t);
+            break;
+        }
+        if (t != m) {
+            DumpThread(t, 16);
+        }
+        ++nThreads;
+    }
+    DumpLine("HL2U: hd: END round %d (%d threads)", nRound, nThreads);
+}
+
 // The last lines, copied before the report logs anything of its own.
 char     g_RecentCopy[kRecentLines][kRecentLen];
 unsigned g_nRecentCopy = 0;
@@ -943,6 +1220,7 @@ void StartEmergencyExit(const char* pszWhy, bool bGpuHung) {
 // OSThread - a fresh, exact context, read with plain memory reads and no
 // waiting. The snapshot thread never blocks, so the main thread gets core 1
 // back as soon as it returns.
+bool g_bCore1SnapshotOk = false;   // HL2U: see HangReport
 Snapshot_t g_HangSnap;
 Snapshot_t g_HangSnapRender;
 Snapshot_t g_HangSnapServant;   // HL2U: core2main's GX2/ProcUI servant (default thread)
@@ -1018,6 +1296,8 @@ bool TakeCore1Snapshot(OSThread* pRender) {
 }
 
 void HangReport(uint32_t nAgeMs) {
+    // HL2U: the raw dump first: it cannot block (see HangDump).
+    HangDump(nAgeMs, 0);
     HL2U_LogSetEmergency();
     g_bTapEmergency = true;
     SnapRecent();
@@ -1028,8 +1308,13 @@ void HangReport(uint32_t nAgeMs) {
 
     // Where the main thread (and the MatQueue thread, mat_queue_mode 2: the
     // main thread is often only waiting for it) is: read on core 1, above.
+    // HL2U: no snapshot thread on core 1 any more (2026-12-12). With the main
+    // thread hung on core 1 the watchdog never came back from creating and
+    // resuming it there (the HANG line, then nothing, on every hardware
+    // hang): core 1 was not taking the reschedule. The raw dump above reads
+    // the saved contexts instead.
     OSThread* pRender = g_pRender;
-    if (TakeCore1Snapshot(pRender)) {
+    if (g_bCore1SnapshotOk && TakeCore1Snapshot(pRender)) {
         LogReport("watchdog", g_pMain, g_HangSnap, false);
         if (pRender) {
             HL2U_LogPrintf("HL2U: watchdog: render (MatQueue) thread:\n");
@@ -1077,8 +1362,8 @@ bool MainProgressed(Progress_t& last) {
         last.m_bSnap = false;
         return true;
     }
-    if (!TakeCore1Snapshot(NULL)) {
-        return false;
+    if (!g_bCore1SnapshotOk || !TakeCore1Snapshot(NULL)) {
+        return false;   // HL2U: no snapshot thread (see HangReport): no progress seen
     }
     const Snapshot_t& s = g_HangSnap;
     const int nChain = s.m_nChain < 4 ? s.m_nChain : 4;
@@ -1102,6 +1387,8 @@ int WatchdogThread(int, const char**) {
     bool bReported = false;
     uint32_t nLongestGap = 0;
     uint32_t nLastBeats = 0, nLastBeatMs = 0;
+    int nDumpRound = 0;
+    DumpOpen();
     for (;;) {
         OSSleepTicks(OSMillisecondsToTicks(250));
         const uint32_t nBeatMs = g_nBeatMs;
@@ -1124,6 +1411,7 @@ int WatchdogThread(int, const char**) {
                 HL2U_LogPrintf("HL2U: watchdog: longest main-thread gap so far %u ms\n",
                                (unsigned)nGap);
             }
+            nDumpRound = 0;
             if (bReported) {
                 HL2U_LogPrintf("HL2U: watchdog: main thread recovered after %u ms\n",
                                (unsigned)nGap);
@@ -1139,7 +1427,15 @@ int WatchdogThread(int, const char**) {
         }
         if (!bReported && g_nHangMs > 0 && nAge >= (uint32_t)g_nHangMs) {
             bReported = true;
+            nDumpRound = 1;
             HangReport(nAge);
+        }
+        // HL2U: the raw dump again 2, 5, 10 and 18 s later: what changed
+        // (whether core 1's own OS threads still wake, other threads piling
+        // up behind the hung one).
+        static const uint32_t s_aRoundMs[] = { 0, 2000, 5000, 10000, 18000 };
+        if (bReported && nDumpRound < 5 && nAge >= (uint32_t)g_nHangMs + s_aRoundMs[nDumpRound]) {
+            HangDump(nAge, nDumpRound++);
         }
         if (bReported && nNow - nProgressCheckMs >= 1000) {
             nProgressCheckMs = nNow;
@@ -1393,6 +1689,7 @@ void debugSetRenderThread(OSThread* pThread) {
 }
 
 void debugHeartbeat() {
+    HL2U_Crumb(HL2U_CRUMB_ID('B', 'e', 'a', 't'), g_nBeats);
     g_nBeatMs = NowMs() | 1u;   // never 0 once armed
 #if defined(__powerpc__) || defined(__PPC__)
     __asm__ volatile("lwsync" ::: "memory");
@@ -1512,3 +1809,12 @@ int remoteClientCount() {
 }
 
 }  // namespace wiiu
+
+extern "C" void HL2U_Crumb(unsigned int nId, unsigned int nArg) {
+    const uint32_t i = __sync_fetch_and_add(&g_nCrumbHead, 1) & (kCrumbs - 1);
+    Crumb_t& k = g_Crumbs[i];
+    k.m_nTime = (uint32_t)OSGetTime();
+    k.m_pThread = OSGetCurrentThread();
+    k.m_nId = nId;
+    k.m_nArg = nArg;
+}

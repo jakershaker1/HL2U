@@ -151,8 +151,19 @@ void HL2U_GX2Forward(void* pfn, uint32_t* pBlock);   // gx2_servant_wiiu.cpp
 // its caller's return address, the block of saved argument registers (r3-r10
 // then f1-f8) and the real function. Returns 0: the trampoline calls the real
 // function itself; 1: it was forwarded and the block holds r3, r4 and f1.
+// HL2U: the last guarded GX2 call made, by whom and from where (the debug
+// kit's HANG dump prints them): three stores per call.
+const char* volatile g_pszHL2ULastGX2 = NULL;
+volatile uint32_t g_nHL2ULastGX2Caller = 0;
+OSThread* volatile g_pHL2ULastGX2Thread = NULL;
+volatile uint32_t g_nHL2ULastGX2Time = 0;
+
 int HL2U_GX2CoreGuardCheck(const char* pszName, uint32_t nCaller, uint32_t* pBlock,
                            void* pfnReal) {
+    g_pszHL2ULastGX2 = pszName;
+    g_nHL2ULastGX2Caller = nCaller;
+    g_pHL2ULastGX2Thread = OSGetCurrentThread();
+    g_nHL2ULastGX2Time = (uint32_t)OSGetTime();
     if (s_nGX2Core == kNoCore) {
         // Nothing before GX2Init can be on the wrong core; GX2Init itself
         // fixes the core.
