@@ -152,18 +152,31 @@ Things the console does that Cemu does not show:
   (§10.1) were this: a `.phy` header bitfield read wrong on big-endian GCC
   gave `VCollideLoad` a garbage size and `new[]` threw `bad_alloc` (fixed in
   1183beb7).
-- **Whole-console freezes in game, cause unknown.** Two so far, both on
-  `build_hw` with vsync on, after the terminate hook was in: d3_c17_01
-  (`hl2u_vprof 2`, §10.2) and d3_breen_01 (`htm` and the §10.3 fixes,
-  `hl2u_vprof 0`). Each time the watchdog logs `HANG - no main-thread
-  heartbeat for 10 s`, then silence: no register report, no 30 s exit, rcon
-  and FTP dead, picture frozen, ping still answering. Not specific to the
-  profiler. Finding the cause is open; until then a long hardware run can end
-  this way, so keep the UDP log of every run. Builds of 2026-11 froze the
-  same way at random (d1_canals_06, d2_coast_01, before the terminate hook
-  existed); whether those were the terminate case or this one is not known.
-  One launch of 2026-11-18 reset the whole console to the Aroma loader just
-  after reaching the map, with no report; not seen again.
+- **Whole-console freezes in game: core 1 stops taking interrupts**
+  (2026-12-12 hang hunt; cause not yet fixed). A turn soak
+  (`tools/bench/make_turnsoak.py`, a `setang` every 1.5 s) reproduces it in
+  16 s to 12 min on d2_coast_08. The watchdog's raw hang dump (`HL2U: hd:`
+  lines over their own UDP socket, debugkit_wiiu.cpp) shows, in five hangs:
+  - the GPU idle (submitted == retired timestamps);
+  - the main thread RUNNING, its saved context at an unrelated spot each time
+    (`PackEntities_NetworkBackDoor`, a VPK `strlen`, a kernel call in the
+    SD log's `fflush`, a GX2 trampoline, `HL2U_ConFlushDeferred`);
+  - **no thread on core 1 waking at all** for the 18 s of dumps: not
+    `{SYS AX IST}` (about 900 wakes/s normally - the audio stops too), not
+    the core-1 alarm, heartbeat, IPC or `TCLInterrupt` threads;
+  - no port-owned interrupts-off region open on core 1 (the wrapped
+    `OSUninterruptibleSpinLock_*` / `OSDisableInterrupts` record, depth 0).
+
+  So core 1 dies inside OS or driver interrupt-level code within about 1 ms
+  of wherever the main thread happened to be. That is the same family as the
+  other core-1 freezes in this list (`mat_vsync 0`, the default thread
+  changing cores). Everything else then degrades: anything that needs core 1
+  or a card request issued from it hangs (the watchdog's report, rcon, FTP a
+  minute later); ping still answers; Cemu never shows it.
+
+  Ruled out: the SD log (a `nosdlog` run hung too), `htm`, the four §10.3
+  fixes, and the GPU pipeline's flip-wait timeout (never logged). Next is the
+  A/B `hl2u_gpu_pipeline 0` against 1 on the same soak.
 - **Memory.** About 430 MiB is malloc'd on `hl2u_testmap` on both the console
   and Cemu, and an in-session map reload keeps it flat. Over long sessions
   with several level changes MEM2 fragments (the largest free block fell from
