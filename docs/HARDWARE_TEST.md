@@ -200,7 +200,11 @@ Things the console does that Cemu does not show:
   interrupts is not yet known: in steady state the Wii U device makes no AX
   calls from that thread (it writes the rings and DCFlushRange's them; AX
   voices are only touched in Init, Pause/UnPause and FreeAll), so the next
-  A/B is the same soak with the thread on core 2 (`hl2u_snd_mix_core 2`).
+  A/B was the same soak with the thread on core 2 (`hl2u_snd_mix_core 2`,
+  thread re-created there by toggling `snd_mix_async`): it hung after 1077 s
+  on d2_coast_08 with the same signature (AX IST wakes frozen at 757171,
+  interrupts-off depth 0 on core 1). The thread's core does not matter;
+  having the mixer on its own thread does.
 - **Memory.** About 430 MiB is malloc'd on `hl2u_testmap` on both the console
   and Cemu, and an in-session map reload keeps it flat. Over long sessions
   with several level changes MEM2 fragments (the largest free block fell from
