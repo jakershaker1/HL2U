@@ -178,8 +178,17 @@ Things the console does that Cemu does not show:
   fixes, the GPU pipeline's flip-wait timeout (never logged), and the GPU
   pipeline itself: with `hl2u_gpu_pipeline 0` the same soak hung 17 s into
   the turns (about 40 s in game), with the same signature (every core-1
-  thread's wake count frozen, interrupts-off depth 0). The next step is a
-  bisect: the same turn soak on an older build that ran 21 minutes clean.
+  thread's wake count frozen, interrupts-off depth 0).
+
+  Bisect start: build ee0481d (2026-11-07, 93 commits before the hang hunt)
+  ran the same kind of turn soak on d2_coast_08 for 40 minutes with no hang
+  (1440 turns, vsync on). Its cmdscript holds only 256 lines, so each line
+  every 10 s issued six `setang` turns 45 frames apart instead of one turn
+  every 1.5 s. HEAD hangs on this soak within 16 s to 12 min, so the freeze
+  is a regression inside ee0481d..HEAD. Not in ee0481d: the threaded mixer
+  (`snd_mix_async`, a7e6d4f0), `hl2u_gpu_pipeline`, the GX2 core guard and
+  core-move work, `htm`, the perf log and GPU timestamps, and the watchdog's
+  core-1 snapshot. The pipeline, `htm` and the SD log are already ruled out.
 - **Memory.** About 430 MiB is malloc'd on `hl2u_testmap` on both the console
   and Cemu, and an in-session map reload keeps it flat. Over long sessions
   with several level changes MEM2 fragments (the largest free block fell from
