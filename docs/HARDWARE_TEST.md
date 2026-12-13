@@ -189,6 +189,18 @@ Things the console does that Cemu does not show:
   (`snd_mix_async`, a7e6d4f0), `hl2u_gpu_pipeline`, the GX2 core guard and
   core-move work, `htm`, the perf log and GPU timestamps, and the watchdog's
   core-1 snapshot. The pipeline, `htm` and the SD log are already ruled out.
+
+  Mixer A/B: HEAD with `snd_mix_async 0` (Valve's synchronous mixing on the
+  main thread; everything else default, pipeline on, `htm` off) ran the full
+  hs_p0-style soak, 20 minutes on d2_coast_08 then 20 on d3_c17_01, 1600 turns,
+  with no hang (59.9 and 58.5 fps; snd 0.7-1.1 ms per frame on the main
+  thread against 0.1-0.2 ms with the thread). With the mixer thread on, the
+  same soak hung six times out of six. The threaded mixer (a7e6d4f0, its own
+  thread on core 0, `hl2u_snd_mix_core`) is the trigger. How it stops core 1's
+  interrupts is not yet known: in steady state the Wii U device makes no AX
+  calls from that thread (it writes the rings and DCFlushRange's them; AX
+  voices are only touched in Init, Pause/UnPause and FreeAll), so the next
+  A/B is the same soak with the thread on core 2 (`hl2u_snd_mix_core 2`).
 - **Memory.** About 430 MiB is malloc'd on `hl2u_testmap` on both the console
   and Cemu, and an in-session map reload keeps it flat. Over long sessions
   with several level changes MEM2 fragments (the largest free block fell from
