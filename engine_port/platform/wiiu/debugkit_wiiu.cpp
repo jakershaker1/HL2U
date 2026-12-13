@@ -1296,8 +1296,8 @@ bool TakeCore1Snapshot(OSThread* pRender) {
 }
 
 void HangReport(uint32_t nAgeMs) {
-    // HL2U: the raw dump first: it cannot block (see HangDump).
-    HangDump(nAgeMs, 0);
+    // HL2U: the raw dumps (HangDump) ran before this, from the watchdog
+    // loop: the log sinks below can block (the SD card), so they come last.
     HL2U_LogSetEmergency();
     g_bTapEmergency = true;
     SnapRecent();
@@ -1425,17 +1425,24 @@ int WatchdogThread(int, const char**) {
             nLastBeatMs = nBeatMs;
             continue;
         }
+        // HL2U: the raw dump (no log sink, no lock) at the hang time and
+        // every 2 s after it for 18 s - whether the main thread still wakes
+        // (a retry loop) or not (a spin), where it was each time it was last
+        // switched out, other threads piling up behind it - and only then
+        // the report through the log sinks, which can block for good (the
+        // SD card's fsync, 2026-12-12).
         if (!bReported && g_nHangMs > 0 && nAge >= (uint32_t)g_nHangMs) {
             bReported = true;
+            HangDump(nAge, 0);
             nDumpRound = 1;
-            HangReport(nAge);
         }
-        // HL2U: the raw dump again 2, 5, 10 and 18 s later: what changed
-        // (whether core 1's own OS threads still wake, other threads piling
-        // up behind the hung one).
-        static const uint32_t s_aRoundMs[] = { 0, 2000, 5000, 10000, 18000 };
-        if (bReported && nDumpRound < 5 && nAge >= (uint32_t)g_nHangMs + s_aRoundMs[nDumpRound]) {
-            HangDump(nAge, nDumpRound++);
+        if (bReported && nDumpRound <= 10 && nAge >= (uint32_t)g_nHangMs + 2000u * nDumpRound) {
+            if (nDumpRound == 10) {
+                HangReport(nAge);
+            } else {
+                HangDump(nAge, nDumpRound);
+            }
+            ++nDumpRound;
         }
         if (bReported && nNow - nProgressCheckMs >= 1000) {
             nProgressCheckMs = nNow;
