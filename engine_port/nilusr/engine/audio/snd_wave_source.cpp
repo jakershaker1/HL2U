@@ -16,6 +16,10 @@
 #include "tier1/lzmaDecoder.h"
 #include "tier2/fileutils.h"
 
+#if defined( __WIIU__ )
+extern "C" void HL2U_DebugHeartbeat( void );
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -2641,7 +2645,13 @@ CAudioSourceCachedInfo *CAudioSourceCache::GetInfo( int audiosourcetype, bool so
 	if ( !pCache )
 		return NULL;
 
+#if defined( __WIIU__ )
+	HL2U_DebugHeartbeat();
+#endif
 	info = pCache->Get( fn );
+#if defined( __WIIU__ )
+	HL2U_DebugHeartbeat();
+#endif
 
 // Is this applicable anymore now that we have a cache per search path?
 //	if ( info && info->Format() == 0 )

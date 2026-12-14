@@ -1135,6 +1135,7 @@ void CStudioRenderContext::R_StudioCreateSingleMesh( studiohdr_t *pStudioHdr, st
 		studiomeshgroup_t* pMeshGroup = &pMeshData->m_pMeshGroup[i];
 
 		pMeshGroup->m_MeshNeedsRestore = false;
+		pMeshGroup->m_pFlexedBoneVerts = NULL;
 
 		// Set the flags...
 		pMeshGroup->m_Flags = 0;
@@ -1169,6 +1170,58 @@ void CStudioRenderContext::R_StudioCreateSingleMesh( studiohdr_t *pStudioHdr, st
 		// Build the mapping from strip group vertex idx to actual mesh idx
 		pMeshGroup->m_pGroupIndexToMeshIndex = new unsigned short[pStripGroup->numVerts + PREFETCH_VERT_COUNT];
 		pMeshGroup->m_NumVertices = pStripGroup->numVerts;
+
+		// Preserve per-vertex HW bone weights and strip-local hardware bone indices for flexed HW-skinned meshes
+		if ( (pMeshGroup->m_Flags & MESHGROUP_IS_FLEXED) && bIsHwSkinned && pStripGroup->numVerts > 0 )
+		{
+			const mstudio_meshvertexdata_t *vertData = GetFatVertexData( pMesh, pStudioHdr );
+			if ( vertData )
+			{
+				pMeshGroup->m_pFlexedBoneVerts = new StudioFlexedBoneVertex_t[pStripGroup->numVerts];
+				for ( int j = 0; j < pStripGroup->numVerts; ++j )
+				{
+					OptimizedModel::Vertex_t *pVert = pStripGroup->pVertex( j );
+					mstudioboneweight_t *pBoneWeight = vertData->BoneWeights( pVert->origMeshVertID );
+
+					float boneWeights[MAX_NUM_BONES_PER_VERT] = { 0.0f };
+					unsigned char boneIndices[4] = { 0, 0, 0, 0 };
+					int nBones = min( (int)pVert->numBones, MAX_NUM_BONES_PER_VERT );
+
+					float totalWeight = 0.0f;
+					for ( int b = 0; b < nBones; ++b )
+					{
+						if ( pVert->boneID[b] != BONE_MATRIX_INDEX_INVALID )
+						{
+							totalWeight += pBoneWeight->weight[pVert->boneWeightIndex[b]];
+						}
+					}
+
+					if ( totalWeight > 0.0f )
+					{
+						float invTotalWeight = 1.0f / totalWeight;
+						for ( int b = 0; b < nBones; ++b )
+						{
+							if ( pVert->boneID[b] != BONE_MATRIX_INDEX_INVALID )
+							{
+								boneWeights[b] = pBoneWeight->weight[pVert->boneWeightIndex[b]] * invTotalWeight;
+								boneIndices[b] = pVert->boneID[b];
+							}
+						}
+					}
+					else
+					{
+						boneWeights[0] = 1.0f;
+					}
+
+					pMeshGroup->m_pFlexedBoneVerts[j].m_flBoneWeights[0] = boneWeights[0];
+					pMeshGroup->m_pFlexedBoneVerts[j].m_flBoneWeights[1] = (MAX_NUM_BONES_PER_VERT > 1) ? boneWeights[1] : 0.0f;
+					pMeshGroup->m_pFlexedBoneVerts[j].m_nBoneIndices[0] = boneIndices[0];
+					pMeshGroup->m_pFlexedBoneVerts[j].m_nBoneIndices[1] = boneIndices[1];
+					pMeshGroup->m_pFlexedBoneVerts[j].m_nBoneIndices[2] = boneIndices[2];
+					pMeshGroup->m_pFlexedBoneVerts[j].m_nBoneIndices[3] = boneIndices[3];
+				}
+			}
+		}
 
 		int j;
 		for ( j = 0; j < pStripGroup->numVerts; ++j )
@@ -1281,6 +1334,12 @@ void CStudioRenderContext::R_StudioDestroyStaticMeshes( int numStudioMeshes, stu
 			{
 				delete[] pGroup->m_pGroupIndexToMeshIndex;
 				pGroup->m_pGroupIndexToMeshIndex = 0;
+			}
+
+			if (pGroup->m_pFlexedBoneVerts)
+			{
+				delete[] pGroup->m_pFlexedBoneVerts;
+				pGroup->m_pFlexedBoneVerts = 0;
 			}
 
 			if (pGroup->m_pUniqueTris)

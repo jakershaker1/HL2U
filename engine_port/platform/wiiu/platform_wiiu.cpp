@@ -76,7 +76,8 @@ extern "C" GX2TVScanMode __wrap_GX2GetSystemTVScanMode(void) {
 extern "C" void __cxa_pure_virtual() {
     WHBLogPrintf("HL2U: FATAL - pure virtual function called. A class was "
                  "instantiated with an unimplemented interface method.");
-    abort();
+    HL2U_WriteFatalCrash("pure_virtual", "pure virtual function called");
+    HL2U_ExitToSystemMenu("pure_virtual");
 }
 
 //------------------------------------------------------------------------------
@@ -212,20 +213,37 @@ void OpenSdLog() {
     }
     const char* pszMount = WHBGetSdCardMountPath();
     char szPath[256], szPrev[256];
-    // HL2U: "nosdlog" in hl2u_map.txt: no SD log this run (the hang hunt of
-    // 2026-12-12: the main thread hung inside the log's fflush, an SD write
-    // IOS never answered; docs/HARDWARE_TEST.md 8).
+    // HL2U: in release builds, hl2u_log.txt is opt-in ("sdlog", "rcon", or
+    // "debug" in hl2u_map.txt) to avoid continuous SD fflush/fsync hangs and
+    // card wear; any hang or crash still writes sd:/wiiu/hl2u/hl2u_crash.txt.
+    // "nosdlog" always suppresses hl2u_log.txt.
     {
+        auto hasWord = [](const char* pszText, const char* pszWord) -> bool {
+            const size_t n = strlen(pszWord);
+            for (const char* p = pszText; (p = strstr(p, pszWord)) != NULL; p += n) {
+                const bool bStart = p == pszText || (unsigned char)p[-1] <= ' ';
+                const bool bEnd = (unsigned char)p[n] <= ' ';
+                if (bStart && bEnd) {
+                    return true;
+                }
+            }
+            return false;
+        };
         snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/hl2u_map.txt", pszMount);
         char szMap[512] = { 0 };
         if (FILE* fp = fopen(szPath, "r")) {
             szMap[fread(szMap, 1, sizeof(szMap) - 1, fp)] = '\0';
             fclose(fp);
         }
-        if (strstr(szMap, "nosdlog")) {
+        if (hasWord(szMap, "nosdlog") || strstr(szMap, "nosdlog")) {
             WHBLogPrintf("HL2U: log: nosdlog - no SD log this run");
             return;
         }
+#if defined(HL2U_HW_RELEASE)
+        if (!hasWord(szMap, "sdlog") && !hasWord(szMap, "rcon") && !hasWord(szMap, "debug")) {
+            return;
+        }
+#endif
     }
     snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/hl2u_log.txt", pszMount);
     snprintf(szPrev, sizeof(szPrev), "%s/wiiu/hl2u/hl2u_log_prev.txt", pszMount);

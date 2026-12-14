@@ -181,8 +181,8 @@ bool WriteDummyFileNoAlloc( const char *fileName, int width, int height, enum Im
     memset( &tgaHeader, 0, sizeof(tgaHeader) );
     tgaHeader.id_length  = 0;
     tgaHeader.image_type = (unsigned char) nImageType;
-    tgaHeader.width      = (unsigned short) width;
-    tgaHeader.height     = (unsigned short) height;
+    tgaHeader.width      = LittleShort( (unsigned short) width );
+    tgaHeader.height     = LittleShort( (unsigned short) height );
     tgaHeader.pixel_size = (unsigned char) nPixelSize;
     tgaHeader.attributes = 0x20;
 
@@ -245,8 +245,8 @@ bool WriteTGAFile( const char *fileName, int width, int height, enum ImageFormat
     memset( &tgaHeader, 0, sizeof(tgaHeader) );
     tgaHeader.id_length  = 0;
     tgaHeader.image_type = (unsigned char) nImageType;
-    tgaHeader.width      = (unsigned short) width;
-    tgaHeader.height     = (unsigned short) height;
+    tgaHeader.width      = LittleShort( (unsigned short) width );
+    tgaHeader.height     = LittleShort( (unsigned short) height );
     tgaHeader.pixel_size = (unsigned char) nPixelSize;
     tgaHeader.attributes = 0x20;
 

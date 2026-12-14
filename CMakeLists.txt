@@ -32,6 +32,7 @@ option(HL2U_HW_RELEASE
 if(HL2U_HW_RELEASE)
     set(HL2U_CEMU_WORKAROUNDS OFF CACHE BOOL "Forced OFF by HL2U_HW_RELEASE" FORCE)
     add_definitions(-DHL2U_GPU_DEBUG=0)
+    add_definitions(-DHL2U_HW_RELEASE=1)
     message(STATUS "HL2U: hardware release profile (no Cemu workarounds, HL2U_GPU_DEBUG=0)")
 endif()
 

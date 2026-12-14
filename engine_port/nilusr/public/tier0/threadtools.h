@@ -325,7 +325,78 @@ PLATFORM_INTERFACE void ThreadSetAffinity( ThreadHandle_t hThread, int nAffinity
 #define __lwsync() __asm__ volatile("lwsync" ::: "memory")
 #endif
 
-#if defined( _LINUX ) || defined( _OSX ) || defined(PLATFORM_BSD)
+#if defined( __WIIU__ )
+#include <stdint.h>
+#define USE_INTRINSIC_INTERLOCKED
+extern "C" {
+int32_t OSCompareAndSwapAtomic( volatile uint32_t *ptr, uint32_t compare, uint32_t value );
+int32_t OSCompareAndSwapAtomicEx( volatile uint32_t *ptr, uint32_t compare, uint32_t value, uint32_t *old );
+uint32_t OSSwapAtomic( volatile uint32_t *ptr, uint32_t value );
+}
+
+inline int32 ThreadInterlockedExchangeAdd( int32 volatile *p, int32 value )
+{
+	Assert( (size_t)p % 4 == 0 );
+	__asm__ volatile("lwsync" ::: "memory");
+	uint32_t cur = (uint32_t)*p;
+	for ( ;; )
+	{
+		const uint32_t next = (uint32_t)( (int32)cur + value );
+		uint32_t actual = cur;
+		if ( OSCompareAndSwapAtomicEx( (volatile uint32_t *)p, cur, next, &actual ) )
+		{
+			__asm__ volatile("isync" ::: "memory");
+			return (int32)actual;
+		}
+		cur = actual;
+	}
+}
+
+inline int32 ThreadInterlockedIncrement( int32 volatile *p )
+{
+	return ThreadInterlockedExchangeAdd( p, 1 ) + 1;
+}
+
+inline int32 ThreadInterlockedDecrement( int32 volatile *p )
+{
+	return ThreadInterlockedExchangeAdd( p, -1 ) - 1;
+}
+
+inline int32 ThreadInterlockedExchange( int32 volatile *p, int32 value )
+{
+	Assert( (size_t)p % 4 == 0 );
+	__asm__ volatile("lwsync" ::: "memory");
+	const int32 prev = (int32)OSSwapAtomic( (volatile uint32_t *)p, (uint32_t)value );
+	__asm__ volatile("isync" ::: "memory");
+	return prev;
+}
+
+inline int64 ThreadInterlockedExchangeAdd64( int64 volatile *p, int64 value )
+{
+	Assert( ( (size_t)p ) % 8 == 0 );
+	return __sync_fetch_and_add( p, value );
+}
+
+inline int32 ThreadInterlockedCompareExchange( int32 volatile *p, int32 value, int32 comperand )
+{
+	Assert( (size_t)p % 4 == 0 );
+	__asm__ volatile("lwsync" ::: "memory");
+	uint32_t prev = (uint32_t)comperand;
+	OSCompareAndSwapAtomicEx( (volatile uint32_t *)p, (uint32_t)comperand, (uint32_t)value, &prev );
+	__asm__ volatile("isync" ::: "memory");
+	return (int32)prev;
+}
+
+inline bool ThreadInterlockedAssignIf( int32 volatile *p, int32 value, int32 comperand )
+{
+	Assert( (size_t)p % 4 == 0 );
+	__asm__ volatile("lwsync" ::: "memory");
+	const bool ok = OSCompareAndSwapAtomic( (volatile uint32_t *)p, (uint32_t)comperand, (uint32_t)value ) != 0;
+	__asm__ volatile("isync" ::: "memory");
+	return ok;
+}
+
+#elif defined( _LINUX ) || defined( _OSX ) || defined(PLATFORM_BSD)
 #define USE_INTRINSIC_INTERLOCKED
 // linux implementation
 inline int32 ThreadInterlockedIncrement( int32 volatile *p )

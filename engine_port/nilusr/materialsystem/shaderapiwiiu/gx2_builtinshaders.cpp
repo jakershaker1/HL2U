@@ -106,6 +106,10 @@
 #include "shaders/watercheapm_gsh.h"
 #include "shaders/watercheapfm_gsh.h"
 #include "shaders/unlittwotexture_gsh.h"
+#include "shaders/unlittwotextureskinned_gsh.h"
+#include "shaders/unlittwotextureweighted_gsh.h"
+#include "shaders/spriteskinned_gsh.h"
+#include "shaders/spriteweighted_gsh.h"
 #include "shaders/water_r0_m0_t0_a0_gsh.h"
 #include "shaders/water_r1_m0_t0_a0_gsh.h"
 #include "shaders/water_r0_m1_t0_a0_gsh.h"
@@ -124,9 +128,18 @@
 #include "shaders/water_r1_m1_t1_a1_gsh.h"
 #include "shaders/shatteredglass_gsh.h"
 #include "shaders/shatteredglass_envmap_gsh.h"
-#include "shaders/refract_gsh.h"
-#include "shaders/refractskinned_gsh.h"
-#include "shaders/refractweighted_gsh.h"
+#include "shaders/refract_b0_e0_gsh.h"
+#include "shaders/refract_b0_e0_skinned_gsh.h"
+#include "shaders/refract_b0_e0_weighted_gsh.h"
+#include "shaders/refract_b1_e0_gsh.h"
+#include "shaders/refract_b1_e0_skinned_gsh.h"
+#include "shaders/refract_b1_e0_weighted_gsh.h"
+#include "shaders/refract_b0_e1_gsh.h"
+#include "shaders/refract_b0_e1_skinned_gsh.h"
+#include "shaders/refract_b0_e1_weighted_gsh.h"
+#include "shaders/refract_b1_e1_gsh.h"
+#include "shaders/refract_b1_e1_skinned_gsh.h"
+#include "shaders/refract_b1_e1_weighted_gsh.h"
 
 #include <whb/log.h>
 
@@ -252,6 +265,10 @@ namespace gx2
             { "watercheapm", g_WaterCheapMShader, g_WaterCheapMShaderSize },
             { "watercheapfm", g_WaterCheapFMShader, g_WaterCheapFMShaderSize },
             { "unlittwotexture", g_UnlitTwoTextureShader, g_UnlitTwoTextureShaderSize },
+            { "unlittwotextureskinned", g_UnlitTwoTextureSkinnedShader, g_UnlitTwoTextureSkinnedShaderSize },
+            { "unlittwotextureweighted", g_UnlitTwoTextureWeightedShader, g_UnlitTwoTextureWeightedShaderSize },
+            { "spriteskinned", g_SpriteSkinnedShader, g_SpriteSkinnedShaderSize },
+            { "spriteweighted", g_SpriteWeightedShader, g_SpriteWeightedShaderSize },
             { "water_r0_m0_t0_a0", g_Water_R0_M0_T0_A0Shader, g_Water_R0_M0_T0_A0ShaderSize },
             { "water_r1_m0_t0_a0", g_Water_R1_M0_T0_A0Shader, g_Water_R1_M0_T0_A0ShaderSize },
             { "water_r0_m1_t0_a0", g_Water_R0_M1_T0_A0Shader, g_Water_R0_M1_T0_A0ShaderSize },
@@ -270,9 +287,18 @@ namespace gx2
             { "water_r1_m1_t1_a1", g_Water_R1_M1_T1_A1Shader, g_Water_R1_M1_T1_A1ShaderSize },
             { "shatteredglass", g_ShatteredGlassShader, g_ShatteredGlassShaderSize },
             { "shatteredglass_envmap", g_ShatteredGlassEnvMapShader, g_ShatteredGlassEnvMapShaderSize },
-            { "refract", g_RefractShader, g_RefractShaderSize },
-            { "refractskinned", g_RefractSkinnedShader, g_RefractSkinnedShaderSize },
-            { "refractweighted", g_RefractWeightedShader, g_RefractWeightedShaderSize },
+            { "refract_b0_e0", g_RefractB0E0Shader, g_RefractB0E0ShaderSize },
+            { "refract_b0_e0_skinned", g_RefractB0E0SkinnedShader, g_RefractB0E0SkinnedShaderSize },
+            { "refract_b0_e0_weighted", g_RefractB0E0WeightedShader, g_RefractB0E0WeightedShaderSize },
+            { "refract_b1_e0", g_RefractB1E0Shader, g_RefractB1E0ShaderSize },
+            { "refract_b1_e0_skinned", g_RefractB1E0SkinnedShader, g_RefractB1E0SkinnedShaderSize },
+            { "refract_b1_e0_weighted", g_RefractB1E0WeightedShader, g_RefractB1E0WeightedShaderSize },
+            { "refract_b0_e1", g_RefractB0E1Shader, g_RefractB0E1ShaderSize },
+            { "refract_b0_e1_skinned", g_RefractB0E1SkinnedShader, g_RefractB0E1SkinnedShaderSize },
+            { "refract_b0_e1_weighted", g_RefractB0E1WeightedShader, g_RefractB0E1WeightedShaderSize },
+            { "refract_b1_e1", g_RefractB1E1Shader, g_RefractB1E1ShaderSize },
+            { "refract_b1_e1_skinned", g_RefractB1E1SkinnedShader, g_RefractB1E1SkinnedShaderSize },
+            { "refract_b1_e1_weighted", g_RefractB1E1WeightedShader, g_RefractB1E1WeightedShaderSize },
         };
     }
 

@@ -31,6 +31,7 @@
 ; Constants:
 ;   C0     fog colour
 ;   C1     (detailScaleX, detailScaleY, 2 * blendFactor, 1 - blendFactor)
+;   C2     modulation colour ($color, $alpha)
 ;
 ; The ALU clause comes first because the detail coordinate has to exist before
 ; the fetch that uses it. Instruction numbering is shared across clause kinds -
@@ -87,10 +88,14 @@
        y: MUL R3.y, R3.y, R2.y
        z: MUL R3.z, R3.z, R2.z
        w: MUL R3.w, R3.w, R2.w
-    9  x: ADD R7.x, R3.x, -C0.x
+    9  x: MUL R3.x, R3.x, C2.x
+       y: MUL R3.y, R3.y, C2.y
+       z: MUL R3.z, R3.z, C2.z
+       w: MUL R3.w, R3.w, C2.w
+    10 x: ADD R7.x, R3.x, -C0.x
        y: ADD R7.y, R3.y, -C0.y
        z: ADD R7.z, R3.z, -C0.z
-    10 x: MULADD R3.x, R7.x, R1.z, C0.x
+    11 x: MULADD R3.x, R7.x, R1.z, C0.x
        y: MULADD R3.y, R7.y, R1.z, C0.y
        z: MULADD R3.z, R7.z, R1.z, C0.z
 03 EXP_DONE: PIX0, R3.xyzw

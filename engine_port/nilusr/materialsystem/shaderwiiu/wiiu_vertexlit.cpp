@@ -26,7 +26,7 @@
 //   programs from tools/gen_vertexlitbump_programs.py. And the flashlight:
 //   Valve's FLASHLIGHT combo, unshadowed, as static index 4 (SHADER_DRAW;
 //   docs/RENDERER.md 5.11). Still ignored: $phong,
-//   $selfillum, $detail, $halflambert, $lightwarptexture, $rimlight,
+//   $selfillum, $detail, $lightwarptexture, $rimlight,
 //   $color / $color2 / alpha modulation, $basetexturetransform (base pass),
 //   $nocull, $additive (docs/RENDERER.md 5.9).
 //=============================================================================
@@ -362,6 +362,9 @@ BEGIN_SHADER( VertexLitGenericWiiU,
                 pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_WHITE );
             }
 
+            const float flHalfLambert = IS_FLAG_SET( MATERIAL_VAR_HALFLAMBERT ) ? 1.0f : 0.0f;
+            float halfLambert[4] = { flHalfLambert, 0.0f, 0.0f, 0.0f };
+
             // HL2U: Valve's bump path (vertexlitgeneric_dx9_helper.cpp): the
             // normal map on sampler 3, the ambient cube and the lights as
             // pixel-shader constants, since the lighting is per pixel.
@@ -378,6 +381,11 @@ BEGIN_SHADER( VertexLitGenericWiiU,
                 }
                 pShaderAPI->SetPixelShaderStateAmbientLightCube( 5 );
                 pShaderAPI->CommitPixelShaderLighting( 13 );
+                pShaderAPI->SetPixelShaderConstant( 4, halfLambert, 1 );
+            }
+            else
+            {
+                pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_0, halfLambert, 1 );
             }
 
             if ( params[ENVMAP]->IsDefined() )

@@ -37,12 +37,15 @@
     6  x: ADD R6.x, R6.x, R7.x
        y: ADD R6.y, R6.y, R7.y
        z: ADD R6.z, R6.z, R7.z
+       w: ADD R6.w, R6.w, R7.w
     7  x: ADD R6.x, R6.x, R8.x
        y: ADD R6.y, R6.y, R8.y
        z: ADD R6.z, R6.z, R8.z
+       w: ADD R6.w, R6.w, R8.w
     8  x: MUL R6.x, R6.x, (0x3EA8F5C3, 0.33f)
        y: MUL R6.y, R6.y, (0x3EA8F5C3, 0.33f)
        z: MUL R6.z, R6.z, (0x3EA8F5C3, 0.33f)
+       w: MUL R6.w, R6.w, (0x3EA8F5C3, 0.33f)
     9  x: MUL R6.x, R6.x, (0x40000000, 2.0f)
        y: MUL R6.y, R6.y, (0x40000000, 2.0f)
        z: MUL R6.z, R6.z, (0x40000000, 2.0f)

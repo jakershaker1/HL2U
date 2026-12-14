@@ -194,9 +194,9 @@ def pixel_program(bRefract, bReflect, bMultiTexture, bAboveWater):
     # Clause 02: unpack normal, depth scale, and compute perturbed UVs
     alu2 = []
     if bMultiTexture:
-        alu2 += [vec3('ADD', 'R6', 'R6', 'R7'),
-                 vec3('ADD', 'R6', 'R6', 'R8'),
-                 vec3('MUL', 'R6', 'R6', '(0x3EA8F5C3, 0.33f)')]
+        alu2 += [vec3('ADD', 'R6', 'R6', 'R7', comps='xyzw'),
+                 vec3('ADD', 'R6', 'R6', 'R8', comps='xyzw'),
+                 vec3('MUL', 'R6', 'R6', '(0x3EA8F5C3, 0.33f)', comps='xyzw')]
     alu2 += [
         vec3('MUL', 'R6', 'R6', '(0x40000000, 2.0f)'),
         vec3('ADD', 'R6', 'R6', '-1.0f'),

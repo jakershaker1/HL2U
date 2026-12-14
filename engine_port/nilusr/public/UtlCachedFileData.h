@@ -18,6 +18,10 @@
 #include "UtlSortVector.h"
 #include "tier1/strtools.h"
 
+#if defined( __WIIU__ )
+extern "C" void HL2U_DebugHeartbeat( void );
+#endif
+
 #include "tier0/memdbgon.h"
 
 // If you change to serialization protocols, this must be bumped...
@@ -689,21 +693,27 @@ void CUtlCachedFileData<T>::Save()
 	{
 		SetDirty( false );
 
+		CUtlBuffer outBuf( 0, 65536, 0 );
+
 		int v = UTL_CACHE_SYSTEM_VERSION;
-		g_pFullFileSystem->Write( &v, sizeof( v ), fh );
+		outBuf.PutInt( v );
 		v = m_nVersion;
-		g_pFullFileSystem->Write( &v, sizeof( v ), fh );
+		outBuf.PutInt( v );
 		v = (int)m_uCurrentMetaChecksum;
-		g_pFullFileSystem->Write( &v, sizeof( v ), fh );
+		outBuf.PutInt( v );
 
 		// Element count
 		int c = Count();
 
-		g_pFullFileSystem->Write( &c, sizeof( c ), fh );
+		outBuf.PutInt( c );
 
 		// Save repository back out to disk...
 		CUtlBuffer buf( 0, 0, 0 );
 
+#if defined( __WIIU__ )
+		HL2U_DebugHeartbeat();
+		int nSaved = 0;
+#endif
 		for ( int i = m_Elements.FirstInorder(); i != m_Elements.InvalidIndex(); i = m_Elements.NextInorder( i ) )
 		{
 			buf.SeekPut( CUtlBuffer::SEEK_HEAD, 0 );
@@ -725,9 +735,28 @@ void CUtlCachedFileData<T>::Save()
 			((IBaseCacheInfo *)data)->Save( buf );
 
 			int bufsize = buf.TellPut();
-			g_pFullFileSystem->Write( &bufsize, sizeof( bufsize ), fh );
-			g_pFullFileSystem->Write( buf.Base(), bufsize, fh );
+			outBuf.PutInt( bufsize );
+			outBuf.Put( buf.Base(), bufsize );
+			if ( outBuf.TellPut() >= 65536 )
+			{
+				g_pFullFileSystem->Write( outBuf.Base(), outBuf.TellPut(), fh );
+				outBuf.SeekPut( CUtlBuffer::SEEK_HEAD, 0 );
+			}
+#if defined( __WIIU__ )
+			if ( ( ++nSaved & 0xFF ) == 0 )
+			{
+				HL2U_DebugHeartbeat();
+			}
+#endif
 		}
+
+		if ( outBuf.TellPut() > 0 )
+		{
+			g_pFullFileSystem->Write( outBuf.Base(), outBuf.TellPut(), fh );
+		}
+#if defined( __WIIU__ )
+		HL2U_DebugHeartbeat();
+#endif
 
 		g_pFullFileSystem->Close( fh );
 	}

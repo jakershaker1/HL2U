@@ -1604,6 +1604,12 @@ enum studiomeshgroupflags_t
 // runtime stuff
 // ----------------------------------------------------------
 
+struct StudioFlexedBoneVertex_t
+{
+	float			m_flBoneWeights[2];
+	unsigned char	m_nBoneIndices[4];
+};
+
 struct studiomeshgroup_t
 {
 	IMesh			*m_pMesh;
@@ -1617,6 +1623,7 @@ struct studiomeshgroup_t
 	bool			m_MeshNeedsRestore;
 	short			m_ColorMeshID;
 	IMorph			*m_pMorph;
+	StudioFlexedBoneVertex_t *m_pFlexedBoneVerts;
 
 	inline unsigned short MeshIndex( int i ) const { return m_pGroupIndexToMeshIndex[m_pIndices[i]]; }
 };

@@ -1896,6 +1896,16 @@ void CEngineVGui::Paint( PaintMode_t mode )
 
 	if ( mode & PAINT_CURSOR )
 	{
+#if defined( __WIIU__ )
+		extern bool HL2U_IsMouseAttached();
+		static bool s_bLastMouseAttached = false;
+		const bool bMouseNow = HL2U_IsMouseAttached();
+		if ( bMouseNow != s_bLastMouseAttached )
+		{
+			s_bLastMouseAttached = bMouseNow;
+			vgui::surface()->SetSoftwareCursor( bMouseNow );
+		}
+#endif
 		vgui::surface()->PaintSoftwareCursor();
 	}
 

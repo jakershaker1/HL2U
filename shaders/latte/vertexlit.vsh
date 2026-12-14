@@ -200,177 +200,201 @@
        y: DOT4 ____, R15.y, R19.y
        z: DOT4 ____, R15.z, R19.z
        w: DOT4 R18.w, R15.w, R19.w
-    46 w: MAX R18.w, R18.w, 0.0f
-    47 w: MUL R18.w, R18.w, R18.z
-    48 x: MULADD R10.x, C27.x, R18.w, R10.x
+    46 x: MAX R18.x, R18.w, 0.0f
+       y: MULADD R18.y, R18.w, (0x3F000000, 0.5f), (0x3F000000, 0.5f)
+    47 y: MAX R18.y, R18.y, 0.0f
+    48 y: MIN R18.y, R18.y, 1.0f
+    49 y: MUL R18.y, R18.y, R18.y
+    50 y: ADD R18.y, R18.y, -R18.x
+    51 w: MULADD R18.w, R18.y, C48.x, R18.x
+    52 w: MUL R18.w, R18.w, R18.z
+    53 x: MULADD R10.x, C27.x, R18.w, R10.x
        y: MULADD R10.y, C27.y, R18.w, R10.y
        z: MULADD R10.z, C27.z, R18.w, R10.z
 04 ALU:
-    49 x: ADD R16.x, C34.x, -R14.x
+    54 x: ADD R16.x, C34.x, -R14.x
        y: ADD R16.y, C34.y, -R14.y
        z: ADD R16.z, C34.z, -R14.z
        w: MOV R16.w, 0.0f
-    50 x: DOT4 R17.x, R16.x, R16.x
+    55 x: DOT4 R17.x, R16.x, R16.x
        y: DOT4 ____, R16.y, R16.y
        z: DOT4 ____, R16.z, R16.z
        w: DOT4 ____, R16.w, R16.w
-    51 t: RECIPSQRT_IEEE R17.y, R17.x
-    52 z: MUL R17.z, R17.x, R17.y
-    53 x: MUL R16.x, R16.x, R17.y
+    56 t: RECIPSQRT_IEEE R17.y, R17.x
+    57 z: MUL R17.z, R17.x, R17.y
+    58 x: MUL R16.x, R16.x, R17.y
        y: MUL R16.y, R16.y, R17.y
        z: MUL R16.z, R16.z, R17.y
-    54 x: MULADD R18.x, C36.y, R17.z, C36.x
-    55 x: MULADD R18.x, C36.z, R17.x, R18.x
-    56 t: RECIP_IEEE R18.y, R18.x
-    57 x: DOT4 ____, -R16.x, C33.x
+    59 x: MULADD R18.x, C36.y, R17.z, C36.x
+    60 x: MULADD R18.x, C36.z, R17.x, R18.x
+    61 t: RECIP_IEEE R18.y, R18.x
+    62 x: DOT4 ____, -R16.x, C33.x
        y: DOT4 ____, -R16.y, C33.y
        z: DOT4 R18.z, -R16.z, C33.z
        w: DOT4 ____, -R16.w, C33.w
-    58 z: ADD R18.z, R18.z, -C35.z
-    59 z: MUL R18.z, R18.z, C35.w
-    60 z: MAX R18.z, R18.z, (0x38D1B717, 0.0001f)
-    61 t: LOG_CLAMPED R18.w, R18.z
-    62 w: MUL R18.w, R18.w, C35.x
-    63 t: EXP_IEEE R18.z, R18.w
-    64 z: MIN R18.z, R18.z, 1.0f
-    65 w: ADD R18.w, 1.0f, -C33.w
-    66 z: MULADD R18.z, R18.z, C33.w, R18.w
-    67 z: MUL R18.z, R18.z, R18.y
-    68 w: ADD R18.w, 1.0f, -R18.z
-    69 z: MULADD R18.z, R18.w, C32.w, R18.z
-    70 x: ADD R19.x, -C33.x, -R16.x
+    63 z: ADD R18.z, R18.z, -C35.z
+    64 z: MUL R18.z, R18.z, C35.w
+    65 z: MAX R18.z, R18.z, (0x38D1B717, 0.0001f)
+    66 t: LOG_CLAMPED R18.w, R18.z
+    67 w: MUL R18.w, R18.w, C35.x
+    68 t: EXP_IEEE R18.z, R18.w
+    69 z: MIN R18.z, R18.z, 1.0f
+    70 w: ADD R18.w, 1.0f, -C33.w
+    71 z: MULADD R18.z, R18.z, C33.w, R18.w
+    72 z: MUL R18.z, R18.z, R18.y
+    73 w: ADD R18.w, 1.0f, -R18.z
+    74 z: MULADD R18.z, R18.w, C32.w, R18.z
+    75 x: ADD R19.x, -C33.x, -R16.x
        y: ADD R19.y, -C33.y, -R16.y
        z: ADD R19.z, -C33.z, -R16.z
        w: MOV R19.w, 0.0f
-    71 x: MULADD R19.x, R19.x, C32.w, R16.x
+    76 x: MULADD R19.x, R19.x, C32.w, R16.x
        y: MULADD R19.y, R19.y, C32.w, R16.y
        z: MULADD R19.z, R19.z, C32.w, R16.z
-    72 x: DOT4 ____, R15.x, R19.x
+    77 x: DOT4 ____, R15.x, R19.x
        y: DOT4 ____, R15.y, R19.y
        z: DOT4 ____, R15.z, R19.z
        w: DOT4 R18.w, R15.w, R19.w
-    73 w: MAX R18.w, R18.w, 0.0f
-    74 w: MUL R18.w, R18.w, R18.z
-    75 x: MULADD R10.x, C32.x, R18.w, R10.x
+    78 x: MAX R18.x, R18.w, 0.0f
+       y: MULADD R18.y, R18.w, (0x3F000000, 0.5f), (0x3F000000, 0.5f)
+    79 y: MAX R18.y, R18.y, 0.0f
+    80 y: MIN R18.y, R18.y, 1.0f
+    81 y: MUL R18.y, R18.y, R18.y
+    82 y: ADD R18.y, R18.y, -R18.x
+    83 w: MULADD R18.w, R18.y, C48.x, R18.x
+    84 w: MUL R18.w, R18.w, R18.z
+    85 x: MULADD R10.x, C32.x, R18.w, R10.x
        y: MULADD R10.y, C32.y, R18.w, R10.y
        z: MULADD R10.z, C32.z, R18.w, R10.z
 05 ALU:
-    76 x: ADD R16.x, C39.x, -R14.x
+    86 x: ADD R16.x, C39.x, -R14.x
        y: ADD R16.y, C39.y, -R14.y
        z: ADD R16.z, C39.z, -R14.z
        w: MOV R16.w, 0.0f
-    77 x: DOT4 R17.x, R16.x, R16.x
+    87 x: DOT4 R17.x, R16.x, R16.x
        y: DOT4 ____, R16.y, R16.y
        z: DOT4 ____, R16.z, R16.z
        w: DOT4 ____, R16.w, R16.w
-    78 t: RECIPSQRT_IEEE R17.y, R17.x
-    79 z: MUL R17.z, R17.x, R17.y
-    80 x: MUL R16.x, R16.x, R17.y
+    88 t: RECIPSQRT_IEEE R17.y, R17.x
+    89 z: MUL R17.z, R17.x, R17.y
+    90 x: MUL R16.x, R16.x, R17.y
        y: MUL R16.y, R16.y, R17.y
        z: MUL R16.z, R16.z, R17.y
-    81 x: MULADD R18.x, C41.y, R17.z, C41.x
-    82 x: MULADD R18.x, C41.z, R17.x, R18.x
-    83 t: RECIP_IEEE R18.y, R18.x
-    84 x: DOT4 ____, -R16.x, C38.x
+    91 x: MULADD R18.x, C41.y, R17.z, C41.x
+    92 x: MULADD R18.x, C41.z, R17.x, R18.x
+    93 t: RECIP_IEEE R18.y, R18.x
+    94 x: DOT4 ____, -R16.x, C38.x
        y: DOT4 ____, -R16.y, C38.y
        z: DOT4 R18.z, -R16.z, C38.z
        w: DOT4 ____, -R16.w, C38.w
-    85 z: ADD R18.z, R18.z, -C40.z
-    86 z: MUL R18.z, R18.z, C40.w
-    87 z: MAX R18.z, R18.z, (0x38D1B717, 0.0001f)
-    88 t: LOG_CLAMPED R18.w, R18.z
-    89 w: MUL R18.w, R18.w, C40.x
-    90 t: EXP_IEEE R18.z, R18.w
-    91 z: MIN R18.z, R18.z, 1.0f
-    92 w: ADD R18.w, 1.0f, -C38.w
-    93 z: MULADD R18.z, R18.z, C38.w, R18.w
-    94 z: MUL R18.z, R18.z, R18.y
-    95 w: ADD R18.w, 1.0f, -R18.z
-    96 z: MULADD R18.z, R18.w, C37.w, R18.z
-    97 x: ADD R19.x, -C38.x, -R16.x
+    95 z: ADD R18.z, R18.z, -C40.z
+    96 z: MUL R18.z, R18.z, C40.w
+    97 z: MAX R18.z, R18.z, (0x38D1B717, 0.0001f)
+    98 t: LOG_CLAMPED R18.w, R18.z
+    99 w: MUL R18.w, R18.w, C40.x
+    100 t: EXP_IEEE R18.z, R18.w
+    101 z: MIN R18.z, R18.z, 1.0f
+    102 w: ADD R18.w, 1.0f, -C38.w
+    103 z: MULADD R18.z, R18.z, C38.w, R18.w
+    104 z: MUL R18.z, R18.z, R18.y
+    105 w: ADD R18.w, 1.0f, -R18.z
+    106 z: MULADD R18.z, R18.w, C37.w, R18.z
+    107 x: ADD R19.x, -C38.x, -R16.x
        y: ADD R19.y, -C38.y, -R16.y
        z: ADD R19.z, -C38.z, -R16.z
        w: MOV R19.w, 0.0f
-    98 x: MULADD R19.x, R19.x, C37.w, R16.x
+    108 x: MULADD R19.x, R19.x, C37.w, R16.x
        y: MULADD R19.y, R19.y, C37.w, R16.y
        z: MULADD R19.z, R19.z, C37.w, R16.z
-    99 x: DOT4 ____, R15.x, R19.x
+    109 x: DOT4 ____, R15.x, R19.x
        y: DOT4 ____, R15.y, R19.y
        z: DOT4 ____, R15.z, R19.z
        w: DOT4 R18.w, R15.w, R19.w
-    100 w: MAX R18.w, R18.w, 0.0f
-    101 w: MUL R18.w, R18.w, R18.z
-    102 x: MULADD R10.x, C37.x, R18.w, R10.x
+    110 x: MAX R18.x, R18.w, 0.0f
+       y: MULADD R18.y, R18.w, (0x3F000000, 0.5f), (0x3F000000, 0.5f)
+    111 y: MAX R18.y, R18.y, 0.0f
+    112 y: MIN R18.y, R18.y, 1.0f
+    113 y: MUL R18.y, R18.y, R18.y
+    114 y: ADD R18.y, R18.y, -R18.x
+    115 w: MULADD R18.w, R18.y, C48.x, R18.x
+    116 w: MUL R18.w, R18.w, R18.z
+    117 x: MULADD R10.x, C37.x, R18.w, R10.x
        y: MULADD R10.y, C37.y, R18.w, R10.y
        z: MULADD R10.z, C37.z, R18.w, R10.z
 06 ALU:
-    103 x: ADD R16.x, C44.x, -R14.x
+    118 x: ADD R16.x, C44.x, -R14.x
        y: ADD R16.y, C44.y, -R14.y
        z: ADD R16.z, C44.z, -R14.z
        w: MOV R16.w, 0.0f
-    104 x: DOT4 R17.x, R16.x, R16.x
+    119 x: DOT4 R17.x, R16.x, R16.x
        y: DOT4 ____, R16.y, R16.y
        z: DOT4 ____, R16.z, R16.z
        w: DOT4 ____, R16.w, R16.w
-    105 t: RECIPSQRT_IEEE R17.y, R17.x
-    106 z: MUL R17.z, R17.x, R17.y
-    107 x: MUL R16.x, R16.x, R17.y
+    120 t: RECIPSQRT_IEEE R17.y, R17.x
+    121 z: MUL R17.z, R17.x, R17.y
+    122 x: MUL R16.x, R16.x, R17.y
        y: MUL R16.y, R16.y, R17.y
        z: MUL R16.z, R16.z, R17.y
-    108 x: MULADD R18.x, C46.y, R17.z, C46.x
-    109 x: MULADD R18.x, C46.z, R17.x, R18.x
-    110 t: RECIP_IEEE R18.y, R18.x
-    111 x: DOT4 ____, -R16.x, C43.x
+    123 x: MULADD R18.x, C46.y, R17.z, C46.x
+    124 x: MULADD R18.x, C46.z, R17.x, R18.x
+    125 t: RECIP_IEEE R18.y, R18.x
+    126 x: DOT4 ____, -R16.x, C43.x
        y: DOT4 ____, -R16.y, C43.y
        z: DOT4 R18.z, -R16.z, C43.z
        w: DOT4 ____, -R16.w, C43.w
-    112 z: ADD R18.z, R18.z, -C45.z
-    113 z: MUL R18.z, R18.z, C45.w
-    114 z: MAX R18.z, R18.z, (0x38D1B717, 0.0001f)
-    115 t: LOG_CLAMPED R18.w, R18.z
-    116 w: MUL R18.w, R18.w, C45.x
-    117 t: EXP_IEEE R18.z, R18.w
-    118 z: MIN R18.z, R18.z, 1.0f
-    119 w: ADD R18.w, 1.0f, -C43.w
-    120 z: MULADD R18.z, R18.z, C43.w, R18.w
-    121 z: MUL R18.z, R18.z, R18.y
-    122 w: ADD R18.w, 1.0f, -R18.z
-    123 z: MULADD R18.z, R18.w, C42.w, R18.z
-    124 x: ADD R19.x, -C43.x, -R16.x
+    127 z: ADD R18.z, R18.z, -C45.z
+    128 z: MUL R18.z, R18.z, C45.w
+    129 z: MAX R18.z, R18.z, (0x38D1B717, 0.0001f)
+    130 t: LOG_CLAMPED R18.w, R18.z
+    131 w: MUL R18.w, R18.w, C45.x
+    132 t: EXP_IEEE R18.z, R18.w
+    133 z: MIN R18.z, R18.z, 1.0f
+    134 w: ADD R18.w, 1.0f, -C43.w
+    135 z: MULADD R18.z, R18.z, C43.w, R18.w
+    136 z: MUL R18.z, R18.z, R18.y
+    137 w: ADD R18.w, 1.0f, -R18.z
+    138 z: MULADD R18.z, R18.w, C42.w, R18.z
+    139 x: ADD R19.x, -C43.x, -R16.x
        y: ADD R19.y, -C43.y, -R16.y
        z: ADD R19.z, -C43.z, -R16.z
        w: MOV R19.w, 0.0f
-    125 x: MULADD R19.x, R19.x, C42.w, R16.x
+    140 x: MULADD R19.x, R19.x, C42.w, R16.x
        y: MULADD R19.y, R19.y, C42.w, R16.y
        z: MULADD R19.z, R19.z, C42.w, R16.z
-    126 x: DOT4 ____, R15.x, R19.x
+    141 x: DOT4 ____, R15.x, R19.x
        y: DOT4 ____, R15.y, R19.y
        z: DOT4 ____, R15.z, R19.z
        w: DOT4 R18.w, R15.w, R19.w
-    127 w: MAX R18.w, R18.w, 0.0f
-    128 w: MUL R18.w, R18.w, R18.z
-    129 x: MULADD R10.x, C42.x, R18.w, R10.x
+    142 x: MAX R18.x, R18.w, 0.0f
+       y: MULADD R18.y, R18.w, (0x3F000000, 0.5f), (0x3F000000, 0.5f)
+    143 y: MAX R18.y, R18.y, 0.0f
+    144 y: MIN R18.y, R18.y, 1.0f
+    145 y: MUL R18.y, R18.y, R18.y
+    146 y: ADD R18.y, R18.y, -R18.x
+    147 w: MULADD R18.w, R18.y, C48.x, R18.x
+    148 w: MUL R18.w, R18.w, R18.z
+    149 x: MULADD R10.x, C42.x, R18.w, R10.x
        y: MULADD R10.y, C42.y, R18.w, R10.y
        z: MULADD R10.z, C42.z, R18.w, R10.z
 07 ALU:
-    130 t: LOG_CLAMPED R16.x, R10.x
-    131 x: MUL R16.x, R16.x, (0x3EE8BA2F, 0.45454545454545453f)
-    132 t: EXP_IEEE R10.x, R16.x
-    133 t: LOG_CLAMPED R16.y, R10.y
-    134 y: MUL R16.y, R16.y, (0x3EE8BA2F, 0.45454545454545453f)
-    135 t: EXP_IEEE R10.y, R16.y
-    136 t: LOG_CLAMPED R16.z, R10.z
-    137 z: MUL R16.z, R16.z, (0x3EE8BA2F, 0.45454545454545453f)
-    138 t: EXP_IEEE R10.z, R16.z
+    150 t: LOG_CLAMPED R16.x, R10.x
+    151 x: MUL R16.x, R16.x, (0x3EE8BA2F, 0.45454545454545453f)
+    152 t: EXP_IEEE R10.x, R16.x
+    153 t: LOG_CLAMPED R16.y, R10.y
+    154 y: MUL R16.y, R16.y, (0x3EE8BA2F, 0.45454545454545453f)
+    155 t: EXP_IEEE R10.y, R16.y
+    156 t: LOG_CLAMPED R16.z, R10.z
+    157 z: MUL R16.z, R16.z, (0x3EE8BA2F, 0.45454545454545453f)
+    158 t: EXP_IEEE R10.z, R16.z
 08 ALU:
-    139 x: MUL R10.x, R10.x, R4.x
+    159 x: MUL R10.x, R10.x, R4.x
        y: MUL R10.y, R10.y, R4.y
        z: MUL R10.z, R10.z, R4.z
        w: MOV R10.w, R4.w
-    140 x: ADD R11.x, C16.x, -R5.w
-    141 x: MUL R11.x, R11.x, C16.y
-    142 x: MAX R11.x, R11.x, 0.0f
-    143 z: MIN R3.z, R11.x, 1.0f
+    160 x: ADD R11.x, C16.x, -R5.w
+    161 x: MUL R11.x, R11.x, C16.y
+    162 x: MAX R11.x, R11.x, 0.0f
+    163 z: MIN R3.z, R11.x, 1.0f
 09 EXP_DONE: POS0, R5.xyzw
 10 EXP: PARAM0, R3.xyzw
 11 EXP_DONE: PARAM1, R10.xyzw NO_BARRIER

@@ -1917,118 +1917,122 @@ static int HL2UMainBody(int argc, char** argv) {
     wiiu::reportMemory("before filesystem");
     IFileSystem* pFileSystem = BringUpFileSystem();
 
-    // The word "engine" in hl2u_map.txt selects Valve's start-up instead of
-    // everything below: CEngineAPI -> RunListenServer -> CModAppSystemGroup
-    // -> Sys_InitGame -> Host_Init (src/engine/engine_launcher.cpp,
-    // docs/ENGINE_BRINGUP.md section 9.14). Checked before snd::Init and the
-    // BSP load, which are the port's stand-ins for S_Init and the engine's
-    // model loader and must not run beside them. "enginepark" also holds the
-    // engine inside Sys_InitGame once Host_Init has returned.
+    // Valve's engine start-up is the default boot path (CEngineAPI ->
+    // RunListenServer -> CModAppSystemGroup -> Sys_InitGame -> Host_Init).
+    // If sd:/wiiu/hl2u/hl2u_map.txt is missing or has no map token, boot
+    // directly into the Half-Life 2 main menu. An explicit whole-word "legacy"
+    // (or legacy-only harness tokens "uitest", "lookat", "phys") selects the
+    // older standalone world renderer below.
+    auto hasWholeWord = [](const char* pszHaystack, const char* pszWord) -> bool {
+        if (!pszHaystack || !pszWord || !*pszWord) return false;
+        const size_t nWordLen = strlen(pszWord);
+        const char* psz = pszHaystack;
+        while ((psz = Q_stristr(psz, pszWord)) != NULL) {
+            const bool bStart = (psz == pszHaystack) || ((unsigned char)psz[-1] <= ' ');
+            const bool bEnd = (psz[nWordLen] == 0) || ((unsigned char)psz[nWordLen] <= ' ');
+            if (bStart && bEnd) return true;
+            psz += nWordLen;
+        }
+        return false;
+    };
+
     if (pFileSystem) {
-        CUtlBuffer buf(0, 0, CUtlBuffer::TEXT_BUFFER);
-        if (pFileSystem->ReadFile("hl2u_map.txt", "GAME", buf)) {
-            buf.PutChar(0);
-            const char* pszFile = (const char*)buf.Base();
-            if (Q_stristr(pszFile, "engine")) {
-                Msg("HL2U: engine: hl2u_map.txt = '%s'\n", pszFile);
-                // The first word is the map, as on the port's path; the
-                // engine is handed it the way a PC launch line would,
-                // "+map <name>" (stuffcmds, run from valve.rc).
-                char szMap[64] = { 0 };
-                V_strncpy(szMap, pszFile + ((unsigned char)pszFile[0] == 0xEF ? 3 : 0), sizeof(szMap));
-                for (char* p = szMap; *p; ++p) {
+        char szMapFileBuf[512] = { 0 };
+        bool bHasMapFile = false;
+        if (const char* pszMount = WHBGetSdCardMountPath()) {
+            char szMapPath[256];
+            snprintf(szMapPath, sizeof(szMapPath), "%s/wiiu/hl2u/hl2u_map.txt", pszMount);
+            if (FILE* fp = fopen(szMapPath, "rb")) {
+                const size_t nRead = fread(szMapFileBuf, 1, sizeof(szMapFileBuf) - 1, fp);
+                szMapFileBuf[nRead] = '\0';
+                fclose(fp);
+                bHasMapFile = true;
+            }
+        }
+        const char* pszFile = szMapFileBuf;
+        if ((unsigned char)pszFile[0] == 0xEF &&
+            (unsigned char)pszFile[1] == 0xBB &&
+            (unsigned char)pszFile[2] == 0xBF) {
+            pszFile += 3;
+        }
+
+        const bool bWantLegacy = bHasMapFile &&
+            (hasWholeWord(pszFile, "legacy") ||
+             hasWholeWord(pszFile, "uitest") ||
+             hasWholeWord(pszFile, "lookat") ||
+             hasWholeWord(pszFile, "phys"));
+
+        if (!bWantLegacy) {
+            Msg("HL2U: engine: hl2u_map.txt = '%s'\n", bHasMapFile ? pszFile : "<absent>");
+
+            char szMap[64] = { 0 };
+            const char* pszTok = pszFile;
+            while (*pszTok && (unsigned char)*pszTok <= ' ') {
+                ++pszTok;
+            }
+            V_strncpy(szMap, pszTok, sizeof(szMap));
+            for (char* p = szMap; *p; ++p) {
+                if ((unsigned char)*p <= ' ') { *p = 0; break; }
+            }
+
+            static const char* const kOptionKeywords[] = {
+                "engine", "enginepark", "debug", "qms", "htm",
+                "core2main", "coremove", "nodim", "gputest", "nogputest",
+                "padscript", "cmdscript", "rcon", "norcon",
+                "sdlog", "nosdlog", "nowatchdog", "nocrashhandler"
+            };
+            bool bFirstIsOption = (szMap[0] == 0);
+            for (size_t i = 0; !bFirstIsOption && i < sizeof(kOptionKeywords) / sizeof(kOptionKeywords[0]); ++i) {
+                if (!Q_stricmp(szMap, kOptionKeywords[i])) {
+                    bFirstIsOption = true;
+                }
+            }
+
+            if (const char* pszScript = Q_stristr(pszFile, "padscript ")) {
+                char szScript[64] = { 0 };
+                V_strncpy(szScript, pszScript + 10, sizeof(szScript));
+                for (char* p = szScript; *p; ++p) {
                     if ((unsigned char)*p <= ' ') { *p = 0; break; }
                 }
-                if (const char* pszScript = Q_stristr(pszFile, "padscript ")) {
-                    char szScript[64] = { 0 };
-                    V_strncpy(szScript, pszScript + 10, sizeof(szScript));
-                    for (char* p = szScript; *p; ++p) {
-                        if ((unsigned char)*p <= ' ') { *p = 0; break; }
-                    }
-                    HL2U_LoadPadScript(szScript);
-                }
-                if (const char* pszScript = Q_stristr(pszFile, "cmdscript ")) {
-                    char szScript[64] = { 0 };
-                    V_strncpy(szScript, pszScript + 10, sizeof(szScript));
-                    for (char* p = szScript; *p; ++p) {
-                        if ((unsigned char)*p <= ' ') { *p = 0; break; }
-                    }
-                    HL2U_LoadCmdScript(szScript);
-                }
-                // "debug": the on-screen debug overlay, compact. Before the
-                // engine starts so stuffcmds sets it with +map; a map name
-                // can't contain a space, so " debug" is only ever the word.
-                if (Q_stristr(pszFile, " debug")) {
-                    CommandLine()->AppendParm("+hl2u_debug_overlay", "1");
-                }
-                // "qms": leave the queued material system on (mat_queue_mode
-                // 2, the MatQueue thread on core 1 beside the main one);
-                // without it the launcher forces mat_queue_mode 0
-                // (engine_launcher.cpp; docs/RENDERER.md "Queued material
-                // system"). Whole word only.
-                {
-                    const char* psz = pszFile;
-                    while ((psz = Q_stristr(psz, "qms")) != NULL) {
-                        const bool bStart = psz == pszFile || (unsigned char)psz[-1] <= ' ';
-                        const bool bEnd = (unsigned char)psz[3] <= ' ';
-                        if (bStart && bEnd) {
-                            CommandLine()->AppendParm("-hl2u_qms", "");
-                            break;
-                        }
-                        psz += 3;
-                    }
-                }
-                // "htm": the engine's threaded host (host_thread_mode 1, as
-                // the 360 shipped; engine/host.cpp): the server frame runs as
-                // a job on the core-2 worker beside rendering. Off without
-                // the word; "host_thread_mode 0/1" switches at run time.
-                // docs/RENDERER.md 17. Whole word only.
-                {
-                    const char* psz = pszFile;
-                    while ((psz = Q_stristr(psz, "htm")) != NULL) {
-                        const bool bStart = psz == pszFile || (unsigned char)psz[-1] <= ' ';
-                        const bool bEnd = (unsigned char)psz[3] <= ' ';
-                        if (bStart && bEnd) {
-                            CommandLine()->AppendParm("+host_thread_mode", "1");
-                            break;
-                        }
-                        psz += 3;
-                    }
-                }
-                // "core2main" (or the old word "coremove"): main() created
-                // the engine thread on core 2 and this runs on it, with GX2
-                // calls forwarded to the default thread on core 1 (main()
-                // below, platform/wiiu/gx2_servant_wiiu.cpp). The engine
-                // then runs queued (mat_queue_mode 2) with the job workers
-                // on core 0 (engine_launcher.cpp, engine/host.cpp;
-                // docs/RENDERER.md 16).
-                if (wiiu::servantActive()) {
-                    CommandLine()->AppendParm("-hl2u_core2main", "");
-                }
-                // Test runs (a cmdscript or padscript, or the word "nodim")
-                // drive the game remotely with no controller input: keep the
-                // system from dimming the screen and powering the console
-                // off mid-run (platform_wiiu.h holdPowerForTestRun). Normal
-                // play has none of these words and keeps the user's settings.
-                if (Q_stristr(pszFile, "cmdscript ") || Q_stristr(pszFile, "padscript ") ||
-                    Q_stristr(pszFile, "nodim")) {
-                    wiiu::holdPowerForTestRun("hl2u_map.txt");
-                }
-                // "gputest" / "nogputest": the startup GPU self-test
-                // (shaderapiwiiu.cpp, "HL2U: gpu-selftest:") on / off.
-                if (Q_stristr(pszFile, "nogputest")) {
-                    CommandLine()->AppendParm("-hl2u_nogputest", "");
-                } else if (Q_stristr(pszFile, "gputest")) {
-                    CommandLine()->AppendParm("-hl2u_gputest", "");
-                }
-                const int nRet = HL2U_RunEngine(Q_stristr(pszFile, "enginepark") != NULL,
-                                                Q_stristr(szMap, "engine") ? "" : szMap);
-                if (g_bBaseAppSystemsStarted) {
-                    HL2U_BaseAppSystemGroup()->Shutdown();
-                }
-                wiiu::shutdown();
-                return nRet;
+                HL2U_LoadPadScript(szScript);
             }
+            if (const char* pszScript = Q_stristr(pszFile, "cmdscript ")) {
+                char szScript[64] = { 0 };
+                V_strncpy(szScript, pszScript + 10, sizeof(szScript));
+                for (char* p = szScript; *p; ++p) {
+                    if ((unsigned char)*p <= ' ') { *p = 0; break; }
+                }
+                HL2U_LoadCmdScript(szScript);
+            }
+            if (hasWholeWord(pszFile, "debug")) {
+                CommandLine()->AppendParm("+hl2u_debug_overlay", "1");
+            }
+            if (hasWholeWord(pszFile, "qms")) {
+                CommandLine()->AppendParm("-hl2u_qms", "");
+            }
+            if (hasWholeWord(pszFile, "htm")) {
+                CommandLine()->AppendParm("+host_thread_mode", "1");
+            }
+            if (wiiu::servantActive()) {
+                CommandLine()->AppendParm("-hl2u_core2main", "");
+            }
+            if (Q_stristr(pszFile, "cmdscript ") || Q_stristr(pszFile, "padscript ") ||
+                hasWholeWord(pszFile, "nodim")) {
+                wiiu::holdPowerForTestRun("hl2u_map.txt");
+            }
+            if (hasWholeWord(pszFile, "nogputest")) {
+                CommandLine()->AppendParm("-hl2u_nogputest", "");
+            } else if (hasWholeWord(pszFile, "gputest")) {
+                CommandLine()->AppendParm("-hl2u_gputest", "");
+            }
+
+            const int nRet = HL2U_RunEngine(hasWholeWord(pszFile, "enginepark"),
+                                            bFirstIsOption ? "" : szMap);
+            if (g_bBaseAppSystemsStarted) {
+                HL2U_BaseAppSystemGroup()->Shutdown();
+            }
+            wiiu::shutdown();
+            return nRet;
         }
     }
 

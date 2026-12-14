@@ -28,6 +28,7 @@
 #if !DEDICATED && defined( __WIIU__ )
 
 #include "snd_dev_wiiu.h"
+#include "tier0/threadtools.h"
 
 #include <sndcore2/core.h>
 #include <sndcore2/voice.h>
@@ -46,6 +47,8 @@
 #include "tier0/memdbgon.h"
 
 extern bool snd_firsttime;
+
+ConVar hl2u_snd_flush_main( "hl2u_snd_flush_main", "1", 0, "HL2U: copy and DCFlushRange AX voice rings on the main thread (Core 1) instead of the mixer thread" );
 
 // 64K is about 1/3 second at 16-bit, stereo, 44100 Hz (as in the SDL device).
 // The mixer's transfer routine masks with (pair count - 1), so the pair count
@@ -75,6 +78,7 @@ public:
 
 	int			PaintBegin( float mixAheadTime, int soundtime, int paintedtime );
 	void		ClearBuffer( void );
+	void		UpdateListener( const Vector& position, const Vector& forward, const Vector& right, const Vector& up );
 	void		TransferSamples( int end );
 
 	const char *DeviceName( void )			{ return "Wii U AX"; }
@@ -88,6 +92,8 @@ private:
 	bool	StartVoice( int nSide );
 	void	SetVoicesState( AXVoiceState state );
 	void	FreeAll( void );
+	void	FlushRangeToAX( int lpaintedtime, int endtime );
+	void	FlushPendingToAX( void );
 
 	int			m_deviceSampleCount;	// 16-bit values in the interleaved ring
 	int			m_pauseCount;
@@ -119,6 +125,17 @@ private:
 	uint64_t	m_paintBeginTick;
 	int			m_nPolls;
 	int			m_nReportEvery;
+	bool		m_bReportPending;
+	int			m_nRepPaints;
+	int			m_nRepPairs;
+	int			m_nRepUs;
+	int			m_nRepPolls;
+	int			m_nRepLastPos;
+	int			m_nRepPaintedTime;
+	int			m_nRepActiveChannels;
+	bool		m_bRingPending;
+	int			m_nRingFlushedTime;
+	int			m_nRingPendingEnd;
 
 #ifdef HL2U_AUDIO_TAP
 	short		*m_pTap;
@@ -149,6 +166,12 @@ CAudioDeviceWiiU::CAudioDeviceWiiU()
 	m_nPaintTicks = 0;
 	m_paintBeginTick = 0;
 	m_nReportEvery = 300;
+	m_bReportPending = false;
+	m_nRepPaints = m_nRepPairs = m_nRepUs = m_nRepPolls = 0;
+	m_nRepLastPos = m_nRepPaintedTime = m_nRepActiveChannels = 0;
+	m_bRingPending = false;
+	m_nRingFlushedTime = 0;
+	m_nRingPendingEnd = 0;
 #ifdef HL2U_AUDIO_TAP
 	m_pTap = NULL;
 	m_nTapPairs = 0;
@@ -450,14 +473,43 @@ void CAudioDeviceWiiU::PaintEnd( void )
 	if ( ++m_nPaints >= m_nReportEvery )
 	{
 		const int nUs = ( m_nPaints > 0 ) ? (int)OSTicksToMicroseconds( m_nPaintTicks / m_nPaints ) : 0;
-		Msg( "HL2U: snd: %d paints, %d pairs submitted (%.1f ms of audio), mixer %d us/frame, "
-			 "position polls %d, outpos %d, paintedtime %d, active channels %d\n",
-			 m_nPaints, m_nPairsPainted, 1000.0f * m_nPairsPainted / DeviceDmaSpeed(), nUs,
-			 m_nPolls, m_lastPos, g_paintedtime, g_ActiveChannels.GetActiveCount() );
+		const int nActive = g_ActiveChannels.GetActiveCount();
+		if ( ThreadInMainThread() )
+		{
+			Msg( "HL2U: snd: %d paints, %d pairs submitted (%.1f ms of audio), mixer %d us/frame, "
+				 "position polls %d, outpos %d, paintedtime %d, active channels %d\n",
+				 m_nPaints, m_nPairsPainted, 1000.0f * m_nPairsPainted / DeviceDmaSpeed(), nUs,
+				 m_nPolls, m_lastPos, g_paintedtime, nActive );
+		}
+		else
+		{
+			m_nRepPaints = m_nPaints;
+			m_nRepPairs = m_nPairsPainted;
+			m_nRepUs = nUs;
+			m_nRepPolls = m_nPolls;
+			m_nRepLastPos = m_lastPos;
+			m_nRepPaintedTime = g_paintedtime;
+			m_nRepActiveChannels = nActive;
+			m_bReportPending = true;
+		}
 		m_nPaints = 0;
 		m_nPairsPainted = 0;
 		m_nPaintTicks = 0;
 		m_nReportEvery = 1800;		// the first report at 5 s, then every 30 s
+	}
+}
+
+void CAudioDeviceWiiU::UpdateListener( const Vector& /*position*/, const Vector& /*forward*/,
+									   const Vector& /*right*/, const Vector& /*up*/ )
+{
+	FlushPendingToAX();
+	if ( m_bReportPending )
+	{
+		m_bReportPending = false;
+		Msg( "HL2U: snd: %d paints, %d pairs submitted (%.1f ms of audio), mixer %d us/frame, "
+			 "position polls %d, outpos %d, paintedtime %d, active channels %d\n",
+			 m_nRepPaints, m_nRepPairs, 1000.0f * m_nRepPairs / DeviceDmaSpeed(), m_nRepUs,
+			 m_nRepPolls, m_nRepLastPos, m_nRepPaintedTime, m_nRepActiveChannels );
 	}
 }
 
@@ -486,27 +538,17 @@ int CAudioDeviceWiiU::GetOutputPosition( void )
 // (S_TransferStereo16, the same call as the SDL device). Split what it wrote
 // into the two mono rings AX reads.
 //-----------------------------------------------------------------------------
-void CAudioDeviceWiiU::TransferSamples( int end )
+void CAudioDeviceWiiU::FlushRangeToAX( int lpaintedtime, int endtime )
 {
-	int		lpaintedtime = g_paintedtime;
-	int		endtime = end;
-
-	if ( !m_pBuffer )
-		return;
-
-	S_TransferStereo16( m_pBuffer, PAINTBUFFER, lpaintedtime, endtime );
-
 	const int mask = WIIU_RING_PAIRS - 1;
 	int nCount = endtime - lpaintedtime;
-	if ( nCount <= 0 )
+	if ( nCount <= 0 || !m_pBuffer || !m_pRing[0] || !m_pRing[1] )
 		return;
 	if ( nCount > WIIU_RING_PAIRS )
 	{
 		lpaintedtime = endtime - WIIU_RING_PAIRS;
 		nCount = WIIU_RING_PAIRS;
 	}
-
-	m_nPairsPainted += nCount;
 
 	const int nStart = lpaintedtime & mask;
 	for ( int i = 0; i < nCount; ++i )
@@ -542,6 +584,57 @@ void CAudioDeviceWiiU::TransferSamples( int end )
 		}
 	}
 #endif
+}
+
+void CAudioDeviceWiiU::FlushPendingToAX( void )
+{
+	if ( !m_bRingPending )
+		return;
+
+	const int lstart = m_nRingFlushedTime;
+	const int lend = m_nRingPendingEnd;
+	m_bRingPending = false;
+	m_nRingFlushedTime = lend;
+	if ( lend - lstart > 0 )
+	{
+		FlushRangeToAX( lstart, lend );
+	}
+}
+
+void CAudioDeviceWiiU::TransferSamples( int end )
+{
+	int		lpaintedtime = g_paintedtime;
+	int		endtime = end;
+
+	if ( !m_pBuffer )
+		return;
+
+	S_TransferStereo16( m_pBuffer, PAINTBUFFER, lpaintedtime, endtime );
+
+	int nCount = endtime - lpaintedtime;
+	if ( nCount <= 0 )
+		return;
+	if ( nCount > WIIU_RING_PAIRS )
+	{
+		lpaintedtime = endtime - WIIU_RING_PAIRS;
+		nCount = WIIU_RING_PAIRS;
+	}
+
+	m_nPairsPainted += nCount;
+
+	if ( hl2u_snd_flush_main.GetBool() && !ThreadInMainThread() )
+	{
+		if ( !m_bRingPending )
+		{
+			m_nRingFlushedTime = lpaintedtime;
+			m_bRingPending = true;
+		}
+		m_nRingPendingEnd = endtime;
+		__asm__ volatile("lwsync" ::: "memory");
+		return;
+	}
+
+	FlushRangeToAX( lpaintedtime, endtime );
 }
 
 //-----------------------------------------------------------------------------
@@ -593,6 +686,10 @@ void CAudioDeviceWiiU::ClearBuffer( void )
 {
 	if ( !m_pBuffer )
 		return;
+
+	m_bRingPending = false;
+	m_nRingFlushedTime = g_paintedtime;
+	m_nRingPendingEnd = g_paintedtime;
 
 	memset( m_pBuffer, 0, DeviceSampleCount() * DeviceSampleBytes() );
 	for ( int i = 0; i < 2; ++i )

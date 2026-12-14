@@ -94,7 +94,187 @@
 #include "filesystem_init.h"
 #include <whb/sdcard.h>
 #include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+namespace
+{
+    bool FileExists( const char *pszPath )
+    {
+        struct stat st;
+        return pszPath && stat( pszPath, &st ) == 0;
+    }
+
+    void EnsureDir( const char *pszPath )
+    {
+        if ( pszPath && pszPath[0] )
+            mkdir( pszPath, 0777 );
+    }
+
+    void WriteGameInfoIfNeeded( const char *pszPath, const char *pszContent, bool bOnlyIfMissing )
+    {
+        if ( !pszPath || !pszContent )
+            return;
+
+        if ( FILE *fp = fopen( pszPath, "rb" ) )
+        {
+            if ( bOnlyIfMissing )
+            {
+                fclose( fp );
+                return;
+            }
+            char szHead[64] = { 0 };
+            const size_t nHead = fread( szHead, 1, sizeof( szHead ) - 1, fp );
+            szHead[nHead] = '\0';
+            const char *pszTag = "// HL2U-AUTO-GAMEINFO";
+            if ( strncmp( szHead, pszTag, strlen( pszTag ) ) != 0 )
+            {
+                fclose( fp );
+                return;
+            }
+            fseek( fp, 0, SEEK_END );
+            const long nSize = ftell( fp );
+            const size_t nExpected = strlen( pszContent );
+            if ( nSize == (long)nExpected )
+            {
+                rewind( fp );
+                char szExisting[2048];
+                if ( nExpected < sizeof( szExisting ) &&
+                     fread( szExisting, 1, nExpected, fp ) == nExpected &&
+                     memcmp( szExisting, pszContent, nExpected ) == 0 )
+                {
+                    fclose( fp );
+                    return;
+                }
+            }
+            fclose( fp );
+        }
+
+        if ( FILE *fp = fopen( pszPath, "wb" ) )
+        {
+            fwrite( pszContent, 1, strlen( pszContent ), fp );
+            fflush( fp );
+            fsync( fileno( fp ) );
+            fclose( fp );
+        }
+    }
+}
+
+bool HL2U_ResolveGameLayout( char *pszBaseDir, size_t nBaseSize,
+                             char *pszModDir, size_t nModSize,
+                             bool *pbSteamLayout )
+{
+    const char *pszMount = WHBGetSdCardMountPath();
+    if ( !pszMount || !pszMount[0] )
+        return false;
+
+    char szBase[512];
+    V_snprintf( szBase, sizeof( szBase ), "%s/wiiu/hl2u", pszMount );
+    EnsureDir( szBase );
+
+    char szMiscVpk[560], szPakVpk[560];
+    V_snprintf( szMiscVpk, sizeof( szMiscVpk ), "%s/hl2/hl2_misc_dir.vpk", szBase );
+    V_snprintf( szPakVpk, sizeof( szPakVpk ), "%s/hl2/hl2_pak_dir.vpk", szBase );
+    const bool bSteamLayout = FileExists( szMiscVpk ) || FileExists( szPakVpk );
+
+    char szMod[560];
+    if ( bSteamLayout )
+    {
+        V_snprintf( szMod, sizeof( szMod ), "%s/user", szBase );
+        EnsureDir( szMod );
+
+        char szSub[600];
+        V_snprintf( szSub, sizeof( szSub ), "%s/cfg", szMod );
+        EnsureDir( szSub );
+        V_snprintf( szSub, sizeof( szSub ), "%s/save", szMod );
+        EnsureDir( szSub );
+
+        char szRootPlat[560], szNestedPlat[560];
+        V_snprintf( szRootPlat, sizeof( szRootPlat ), "%s/platform", szBase );
+        V_snprintf( szNestedPlat, sizeof( szNestedPlat ), "%s/hl2/platform", szBase );
+        const char *pszPlatRel = ( !FileExists( szRootPlat ) && FileExists( szNestedPlat ) )
+            ? "../hl2/platform"
+            : "../platform";
+
+        char szGameInfoPath[600];
+        V_snprintf( szGameInfoPath, sizeof( szGameInfoPath ), "%s/gameinfo.txt", szMod );
+
+        char szGameInfo[2048];
+        V_snprintf( szGameInfo, sizeof( szGameInfo ),
+            "// HL2U-AUTO-GAMEINFO\n"
+            "\"GameInfo\"\n"
+            "{\n"
+            "\tgame\t\t\"HALF-LIFE 2\"\n"
+            "\ttitle\t\t\"HALF-LIFE'\"\n"
+            "\ttype\t\tsingleplayer_only\n"
+            "\tsupportsvr\t1\n"
+            "\n"
+            "\tFileSystem\n"
+            "\t{\n"
+            "\t\tSteamAppId\t\t220\n"
+            "\t\tSearchPaths\n"
+            "\t\t{\n"
+            "\t\t\tgame+mod+mod_write+default_write_path\t|gameinfo_path|.\n"
+            "\t\t\tgame_write\t\t\t\t\t\t\t\t|gameinfo_path|.\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|../hl2/hl2_misc.vpk\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|../hl2/hl2_textures.vpk\n"
+            "\t\t\tgame+mod\t\t\t\t\t\t\t\t|gameinfo_path|../hl2/hl2_pak.vpk\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|../hl2/hl2_sound_misc.vpk\n"
+            "\t\t\tgame+mod\t\t\t\t\t\t\t\t|gameinfo_path|../hl2/hl2_sound_vo_english.vpk\n"
+            "\t\t\tmod\t\t\t\t\t\t\t\t\t\t|gameinfo_path|../hl2\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|../hl2\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|%s/platform_misc.vpk\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|%s\n"
+            "\t\t}\n"
+            "\t}\n"
+            "}\n",
+            pszPlatRel, pszPlatRel );
+        WriteGameInfoIfNeeded( szGameInfoPath, szGameInfo, false );
+    }
+    else
+    {
+        V_strncpy( szMod, szBase, sizeof( szMod ) );
+        char szGameInfoPath[600];
+        V_snprintf( szGameInfoPath, sizeof( szGameInfoPath ), "%s/gameinfo.txt", szMod );
+        static const char kFlatGameInfo[] =
+            "// HL2U-AUTO-GAMEINFO\n"
+            "\"GameInfo\"\n"
+            "{\n"
+            "\tgame\t\t\"HALF-LIFE 2\"\n"
+            "\ttitle\t\t\"HALF-LIFE'\"\n"
+            "\ttype\t\tsingleplayer_only\n"
+            "\tsupportsvr\t1\n"
+            "\n"
+            "\tFileSystem\n"
+            "\t{\n"
+            "\t\tSteamAppId\t\t220\n"
+            "\t\tSearchPaths\n"
+            "\t\t{\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|hl2_misc.vpk\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|hl2_textures.vpk\n"
+            "\t\t\tgame+mod\t\t\t\t\t\t\t\t|gameinfo_path|hl2_pak.vpk\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|hl2_sound_misc.vpk\n"
+            "\t\t\tgame+mod\t\t\t\t\t\t\t\t|gameinfo_path|hl2_sound_vo_english.vpk\n"
+            "\t\t\tmod+mod_write+default_write_path\t|gameinfo_path|.\n"
+            "\t\t\tgame+game_write\t\t\t\t\t\t\t|gameinfo_path|.\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|platform/platform_misc.vpk\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|platform\n"
+            "\t\t}\n"
+            "\t}\n"
+            "}\n";
+        WriteGameInfoIfNeeded( szGameInfoPath, kFlatGameInfo, true );
+    }
+
+    if ( pszBaseDir && nBaseSize > 0 )
+        V_strncpy( pszBaseDir, szBase, nBaseSize );
+    if ( pszModDir && nModSize > 0 )
+        V_strncpy( pszModDir, szMod, nModSize );
+    if ( pbSteamLayout )
+        *pbSteamLayout = bSteamLayout;
+    return true;
+}
 
 //-----------------------------------------------------------------------------
 // What both groups share: AddSystem over a list, logging what was added so
@@ -222,26 +402,28 @@ bool CHL2UBaseAppSystemGroup::PreInit()
     if ( !pFS )
         return false;
 
-    const char *pszMount = WHBGetSdCardMountPath();
-    if ( !pszMount || !pszMount[0] )
+    char szBaseDir[512], szModDir[512];
+    bool bSteamLayout = false;
+    if ( !HL2U_ResolveGameLayout( szBaseDir, sizeof( szBaseDir ),
+                                  szModDir, sizeof( szModDir ), &bSteamLayout ) )
     {
         Warning( "HL2U: PreInit needs an SD card mount path before search paths can be added\n" );
         return false;
     }
 
-    char szGameDir[512];
-    V_snprintf( szGameDir, sizeof( szGameDir ), "%s/wiiu/hl2u", pszMount );
-
-    if ( chdir( szGameDir ) != 0 )
+    if ( chdir( szBaseDir ) != 0 )
     {
-        Warning( "HL2U: chdir(%s) failed (errno %d)\n", szGameDir, errno );
+        Warning( "HL2U: chdir(%s) failed (errno %d)\n", szBaseDir, errno );
         return false;
     }
+
+    Msg( "HL2U: layout: %s (base='%s', mod='%s')\n",
+         bSteamLayout ? "steam-dropin" : "flat", szBaseDir, szModDir );
 
     FileSystem_SetErrorMode( FS_ERRORMODE_NONE );
 
     CFSSearchPathsInit initInfo;
-    initInfo.m_pDirectoryName = szGameDir;
+    initInfo.m_pDirectoryName = szModDir;
     initInfo.m_pFileSystem = pFS;
     initInfo.m_pLanguage = "english";
     initInfo.m_bLowViolence = false;
@@ -249,7 +431,7 @@ bool CHL2UBaseAppSystemGroup::PreInit()
     FSReturnCode_t ret = FileSystem_LoadSearchPaths( initInfo );
     if ( ret != FS_OK )
     {
-        Warning( "HL2U: FileSystem_LoadSearchPaths(%s) failed: %s\n", szGameDir,
+        Warning( "HL2U: FileSystem_LoadSearchPaths(%s) failed: %s\n", szModDir,
                  FileSystem_GetLastErrorString() );
         return false;
     }

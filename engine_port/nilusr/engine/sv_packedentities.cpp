@@ -386,7 +386,11 @@ void PackEntities_NetworkBackDoor(
 	InvalidateSharedEdictChangeInfos();
 }
 
+#if defined(__WIIU__)
+static ConVar sv_parallel_packentities( "sv_parallel_packentities", "0" );
+#else
 static ConVar sv_parallel_packentities( "sv_parallel_packentities", "1" );
+#endif
 
 struct PackWork_t
 {

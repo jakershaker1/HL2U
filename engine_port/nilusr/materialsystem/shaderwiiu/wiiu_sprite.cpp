@@ -175,6 +175,7 @@ BEGIN_SHADER( Sprite_DX9, "Help for Sprite_DX9" )
     {
         BindTexture( SHADER_SAMPLER0, BASETEXTURE, FRAME );
         SetSpriteColor( shaderFlags );
+        s_pShaderAPI->SetVertexShaderIndex( 0 );
     }
 
     SHADER_DRAW
@@ -347,6 +348,7 @@ BEGIN_SHADER( Sprite_DX9, "Help for Sprite_DX9" )
                     color[0] = color[1] = color[2] = flFade * frameBlendAlpha;
                     color[3] = 1.0f;
                     pShaderAPI->SetPixelShaderConstant( 1, color, 1 );
+                    pShaderAPI->SetVertexShaderIndex( 0 );
                 }
                 Draw();
 
@@ -368,6 +370,7 @@ BEGIN_SHADER( Sprite_DX9, "Help for Sprite_DX9" )
                     color[0] = color[1] = color[2] = flFade * frameBlendAlpha;
                     color[3] = 1.0f;
                     pShaderAPI->SetPixelShaderConstant( 1, color, 1 );
+                    pShaderAPI->SetVertexShaderIndex( 0 );
                 }
                 Draw();
             }

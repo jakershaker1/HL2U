@@ -165,7 +165,14 @@ bool IsSoundSourceLocalPlayer( int soundsource )
 	return ( soundsource == g_pSoundServices->GetViewEntity() );
 }
 
+#if defined( __WIIU__ )
+// HL2U: use user-space CThreadFastMutex instead of CThreadMutex (wut's
+// pthread_mutex_t -> OSFastMutex) to avoid cross-core Cafe OS FastMutex
+// scheduler-lock / priority-promotion contention with core 1.
+CThreadFastMutex g_SndMutex;
+#else
 CThreadMutex g_SndMutex;
+#endif
 
 #define THREAD_LOCK_SOUND() AUTO_LOCK( g_SndMutex )
 
@@ -471,9 +478,9 @@ ConVar snd_mixahead( "snd_mixahead", "0.1", FCVAR_ARCHIVE );
 // HL2U: the Wii U takes the 360's threaded-mix path (S_Update_ below): the
 // mixer runs on its own thread on an otherwise idle core instead of inside
 // the main thread's sound frame. 0 = mix on the main thread, as on PC.
-// Default 0: with the thread on (core 0 or 2) the real Wii U freezes in game
-// (core 1 stops taking interrupts; HARDWARE_TEST.md section 8). Off, the
-// turn soak ran 40 min clean. Costs 0.6-0.9 ms of main thread per frame.
+// Default 0: snd_mix_async 1 still triggers the Core 1 interrupt-stop freeze
+// on real hardware even with the thread-safety fixes, so synchronous mixing
+// (~0.6-0.9 ms/frame) remains the safe default.
 ConVar snd_mix_async( "snd_mix_async", "0" );
 ConVar hl2u_snd_mix_core( "hl2u_snd_mix_core", "0", 0, "HL2U: core (0-2) the snd_mix_async mixer thread runs on; read when the thread starts", true, 0, true, 2 );
 #else
@@ -6187,6 +6194,10 @@ void S_Update( const AudioState_t *pAudioState )
 	// updates dsp_room if automatic room detection enabled
 	DAS_CheckNewRoomDSP();
 
+#if defined( __WIIU__ )
+	CheckNewDspPresets();
+#endif
+
 	// update spatialization for static and dynamic sounds	
 	CChannelList list;
 	g_ActiveChannels.GetActiveChannels( list );
@@ -6525,6 +6536,12 @@ void S_Update_Guts( float mixAheadTime )
 	VPROF( "S_Update_Guts" );
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s", __FUNCTION__ );
 
+#if defined( __WIIU__ )
+	THREAD_LOCK_SOUND();
+	if ( !g_AudioDevice || !g_AudioDevice->IsActive() )
+		return;
+#endif
+
 	DEBUG_StartSoundMeasure(4, 0);
 
 	// Update our perception of audio time.
@@ -6554,7 +6571,9 @@ void S_Update_Guts( float mixAheadTime )
 	samples = samples < 0 ? 0 : samples;
 	if ( samples )
 	{
+#if !defined( __WIIU__ )
 		THREAD_LOCK_SOUND();
+#endif
 
 		DEBUG_StartSoundMeasure( 2, samples );
 
@@ -6655,6 +6674,14 @@ void S_ShutdownMixThread()
 	}
 }
 
+#if defined( __WIIU__ )
+static uintp S_Update_ThreadEntry( void * )
+{
+	S_Update_Thread();
+	return 0;
+}
+#endif
+
 void S_Update_( float mixAheadTime )
 {
 #if defined( __WIIU__ )
@@ -6674,13 +6701,13 @@ void S_Update_( float mixAheadTime )
 		{
 			g_bMixThreadExit = false;
 #if defined( __WIIU__ )
-			// HL2U: created on its core (docs/RENDERER.md 16); it pins
-			// itself to the same one in S_Update_Thread.
+			// HL2U: created on its core (docs/RENDERER.md 16) with an explicit
+			// 256 KiB stack; it pins itself to the same core in S_Update_Thread.
 			HL2U_SetNextThreadCore( clamp( hl2u_snd_mix_core.GetInt(), 0, 2 ) );
-#endif
-			g_hMixThread = ThreadExecuteSolo( "SndMix", S_Update_Thread );
-#if defined( __WIIU__ )
+			g_hMixThread = CreateSimpleThread( S_Update_ThreadEntry, NULL, 256 * 1024 );
 			HL2U_SetNextThreadCore( -1 );
+#else
+			g_hMixThread = ThreadExecuteSolo( "SndMix", S_Update_Thread );
 #endif
 			if ( IsX360() )
 			{

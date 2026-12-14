@@ -77,7 +77,9 @@ void IVP_Compact_Surface::byte_swap_all(IVP_BOOL swap_points, int point_estimate
 			// recursively swap the ledgetree
 			//
 			const_cast<IVP_Compact_Ledgetree_Node*>(ltn)->byte_swap_all(&swapped_points);
+#if 0   // HL2U: noisy debug print during physics precache
 			printf("Found %d unique points\n", swapped_points.len());
+#endif
 		}
 		else
 			const_cast<IVP_Compact_Ledgetree_Node*>(ltn)->byte_swap_all(NULL);

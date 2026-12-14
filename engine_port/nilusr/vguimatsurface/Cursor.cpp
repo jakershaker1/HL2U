@@ -274,6 +274,10 @@ void InitSoftwareCursors()
 	s_rfSoftwareCursorOffset[dc_hand][0] = -0.5;
 	s_rfSoftwareCursorOffset[dc_hand][1] = -0.5;
 
+	s_nSoftwareCursorTexture = s_rnSoftwareCursorID[dc_arrow];
+	s_fSoftwareCursorOffsetX = s_rfSoftwareCursorOffset[dc_arrow][0];
+	s_fSoftwareCursorOffsetY = s_rfSoftwareCursorOffset[dc_arrow][1];
+
 	s_bSoftwareCursorsInitialized = true;
 }
 
@@ -580,11 +584,17 @@ void CursorGetPos(void *hwnd, int &x, int &y)
 		//printf( "Mouse(inv) x:%d y:%d %d %d\n", x, y, width, height );
 	}
 #elif defined( __WIIU__ )
-	// No OS cursor to query and no IInputSystem getter; hand back whatever
-	// CursorSetPos last recorded.
 	(void)hwnd;
-	x = s_nWiiUCursorX;
-	y = s_nWiiUCursorY;
+	if ( g_pInputSystem )
+	{
+		x = g_pInputSystem->GetAnalogValue( MOUSE_X );
+		y = g_pInputSystem->GetAnalogValue( MOUSE_Y );
+	}
+	else
+	{
+		x = s_nWiiUCursorX;
+		y = s_nWiiUCursorY;
+	}
 #else
 	POINT pt;
 
@@ -616,7 +626,7 @@ void EnableSoftwareCursor( bool bEnable )
 
 bool ShouldDrawSoftwareCursor()
 {
-	return s_bSoftwareCursorActive && s_bCursorVisible;
+	return s_bSoftwareCursorActive && s_bCursorVisible && !s_bCursorLocked;
 }
 
 int  GetSoftwareCursorTexture( float *px, float *py )

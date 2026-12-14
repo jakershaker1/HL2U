@@ -132,6 +132,12 @@ static bool ReadFile( char const* pFileName, CTempImage& image, int maxbytes = -
 static void ReadHeader( CUtlBuffer& buf, TGAHeader_t& header )
 {
 	buf.Get( &header, sizeof(TGAHeader_t) );
+	header.colormap_index  = LittleShort( header.colormap_index );
+	header.colormap_length = LittleShort( header.colormap_length );
+	header.x_origin        = LittleShort( header.x_origin );
+	header.y_origin        = LittleShort( header.y_origin );
+	header.width           = LittleShort( header.width );
+	header.height          = LittleShort( header.height );
 }
 
 
@@ -881,6 +887,12 @@ bool Load( unsigned char *pOutputImage, CUtlBuffer& buf, int width,
 
 	// Read the TGA header
 	ReadHeader( buf, header );
+	if ( header.width == 0 || header.height == 0 ||
+	     header.width > TGA_MAX_ROW_LENGTH_IN_PIXELS ||
+	     header.height > TGA_MAX_ROW_LENGTH_IN_PIXELS )
+	{
+		return false;
+	}
 
 	// skip TARGA image comment
 	if( header.id_length != 0 )
@@ -947,6 +959,12 @@ bool LoadRGBA8888( CUtlBuffer& buf, CUtlMemory<unsigned char> &outputData, int &
 
 	// Read the TGA header
 	ReadHeader( buf, header );
+	if ( header.width == 0 || header.height == 0 ||
+	     header.width > TGA_MAX_ROW_LENGTH_IN_PIXELS ||
+	     header.height > TGA_MAX_ROW_LENGTH_IN_PIXELS )
+	{
+		return false;
+	}
 
 	// skip TARGA image comment
 	if( header.id_length != 0 )

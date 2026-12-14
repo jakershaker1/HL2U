@@ -75,6 +75,7 @@
 #include <errno.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -130,6 +131,74 @@ uint32_t       g_nStreamHead = 0;        // bytes ever written (wraps)
 OSFastMutex    g_TapMutex;
 bool           g_bTapUp = false;
 volatile bool  g_bTapEmergency = false;
+
+// Dedicated SD crash/hang capture buffer: bypassed from g_LogFileMutex so any
+// hang or crash flushes straight to sd:/wiiu/hl2u/hl2u_crash.txt with fsync.
+char           g_CrashBuf[32 * 1024];
+size_t         g_nCrashBufLen = 0;
+volatile bool  g_bCrashCapturing = false;
+
+void CrashBufBegin() {
+    __atomic_store_n(&g_nCrashBufLen, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_bCrashCapturing, true, __ATOMIC_RELEASE);
+}
+
+void CrashBufAppend(const char* pData, size_t nLen) {
+    if (!__atomic_load_n(&g_bCrashCapturing, __ATOMIC_ACQUIRE) || !pData || nLen == 0) {
+        return;
+    }
+    const size_t nCap = sizeof(g_CrashBuf) - 1;
+    size_t nCur = __atomic_load_n(&g_nCrashBufLen, __ATOMIC_RELAXED);
+    while (nCur < nCap) {
+        const size_t nAvail = nCap - nCur;
+        const size_t nTake = nLen < nAvail ? nLen : nAvail;
+        if (__atomic_compare_exchange_n(&g_nCrashBufLen, &nCur, nCur + nTake, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            memcpy(g_CrashBuf + nCur, pData, nTake);
+            break;
+        }
+    }
+}
+
+void CrashBufFlushToSd(const char* pszBaseName) {
+    __atomic_store_n(&g_bCrashCapturing, false, __ATOMIC_RELEASE);
+    const size_t nCap = sizeof(g_CrashBuf) - 1;
+    size_t nLen = __atomic_load_n(&g_nCrashBufLen, __ATOMIC_ACQUIRE);
+    if (nLen == 0) {
+        return;
+    }
+    if (nLen > nCap) {
+        nLen = nCap;
+    }
+    const char* pszMount = WHBGetSdCardMountPath();
+    if (!pszMount || !pszMount[0]) {
+        return;
+    }
+    if (!pszBaseName || !pszBaseName[0]) {
+        pszBaseName = "hl2u_crash";
+    }
+    char szPath[256], szPrev[256];
+    snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/%s.txt", pszMount, pszBaseName);
+    snprintf(szPrev, sizeof(szPrev), "%s/wiiu/hl2u/%s_prev.txt", pszMount, pszBaseName);
+    remove(szPrev);
+    rename(szPath, szPrev);
+    const int fd = open(szPath, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) {
+        size_t nWrittenTotal = 0;
+        while (nWrittenTotal < nLen) {
+            const ssize_t nWrote = write(fd, g_CrashBuf + nWrittenTotal, nLen - nWrittenTotal);
+            if (nWrote <= 0) {
+                if (nWrote < 0 && errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            nWrittenTotal += (size_t)nWrote;
+        }
+        fsync(fd);
+        close(fd);
+    }
+}
 volatile uint32_t g_bCrashing = 0;
 
 bool TapLock() {
@@ -187,6 +256,7 @@ void TapHandler(const char* pszMsg) {
     }
     g_nStreamHead += (uint32_t)o;
     TapUnlock(bLocked);
+    CrashBufAppend(szLine, o);
 }
 
 //------------------------------------------------------------------------------
@@ -896,6 +966,7 @@ void DumpLine(const char* pszFormat, ...) {
     if (g_nDumpSock >= 0) {
         sendto(g_nDumpSock, sz, n, 0, (sockaddr*)&g_DumpAddr, sizeof(g_DumpAddr));
     }
+    CrashBufAppend(sz, (size_t)n);
 }
 
 // The app's data and heaps (0x10000000-0x50000000) and the Aroma modules'
@@ -1063,6 +1134,9 @@ extern volatile uint32_t g_nHL2ULastGX2Time;
 
 void HangDump(uint32_t nAgeMs, int nRound) {
     DumpOpen();
+    if (nRound == 0) {
+        CrashBufBegin();
+    }
     OSThread* m = g_pMain;
     DumpLine("HL2U: hd: BEGIN round %d: no heartbeat for %u ms; main thread %p; anchor "
              "HL2U_LogPrintf=0x%08x; gpu submitted %llu retired %llu; core %u",
@@ -1085,7 +1159,10 @@ void HangDump(uint32_t nAgeMs, int nRound) {
             SafeStr(q.c && PtrOk(q.c, sizeof(OSThread)) ? q.c->name : NULL, szT, sizeof(szT));
             DumpLine("HL2U: hd: irq-off core %d: depth %u, last %s %p by %p '%s' from %08x, %s, "
                      "%u us ago", i, (unsigned)q.a, q.b ? "spinlock" : "OSDisableInterrupts", q.b,
-                     (void*)q.c, szT, (unsigned)q.d, q.f ? "held" : "SPINNING in Acquire",
+                     (void*)q.c, szT, (unsigned)q.d,
+                     q.f == 0 ? "SPINNING in Acquire" :
+                     q.f == 1 ? "held" :
+                     q.f == 2 ? "RELEASING" : "released",
                      (unsigned)OSTicksToMicroseconds((uint32_t)OSGetTime() - q.e));
         }
     }
@@ -1354,6 +1431,7 @@ void HangReport(uint32_t nAgeMs) {
     HL2U_LogPrintf("HL2U: watchdog: end of report%s\n",
                    g_nExitMs > 0 ? "; leaving at the exit time if it does not recover" : "");
     HL2U_LogFlush();
+    CrashBufFlushToSd("hl2u_hang");
 }
 
 // HL2U: is the main thread getting anywhere without heartbeats? A level load
@@ -1507,6 +1585,7 @@ void CrashEntry() {
     HL2U_LogSetEmergency();
     g_bTapEmergency = true;
     SnapRecent();
+    CrashBufBegin();
     OSThread* t = g_pCrashThread;
     HL2U_LogPrintf("HL2U: crash: %s exception on core %u\n", ExceptionName(g_nCrashType),
                    (unsigned)OSGetCoreId());
@@ -1520,6 +1599,7 @@ void CrashEntry() {
     const bool bGpuHung = LogGpuStatus("crash");
     HL2U_LogPrintf("HL2U: crash: end of report\n");
     HL2U_LogFlush();
+    CrashBufFlushToSd("hl2u_crash");
     char szWhy[64];
     snprintf(szWhy, sizeof(szWhy), "crash: %s", ExceptionName(g_nCrashType));
     StartEmergencyExit(szWhy, bGpuHung);
@@ -1541,6 +1621,7 @@ void OnTerminate() {
     HL2U_LogSetEmergency();
     g_bTapEmergency = true;
     SnapRecent();
+    CrashBufBegin();
     OSThread* t = OSGetCurrentThread();
     const std::type_info* pType = abi::__cxa_current_exception_type();
     HL2U_LogPrintf("HL2U: crash: std::terminate on core %u (uncaught %s)\n",
@@ -1556,10 +1637,44 @@ void OnTerminate() {
     const bool bGpuHung = LogGpuStatus("crash");
     HL2U_LogPrintf("HL2U: crash: end of report\n");
     HL2U_LogFlush();
+    CrashBufFlushToSd("hl2u_crash");
     StartEmergencyExit("crash: std::terminate", bGpuHung);
     for (;;) {
         OSSleepTicks(OSSecondsToTicks(1));
     }
+}
+
+Snapshot_t g_FatalSnap;
+
+extern "C" void HL2U_WriteFatalCrash(const char* pszKind, const char* pszMsg) {
+    if (__sync_lock_test_and_set(&g_bCrashing, 1)) {
+        return;
+    }
+    HL2U_LogSetEmergency();
+    g_bTapEmergency = true;
+    SnapRecent();
+    CrashBufBegin();
+    OSThread* t = OSGetCurrentThread();
+    HL2U_LogPrintf("HL2U: crash: %s on core %u: %s\n",
+                   pszKind && pszKind[0] ? pszKind : "fatal",
+                   (unsigned)OSGetCoreId(),
+                   pszMsg && pszMsg[0] ? pszMsg : "(no message)");
+    Snapshot_t& s = g_FatalSnap;
+    memset(&s, 0, sizeof(s));
+    s.m_Context.gpr[1] = (uint32_t)(uintptr_t)__builtin_frame_address(0);
+    s.m_Context.srr0 = (uint32_t)(uintptr_t)&HL2U_WriteFatalCrash;
+    StackBounds(t, s.m_Context.gpr[1], s.m_nStackLo, s.m_nStackHi);
+    WalkChain(s);
+    LogReport("crash", t, s, false);
+    LogRecent("crash");
+    LogGpuStatus("crash");
+    HL2U_LogPrintf("HL2U: crash: end of report\n");
+    HL2U_LogFlush();
+    CrashBufFlushToSd("hl2u_crash");
+}
+
+extern "C" void HL2U_DebugHeartbeat(void) {
+    wiiu::debugHeartbeat();
 }
 
 BOOL CrashCommon(OSContext* pContext, int nType) {
@@ -1632,7 +1747,12 @@ void debugKitInit() {
 
     // The map file's switches, read straight off the card: this runs before
     // the engine's filesystem exists.
-    bool bRcon = true, bWatchdog = true, bCrash = true;
+#if defined(HL2U_HW_RELEASE)
+    bool bRcon = false;
+#else
+    bool bRcon = true;
+#endif
+    bool bWatchdog = true, bCrash = true;
     bool bCore2Main = false;
     char szMap[512] = { 0 };
     {
@@ -1642,7 +1762,11 @@ void debugKitInit() {
             const size_t n = fread(szMap, 1, sizeof(szMap) - 1, fp);
             szMap[n] = '\0';
             fclose(fp);
+#if defined(HL2U_HW_RELEASE)
+            bRcon = HasWord(szMap, "rcon") && !HasWord(szMap, "norcon");
+#else
             bRcon = !HasWord(szMap, "norcon");
+#endif
             bWatchdog = !HasWord(szMap, "nowatchdog");
             bCrash = !HasWord(szMap, "nocrashhandler");
             bCore2Main = HasWord(szMap, "core2main") || HasWord(szMap, "coremove");
@@ -1677,7 +1801,13 @@ void debugKitInit() {
     }
     HL2U_LogPrintf("HL2U: dbg: debug kit up: remote console %s (TCP %u), watchdog %s "
                    "(hang %d s, exit %d s), crash handler %s\n",
-                   bRcon ? "on" : "off (norcon)", (unsigned)kPort,
+                   bRcon ? "on" :
+#if defined(HL2U_HW_RELEASE)
+                   "off (release default; add 'rcon' to hl2u_map.txt or run hl2u_rcon 1)",
+#else
+                   "off (norcon)",
+#endif
+                   (unsigned)kPort,
                    bWatchdog ? "on" : "off", g_nHangMs / 1000, g_nExitMs / 1000,
                    bCrash ? "on" : "off (nocrashhandler)");
     HL2U_LogPrintf("HL2U: dbg: anchor HL2U_LogPrintf=0x%08x\n",
@@ -1858,13 +1988,13 @@ extern "C" void HL2U_Crumb(unsigned int nId, unsigned int nArg) {
 #include <coreinit/spinlock.h>
 
 extern "C" {
-struct HL2UIrqSlot_t {
+struct alignas(32) HL2UIrqSlot_t {
     volatile uint32_t m_nDepth;     // nesting of the wrapped calls on this core
     void* volatile    m_pLock;      // last spinlock acquired (NULL: OSDisableInterrupts)
     OSThread* volatile m_pThread;
     volatile uint32_t m_nCaller;
     volatile uint32_t m_nTime;
-    volatile uint32_t m_nAcquired;  // 0 while spinning in Acquire, 1 once held
+    volatile uint32_t m_nAcquired;  // 0=spinning, 1=held, 2=releasing, 3=released
 };
 HL2UIrqSlot_t g_HL2UIrq[3];
 
@@ -1899,7 +2029,12 @@ BOOL __wrap_OSUninterruptibleSpinLock_Release(OSSpinLock* p) {
     if (s.m_nDepth) {
         --s.m_nDepth;
     }
-    return __real_OSUninterruptibleSpinLock_Release(p);
+    s.m_nAcquired = 2;
+    const BOOL r = __real_OSUninterruptibleSpinLock_Release(p);
+    if (s.m_nAcquired == 2u) {
+        s.m_nAcquired = 3u;
+    }
+    return r;
 }
 
 BOOL __wrap_OSDisableInterrupts(void) {

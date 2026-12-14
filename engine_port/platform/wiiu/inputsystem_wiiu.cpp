@@ -30,10 +30,14 @@
 #include "tier1/convar.h"
 #include "tier1/strtools.h"     // V_strncpy, V_stricmp (cmdscript @waitload)
 #include "cdll_int.h"
+#include "materialsystem/imaterialsystem.h"
 // Valve's button and axis names (nilusr/inputsystem/key_translation.cpp,
 // compiled into this library): "JOY1", "A_BUTTON", "Z AXIS POS", "X AXIS".
 #include "../../nilusr/inputsystem/key_translation.h"
 
+#include <coreinit/atomic.h>
+#include <nsyskbd/nsyskbd.h>
+#include <nsyshid/hid.h>
 #include <vpad/input.h>
 #include <padscore/kpad.h>
 #include <padscore/wpad.h>
@@ -43,6 +47,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+bool HL2U_IsMouseAttached();
 
 
 // What one poll found across every device. Defined below, next to the readers
@@ -60,52 +66,32 @@ public:
     virtual int  GetPollTick() const override { return m_nPollCount; }
     virtual int  GetEventCount() const override { return m_nEventCount; }
     virtual const InputEvent_t *GetEventData() const override { return m_Events; }
-    virtual void SetCursorPosition(int x, int y) override { m_nCursorX = x; m_nCursorY = y; }
+    virtual void SetCursorPosition(int x, int y) override
+    {
+        m_nCursorX = x;
+        m_nCursorY = y;
+        m_nAnalogValue[MOUSE_X] = x;
+        m_nAnalogValue[MOUSE_Y] = y;
+        m_nAnalogDelta[MOUSE_X] = 0;
+        m_nAnalogDelta[MOUSE_Y] = 0;
+    }
 
     //--- IAppSystem -------------------------------------------------------
     virtual bool Connect(CreateInterfaceFn factory) override { return true; }
     virtual void Disconnect() override {}
     virtual void *QueryInterface(const char *pInterfaceName) override { return NULL; }
-    virtual InitReturnVal_t Init() override
-    {
-        // The name tables, as Valve's CInputSystem::Init does.
-        ButtonCode_InitKeyTranslationTable();
-
-        // VPAD has to be initialised before VPADRead will answer. Cemu is
-        // forgiving about this and returns samples regardless; real hardware
-        // is not, and reports VPAD_READ_UNINITIALIZED forever - which reads
-        // downstream as "the pad is connected but nothing is pressed", the
-        // one failure this file's logging exists to tell apart. Calling it
-        // twice is harmless, so there is no guard.
-        VPADInit();
-
-        // KPAD is a separate stack for a separate set of devices: the Wii U
-        // Pro Controller, the Classic Controller and Wii Remotes. VPAD reads
-        // the GamePad and nothing else, so without this the port is blind to
-        // every controller that is not the tablet - which is the single
-        // reason a mapped Pro Controller did nothing while the scripted menu
-        // test passed.
-        //
-        // WPADEnableURCC is what lets a Pro Controller appear through KPAD at
-        // all; a title that does not call it sees the pad connect and then
-        // report nothing.
-        KPADInit();
-        WPADEnableURCC( TRUE );
-
-        m_bInitialised = true;
-        return INIT_OK;
-    }
-    virtual void Shutdown() override {}
+    virtual InitReturnVal_t Init() override;
+    virtual void Shutdown() override;
 
 private:
-    // Queue one event per button transition plus the axes. A frame cannot
-    // produce more transitions than there are buttons, so this cannot overflow
-    // from real input - the cap is here so a malformed read cannot run past
-    // the array either.
-    enum { MAX_EVENTS = 64 };
+    // Queue one event per button transition plus the axes, USB keyboard keys,
+    // and mouse movement/wheel ticks.
+    enum { MAX_EVENTS = 256 };
 
     void ReadGamePad( PollState_t &state );
     void ReadKPad( PollState_t &state );
+    void ReadUsbKeyboard();
+    void ReadUsbMouse();
 
     void QueueButton( ButtonCode_t code, bool bDown );
     void QueueAnalog( AnalogCode_t code, int nValue );
@@ -118,8 +104,11 @@ private:
     // messages" whenever the gap is anything else, and a spurious version of
     // that warning is worse than none, because the real one matters.
     int m_nPollCount = 0;
-    int m_nCursorX = 0;
-    int m_nCursorY = 0;
+    int m_nCursorX = 640;
+    int m_nCursorY = 360;
+    int m_nRawMouseX = 0;
+    int m_nRawMouseY = 0;
+    int m_nMouseWheelTotal = 0;
 
     InputEvent_t m_Events[MAX_EVENTS] = {};
     int          m_nEventCount = 0;
@@ -136,6 +125,7 @@ private:
 
     bool m_bJoystickEnabled = true;
     bool m_bInitialised = false;
+    bool m_bUsbInit = false;
 
     // Poll census. The no-sample count is the one that matters: it is how
     // often VPADRead is asked for a state the pad has not produced yet, and
@@ -227,6 +217,10 @@ public:
         memset( m_nAnalogDelta, 0, sizeof( m_nAnalogDelta ) );
         memset( &m_LastGamePad, 0, sizeof( m_LastGamePad ) );
         memset( m_LastKPad, 0, sizeof( m_LastKPad ) );
+        m_nAnalogValue[MOUSE_X] = m_nCursorX;
+        m_nAnalogValue[MOUSE_Y] = m_nCursorY;
+        m_nRawMouseX = 0;
+        m_nRawMouseY = 0;
         m_nEventCount = 0;
     }
     virtual void SetPrimaryUserId(int userId) override { }
@@ -250,7 +244,14 @@ public:
     virtual ButtonCode_t ScanCodeToButtonCode(int lParam) const override { return ButtonCode_t(); }
     virtual void * GetHapticsInterfaceAddress() const override { return NULL; }
     virtual void SetNovintPure(bool bPure) override { }
-    virtual bool GetRawMouseAccumulators(int& accumX, int& accumY) override { return false; }
+    virtual bool GetRawMouseAccumulators(int& accumX, int& accumY) override
+    {
+        accumX = m_nRawMouseX;
+        accumY = m_nRawMouseY;
+        m_nRawMouseX = 0;
+        m_nRawMouseY = 0;
+        return HL2U_IsMouseAttached() || accumX != 0 || accumY != 0;
+    }
     virtual bool GetTouchAccumulators(int fingerId, float &dx, float &dy) override { return false; }
     virtual void SetConsoleTextMode(bool bConsoleTextMode) override { }
     virtual ISteamController* SteamControllerInterface() override { return NULL; }
@@ -1099,6 +1100,698 @@ bool HL2U_LoadCmdScript( const char *pszName )
 }
 
 //-----------------------------------------------------------------------------
+// USB Keyboard (nsyskbd) and USB Mouse (nsyshid).
+//
+// Callbacks run on CafeOS USB/IOSU threads: they MUST stay lock-free (no
+// OSFastMutex across cores, never call Msg()/Warning(), and never call
+// synchronous HID functions inside attach). Everything is drained onto the main
+// thread once per frame in PollInputState() using atomic ops.
+//-----------------------------------------------------------------------------
+namespace
+{
+    // VGUI surface input event IDs beyond IE_FirstVguiEvent (see vguimatsurface/Input.cpp:43-50).
+    enum
+    {
+        WIIU_IE_VGUI_KEYTYPED     = IE_FirstVguiEvent + 3,
+        WIIU_IE_VGUI_KEYCODETYPED = IE_FirstVguiEvent + 4,
+    };
+
+    // --- Keyboard ring buffer (single-producer callback, single-consumer main) ---
+    enum { KBD_RING_SIZE = 128 };
+    struct UsbKeyEvent_t
+    {
+        uint8_t  hidCode;
+        uint8_t  pressed;
+        uint16_t utf16;
+    };
+
+    UsbKeyEvent_t     s_KeyRing[KBD_RING_SIZE] = {};
+    volatile uint32_t s_nKeyHead = 0;
+    volatile uint32_t s_nKeyTail = 0;
+    volatile int32_t  s_nKbdAttachedCount = 0;
+    volatile uint32_t s_bKbdLogAttach = 0;
+    volatile uint8_t  s_nKbdAttachChan = 0;
+    volatile uint32_t s_bKbdLogDetach = 0;
+    volatile uint8_t  s_nKbdDetachChan = 0;
+    volatile uint32_t s_bKbdDetachedClearKeys = 0;
+    bool              s_bKbdClientActive = false;
+
+    void OnKbdAttach( KBDAttachEvent *ev )
+    {
+        if ( !ev )
+            return;
+        __atomic_add_fetch( &s_nKbdAttachedCount, 1, __ATOMIC_RELEASE );
+        s_nKbdAttachChan = ev->channel;
+        __atomic_store_n( &s_bKbdLogAttach, 1u, __ATOMIC_RELEASE );
+    }
+
+    void OnKbdDetach( KBDAttachEvent *ev )
+    {
+        if ( !ev )
+            return;
+        int32_t count = __atomic_sub_fetch( &s_nKbdAttachedCount, 1, __ATOMIC_ACQ_REL );
+        if ( count < 0 )
+        {
+            __atomic_store_n( &s_nKbdAttachedCount, 0, __ATOMIC_RELEASE );
+            count = 0;
+        }
+        s_nKbdDetachChan = ev->channel;
+        __atomic_store_n( &s_bKbdLogDetach, 1u, __ATOMIC_RELEASE );
+        if ( count == 0 )
+            __atomic_store_n( &s_bKbdDetachedClearKeys, 1u, __ATOMIC_RELEASE );
+    }
+
+    void OnKbdKey( KBDKeyEvent *ev )
+    {
+        if ( !ev )
+            return;
+        const uint32_t head = __atomic_load_n( &s_nKeyHead, __ATOMIC_RELAXED );
+        const uint32_t tail = __atomic_load_n( &s_nKeyTail, __ATOMIC_ACQUIRE );
+        const uint32_t next = ( head + 1u ) % KBD_RING_SIZE;
+        if ( next != tail )
+        {
+            s_KeyRing[head].hidCode = ev->hidCode;
+            s_KeyRing[head].pressed = ev->isPressedDown ? 1 : 0;
+            s_KeyRing[head].utf16   = ev->asUTF16Character;
+            __atomic_store_n( &s_nKeyHead, next, __ATOMIC_RELEASE );
+        }
+    }
+
+    ButtonCode_t HidCodeToButtonCode( uint8_t hidCode )
+    {
+        if ( hidCode >= 0x04 && hidCode <= 0x1D )
+            return (ButtonCode_t)( KEY_A + ( hidCode - 0x04 ) );
+        if ( hidCode >= 0x1E && hidCode <= 0x26 )
+            return (ButtonCode_t)( KEY_1 + ( hidCode - 0x1E ) );
+        if ( hidCode == 0x27 )
+            return KEY_0;
+        if ( hidCode >= 0x3A && hidCode <= 0x45 )
+            return (ButtonCode_t)( KEY_F1 + ( hidCode - 0x3A ) );
+
+        switch ( hidCode )
+        {
+        case 0x28: return KEY_ENTER;
+        case 0x29: return KEY_ESCAPE;
+        case 0x2A: return KEY_BACKSPACE;
+        case 0x2B: return KEY_TAB;
+        case 0x2C: return KEY_SPACE;
+        case 0x2D: return KEY_MINUS;
+        case 0x2E: return KEY_EQUAL;
+        case 0x2F: return KEY_LBRACKET;
+        case 0x30: return KEY_RBRACKET;
+        case 0x31: return KEY_BACKSLASH;
+        case 0x33: return KEY_SEMICOLON;
+        case 0x34: return KEY_APOSTROPHE;
+        case 0x35: return KEY_BACKQUOTE;
+        case 0x36: return KEY_COMMA;
+        case 0x37: return KEY_PERIOD;
+        case 0x38: return KEY_SLASH;
+        case 0x39: return KEY_CAPSLOCK;
+        case 0x47: return KEY_SCROLLLOCK;
+        case 0x48: return KEY_BREAK;
+        case 0x49: return KEY_INSERT;
+        case 0x4A: return KEY_HOME;
+        case 0x4B: return KEY_PAGEUP;
+        case 0x4C: return KEY_DELETE;
+        case 0x4D: return KEY_END;
+        case 0x4E: return KEY_PAGEDOWN;
+        case 0x4F: return KEY_RIGHT;
+        case 0x50: return KEY_LEFT;
+        case 0x51: return KEY_DOWN;
+        case 0x52: return KEY_UP;
+        case 0x53: return KEY_NUMLOCK;
+        case 0x54: return KEY_PAD_DIVIDE;
+        case 0x55: return KEY_PAD_MULTIPLY;
+        case 0x56: return KEY_PAD_MINUS;
+        case 0x57: return KEY_PAD_PLUS;
+        case 0x58: return KEY_PAD_ENTER;
+        case 0x59: return KEY_PAD_1;
+        case 0x5A: return KEY_PAD_2;
+        case 0x5B: return KEY_PAD_3;
+        case 0x5C: return KEY_PAD_4;
+        case 0x5D: return KEY_PAD_5;
+        case 0x5E: return KEY_PAD_6;
+        case 0x5F: return KEY_PAD_7;
+        case 0x60: return KEY_PAD_8;
+        case 0x61: return KEY_PAD_9;
+        case 0x62: return KEY_PAD_0;
+        case 0x63: return KEY_PAD_DECIMAL;
+        case 0x65: return KEY_APP;
+        case 0xE0: return KEY_LCONTROL;
+        case 0xE1: return KEY_LSHIFT;
+        case 0xE2: return KEY_LALT;
+        case 0xE3: return KEY_LWIN;
+        case 0xE4: return KEY_RCONTROL;
+        case 0xE5: return KEY_RSHIFT;
+        case 0xE6: return KEY_RALT;
+        case 0xE7: return KEY_RWIN;
+        default:   return KEY_NONE;
+        }
+    }
+
+    bool IsPrintableHidKey( uint8_t hidCode )
+    {
+        // Only standard printable USB HID Usage Page 0x07 keys should emit
+        // typed characters. CafeOS nsyskbd populates asUTF16Character with
+        // non-printable / Private Use Area values for Shift, Backspace, etc.
+        if ( hidCode >= 0x04 && hidCode <= 0x27 ) // A-Z, 1-9, 0
+            return true;
+        if ( hidCode == 0x2C )                    // Space
+            return true;
+        if ( hidCode >= 0x2D && hidCode <= 0x38 ) // -=[]\#;'`,./
+            return true;
+        if ( hidCode >= 0x54 && hidCode <= 0x57 ) // Keypad / * - +
+            return true;
+        if ( hidCode >= 0x59 && hidCode <= 0x64 ) // Keypad 1-0, ., Non-US backslash
+            return true;
+        if ( hidCode == 0x67 )                    // Keypad =
+            return true;
+        if ( hidCode >= 0x87 && hidCode <= 0x89 ) // International keys
+            return true;
+        return false;
+    }
+
+    bool IsPrintableUtf16( uint16_t ch )
+    {
+        if ( ch < 0x0020 || ch == 0x007F )        // C0 controls and DEL
+            return false;
+        if ( ch >= 0x0080 && ch <= 0x009F )       // C1 controls
+            return false;
+        if ( ch >= 0xD800 && ch <= 0xF8FF )       // Surrogates & Private Use Area
+            return false;
+        if ( ch >= 0xFDD0 )                       // Non-characters & specials
+            return false;
+        return true;
+    }
+
+    // --- Mouse (nsyshid) ---
+    enum { MAX_USB_MICE = 4 };
+    struct alignas(64) UsbMouseSlot_t
+    {
+        // Own 64-byte cache line at offset 0 for DMA cache coherency in HIDRead.
+        alignas(64) uint8_t readBuf[64];
+        uint32_t handle;
+        uint16_t vid;
+        uint16_t pid;
+        uint16_t readLen;
+        uint8_t  interfaceIndex;
+        uint8_t  subClass;
+        uint8_t  protocol;
+        volatile uint32_t buttons;
+        volatile uint32_t attached;
+        bool     loggedFirstPacket;
+        int32_t  setProtoErr;
+    };
+
+    UsbMouseSlot_t    s_MouseSlots[MAX_USB_MICE] = {};
+    HIDClient         s_HidClient = {};
+    bool              s_bHidClientAdded = false;
+    bool              s_bHidSetupOk = false;
+
+    volatile int32_t  s_nMouseAccumDX = 0;
+    volatile int32_t  s_nMouseAccumDY = 0;
+    volatile int32_t  s_nMouseAccumWheel = 0;
+    volatile uint32_t s_nMouseButtonMask = 0;
+    volatile int32_t  s_nMouseAttachedCount = 0;
+
+    // Deferred main-thread logs for mouse events.
+    volatile uint32_t s_bMouseLogAttach = 0;
+    uint16_t          s_nMouseLogVid = 0;
+    uint16_t          s_nMouseLogPid = 0;
+    uint8_t           s_nMouseLogSubClass = 0;
+    uint8_t           s_nMouseLogProtocol = 0;
+    uint16_t          s_nMouseLogMaxRx = 0;
+    volatile uint32_t s_bMouseLogDetach = 0;
+    uint16_t          s_nMouseLogDetachVid = 0;
+    uint16_t          s_nMouseLogDetachPid = 0;
+    volatile uint32_t s_bMouseLogSetProto = 0;
+    int32_t           s_nMouseLogSetProtoErr = 0;
+    volatile uint32_t s_bMouseLogPacket = 0;
+    uint8_t           s_nMouseLogPktBytes[8] = {};
+    uint32_t          s_nMouseLogPktLen = 0;
+
+    uint32_t RecomputeMouseButtonMask()
+    {
+        uint32_t mask = 0;
+        for ( int i = 0; i < MAX_USB_MICE; ++i )
+        {
+            if ( __atomic_load_n( &s_MouseSlots[i].attached, __ATOMIC_ACQUIRE ) )
+                mask |= __atomic_load_n( &s_MouseSlots[i].buttons, __ATOMIC_RELAXED );
+        }
+        return mask;
+    }
+
+    void OnMouseRead( uint32_t handle, int32_t error, uint8_t *buffer,
+                      uint32_t bytesTransferred, void *userContext )
+    {
+        UsbMouseSlot_t *slot = (UsbMouseSlot_t *)userContext;
+        if ( !slot )
+            return;
+
+        if ( !__atomic_load_n( &slot->attached, __ATOMIC_ACQUIRE ) || slot->handle != handle )
+            return;
+
+        if ( error == 0 )
+        {
+            if ( buffer && bytesTransferred >= 3 )
+            {
+                const uint32_t btns = (uint32_t)buffer[0];
+                const int32_t dx = (int32_t)(int8_t)buffer[1];
+                const int32_t dy = (int32_t)(int8_t)buffer[2];
+                const int32_t wheel = ( bytesTransferred >= 4 ) ? (int32_t)(int8_t)buffer[3] : 0;
+
+                __atomic_store_n( &slot->buttons, btns, __ATOMIC_RELAXED );
+                __atomic_store_n( &s_nMouseButtonMask, RecomputeMouseButtonMask(), __ATOMIC_RELEASE );
+                if ( dx )
+                    __atomic_add_fetch( &s_nMouseAccumDX, dx, __ATOMIC_RELAXED );
+                if ( dy )
+                    __atomic_add_fetch( &s_nMouseAccumDY, dy, __ATOMIC_RELAXED );
+                if ( wheel )
+                    __atomic_add_fetch( &s_nMouseAccumWheel, wheel, __ATOMIC_RELAXED );
+
+                if ( !slot->loggedFirstPacket &&
+                     ( btns != 0 || dx != 0 || dy != 0 || wheel != 0 ) )
+                {
+                    slot->loggedFirstPacket = true;
+                    s_nMouseLogPktLen = bytesTransferred < 8 ? bytesTransferred : 8;
+                    memcpy( s_nMouseLogPktBytes, buffer, s_nMouseLogPktLen );
+                    __atomic_store_n( &s_bMouseLogPacket, 1u, __ATOMIC_RELEASE );
+                }
+            }
+            if ( slot->readLen > 0 )
+            {
+                HIDRead( handle, slot->readBuf, slot->readLen, OnMouseRead, slot );
+            }
+        }
+    }
+
+    void OnMouseSetProtocol( uint32_t handle, int32_t error, uint8_t *buffer,
+                             uint32_t bytesTransferred, void *userContext )
+    {
+        (void)buffer;
+        (void)bytesTransferred;
+        UsbMouseSlot_t *slot = (UsbMouseSlot_t *)userContext;
+        if ( !slot )
+            return;
+
+        if ( __atomic_load_n( &slot->attached, __ATOMIC_ACQUIRE ) && slot->handle == handle )
+        {
+            slot->setProtoErr = error;
+            s_nMouseLogSetProtoErr = error;
+            __atomic_store_n( &s_bMouseLogSetProto, 1u, __ATOMIC_RELEASE );
+            if ( slot->readLen > 0 )
+            {
+                HIDRead( handle, slot->readBuf, slot->readLen, OnMouseRead, slot );
+            }
+        }
+    }
+
+    int32_t OnHidAttach( HIDClient *client, HIDDevice *device, HIDAttachEvent attach )
+    {
+        (void)client;
+        if ( !device )
+            return HID_DEVICE_DETACH;
+
+        if ( attach == HID_DEVICE_ATTACH )
+        {
+            // Claim ONLY USB mice (protocol == 2, subClass <= 1); return 0 for
+            // keyboards and all other interfaces so nsyskbd keeps keyboards.
+            if ( device->protocol != 2 || device->subClass > 1 )
+                return HID_DEVICE_DETACH;
+
+            UsbMouseSlot_t *slot = NULL;
+            uint32_t handle = device->handle;
+            uint8_t ifaceIdx = device->interfaceIndex;
+            uint8_t subClass = device->subClass;
+            uint16_t readLen = device->maxPacketSizeRx;
+            if ( readLen < 4 )
+                readLen = 4;
+            if ( readLen > 64 )
+                readLen = 64;
+
+            for ( int i = 0; i < MAX_USB_MICE; ++i )
+            {
+                if ( !__atomic_load_n( &s_MouseSlots[i].attached, __ATOMIC_ACQUIRE ) )
+                {
+                    slot = &s_MouseSlots[i];
+                    memset( slot, 0, sizeof( *slot ) );
+                    slot->handle         = handle;
+                    slot->vid            = device->vid;
+                    slot->pid            = device->pid;
+                    slot->interfaceIndex = ifaceIdx;
+                    slot->subClass       = subClass;
+                    slot->protocol       = device->protocol;
+                    slot->readLen        = readLen;
+                    __atomic_store_n( &slot->attached, 1u, __ATOMIC_RELEASE );
+                    __atomic_add_fetch( &s_nMouseAttachedCount, 1, __ATOMIC_RELEASE );
+                    s_nMouseLogVid       = device->vid;
+                    s_nMouseLogPid       = device->pid;
+                    s_nMouseLogSubClass  = device->subClass;
+                    s_nMouseLogProtocol  = device->protocol;
+                    s_nMouseLogMaxRx     = device->maxPacketSizeRx;
+                    __atomic_store_n( &s_bMouseLogAttach, 1u, __ATOMIC_RELEASE );
+                    break;
+                }
+            }
+
+            if ( !slot )
+                return HID_DEVICE_DETACH;
+
+            // Issue async HID requests; never block in attach.
+            if ( subClass == 1 )
+            {
+                HIDSetProtocol( handle, ifaceIdx, 0 /* Boot Protocol */, OnMouseSetProtocol, slot );
+            }
+            else
+            {
+                HIDRead( handle, slot->readBuf, readLen, OnMouseRead, slot );
+            }
+            return HID_DEVICE_ATTACH;
+        }
+        else
+        {
+            for ( int i = 0; i < MAX_USB_MICE; ++i )
+            {
+                if ( __atomic_load_n( &s_MouseSlots[i].attached, __ATOMIC_ACQUIRE ) &&
+                     s_MouseSlots[i].handle == device->handle )
+                {
+                    s_nMouseLogDetachVid = s_MouseSlots[i].vid;
+                    s_nMouseLogDetachPid = s_MouseSlots[i].pid;
+                    __atomic_store_n( &s_bMouseLogDetach, 1u, __ATOMIC_RELEASE );
+                    __atomic_store_n( &s_MouseSlots[i].attached, 0u, __ATOMIC_RELEASE );
+                    s_MouseSlots[i].handle = 0;
+                    __atomic_store_n( &s_MouseSlots[i].buttons, 0u, __ATOMIC_RELAXED );
+                    if ( __atomic_sub_fetch( &s_nMouseAttachedCount, 1, __ATOMIC_ACQ_REL ) < 0 )
+                        __atomic_store_n( &s_nMouseAttachedCount, 0, __ATOMIC_RELEASE );
+                }
+            }
+            __atomic_store_n( &s_nMouseButtonMask, RecomputeMouseButtonMask(), __ATOMIC_RELEASE );
+            return HID_DEVICE_DETACH;
+        }
+    }
+}
+
+bool HL2U_IsMouseAttached()
+{
+    return __atomic_load_n( &s_nMouseAttachedCount, __ATOMIC_ACQUIRE ) > 0;
+}
+
+InitReturnVal_t CInputSystemWiiU::Init()
+{
+    // The name tables, as Valve's CInputSystem::Init does.
+    ButtonCode_InitKeyTranslationTable();
+
+    m_nCursorX = 640;
+    m_nCursorY = 360;
+    m_nAnalogValue[MOUSE_X] = 640;
+    m_nAnalogValue[MOUSE_Y] = 360;
+
+    // VPAD has to be initialised before VPADRead will answer. Cemu is
+    // forgiving about this and returns samples regardless; real hardware
+    // is not, and reports VPAD_READ_UNINITIALIZED forever - which reads
+    // downstream as "the pad is connected but nothing is pressed", the
+    // one failure this file's logging exists to tell apart. Calling it
+    // twice is harmless, so there is no guard.
+    VPADInit();
+
+    // KPAD is a separate stack for a separate set of devices: the Wii U
+    // Pro Controller, the Classic Controller and Wii Remotes. VPAD reads
+    // the GamePad and nothing else, so without this the port is blind to
+    // every controller that is not the tablet - which is the single
+    // reason a mapped Pro Controller did nothing while the scripted menu
+    // test passed.
+    //
+    // WPADEnableURCC is what lets a Pro Controller appear through KPAD at
+    // all; a title that does not call it sees the pad connect and then
+    // report nothing.
+    KPADInit();
+    WPADEnableURCC( TRUE );
+
+    const KDBError kbdErr = KBDSetup( OnKbdAttach, OnKbdDetach, OnKbdKey );
+    if ( kbdErr == KDB_ERROR_NONE )
+        s_bKbdClientActive = true;
+
+    const int32_t hidSetupErr = HIDSetup();
+    s_bHidSetupOk = ( hidSetupErr >= 0 );
+
+    int32_t hidAddErr = -1;
+    if ( s_bHidSetupOk )
+    {
+        memset( &s_HidClient, 0, sizeof( s_HidClient ) );
+        hidAddErr = HIDAddClient( &s_HidClient, OnHidAttach );
+        s_bHidClientAdded = ( hidAddErr >= 0 );
+    }
+
+    Msg( "HL2U: usb: KBDSetup=%d HIDSetup=%d HIDAddClient=%d\n",
+         (int)kbdErr, (int)hidSetupErr, (int)hidAddErr );
+
+    m_bUsbInit = true;
+    m_bInitialised = true;
+    return INIT_OK;
+}
+
+void CInputSystemWiiU::Shutdown()
+{
+    if ( !m_bUsbInit )
+        return;
+
+    if ( s_bHidClientAdded )
+    {
+        HIDDelClient( &s_HidClient );
+        s_bHidClientAdded = false;
+    }
+    if ( s_bHidSetupOk )
+    {
+        HIDTeardown();
+        s_bHidSetupOk = false;
+    }
+    if ( s_bKbdClientActive )
+    {
+        KBDTeardown();
+        s_bKbdClientActive = false;
+    }
+
+    for ( int i = 0; i < MAX_USB_MICE; ++i )
+    {
+        __atomic_store_n( &s_MouseSlots[i].attached, 0u, __ATOMIC_RELEASE );
+        s_MouseSlots[i].handle = 0;
+        __atomic_store_n( &s_MouseSlots[i].buttons, 0u, __ATOMIC_RELAXED );
+    }
+    __atomic_store_n( &s_nMouseAttachedCount, 0, __ATOMIC_RELEASE );
+    __atomic_store_n( &s_nMouseButtonMask, 0u, __ATOMIC_RELEASE );
+
+    m_bUsbInit = false;
+}
+
+void CInputSystemWiiU::ReadUsbKeyboard()
+{
+    if ( !m_bUsbInit )
+        return;
+
+    const bool bLogAttach = ( __atomic_exchange_n( &s_bKbdLogAttach, 0u, __ATOMIC_ACQ_REL ) != 0 );
+    const bool bLogDetach = ( __atomic_exchange_n( &s_bKbdLogDetach, 0u, __ATOMIC_ACQ_REL ) != 0 );
+    const bool bClearKeys = ( __atomic_exchange_n( &s_bKbdDetachedClearKeys, 0u, __ATOMIC_ACQ_REL ) != 0 );
+    const uint8_t attachChan = s_nKbdAttachChan;
+    const uint8_t detachChan = s_nKbdDetachChan;
+
+    UsbKeyEvent_t events[KBD_RING_SIZE];
+    int count = 0;
+    uint32_t tail = __atomic_load_n( &s_nKeyTail, __ATOMIC_RELAXED );
+    const uint32_t head = __atomic_load_n( &s_nKeyHead, __ATOMIC_ACQUIRE );
+    while ( tail != head && count < KBD_RING_SIZE )
+    {
+        events[count++] = s_KeyRing[tail];
+        tail = ( tail + 1u ) % KBD_RING_SIZE;
+    }
+    if ( count > 0 )
+    {
+        __atomic_store_n( &s_nKeyTail, tail, __ATOMIC_RELEASE );
+    }
+
+    if ( bLogAttach )
+        Msg( "HL2U: usb: keyboard attached (channel %u)\n", (unsigned)attachChan );
+    if ( bLogDetach )
+        Msg( "HL2U: usb: keyboard detached (channel %u)\n", (unsigned)detachChan );
+
+    if ( bClearKeys )
+    {
+        for ( int c = KEY_FIRST + 1; c <= KEY_LAST; ++c )
+        {
+            if ( m_bButtonDown[c] )
+                QueueButton( (ButtonCode_t)c, false );
+        }
+    }
+
+    for ( int i = 0; i < count; ++i )
+    {
+        const UsbKeyEvent_t &ev = events[i];
+        const ButtonCode_t code = HidCodeToButtonCode( ev.hidCode );
+
+        if ( code != KEY_NONE )
+        {
+            if ( ev.pressed && m_bButtonDown[code] )
+            {
+                // Held key repeat: do NOT emit a duplicate IE_ButtonPressed
+                // (Key_Event asserts s_pKeyInfo[code].m_bKeyDown != bDown).
+                if ( m_nEventCount < MAX_EVENTS )
+                {
+                    InputEvent_t &e = m_Events[m_nEventCount++];
+                    e.m_nType  = WIIU_IE_VGUI_KEYCODETYPED;
+                    e.m_nTick  = m_nPollCount;
+                    e.m_nData  = code;
+                    e.m_nData2 = 0;
+                    e.m_nData3 = 0;
+                }
+            }
+            else
+            {
+                QueueButton( code, ev.pressed != 0 );
+            }
+        }
+
+        const bool bCtrlOrAltDown =
+            m_bButtonDown[KEY_LCONTROL] || m_bButtonDown[KEY_RCONTROL] ||
+            m_bButtonDown[KEY_LALT]     || m_bButtonDown[KEY_RALT];
+
+        if ( ev.pressed && !bCtrlOrAltDown &&
+             IsPrintableHidKey( ev.hidCode ) && IsPrintableUtf16( ev.utf16 ) )
+        {
+            // Do not type a stray '`'/tilde into the console when pressing KEY_BACKQUOTE.
+            if ( code == KEY_BACKQUOTE && ( ev.utf16 == '`' || ev.utf16 == '~' ) )
+                continue;
+
+            if ( m_nEventCount < MAX_EVENTS )
+            {
+                InputEvent_t &e = m_Events[m_nEventCount++];
+                e.m_nType  = WIIU_IE_VGUI_KEYTYPED;
+                e.m_nTick  = m_nPollCount;
+                e.m_nData  = (int)ev.utf16;
+                e.m_nData2 = 0;
+                e.m_nData3 = 0;
+            }
+        }
+    }
+}
+
+void CInputSystemWiiU::ReadUsbMouse()
+{
+    if ( !m_bUsbInit )
+        return;
+
+    const int dx = (int)__atomic_exchange_n( &s_nMouseAccumDX, 0, __ATOMIC_ACQ_REL );
+    const int dy = (int)__atomic_exchange_n( &s_nMouseAccumDY, 0, __ATOMIC_ACQ_REL );
+    const int wheel = (int)__atomic_exchange_n( &s_nMouseAccumWheel, 0, __ATOMIC_ACQ_REL );
+    const uint8_t buttonMask = (uint8_t)__atomic_load_n( &s_nMouseButtonMask, __ATOMIC_ACQUIRE );
+
+    const bool bLogAttach = ( __atomic_exchange_n( &s_bMouseLogAttach, 0u, __ATOMIC_ACQ_REL ) != 0 );
+    const bool bLogDetach = ( __atomic_exchange_n( &s_bMouseLogDetach, 0u, __ATOMIC_ACQ_REL ) != 0 );
+    const bool bLogSetProto = ( __atomic_exchange_n( &s_bMouseLogSetProto, 0u, __ATOMIC_ACQ_REL ) != 0 );
+    const bool bLogPkt = ( __atomic_exchange_n( &s_bMouseLogPacket, 0u, __ATOMIC_ACQ_REL ) != 0 );
+
+    const uint16_t logVid = s_nMouseLogVid;
+    const uint16_t logPid = s_nMouseLogPid;
+    const uint8_t logSubClass = s_nMouseLogSubClass;
+    const uint8_t logProtocol = s_nMouseLogProtocol;
+    const uint16_t logMaxRx = s_nMouseLogMaxRx;
+    const uint16_t detachVid = s_nMouseLogDetachVid;
+    const uint16_t detachPid = s_nMouseLogDetachPid;
+    const int32_t setProtoErr = s_nMouseLogSetProtoErr;
+    uint8_t pktBytes[8] = {};
+    uint32_t pktLen = 0;
+    if ( bLogPkt )
+    {
+        pktLen = s_nMouseLogPktLen;
+        if ( pktLen > 8 )
+            pktLen = 8;
+        memcpy( pktBytes, s_nMouseLogPktBytes, pktLen );
+    }
+
+    if ( bLogAttach )
+    {
+        Msg( "HL2U: usb: mouse attached VID=%04X PID=%04X subClass=%u protocol=%u maxRx=%u\n",
+             logVid, logPid, (unsigned)logSubClass, (unsigned)logProtocol, (unsigned)logMaxRx );
+    }
+    if ( bLogSetProto )
+        Msg( "HL2U: usb: mouse HIDSetProtocol(boot) -> %d\n", (int)setProtoErr );
+    if ( bLogDetach )
+        Msg( "HL2U: usb: mouse detached VID=%04X PID=%04X\n", detachVid, detachPid );
+    if ( bLogPkt )
+    {
+        Msg( "HL2U: usb: mouse first report (%uB): %02X %02X %02X %02X\n",
+             (unsigned)pktLen,
+             pktLen > 0 ? pktBytes[0] : 0,
+             pktLen > 1 ? pktBytes[1] : 0,
+             pktLen > 2 ? pktBytes[2] : 0,
+             pktLen > 3 ? pktBytes[3] : 0 );
+    }
+
+    m_nRawMouseX += dx;
+    m_nRawMouseY += dy;
+
+    if ( dx != 0 || dy != 0 )
+    {
+        int sw = 1280, sh = 720;
+        if ( g_pMaterialSystem )
+        {
+            int bw = 0, bh = 0;
+            g_pMaterialSystem->GetBackBufferDimensions( bw, bh );
+            if ( bw > 0 && bh > 0 )
+            {
+                sw = bw;
+                sh = bh;
+            }
+        }
+
+        int newX = m_nCursorX + dx;
+        int newY = m_nCursorY + dy;
+        if ( newX < 0 ) newX = 0;
+        if ( newX >= sw ) newX = sw - 1;
+        if ( newY < 0 ) newY = 0;
+        if ( newY >= sh ) newY = sh - 1;
+
+        m_nAnalogDelta[MOUSE_X] = newX - m_nAnalogValue[MOUSE_X];
+        m_nAnalogDelta[MOUSE_Y] = newY - m_nAnalogValue[MOUSE_Y];
+        m_nAnalogValue[MOUSE_X] = newX;
+        m_nAnalogValue[MOUSE_Y] = newY;
+        m_nCursorX = newX;
+        m_nCursorY = newY;
+
+        // Input.cpp reads MOUSE_XY as InternalCursorMoved(m_nData2, m_nData3).
+        if ( m_nEventCount < MAX_EVENTS )
+        {
+            InputEvent_t &e = m_Events[m_nEventCount++];
+            e.m_nType  = IE_AnalogValueChanged;
+            e.m_nTick  = m_nPollCount;
+            e.m_nData  = MOUSE_XY;
+            e.m_nData2 = newX;
+            e.m_nData3 = newY;
+        }
+    }
+
+    QueueButton( MOUSE_LEFT,   ( buttonMask & 0x01 ) != 0 );
+    QueueButton( MOUSE_RIGHT,  ( buttonMask & 0x02 ) != 0 );
+    QueueButton( MOUSE_MIDDLE, ( buttonMask & 0x04 ) != 0 );
+    QueueButton( MOUSE_4,      ( buttonMask & 0x08 ) != 0 );
+    QueueButton( MOUSE_5,      ( buttonMask & 0x10 ) != 0 );
+
+    if ( wheel != 0 )
+    {
+        m_nMouseWheelTotal += wheel;
+        QueueAnalog( MOUSE_WHEEL, m_nMouseWheelTotal );
+
+        const ButtonCode_t wc = ( wheel > 0 ) ? MOUSE_WHEEL_UP : MOUSE_WHEEL_DOWN;
+        int pulses = ( wheel > 0 ) ? wheel : -wheel;
+        if ( pulses > 4 )
+            pulses = 4;
+        for ( int p = 0; p < pulses; ++p )
+        {
+            QueueButton( wc, true );
+            QueueButton( wc, false );
+        }
+    }
+}
+
+//-----------------------------------------------------------------------------
 // Read every controller and turn the result into Source input.
 //-----------------------------------------------------------------------------
 void CInputSystemWiiU::PollInputState()
@@ -1115,6 +1808,9 @@ void CInputSystemWiiU::PollInputState()
         ReadGamePad( state );
         ReadKPad( state );
     }
+
+    ReadUsbKeyboard();
+    ReadUsbMouse();
 
     // "padscript": a scripted state stands in for the pads' (see above).
     ApplyPadScript( state );

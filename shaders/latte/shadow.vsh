@@ -66,7 +66,10 @@
        y: DOT4 R5.y, R2.y, C49.y
        z: DOT4 ____, R2.z, C49.z
        w: DOT4 ____, R2.w, C49.w
-    6  z: MOV R5.z, 0.0f
+    6  x: ADD R6.x, C16.x, -R4.w
+    7  x: MUL R6.x, R6.x, C16.y
+    8  x: MAX R6.x, R6.x, 0.0f
+    9  z: MIN R5.z, R6.x, 1.0f
        w: MOV R5.w, 1.0f
 02 EXP_DONE: POS0, R4.xyzw
 03 EXP: PARAM0, R5.xyzw

@@ -301,15 +301,14 @@ bool CHL2UEngineGroup::PreInit()
     // Host_AllowQueuedMaterialSystem.
     materials->AllowThreading( false, -1 );
 
-    const char *pszMount = WHBGetSdCardMountPath();
-    V_snprintf( m_szModDir, sizeof( m_szModDir ), "%s/wiiu/hl2u",
-                pszMount ? pszMount : "/vol/external01" );
-    // FileSystem_GetBaseDir (static in filesystem_init.cpp): the executable
-    // directory, with the "bin" it appends stripped again.
-    if ( FileSystem_GetExecutableDir( m_szBaseDir, sizeof( m_szBaseDir ) ) )
-        V_StripFilename( m_szBaseDir );
-    else
-        V_strncpy( m_szBaseDir, m_szModDir, sizeof( m_szBaseDir ) );
+    if ( !HL2U_ResolveGameLayout( m_szBaseDir, sizeof( m_szBaseDir ),
+                                  m_szModDir, sizeof( m_szModDir ) ) )
+    {
+        const char *pszMount = WHBGetSdCardMountPath();
+        V_snprintf( m_szBaseDir, sizeof( m_szBaseDir ), "%s/wiiu/hl2u",
+                    pszMount ? pszMount : "/vol/external01" );
+        V_strncpy( m_szModDir, m_szBaseDir, sizeof( m_szModDir ) );
+    }
 
     StartupInfo_t info;
     info.m_pInstance = NULL;

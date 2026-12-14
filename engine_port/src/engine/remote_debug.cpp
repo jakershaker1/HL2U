@@ -50,9 +50,15 @@ namespace
     void OnWatchdogChanged( IConVar *pVar, const char *, float );
 }
 
+#if defined( HL2U_HW_RELEASE )
+static ConVar hl2u_rcon( "hl2u_rcon", "0", 0,
+    "Remote console on TCP 4406 (private LAN peers only): 1 on, 0 off. tools/hw_cmd.py.",
+    true, 0, true, 1, OnRconChanged );
+#else
 static ConVar hl2u_rcon( "hl2u_rcon", "1", 0,
     "Remote console on TCP 4406 (private LAN peers only): 1 on, 0 off. tools/hw_cmd.py.",
     true, 0, true, 1, OnRconChanged );
+#endif
 static ConVar hl2u_watchdog( "hl2u_watchdog", "10", 0,
     "Seconds without a main-thread heartbeat before the watchdog logs HL2U: watchdog: HANG "
     "(0 = no reports)", true, 0, true, 600, OnWatchdogChanged );

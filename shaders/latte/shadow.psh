@@ -76,10 +76,23 @@
     14 x: ADD R11.x, R11.x, -R1.w
     15 x: MAX R11.x, R11.x, 0.0f
     16 x: MIN R11.x, R11.x, 1.0f
-    17 x: ADD R13.x, 1.0f, -R11.x
-    18 x: MULADD R12.x, R11.x, C1.x, R13.x
+    17 y: MUL R13.y, R0.z, R0.z
+    18 y: MUL R13.y, R13.y, R13.y
+    19 x: MUL R11.x, R11.x, R13.y
+    20 x: ADD R13.x, 1.0f, -R11.x
+    21 x: MULADD R12.x, R11.x, C1.x, R13.x
        y: MULADD R12.y, R11.x, C1.y, R13.x
        z: MULADD R12.z, R11.x, C1.z, R13.x
        w: MOV R12.w, 1.0f
-03 EXP_DONE: PIX0, R12.xyzw
+03 ALU:
+    22 t: LOG_CLAMPED R14.x, R12.x
+    23 x: MUL R14.x, R14.x, (0x3EE8BA2F, 0.45454545454545453f)
+    24 t: EXP_IEEE R12.x, R14.x
+    25 t: LOG_CLAMPED R14.y, R12.y
+    26 y: MUL R14.y, R14.y, (0x3EE8BA2F, 0.45454545454545453f)
+    27 t: EXP_IEEE R12.y, R14.y
+    28 t: LOG_CLAMPED R14.z, R12.z
+    29 z: MUL R14.z, R14.z, (0x3EE8BA2F, 0.45454545454545453f)
+    30 t: EXP_IEEE R12.z, R14.z
+04 EXP_DONE: PIX0, R12.xyzw
 END_OF_PROGRAM

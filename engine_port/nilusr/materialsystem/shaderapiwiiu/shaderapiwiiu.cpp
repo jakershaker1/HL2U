@@ -1438,10 +1438,13 @@ public:
     // Fast-clip oblique near-plane projection (CShaderAPIDx8::EnableFastClip /
     // SetFastClipPlane / CommitFastClipPlane).
     //
-    // GX2 does not expose hardware user clip plane registers, and uses D3D9's
-    // [0, 1] clip-space Z convention. CMatRenderContext::ApplyCustomClipPlanes
-    // converts both SetHeightClipMode/SetHeightClipZ and PushCustomClipPlane
-    // into EnableFastClip + SetFastClipPlane when MaxUserClipPlanes() is 0.
+    // GX2 does not expose hardware user clip plane registers, and uses
+    // [-w, +w] clip-space Z by default. CommitFastClipPlane remaps the
+    // oblique near plane via z'_GL = 2 * z'_D3D - w so clipping occurs at
+    // z = -w while keeping [0, 1] viewport depth precision.
+    // CMatRenderContext::ApplyCustomClipPlanes converts both
+    // SetHeightClipMode/SetHeightClipZ and PushCustomClipPlane into
+    // EnableFastClip + SetFastClipPlane when MaxUserClipPlanes() is 0.
     //--------------------------------------------------------------------------
     virtual void EnableFastClip(bool bEnable) override
     {
@@ -3447,7 +3450,7 @@ public:
     virtual int MaxTextureAspectRatio() const override { return 8192; }
     virtual int TextureMemorySize() const override { return 512 * 1024 * 1024; }
     virtual int MaxViewports() const override { return 1; }
-    virtual bool UseFastClipping() const override { return false; }
+    virtual bool UseFastClipping() const override { return true; }
     // HL2U (R16-R): a render target may use the back buffer's larger
     // depth-stencil (MATERIAL_RT_DEPTH_SHARED), as on DX9. Answering false -
     // the old GL restriction, which CMaterialSystem applies to every POSIX
@@ -4639,10 +4642,11 @@ private:
             if (flPlane4DLenSq > 1.0e-12f)
             {
                 const float flInvLen4D = 1.0f / sqrtf(flPlane4DLenSq);
-                m_CachedFastClipProjectionMatrix[0][2] = projClipPlane.x * flInvLen4D;
-                m_CachedFastClipProjectionMatrix[1][2] = projClipPlane.y * flInvLen4D;
-                m_CachedFastClipProjectionMatrix[2][2] = projClipPlane.z * flInvLen4D;
-                m_CachedFastClipProjectionMatrix[3][2] = projClipPlane.w * flInvLen4D;
+                // Remap D3D9 [0, w] clip plane to GX2 [-w, +w]: z'_GL = 2 * z'_D3D - w.
+                m_CachedFastClipProjectionMatrix[0][2] = 2.0f * (projClipPlane.x * flInvLen4D);
+                m_CachedFastClipProjectionMatrix[1][2] = 2.0f * (projClipPlane.y * flInvLen4D);
+                m_CachedFastClipProjectionMatrix[2][2] = 2.0f * (projClipPlane.z * flInvLen4D);
+                m_CachedFastClipProjectionMatrix[3][2] = 2.0f * (projClipPlane.w * flInvLen4D) - 1.0f;
             }
         }
 
@@ -4727,6 +4731,7 @@ private:
     {
         const bool bViewOrProjDirty =
             m_bMatrixDirty[MATERIAL_VIEW] || m_bMatrixDirty[MATERIAL_PROJECTION] ||
+            (m_bFastClipEnabled && m_bFastClipPlaneChanged) ||
             m_bForceConstantUpload;
         const bool bModelDirty =
             m_bMatrixDirty[MATERIAL_MODEL] || bViewOrProjDirty;
@@ -4736,10 +4741,14 @@ private:
             return;
         }
 
+        CommitFastClipPlane(bViewOrProjDirty);
+
         if (bViewOrProjDirty)
         {
-            MatrixMultiply(m_Matrices[MATERIAL_VIEW], m_Matrices[MATERIAL_PROJECTION],
-                           m_CachedViewProj);
+            const VMatrix& proj =
+                m_bFastClipEnabled ? m_CachedFastClipProjectionMatrix
+                                   : m_Matrices[MATERIAL_PROJECTION];
+            MatrixMultiply(m_Matrices[MATERIAL_VIEW], proj, m_CachedViewProj);
             MatrixTranspose(m_CachedViewProj, m_CachedViewProjT);
             m_bCachedMVPValid = false;
             SetVertexShaderConstant(VERTEX_SHADER_VIEWPROJ, m_CachedViewProjT.Base(), 4,

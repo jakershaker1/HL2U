@@ -9,8 +9,16 @@
 #define HL2U_APPSYSTEM_GROUP_H
 
 #include "tier1/interface.h"   // CreateInterfaceFn
+#include <stddef.h>
 
 class CAppSystemGroup;
+
+// Resolve base dir (sd:/wiiu/hl2u) and mod dir (sd:/wiiu/hl2u/user for an
+// unmodified Steam drop-in hl2/ + platform/ copy, or sd:/wiiu/hl2u for the
+// flat layout), creating user/ and gameinfo.txt when needed.
+bool HL2U_ResolveGameLayout( char *pszBaseDir, size_t nBaseSize,
+                             char *pszModDir, size_t nModSize,
+                             bool *pbSteamLayout = NULL );
 
 // cvar + filesystem, with the search paths in its PreInit. The port's
 // CSteamApplication.

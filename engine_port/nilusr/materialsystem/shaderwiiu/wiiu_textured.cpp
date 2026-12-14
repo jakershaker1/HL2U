@@ -22,6 +22,7 @@
 //=============================================================================
 
 #include "shaderlib/cshader.h"
+#include "wiiu_shaderutil.h"
 
 // memdbgon must be the last include file in a .cpp file
 #include "tier0/memdbgon.h"
@@ -38,6 +39,10 @@ BEGIN_SHADER( TexturedWiiU,
         if ( !params[ALPHATESTREFERENCE]->IsDefined() )
         {
             params[ALPHATESTREFERENCE]->SetFloatValue( 0.5f );
+        }
+        if ( IS_FLAG_SET( MATERIAL_VAR_MODEL ) )
+        {
+            SET_FLAGS2( MATERIAL_VAR2_SUPPORTS_HW_SKINNING );
         }
     }
 
@@ -207,6 +212,7 @@ BEGIN_SHADER( TexturedWiiU,
             }
             c[3] = params[ALPHA]->GetFloatValue();
             pShaderAPI->SetPixelShaderConstant( 1, c, 1 );
+            pShaderAPI->SetVertexShaderIndex( wiiu_shader::SkinningCombo( pShaderAPI ) );
         }
 
         Draw();

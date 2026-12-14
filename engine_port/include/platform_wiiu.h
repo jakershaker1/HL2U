@@ -54,6 +54,8 @@ extern "C" {
 void HL2U_LogWrite(const char* pszText);
 void HL2U_LogPrintf(const char* pszFormat, ...) __attribute__((format(printf, 1, 2)));
 void HL2U_LogFlush(void);
+void HL2U_WriteFatalCrash(const char* pszKind, const char* pszMsg);
+void HL2U_DebugHeartbeat(void);
 
 // HL2U: the off-main-thread watch (platform_wiiu.cpp; docs/RENDERER.md 17,
 // host_thread_mode). HL2U_NoteOffMainThread: called by main-thread-only engine

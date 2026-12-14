@@ -310,7 +310,7 @@ void HL2U_VProfFrame( bool bOn, bool bDetail );  // platform/wiiu/vprof_lite_wii
 // ParallelProcess with two items: one job for the idle worker instead of both
 // items on the caller (public/vstdlib/jobthread.h, g_bHL2UPPOneJob; docs/
 // HARDWARE_TEST.md 10.3). Read every frame.
-static ConVar hl2u_pp_onejob( "hl2u_pp_onejob", "1", 0,
+static ConVar hl2u_pp_onejob( "hl2u_pp_onejob", "0", 0,
     "1 = a ParallelProcess call with two items queues one job (the second item can run on a "
     "worker); 0 = Valve's rule (two items run serially on the caller)" );
 extern bool g_bHL2UPPOneJob;  // platform/wiiu/vprof_lite_wiiu.cpp
@@ -347,6 +347,13 @@ unsigned int g_nHL2UHtmFrames, g_nHL2UHtmInline;
 static ConVar hl2u_debug_overlay( "hl2u_debug_overlay", "0", 0,
     "On-screen debug overlay on the TV: 0 = off, 1 = compact, 2 = full "
     "(memory, frame time, draws, position, build)", true, 0, true, 2 );
+static ConVar hl2u_memlog( "hl2u_memlog",
+#if defined(HL2U_HW_RELEASE)
+    "0",
+#else
+    "1",
+#endif
+    0, "Log periodic HL2U: memlog memory/physics stats every 10 s (0 = off, 1 = on)", true, 0, true, 1 );
 
 namespace
 {
@@ -460,8 +467,15 @@ namespace
         const uint32_t nAvgUs = (uint32_t)( nSum / nFrames );
         const uint32_t nFpsTenths = nSum ? (uint32_t)( (uint64_t)nFrames * 10000000ull / nSum ) : 0;
 
-        wiiu::MemoryStats m;
-        wiiu::getMemoryStats( m );
+        static wiiu::MemoryStats s_CachedMem;
+        static OSTime s_tLastMemQuery = 0;
+        const OSTime tNow = OSGetSystemTime();
+        if ( !s_tLastMemQuery || OSTicksToMilliseconds( tNow - s_tLastMemQuery ) >= 2000 )
+        {
+            wiiu::getMemoryStats( s_CachedMem );
+            s_tLastMemQuery = tNow;
+        }
+        const wiiu::MemoryStats &m = s_CachedMem;
         char a[16], b[16], c[16], d[16];
 
         g_nLine = 0;
@@ -551,6 +565,9 @@ namespace
 // climbing line after line; the last line before a freeze is the state then.
 static void HL2U_MemLog()
 {
+    if ( !hl2u_memlog.GetBool() )
+        return;
+
     static OSTime s_tLast = 0;
     static uint32_t s_nPrevUsed = 0;
     static uint32_t s_nSeq = 0;

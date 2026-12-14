@@ -354,11 +354,11 @@ namespace gx2
         // surface is wrong either way.
         GX2InitTextureRegs(pTexture);
 
-        WHBLogPrintf("HL2U: texture %ux%u fmt=0x%x pitch=%u imageSize=%u align=%u "
-                     "tile=%u mips=%u",
-                     width, height, format, pTexture->surface.pitch,
-                     pTexture->surface.imageSize, pTexture->surface.alignment,
-                     (uint32_t)pTexture->surface.tileMode, nMipLevels);
+        GX2_TRACE("HL2U: texture %ux%u fmt=0x%x pitch=%u imageSize=%u align=%u "
+                  "tile=%u mips=%u",
+                  width, height, format, pTexture->surface.pitch,
+                  pTexture->surface.imageSize, pTexture->surface.alignment,
+                  (uint32_t)pTexture->surface.tileMode, nMipLevels);
 
         m_DecodedCubeFormat[nSlot] = nDecodedCubeFormat;
         result = Register(nSlot, pTexture, NULL, NULL);

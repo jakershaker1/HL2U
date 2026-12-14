@@ -395,10 +395,16 @@ def pixel_light(i, atten):
         dot4('R11.z', 'R13', 'R13'),
         ['t: RECIPSQRT_IEEE R11.w, R11.z'],
         vec3('MUL', 'R13', 'R13', ('R11', 'w')),
-        # DiffuseTerm: saturate( dot( N, L ) ), times the vertex attenuation
+        # DiffuseTerm: lerp( saturate(N.L), saturate(N.L * 0.5 + 0.5)^2, C4.x ), times vertex attenuation
         dot4('R11.x', 'R10', 'R13'),
-        ['x: MAX R11.x, R11.x, 0.0f'],
-        ['x: MIN R11.x, R11.x, 1.0f'],
+        ['y: MAX R11.y, R11.x, 0.0f',
+         'z: MULADD R11.z, R11.x, (0x3F000000, 0.5f), (0x3F000000, 0.5f)'],
+        ['y: MIN R11.y, R11.y, 1.0f',
+         'z: MAX R11.z, R11.z, 0.0f'],
+        ['z: MIN R11.z, R11.z, 1.0f'],
+        ['z: MUL R11.z, R11.z, R11.z'],
+        ['z: ADD R11.z, R11.z, -R11.y'],
+        ['x: MULADD R11.x, R11.z, C4.x, R11.y'],
         ['x: MUL R11.x, R11.x, R6.%s' % atten],
         ['%s: MULADD R12.%s, %s.%s, R11.x, R12.%s' % (c, c, col[k][0], col[k][1], c)
          for k, c in enumerate('xyz')],

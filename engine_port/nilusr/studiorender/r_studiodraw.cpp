@@ -1973,7 +1973,8 @@ void CStudioRender::R_StudioFlexMeshGroup( studiomeshgroup_t *pGroup )
 // Processes a flexed mesh to be hw skinned
 //-----------------------------------------------------------------------------
 void CStudioRender::R_StudioProcessFlexedMesh( mstudiomesh_t* pmesh, CMeshBuilder& meshBuilder, 
-											   int numVertices, unsigned short* pGroupToMesh )
+											   int numVertices, unsigned short* pGroupToMesh,
+											   const StudioFlexedBoneVertex_t *pFlexedBoneVerts )
 {
 	PROFILE_STUDIO("FlexMeshBuilder");
 
@@ -1988,6 +1989,33 @@ void CStudioRender::R_StudioProcessFlexedMesh( mstudiomesh_t* pmesh, CMeshBuilde
 	}
 	mstudiovertex_t *pVertices = vertData->Vertex( 0 );
 
+	auto writeBoneSkinning = [&meshBuilder, pFlexedBoneVerts]( int j )
+	{
+		if ( pFlexedBoneVerts )
+		{
+			const StudioFlexedBoneVertex_t &bv = pFlexedBoneVerts[j];
+			meshBuilder.BoneWeight( 0, bv.m_flBoneWeights[0] );
+			meshBuilder.BoneWeight( 1, bv.m_flBoneWeights[1] );
+			meshBuilder.BoneWeight( 2, 0.0f );
+			meshBuilder.BoneWeight( 3, 0.0f );
+			meshBuilder.BoneMatrix( 0, bv.m_nBoneIndices[0] );
+			meshBuilder.BoneMatrix( 1, bv.m_nBoneIndices[1] );
+			meshBuilder.BoneMatrix( 2, bv.m_nBoneIndices[2] );
+			meshBuilder.BoneMatrix( 3, bv.m_nBoneIndices[3] );
+		}
+		else
+		{
+			meshBuilder.BoneWeight( 0, 1.0f );
+			meshBuilder.BoneWeight( 1, 0.0f );
+			meshBuilder.BoneWeight( 2, 0.0f );
+			meshBuilder.BoneWeight( 3, 0.0f );
+			meshBuilder.BoneMatrix( 0, 0 );
+			meshBuilder.BoneMatrix( 1, 0 );
+			meshBuilder.BoneMatrix( 2, 0 );
+			meshBuilder.BoneMatrix( 3, 0 );
+		}
+	};
+
 	if (vertData->HasTangentData())
 	{
 		pStudioTangentS = vertData->TangentS( 0 );
@@ -1998,22 +2026,12 @@ void CStudioRender::R_StudioProcessFlexedMesh( mstudiomesh_t* pmesh, CMeshBuilde
 			int n = pGroupToMesh[j];
 			mstudiovertex_t &vert = pVertices[n];
 
-			// FIXME: For now, flexed hw-skinned meshes can only have one bone
-			// The data must exist in the 0th hardware matrix
-
 			// Here, we are doing HW skinning, so we need to simply copy over the flex
 			if ( m_VertexCache.IsVertexFlexed(n) )
 			{
 				CachedPosNormTan_t* pFlexedVertex = m_VertexCache.GetFlexVertex(n);
 				meshBuilder.Position3fv( pFlexedVertex->m_Position.Base() );
-				meshBuilder.BoneWeight( 0, 1.0f );
-				meshBuilder.BoneWeight( 1, 0.0f );
-				meshBuilder.BoneWeight( 2, 0.0f );
-				meshBuilder.BoneWeight( 3, 0.0f );
-				meshBuilder.BoneMatrix( 0, 0 );
-				meshBuilder.BoneMatrix( 1, 0 );
-				meshBuilder.BoneMatrix( 2, 0 );
-				meshBuilder.BoneMatrix( 3, 0 );
+				writeBoneSkinning( j );
 				meshBuilder.Normal3fv( pFlexedVertex->m_Normal.Base() );
 				meshBuilder.TexCoord2fv( 0, vert.m_vecTexCoord.Base() );
 				Assert( pFlexedVertex->m_TangentS.w == -1.0f || pFlexedVertex->m_TangentS.w == 1.0f );
@@ -2022,14 +2040,7 @@ void CStudioRender::R_StudioProcessFlexedMesh( mstudiomesh_t* pmesh, CMeshBuilde
 			else
 			{
 				meshBuilder.Position3fv( vert.m_vecPosition.Base() );
-				meshBuilder.BoneWeight( 0, 1.0f );
-				meshBuilder.BoneWeight( 1, 0.0f );
-				meshBuilder.BoneWeight( 2, 0.0f );
-				meshBuilder.BoneWeight( 3, 0.0f );
-				meshBuilder.BoneMatrix( 0, 0 );
-				meshBuilder.BoneMatrix( 1, 0 );
-				meshBuilder.BoneMatrix( 2, 0 );
-				meshBuilder.BoneMatrix( 3, 0 );
+				writeBoneSkinning( j );
 				meshBuilder.Normal3fv( vert.m_vecNormal.Base() );
 				meshBuilder.TexCoord2fv( 0, vert.m_vecTexCoord.Base() );
 				Assert( pStudioTangentS[n].w == -1.0f || pStudioTangentS[n].w == 1.0f );
@@ -2047,35 +2058,18 @@ void CStudioRender::R_StudioProcessFlexedMesh( mstudiomesh_t* pmesh, CMeshBuilde
 			int n = pGroupToMesh[j];
 			mstudiovertex_t &vert = pVertices[n];
 
-			// FIXME: For now, flexed hw-skinned meshes can only have one bone
-			// The data must exist in the 0th hardware matrix
-
 			// Here, we are doing HW skinning, so we need to simply copy over the flex
 			if ( m_VertexCache.IsVertexFlexed(n) )
 			{
 				CachedPosNormTan_t* pFlexedVertex = m_VertexCache.GetFlexVertex(n);
 				meshBuilder.Position3fv( pFlexedVertex->m_Position.Base() );
-				meshBuilder.BoneWeight( 0, 1.0f );
-				meshBuilder.BoneWeight( 1, 0.0f );
-				meshBuilder.BoneWeight( 2, 0.0f );
-				meshBuilder.BoneWeight( 3, 0.0f );
-				meshBuilder.BoneMatrix( 0, 0 );
-				meshBuilder.BoneMatrix( 1, 0 );
-				meshBuilder.BoneMatrix( 2, 0 );
-				meshBuilder.BoneMatrix( 3, 0 );
+				writeBoneSkinning( j );
 				meshBuilder.Normal3fv( pFlexedVertex->m_Normal.Base() );
 			}
 			else
 			{
 				meshBuilder.Position3fv( vert.m_vecPosition.Base() );
-				meshBuilder.BoneWeight( 0, 1.0f );
-				meshBuilder.BoneWeight( 1, 0.0f );
-				meshBuilder.BoneWeight( 2, 0.0f );
-				meshBuilder.BoneWeight( 3, 0.0f );
-				meshBuilder.BoneMatrix( 0, 0 );
-				meshBuilder.BoneMatrix( 1, 0 );
-				meshBuilder.BoneMatrix( 2, 0 );
-				meshBuilder.BoneMatrix( 3, 0 );
+				writeBoneSkinning( j );
 				meshBuilder.Normal3fv( vert.m_vecNormal.Base() );
 			}
 			meshBuilder.TexCoord2fv( 0, vert.m_vecTexCoord.Base() );
@@ -2458,7 +2452,8 @@ int CStudioRender::R_StudioDrawDynamicMesh( IMatRenderContext *pRenderContext, m
 	else if ( doFlex )
 	{
 		R_StudioProcessFlexedMesh( pmesh, meshBuilder, pGroup->m_NumVertices,
-									pGroup->m_pGroupIndexToMeshIndex );
+									pGroup->m_pGroupIndexToMeshIndex,
+									pGroup->m_pFlexedBoneVerts );
 	}
 
 	meshBuilder.End();

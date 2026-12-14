@@ -294,15 +294,15 @@ BEGIN_SHADER( Water_DX90,
 
 			if ( bRefraction )
 			{
-				SetPixelShaderConstantGammaToLinear( pShaderAPI, params, 1, REFRACTTINT );
+				SetPixelShaderConstantFromVar( pShaderAPI, params, 1, REFRACTTINT );
 			}
 
 			if ( bReflection )
 			{
-				SetPixelShaderConstantGammaToLinear( pShaderAPI, params, 2, REFLECTTINT );
+				SetPixelShaderConstantFromVar( pShaderAPI, params, 2, REFLECTTINT );
 			}
 
-			SetPixelShaderConstantGammaToLinear( pShaderAPI, params, 4, FOGCOLOR );
+			SetPixelShaderConstantFromVar( pShaderAPI, params, 4, FOGCOLOR );
 
 			float c5[4] =
 			{
@@ -517,6 +517,7 @@ BEGIN_SHADER( Water_DX90,
 			DYNAMIC_STATE
 			{
 				pShaderAPI->SetDefaultState();
+				pShaderAPI->SetVertexShaderIndex( 0 );
 			}
 			Draw();
 		}

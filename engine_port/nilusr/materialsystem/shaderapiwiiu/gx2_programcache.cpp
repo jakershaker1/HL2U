@@ -122,6 +122,132 @@ namespace gx2
             },
         };
 
+        // Rigid 1-bone and weighted 2/3-bone variants for unlit model shaders
+        // (UnlitTwoTexture and UnlitGeneric/TexturedWiiU with $model 1).
+        const ProgramAttrib_t kAttribsPosUvColBone[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                "aBoneIndex", 0, VTX_OFFSET_BONE_INDEX,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
+        const ProgramAttrib_t kAttribsPosUvColBoneWeight[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                "aBoneIndex", 0, VTX_OFFSET_BONE_INDEX,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                "aBoneWeight", 0, VTX_OFFSET_BONE_WEIGHT,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
+        const ProgramAttrib_t kAttribsPosUvWhiteBone[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                "aBoneIndex", 0, VTX_OFFSET_BONE_INDEX,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
+        const ProgramAttrib_t kAttribsPosUvWhiteBoneWeight[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                "aBoneIndex", 0, VTX_OFFSET_BONE_INDEX,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                "aBoneWeight", 0, VTX_OFFSET_BONE_WEIGHT,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
         // Position, both texture coordinate sets, and colour.
         //
         // Texcoord 1 sits one float2 along from texcoord 0: the superset vertex
@@ -349,6 +475,110 @@ namespace gx2
             {
                 // Floats, so the swap applies. The unused components read 0
                 // and 1 rather than whatever the vertex happens to hold.
+                "aBoneWeight", 0, VTX_OFFSET_BONE_WEIGHT,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
+        // Constant opaque white variants of the three tables above (for shaders
+        // that read position, normal, uv and optionally modulate by vertex color).
+        const ProgramAttrib_t kAttribsPosNrmUvWhite[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
+        const ProgramAttrib_t kAttribsPosNrmUvWhiteBone[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                "aBoneIndex", 0, VTX_OFFSET_BONE_INDEX,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+        };
+
+        const ProgramAttrib_t kAttribsPosNrmUvWhiteBoneWeight[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aNormal", 0, VTX_OFFSET_NORMAL,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_0),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, VTX_OFFSET_TEXCOORD,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                "aBoneIndex", 0, VTX_OFFSET_BONE_INDEX,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
                 "aBoneWeight", 0, VTX_OFFSET_BONE_WEIGHT,
                 GX2_ATTRIB_FORMAT_FLOAT_32_32,
                 GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
@@ -771,11 +1001,24 @@ namespace gx2
             { "wiiu_watercheap_vs", 3, kAnyDynamicIndex,
               BUILTIN_SHADER_WATERCHEAP_FRESNEL_MULTITEXTURE, kAttribsPosNrmUvTanST, 5 },
 
-            // HL2U: UnlitTwoTexture (wiiu_unlittwotexture_vs): static 0 with vertex colour, static 1 with white.
-            { "wiiu_unlittwotexture_vs", 0, kAnyDynamicIndex,
+            // HL2U: UnlitTwoTexture (wiiu_unlittwotexture_vs): static 0 with vertex colour, static 1 with white;
+            // dynamic 0 unskinned, 1 rigid, 2 and 3 weighted.
+            { "wiiu_unlittwotexture_vs", 0, 0,
               BUILTIN_SHADER_UNLITTWOTEXTURE, kAttribsPosUvCol, 3 },
-            { "wiiu_unlittwotexture_vs", 1, kAnyDynamicIndex,
+            { "wiiu_unlittwotexture_vs", 0, 1,
+              BUILTIN_SHADER_UNLITTWOTEXTURE_SKINNED, kAttribsPosUvColBone, 4 },
+            { "wiiu_unlittwotexture_vs", 0, 2,
+              BUILTIN_SHADER_UNLITTWOTEXTURE_WEIGHTED, kAttribsPosUvColBoneWeight, 5 },
+            { "wiiu_unlittwotexture_vs", 0, 3,
+              BUILTIN_SHADER_UNLITTWOTEXTURE_WEIGHTED, kAttribsPosUvColBoneWeight, 5 },
+            { "wiiu_unlittwotexture_vs", 1, 0,
               BUILTIN_SHADER_UNLITTWOTEXTURE, kAttribsPosUvWhite, 3 },
+            { "wiiu_unlittwotexture_vs", 1, 1,
+              BUILTIN_SHADER_UNLITTWOTEXTURE_SKINNED, kAttribsPosUvWhiteBone, 4 },
+            { "wiiu_unlittwotexture_vs", 1, 2,
+              BUILTIN_SHADER_UNLITTWOTEXTURE_WEIGHTED, kAttribsPosUvWhiteBoneWeight, 5 },
+            { "wiiu_unlittwotexture_vs", 1, 3,
+              BUILTIN_SHADER_UNLITTWOTEXTURE_WEIGHTED, kAttribsPosUvWhiteBoneWeight, 5 },
 
             // HL2U: full Water (wiiu_water_vs): 16 static combos.
             { "wiiu_water_vs", 0, kAnyDynamicIndex, BUILTIN_SHADER_WATER_R0_M0_T0_A0, kAttribsPosNrmUvTanST, 5 },
@@ -895,11 +1138,23 @@ namespace gx2
               BUILTIN_SHADER_DEBUGDEPTH, kAttribsPosCol, 2 },
 
             // Sprite: static 0 reads the vertex colour, static 1 substitutes
-            // white (the same two attribute tables as wiiu_textured_vs).
-            { "wiiu_sprite_vs", 0, kAnyDynamicIndex,
+            // white; dynamic 0 unskinned, 1 rigid, 2 and 3 weighted.
+            { "wiiu_sprite_vs", 0, 0,
               BUILTIN_SHADER_SPRITE, kAttribsPosUvCol, 3 },
-            { "wiiu_sprite_vs", 1, kAnyDynamicIndex,
+            { "wiiu_sprite_vs", 0, 1,
+              BUILTIN_SHADER_SPRITE_SKINNED, kAttribsPosUvColBone, 4 },
+            { "wiiu_sprite_vs", 0, 2,
+              BUILTIN_SHADER_SPRITE_WEIGHTED, kAttribsPosUvColBoneWeight, 5 },
+            { "wiiu_sprite_vs", 0, 3,
+              BUILTIN_SHADER_SPRITE_WEIGHTED, kAttribsPosUvColBoneWeight, 5 },
+            { "wiiu_sprite_vs", 1, 0,
               BUILTIN_SHADER_SPRITE, kAttribsPosUvWhite, 3 },
+            { "wiiu_sprite_vs", 1, 1,
+              BUILTIN_SHADER_SPRITE_SKINNED, kAttribsPosUvWhiteBone, 4 },
+            { "wiiu_sprite_vs", 1, 2,
+              BUILTIN_SHADER_SPRITE_WEIGHTED, kAttribsPosUvWhiteBoneWeight, 5 },
+            { "wiiu_sprite_vs", 1, 3,
+              BUILTIN_SHADER_SPRITE_WEIGHTED, kAttribsPosUvWhiteBoneWeight, 5 },
 
             // Cable: position, two texcoord sets, colour - the lightmapped
             // surface's table.
@@ -1013,15 +1268,42 @@ namespace gx2
               BUILTIN_SHADER_SHATTEREDGLASS_ENVMAP, kAttribsShatteredGlassCol, 6 },
 
             // HL2U: Refract (wiiu_refract_vs / wiiu_refract_ps):
-            // screen-space refraction with skinning combos 0..3.
-            { "wiiu_refract_vs", kAnyStaticIndex, 0,
-              BUILTIN_SHADER_REFRACT, kAttribsPosNrmUvCol, 4 },
-            { "wiiu_refract_vs", kAnyStaticIndex, 1,
-              BUILTIN_SHADER_REFRACT_SKINNED, kAttribsPosNrmUvColBone, 5 },
-            { "wiiu_refract_vs", kAnyStaticIndex, 2,
-              BUILTIN_SHADER_REFRACT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
-            { "wiiu_refract_vs", kAnyStaticIndex, 3,
-              BUILTIN_SHADER_REFRACT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            // static index = blur | (envmap << 1) | (colorModulate << 2) (0..7)
+            // dynamic index = skinning combos 0..3.
+            // colorModulate == 0 (static 0..3): hardware fetch supplies white aColour.
+            { "wiiu_refract_vs", 0, 0, BUILTIN_SHADER_REFRACT_B0_E0, kAttribsPosNrmUvWhite, 4 },
+            { "wiiu_refract_vs", 0, 1, BUILTIN_SHADER_REFRACT_B0_E0_SKINNED, kAttribsPosNrmUvWhiteBone, 5 },
+            { "wiiu_refract_vs", 0, 2, BUILTIN_SHADER_REFRACT_B0_E0_WEIGHTED, kAttribsPosNrmUvWhiteBoneWeight, 6 },
+            { "wiiu_refract_vs", 0, 3, BUILTIN_SHADER_REFRACT_B0_E0_WEIGHTED, kAttribsPosNrmUvWhiteBoneWeight, 6 },
+            { "wiiu_refract_vs", 1, 0, BUILTIN_SHADER_REFRACT_B1_E0, kAttribsPosNrmUvWhite, 4 },
+            { "wiiu_refract_vs", 1, 1, BUILTIN_SHADER_REFRACT_B1_E0_SKINNED, kAttribsPosNrmUvWhiteBone, 5 },
+            { "wiiu_refract_vs", 1, 2, BUILTIN_SHADER_REFRACT_B1_E0_WEIGHTED, kAttribsPosNrmUvWhiteBoneWeight, 6 },
+            { "wiiu_refract_vs", 1, 3, BUILTIN_SHADER_REFRACT_B1_E0_WEIGHTED, kAttribsPosNrmUvWhiteBoneWeight, 6 },
+            { "wiiu_refract_vs", 2, 0, BUILTIN_SHADER_REFRACT_B0_E1, kAttribsPosNrmUvWhite, 4 },
+            { "wiiu_refract_vs", 2, 1, BUILTIN_SHADER_REFRACT_B0_E1_SKINNED, kAttribsPosNrmUvWhiteBone, 5 },
+            { "wiiu_refract_vs", 2, 2, BUILTIN_SHADER_REFRACT_B0_E1_WEIGHTED, kAttribsPosNrmUvWhiteBoneWeight, 6 },
+            { "wiiu_refract_vs", 2, 3, BUILTIN_SHADER_REFRACT_B0_E1_WEIGHTED, kAttribsPosNrmUvWhiteBoneWeight, 6 },
+            { "wiiu_refract_vs", 3, 0, BUILTIN_SHADER_REFRACT_B1_E1, kAttribsPosNrmUvWhite, 4 },
+            { "wiiu_refract_vs", 3, 1, BUILTIN_SHADER_REFRACT_B1_E1_SKINNED, kAttribsPosNrmUvWhiteBone, 5 },
+            { "wiiu_refract_vs", 3, 2, BUILTIN_SHADER_REFRACT_B1_E1_WEIGHTED, kAttribsPosNrmUvWhiteBoneWeight, 6 },
+            { "wiiu_refract_vs", 3, 3, BUILTIN_SHADER_REFRACT_B1_E1_WEIGHTED, kAttribsPosNrmUvWhiteBoneWeight, 6 },
+            // colorModulate == 1 (static 4..7): reads per-vertex aColour.
+            { "wiiu_refract_vs", 4, 0, BUILTIN_SHADER_REFRACT_B0_E0, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_refract_vs", 4, 1, BUILTIN_SHADER_REFRACT_B0_E0_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_refract_vs", 4, 2, BUILTIN_SHADER_REFRACT_B0_E0_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_refract_vs", 4, 3, BUILTIN_SHADER_REFRACT_B0_E0_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_refract_vs", 5, 0, BUILTIN_SHADER_REFRACT_B1_E0, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_refract_vs", 5, 1, BUILTIN_SHADER_REFRACT_B1_E0_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_refract_vs", 5, 2, BUILTIN_SHADER_REFRACT_B1_E0_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_refract_vs", 5, 3, BUILTIN_SHADER_REFRACT_B1_E0_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_refract_vs", 6, 0, BUILTIN_SHADER_REFRACT_B0_E1, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_refract_vs", 6, 1, BUILTIN_SHADER_REFRACT_B0_E1_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_refract_vs", 6, 2, BUILTIN_SHADER_REFRACT_B0_E1_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_refract_vs", 6, 3, BUILTIN_SHADER_REFRACT_B0_E1_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_refract_vs", 7, 0, BUILTIN_SHADER_REFRACT_B1_E1, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_refract_vs", 7, 1, BUILTIN_SHADER_REFRACT_B1_E1_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_refract_vs", 7, 2, BUILTIN_SHADER_REFRACT_B1_E1_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_refract_vs", 7, 3, BUILTIN_SHADER_REFRACT_B1_E1_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
         };
 
         const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));

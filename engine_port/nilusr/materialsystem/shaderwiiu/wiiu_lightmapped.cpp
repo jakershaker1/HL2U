@@ -100,7 +100,8 @@ BEGIN_SHADER( LightmappedGenericWiiU,
             // stop letting the lightmap and the fog modify alpha before either
             // of these could mean anything.
             const bool bAlphaTest = IS_FLAG_SET( MATERIAL_VAR_ALPHATEST );
-            const bool bTranslucent = IS_FLAG_SET( MATERIAL_VAR_TRANSLUCENT );
+            const bool bTranslucent = IS_FLAG_SET( MATERIAL_VAR_TRANSLUCENT ) ||
+                                      IsAlphaModulating();
 
             if ( bAlphaTest )
             {
@@ -206,6 +207,10 @@ BEGIN_SHADER( LightmappedGenericWiiU,
                 };
                 pShaderAPI->SetPixelShaderConstant( 1, kDetailConst, 1 );
             }
+
+            float modulation[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+            ComputeModulationColor( modulation );
+            pShaderAPI->SetPixelShaderConstant( 2, modulation, 1 );
         }
 
         Draw();

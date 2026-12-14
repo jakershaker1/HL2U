@@ -18,13 +18,11 @@
 // off so a shadow does not occlude what is drawn after it.
 //
 // Differences from Valve, all in how the colour is computed (see shadow.psh):
-//   - No sRGB. Valve samples and writes sRGB and gamma-to-linears $color; this
-//     backend has neither, so $color is used as authored and the lerp is done
-//     on the raw values. Full and zero coverage are identical; the soft edge
-//     differs slightly in lightness.
-//   - No pixel-fog compensation. Shadows in fog are a little darker than on PC.
-//     The FogToWhite() call is kept as Valve's statement of intent; the
-//     backend has no fog-mode state for it to act on.
+//   - No hardware sRGB read/write: $color is converted GammaToLinear in C1, and
+//     shadow.psh encodes the blended shadow factor via pow(1/2.2) so the
+//     ZERO, SRC_COLOR framebuffer multiply matches Valve's EnableSRGBWrite(true).
+//   - Vertex fog instead of pixel fog: shadow.vsh passes vertex fog in T0.z
+//     and shadow.psh scales coverage by fog^4.
 //   - The jitter offsets are added in the pixel shader, not the vertex shader.
 //     Same texture coordinates.
 //   - The SHADER_FALLBACK to Shadow_DX8 below DX 9.0 is not provided: this
@@ -99,11 +97,16 @@ BEGIN_SHADER_FLAGS( Shadow, "Help for Shadow", SHADER_NOT_EDITABLE )
             wiiu_shader::SetVertexShaderTextureTransform(
                 pShaderAPI, params, VERTEX_SHADER_SHADER_SPECIFIC_CONST_0, BASETEXTURETRANSFORM );
 
-            // The shadow colour: $color, c1 of the pixel shader.
+            // The shadow colour: $color, c1 of the pixel shader (linearised as
+            // Valve's SetPixelShaderConstantGammaToLinear does).
             float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
             if ( params[COLOR]->IsDefined() )
             {
                 params[COLOR]->GetVecValue( color, 3 );
+                for ( int i = 0; i < 3; ++i )
+                {
+                    color[i] = ( color[i] > 1.0f ) ? color[i] : GammaToLinear( color[i] );
+                }
             }
             pShaderAPI->SetPixelShaderConstant( 1, color, 1 );
 

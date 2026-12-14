@@ -422,14 +422,14 @@ private:
 		// master's call without blocking, then sleep on this thread's own
 		// wake event (auto-reset, so a Set between the looks and the sleep
 		// is not lost), which the pool sets after queueing work for it
-		// (InsertJobInQueue). The 10 ms timeout only bounds the latency of
+		// (InsertJobInQueue). The 100 ms timeout only bounds the latency of
 		// the master's calls (suspend, exit), which do not set it.
 		for ( ;; )
 		{
 			if ( m_DirectQueue.GetEventHandle().Wait( 0 ) || m_SharedQueue.GetEventHandle().Wait( 0 ) ||
 				 GetCallHandle().Wait( 0 ) )
 				break;
-			m_HL2UWakeEvent.Wait( 10 );
+			m_HL2UWakeEvent.Wait( 100 );
 		}
 		waitResult = WAIT_OBJECT_0;
 #else // !win32

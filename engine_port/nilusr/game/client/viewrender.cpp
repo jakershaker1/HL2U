@@ -118,7 +118,7 @@ ConVar r_drawviewmodel( "r_drawviewmodel","1", FCVAR_CHEAT );
 static ConVar r_drawtranslucentrenderables( "r_drawtranslucentrenderables", "1", FCVAR_CHEAT );
 static ConVar r_drawopaquerenderables( "r_drawopaquerenderables", "1", FCVAR_CHEAT );
 #ifdef __WIIU__
-static ConVar r_threaded_renderables( "r_threaded_renderables", "1" );
+static ConVar r_threaded_renderables( "r_threaded_renderables", "0" );
 #else
 static ConVar r_threaded_renderables( "r_threaded_renderables", "0" );
 #endif

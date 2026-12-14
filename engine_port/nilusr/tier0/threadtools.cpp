@@ -444,7 +444,18 @@ ThreadHandle_t CreateSimpleThread( ThreadFunc_t pfnThread, void *pParam, unsigne
 	return th;
 #elif POSIX
 	pthread_t tid;
-	pthread_create( &tid, NULL, ThreadProcConvert, new ThreadProcInfo_t( pfnThread, pParam ) );
+	if ( stackSize > 0 )
+	{
+		pthread_attr_t attr;
+		pthread_attr_init( &attr );
+		pthread_attr_setstacksize( &attr, stackSize );
+		pthread_create( &tid, &attr, ThreadProcConvert, new ThreadProcInfo_t( pfnThread, pParam ) );
+		pthread_attr_destroy( &attr );
+	}
+	else
+	{
+		pthread_create( &tid, NULL, ThreadProcConvert, new ThreadProcInfo_t( pfnThread, pParam ) );
+	}
 	return ( ThreadHandle_t ) tid;
 #else
 	Assert( 0 );
@@ -464,7 +475,18 @@ ThreadHandle_t CreateSimpleThread( ThreadFunc_t pfnThread, void *pParam, ThreadI
 	return (ThreadHandle_t)hThread;
 #elif POSIX
 	pthread_t tid;
-	pthread_create( &tid, NULL, ThreadProcConvert, new ThreadProcInfo_t( pfnThread, pParam ) );
+	if ( stackSize > 0 )
+	{
+		pthread_attr_t attr;
+		pthread_attr_init( &attr );
+		pthread_attr_setstacksize( &attr, stackSize );
+		pthread_create( &tid, &attr, ThreadProcConvert, new ThreadProcInfo_t( pfnThread, pParam ) );
+		pthread_attr_destroy( &attr );
+	}
+	else
+	{
+		pthread_create( &tid, NULL, ThreadProcConvert, new ThreadProcInfo_t( pfnThread, pParam ) );
+	}
 	if( pID )
 		*pID = (ThreadId_t)tid;
 	return ( ThreadHandle_t ) tid;

@@ -41,6 +41,10 @@ BEGIN_SHADER( ModulateWiiU,
 
     SHADER_INIT_PARAMS()
     {
+        if ( IS_FLAG_SET( MATERIAL_VAR_MODEL ) )
+        {
+            SET_FLAGS2( MATERIAL_VAR2_SUPPORTS_HW_SKINNING );
+        }
     }
 
     SHADER_INIT
@@ -162,6 +166,10 @@ BEGIN_SHADER( UnlitTwoTextureWiiU, "Help for UnlitTwoTexture" )
 
     SHADER_INIT_PARAMS()
     {
+        if ( IS_FLAG_SET( MATERIAL_VAR_MODEL ) )
+        {
+            SET_FLAGS2( MATERIAL_VAR2_SUPPORTS_HW_SKINNING );
+        }
     }
 
     SHADER_INIT
@@ -263,6 +271,7 @@ BEGIN_SHADER( UnlitTwoTextureWiiU, "Help for UnlitTwoTexture" )
             float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
             ComputeModulationColor( color );
             pShaderAPI->SetPixelShaderConstant( 1, color, 1 );
+            pShaderAPI->SetVertexShaderIndex( wiiu_shader::SkinningCombo( pShaderAPI ) );
         }
 
         Draw();

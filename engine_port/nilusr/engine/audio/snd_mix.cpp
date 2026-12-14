@@ -2274,7 +2274,14 @@ void MIX_PaintChannels( int endtime, bool bIsUnderwater )
 	bool room_fsurround_center_sav;
 	paintbuffer_t	*proom = MIX_GetPPaintFromIPaint(SOUND_BUFFER_ROOM);
 
+#if defined( __WIIU__ )
+	if ( ThreadInMainThread() )
+	{
+		CheckNewDspPresets();
+	}
+#else
 	CheckNewDspPresets();
+#endif
 
 	MXR_SetCurrentSoundMixer( snd_soundmixer.GetString() );
 

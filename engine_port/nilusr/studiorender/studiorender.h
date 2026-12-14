@@ -437,7 +437,8 @@ private:
 
 	template<VertexCompressionType_t T> void R_StudioRestoreMesh( mstudiomesh_t* pmesh, studiomeshgroup_t* pMeshData );
 	void R_StudioProcessFlexedMesh( mstudiomesh_t* pmesh, CMeshBuilder& meshBuilder, 
-		int numVertices, unsigned short* pGroupToMesh );
+		int numVertices, unsigned short* pGroupToMesh,
+		const StudioFlexedBoneVertex_t *pFlexedBoneVerts );
 
 	// Eye rendering using vertex shaders
 	void SetEyeMaterialVars( IMaterial* pMaterial, mstudioeyeball_t* peyeball, 

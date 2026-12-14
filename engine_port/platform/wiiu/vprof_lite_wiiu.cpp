@@ -54,7 +54,7 @@ bool g_bHL2UVProf = false;
 bool g_bHL2UVProfDetail = false;
 // HL2U (perf): public/vstdlib/jobthread.h; set every frame from hl2u_pp_onejob
 // (src/engine/debug_overlay.cpp).
-bool g_bHL2UPPOneJob = true;
+bool g_bHL2UPPOneJob = false;
 
 namespace
 {

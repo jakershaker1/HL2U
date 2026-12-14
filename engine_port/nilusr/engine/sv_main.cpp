@@ -2513,7 +2513,11 @@ bool CGameServer::SpawnServer( const char *szMapName, const char *szMapFile, con
 		g_pMaterialSystem->CompactMemory();
 		g_pFileSystem->AsyncFinishAll();
 #if !defined( SWDS )
+#if defined( __WIIU__ )
+		extern CThreadFastMutex g_SndMutex;
+#else
 		extern CThreadMutex g_SndMutex;
+#endif
 		g_SndMutex.Lock();
 		g_pFileSystem->AsyncSuspend();
 		g_pThreadPool->SuspendExecution();
