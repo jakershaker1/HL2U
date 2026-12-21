@@ -726,16 +726,47 @@ if(HL2U_USE_VENDORED_NILUSR)
         set(HL2U_SHADER_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/shaders")
         set(HL2U_BIN2C "${CMAKE_CURRENT_SOURCE_DIR}/../tools/bin2c.cmake")
 
+        option(HL2U_AUTO_BUILD_TOOLS
+               "Automatically build host tools (latte-assembler) at configure time if missing"
+               ON)
+        option(HL2U_ALLOW_EMPTY_SHADERS
+               "Allow building with empty shader stubs when latte-assembler is unavailable"
+               OFF)
+
         find_program(HL2U_LATTE_ASSEMBLER
             NAMES latte-assembler
             PATHS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/bin"
             NO_DEFAULT_PATH)
 
+        if(NOT HL2U_LATTE_ASSEMBLER AND HL2U_AUTO_BUILD_TOOLS)
+            message(STATUS "HL2U: latte-assembler not found in tools/bin - building host tool via tools/latte-assembler/build.sh ...")
+            execute_process(
+                COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/../tools/latte-assembler/build.sh"
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+                RESULT_VARIABLE _latte_build_rc)
+            if(NOT _latte_build_rc EQUAL 0)
+                message(WARNING "HL2U: tools/latte-assembler/build.sh exited with status ${_latte_build_rc}")
+            endif()
+            unset(HL2U_LATTE_ASSEMBLER CACHE)
+            find_program(HL2U_LATTE_ASSEMBLER
+                NAMES latte-assembler
+                PATHS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/bin"
+                NO_DEFAULT_PATH)
+        endif()
+
         if(NOT HL2U_LATTE_ASSEMBLER)
-            message(WARNING
-                "latte-assembler not found in tools/bin - shaders will not be "
-                "built and the GX2 backend will have nothing to draw with. "
-                "Run tools/latte-assembler/build.sh from the devkitPro MSYS2 shell.")
+            if(HL2U_ALLOW_EMPTY_SHADERS)
+                message(WARNING
+                    "latte-assembler not found in tools/bin - shaders will not be "
+                    "built and the GX2 backend will have nothing to draw with. "
+                    "Run tools/latte-assembler/build.sh from the devkitPro MSYS2 shell.")
+            else()
+                message(FATAL_ERROR
+                    "latte-assembler not found in tools/bin and could not be built automatically.\n"
+                    "Make sure a host C++17 compiler is installed (in devkitPro MSYS2: `pacman -S --needed gcc`), "
+                    "or run `sh tools/latte-assembler/build.sh` manually.\n"
+                    "To build without shaders anyway, pass -DHL2U_ALLOW_EMPTY_SHADERS=ON.")
+            endif()
         endif()
 
         # Assembles shaders/latte/<name>.{vsh,psh} into a .gsh and wraps it in
@@ -881,6 +912,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderapiwiiu/gx2_thread.cpp
         )
         target_include_directories(nilusr_shaderapiwiiu PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
             "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
             "${HL2U_VENDORED_NILUSR_DIR}"
             # generated/shaders/*.gsh.h, included as "shaders/<name>_gsh.h"
@@ -3209,8 +3241,11 @@ endif()
 if(WIIU_BUILD OR CAFEOS)
     wut_create_rpx(hl2u)
     wut_create_wuhb(hl2u
-        NAME "HL2U"
+        NAME "Half-Life 2 (HL2U)"
         SHORTNAME "HL2U"
-        AUTHOR "HL2U project"
+        AUTHOR "HL2U Contributors"
+        ICON "${CMAKE_SOURCE_DIR}/assets/meta/icon.png"
+        TVSPLASH "${CMAKE_SOURCE_DIR}/assets/meta/tv_splash.png"
+        DRCSPLASH "${CMAKE_SOURCE_DIR}/assets/meta/drc_splash.png"
     )
 endif()

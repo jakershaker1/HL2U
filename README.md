@@ -21,69 +21,54 @@ Structure:
   (`tools/bench`) and the feature test map (`tools/testmap`).
 - `docs/` — see "Documentation" below.
 
-## Status (2026-12-12)
+## Status (2026-12-14 — Public Beta)
 
-**On the console (Aroma) and under Cemu, the engine path plays the game:**
-start-up to the main menu, New Game and chapter select, level loads with
-Valve's loading dialog, level changes, save and load, the HOME menu and a
-clean exit, the Pro Controller / GamePad (sticks, buttons, the menus), the
-GamePad screen (mirror in menus, the weapon panel in game, tap to select),
-sound and MP3 music through AX, the flashlight, water reflection and
-refraction, and the bench tour of 15 maps from every chapter
-(d1_trainstation_02 to d3_breen_01). The remote debug kit (remote console,
-screenshots, watchdog, crash handler) and a capture card drive and watch the
-console from a PC.
+**On a real Wii U (Aroma) and under Cemu, Valve's engine plays Half-Life 2:**
+- Direct boot to the Half-Life 2 main menu (no manual config files required), New Game and chapter select, level loads with Valve's loading dialog, level transitions, autosave/quicksave/manual save & load, and clean Aroma HOME menu pause/exit.
+- **Unmodified Steam `steam_legacy` drop-in support:** copy Steam's `hl2/` and `platform/` folders straight into `sd:/wiiu/hl2u/`; HL2U isolates all Wii U configs, saves, and caches under `sd:/wiiu/hl2u/user/` without modifying a single Steam file.
+- **Input:** Wii U GamePad (sticks, buttons, and interactive touch-screen weapon selector), Wii U Pro Controller, Classic Controller, and plug-and-play **USB Keyboard & Mouse** (`nsyskbd` + `nsyshid`).
+- **Graphics & Audio:** GX2 720p renderer with CPU/GPU pipelining, dynamic flashlight, planar water reflection/refraction, full `Refract_DX90` (magnifying lenses, blur, cubemap envmap), `$halflambert` & normal-mapped `VertexLitGeneric` with 3-bone weighted skinning, `EyeRefract`, Options -> **Wii U** settings tab, and AX audio + MP3 music.
+- Verified across the 15-map benchmark tour spanning every chapter (`d1_trainstation_02` to `d3_breen_01`) plus 40-minute hardware turn-soak stability testing.
 
-**Performance.** With CPU/GPU pipelining (the default) 7 of the 15 tour maps
-run at ~60 fps on the console; the rest are bound by main-thread CPU, not the
-GPU (gpu 5-12 ms). The opt-in threaded host (`htm`) and four main-thread fixes
-bring the heaviest maps to roughly 43-57 fps; the goal is 60 everywhere, or
-measured proof of where it cannot be reached. Status, measurements and the
-ranked remaining candidates: [HARDWARE_TEST.md](docs/HARDWARE_TEST.md)
-§10-§11.
+**Performance.** With CPU/GPU pipelining (on by default), 7 of the 15 tour maps run at ~60 fps on the console; heavier outdoor maps are main-thread CPU-bound (`gpu` 5–12 ms) and run around 43–57 fps with the opt-in threaded host (`htm`). Detailed measurements and remaining optimization candidates: [HARDWARE_TEST.md](docs/HARDWARE_TEST.md) §10–§11.
 
-**Open problems** (details in the docs named):
-- Rare **whole-console freezes** in game on the console, cause unknown
-  ([HARDWARE_TEST.md](docs/HARDWARE_TEST.md) §8). `mat_vsync 0` freezes the
-  console, so vsync is forced on.
-- 60 fps on the heavy maps (d2_coast_01, d3_breen_01, d1_eli_01, ...).
-- Rendering: refract warp effects nearly invisible, materials whose shaders
-  the port lacks draw as wireframe, glows pop instead of fading, `$halflambert`
-  ignored ([RENDERER.md](docs/RENDERER.md) §10).
-- Under Cemu the engine path needs the codegen workarounds in
-  [BUILD.md](docs/BUILD.md) (Cemu recompiler faults; see
-  [CEMU_RECOMPILER_CR_BUG.md](docs/CEMU_RECOMPILER_CR_BUG.md)); the
-  hardware build drops them.
+**Known Beta Limitations** (see [RELEASE_NOTES.md](RELEASE_NOTES.md) for user summary):
+- `snd_mix_async` defaults to `0` (synchronous main-thread mixing, ~0.6–0.9 ms/frame) because the async mixer thread triggers a core-1 interrupt freeze on real hardware ([HARDWARE_TEST.md](docs/HARDWARE_TEST.md) §8). `mat_vsync 0` also freezes real hardware, so VSync is forced on.
+- Heavy outdoor/combat maps (`d2_coast_01`, `d3_breen_01`, `d1_eli_01`) dip below 60 fps on Espresso's main thread.
+- Minor rendering gaps: niche unported shaders (`Cloud`, `GooInGlass`, `Camo`, `predator`) fall back to wireframe, and lamp glow halos use trace visibility instead of hardware occlusion queries ([RENDERER.md](docs/RENDERER.md) §10).
+- Under Cemu's JIT recompiler, use `build/engine_port/hl2u.rpx` (built with `HL2U_CEMU_WORKAROUNDS=ON`; see [CEMU_RECOMPILER_CR_BUG.md](docs/CEMU_RECOMPILER_CR_BUG.md)). The hardware release `.wuhb` (`HL2U_HW_RELEASE=ON`) drops those Cemu workarounds for console performance.
 
-## Release goals
+## Quick Start (Installing the Beta on Wii U)
 
-The aim is a public beta on GitHub. Two requirements are not met yet:
+1. Extract `HL2U-beta-wiiu.zip` (or build with `./tools/build_wiiu.sh --hw --package`) onto a FAT32 SD card root so `hl2u.wuhb` is at `sd:/wiiu/apps/hl2u.wuhb`.
+2. In Steam on PC, switch Half-Life 2 to the **`steam_legacy`** beta branch (*Properties -> Betas -> `steam_legacy`*), then copy its **`hl2/`** and **`platform/`** folders unmodified into `sd:/wiiu/hl2u/`:
+   ```text
+   sd:/wiiu/apps/hl2u.wuhb
+   sd:/wiiu/hl2u/hl2/
+   sd:/wiiu/hl2u/platform/
+   ```
+   *(Copying the whole `Half-Life 2/` directory to `sd:/wiiu/hl2u/Half-Life 2/` is also detected automatically. If any required files are missing, HL2U displays an on-screen setup checklist on both TV and GamePad.)*
+3. Launch **Half-Life 2 (HL2U)** from the Wii U Menu under **Aroma**.
 
-- **A one-command build from a fresh clone.** Today the host-side shader
-  assembler has to be built first (`sh tools/latte-assembler/build.sh`; it is
-  gitignored), then `tools/build_wiiu.sh` (or `.ps1`) builds the image
-  ([BUILD.md](docs/BUILD.md)).
-- **An unmodified Steam Half-Life 2 folder must work as-is.** Today the card
-  is a copy of Steam's `hl2/` plus `platform/`, with the port's own
-  `gameinfo.txt` in place of Steam's, and the engine writes its configs,
-  caches and saves into that folder (`tools/stage_hardware.sh` builds such a
-  card without touching the Steam folder).
+### Optional developer `hl2u_map.txt`
+No `hl2u_map.txt` is needed for normal play (HL2U boots Valve's engine straight to the main menu). For testing or benchmarking, create `sd:/wiiu/hl2u/hl2u_map.txt` (one line, LF, no BOM): e.g. `d1_trainstation_02` to boot directly into a map, or add developer keywords (`debug`, `htm`, `qms`, `core2main`, `rcon`, `sdlog`, `cmdscript <file>`, `padscript <file>`, `nodim`, or `legacy` for the standalone world renderer) — see [TESTING.md](docs/TESTING.md) §4.1.
 
-## How to run the engine path
+## Building from a Fresh Clone (One Command)
 
-1. Build ([BUILD.md](docs/BUILD.md)): `build/engine_port/hl2u.{rpx,wuhb}` is
-   the Cemu image; `build_hw/` with `-DHL2U_HW_RELEASE=ON` is the one for the
-   console.
-2. Put the content on the card at `sd:/wiiu/hl2u` (under Cemu
-   `%APPDATA%\Cemu\sdcard\wiiu\hl2u\`): see "Assets" below, or let
-   `tools/stage_hardware.sh` build a whole card image.
-3. Write `sd:/wiiu/hl2u/hl2u_map.txt`, one line, no BOM: `engine` boots to the
-   main menu, `d1_trainstation_02 engine` boots that map. Further words
-   (`htm`, `qms`, `core2main`, `debug`, `cmdscript <file>`, `padscript <file>`,
-   `nodim`, ...) are listed in [TESTING.md](docs/TESTING.md) §4.1.
-4. Console: [HARDWARE_TEST.md](docs/HARDWARE_TEST.md). Cemu: enable *Debug ->
-   Logging -> OSReport*; CPU modes and test hooks in
-   [TESTING.md](docs/TESTING.md) §4.
+Requires [devkitPro](https://devkitpro.org/) (`wut`, `wut-tools`, `wiiu-cmake`, `ppc-freetype`) and a host C++17 compiler (`pacman -S --needed gcc` in devkitPro MSYS2) so the build can compile `latte-assembler` automatically on first run:
+
+- **From Windows PowerShell:**
+  ```powershell
+  .\tools\build_wiiu.ps1 -Hardware -Package   # Real Wii U release (.wuhb + dist/HL2U-beta-wiiu.zip)
+  .\tools\build_wiiu.ps1                      # Cemu build (build/engine_port/hl2u.rpx)
+  ```
+- **From devkitPro MSYS2 or Linux (`$DEVKITPRO` set):**
+  ```bash
+  ./tools/build_wiiu.sh --hw --package        # Real Wii U release (.wuhb + dist/HL2U-beta-wiiu.zip)
+  ./tools/build_wiiu.sh                       # Cemu build (build/engine_port/hl2u.rpx)
+  ./tools/build_wiiu.sh --both --package      # Build both profiles and package release zip
+  ```
+  *(Running raw `cmake` directly also auto-builds `tools/bin/latte-assembler` when `HL2U_AUTO_BUILD_TOOLS=ON`, the default; see [BUILD.md](docs/BUILD.md).)*
 
 ## Documentation
 
@@ -101,9 +86,9 @@ The aim is a public beta on GitHub. Two requirements are not met yet:
 
 ## Two paths in one image
 
-| | Engine path | Default path |
+| | Engine path (default) | Legacy standalone path |
 |---|---|---|
-| Selected by | the word `engine` in `sd:/wiiu/hl2u/hl2u_map.txt` | no `engine` word |
+| Selected by | default (no `hl2u_map.txt` needed, or `hl2u_map.txt` without `legacy`) | the word `legacy` (or `uitest` / `lookat` / `phys`) in `sd:/wiiu/hl2u/hl2u_map.txt` |
 | What runs | `CEngineAPI` -> `Host_Init` -> Valve's loader, server, client, studiorender, vphysics, game code | the port's own BSP/MDL loaders and renderer (`engine_port/src/world`), vgui + gameui menu, free-fly camera; no game code |
 | Entry | `HL2U_RunEngine` (`src/engine/engine_launcher.cpp`), called from `main()` after the cvar system and filesystem are up | the rest of `main()` |
 | Docs | [ENGINE_BRINGUP.md](docs/ENGINE_BRINGUP.md) | [WORLD.md](docs/WORLD.md) |
@@ -262,28 +247,31 @@ things follow, and they were all silent failures before being fixed:
 
 ## Assets
 
-Assets are expected at `sd:/wiiu/hl2u` on the SD card: the contents of Steam's
-`hl2/` directory, **plus its `platform/` directory copied to
-`sd:/wiiu/hl2u/platform/`**. Use Steam's `steam_legacy` (pre-anniversary)
-content.
+Two SD card layouts are supported at `sd:/wiiu/hl2u` (`HL2U_ResolveGameLayout`
+in `engine_port/src/engine/appsystem_group.cpp`); use Steam's **`steam_legacy`**
+(pre-anniversary) PC content for both:
 
-Both trees are needed, and the second is easy to miss. A Source install is
-two search trees, not one - the mod's own directory and the shared `platform`
-directory, which `gameinfo.txt` lists as a game search path.
-`hl2/resource/SourceScheme.res` is thirty bytes long and consists of a single
-`#base "SourceSchemeBase.res"`, and that file lives in `platform/resource/`.
-Without it the scheme still loads and still reports success - KeyValues
-treats a missing `#base` as a warning - it just comes back with no fonts, no
-colours and no borders.
+1. **Steam drop-in layout (recommended for users):** Copy Steam's unmodified
+   `hl2/` and `platform/` directories directly to `sd:/wiiu/hl2u/hl2/` and
+   `sd:/wiiu/hl2u/platform/` (or copy the whole `Half-Life 2/` directory to
+   `sd:/wiiu/hl2u/Half-Life 2/`). At startup HL2U creates `sd:/wiiu/hl2u/user/`
+   with an auto-generated `gameinfo.txt`, `resource/OptionsSubWiiU.res`, `cfg/`,
+   `save/`, and `sound/` cache folder. All writes (`config.cfg`, saves,
+   `modelsounds.cache`, `*.sound.cache`) stay inside `user/`, leaving Steam's
+   `hl2/` and `platform/` folders completely untouched and preventing PC x86
+   configs, saves, or little-endian caches from leaking into the Wii U runtime.
+2. **Flat layout (legacy / development):** Contents of Steam's `hl2/` placed
+   directly in `sd:/wiiu/hl2u/` with `platform/` at `sd:/wiiu/hl2u/platform/`.
+   If `gameinfo.txt` or `resource/OptionsSubWiiU.res` is absent, HL2U provisions
+   them automatically (`assets/gameinfo/gameinfo.txt` and
+   `assets/resource/OptionsSubWiiU.res` in the repo). Why each search path line
+   is ordered the way it is: `docs/ENGINE_BRINGUP.md` §9.12.
 
-Third, **`assets/gameinfo/gameinfo.txt` from this repository replaces the
-`gameinfo.txt` in `sd:/wiiu/hl2u`**. Steam's file describes a `hl2/` +
-`platform/` layout this card does not have; the port's file describes the
-layout it does have, and Valve's `FileSystem_LoadSearchPaths` builds the
-search paths from it at startup. Without it the filesystem group fails to
-start. Why each line is what it is: `docs/ENGINE_BRINGUP.md` section 9.12.
-The Options dialog's Wii U tab needs `assets/resource/OptionsSubWiiU.res` at
-`sd:/wiiu/hl2u/resource/`.
+Both `hl2/` and `platform/` are required: a Source install is two search trees,
+not one. `hl2/resource/SourceScheme.res` is thirty bytes long and consists of a
+single `#base "SourceSchemeBase.res"`, and that file lives in
+`platform/resource/`. If either tree is missing, HL2U displays an on-screen
+diagnostic checklist on the TV and GamePad before starting the engine.
 
 Use the **PC** assets, not the Xbox 360 ones: the port reads stock
 little-endian formats and byte-swaps them itself, and the 360 files are a
@@ -314,15 +302,19 @@ Builds against the open-source devkitPro toolchain — devkitPPC +
 library), not Nintendo's proprietary SDK. See [docs/BUILD.md](docs/BUILD.md)
 for the setup and build steps.
 
-Quick start (from the **devkitPro MSYS2 shell**, or via `tools/build_wiiu.ps1`
-from plain PowerShell), after building the shader assembler once
-(`sh tools/latte-assembler/build.sh`):
+Quick start (one command from a fresh clone — automatically builds
+`tools/bin/latte-assembler` on first run):
 
 ```bash
-mkdir -p build && cd build
-cmake .. -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/WiiU.cmake -DWIIU_BUILD=ON
-cmake --build .
+./tools/build_wiiu.sh --hw --package   # devkitPro MSYS2 / Linux -> build_hw/ + dist/HL2U-beta-wiiu.zip
+./tools/build_wiiu.sh                  # Cemu build -> build/engine_port/hl2u.rpx
+```
+
+Or from Windows PowerShell:
+
+```powershell
+.\tools\build_wiiu.ps1 -Hardware -Package
 ```
 
 Produces `hl2u.rpx` (run in [Cemu](https://cemu.info/)) and `hl2u.wuhb` (an
-Aroma homebrew bundle). Then see "How to run the engine path" above.
+Aroma homebrew bundle with icon and TV/GamePad splash screens).

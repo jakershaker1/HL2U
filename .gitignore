@@ -20,3 +20,8 @@ __pycache__/
 
 # Agent worktrees (registered git worktrees, kept on disk but never tracked)
 .claude/worktrees/
+
+# Local scratch checks, hardware screenshot dumps, and separate Affogato repo checkout
+.tmp_check/
+hw_shots/
+aroma_kbm_wiimote/

@@ -19,6 +19,8 @@
 #include <gx2/utils.h>
 #include <whb/gfx.h>
 #include <whb/log.h>
+#include <vpad/input.h>
+#include "platform_wiiu.h"
 
 #include <malloc.h>
 #include <math.h>
@@ -535,6 +537,327 @@ namespace gx2
 
         StateShadowInvalidate();    // HL2U (perf)
         GX2_TRACE("HL2U: bring-up triangle submitted");
+    }
+
+    namespace
+    {
+        // Compact 5x7 ASCII font (0x20..0x7E): 5 columns per glyph, bit 0 = top row.
+        static const uint8_t kFont5x7[95][5] =
+        {
+            {0x00,0x00,0x00,0x00,0x00}, // ' '
+            {0x00,0x00,0x5F,0x00,0x00}, // '!'
+            {0x00,0x07,0x00,0x07,0x00}, // '"'
+            {0x14,0x7F,0x14,0x7F,0x14}, // '#'
+            {0x24,0x2A,0x7F,0x2A,0x12}, // '$'
+            {0x23,0x13,0x08,0x64,0x62}, // '%'
+            {0x36,0x49,0x55,0x22,0x50}, // '&'
+            {0x00,0x05,0x03,0x00,0x00}, // '\''
+            {0x00,0x1C,0x22,0x41,0x00}, // '('
+            {0x00,0x41,0x22,0x1C,0x00}, // ')'
+            {0x14,0x08,0x3E,0x08,0x14}, // '*'
+            {0x08,0x08,0x3E,0x08,0x08}, // '+'
+            {0x00,0x50,0x30,0x00,0x00}, // ','
+            {0x08,0x08,0x08,0x08,0x08}, // '-'
+            {0x00,0x60,0x60,0x00,0x00}, // '.'
+            {0x20,0x10,0x08,0x04,0x02}, // '/'
+            {0x3E,0x51,0x49,0x45,0x3E}, // '0'
+            {0x00,0x42,0x7F,0x40,0x00}, // '1'
+            {0x42,0x61,0x51,0x49,0x46}, // '2'
+            {0x21,0x41,0x45,0x4B,0x31}, // '3'
+            {0x18,0x14,0x12,0x7F,0x10}, // '4'
+            {0x27,0x45,0x45,0x45,0x39}, // '5'
+            {0x3C,0x4A,0x49,0x49,0x30}, // '6'
+            {0x01,0x71,0x09,0x05,0x03}, // '7'
+            {0x36,0x49,0x49,0x49,0x36}, // '8'
+            {0x06,0x49,0x49,0x29,0x1E}, // '9'
+            {0x00,0x36,0x36,0x00,0x00}, // ':'
+            {0x00,0x56,0x36,0x00,0x00}, // ';'
+            {0x08,0x14,0x22,0x41,0x00}, // '<'
+            {0x14,0x14,0x14,0x14,0x14}, // '='
+            {0x00,0x41,0x22,0x14,0x08}, // '>'
+            {0x02,0x01,0x51,0x09,0x06}, // '?'
+            {0x32,0x49,0x79,0x41,0x3E}, // '@'
+            {0x7E,0x11,0x11,0x11,0x7E}, // 'A'
+            {0x7F,0x49,0x49,0x49,0x36}, // 'B'
+            {0x3E,0x41,0x41,0x41,0x22}, // 'C'
+            {0x7F,0x41,0x41,0x22,0x1C}, // 'D'
+            {0x7F,0x49,0x49,0x49,0x41}, // 'E'
+            {0x7F,0x09,0x09,0x09,0x01}, // 'F'
+            {0x3E,0x41,0x49,0x49,0x7A}, // 'G'
+            {0x7F,0x08,0x08,0x08,0x7F}, // 'H'
+            {0x00,0x41,0x7F,0x41,0x00}, // 'I'
+            {0x20,0x40,0x41,0x3F,0x01}, // 'J'
+            {0x7F,0x08,0x14,0x22,0x41}, // 'K'
+            {0x7F,0x40,0x40,0x40,0x40}, // 'L'
+            {0x7F,0x02,0x0C,0x02,0x7F}, // 'M'
+            {0x7F,0x04,0x08,0x10,0x7F}, // 'N'
+            {0x3E,0x41,0x41,0x41,0x3E}, // 'O'
+            {0x7F,0x09,0x09,0x09,0x06}, // 'P'
+            {0x3E,0x41,0x51,0x21,0x5E}, // 'Q'
+            {0x7F,0x09,0x19,0x29,0x46}, // 'R'
+            {0x46,0x49,0x49,0x49,0x31}, // 'S'
+            {0x01,0x01,0x7F,0x01,0x01}, // 'T'
+            {0x3F,0x40,0x40,0x40,0x3F}, // 'U'
+            {0x1F,0x20,0x40,0x20,0x1F}, // 'V'
+            {0x3F,0x40,0x38,0x40,0x3F}, // 'W'
+            {0x63,0x14,0x08,0x14,0x63}, // 'X'
+            {0x07,0x08,0x70,0x08,0x07}, // 'Y'
+            {0x61,0x51,0x49,0x45,0x43}, // 'Z'
+            {0x00,0x7F,0x41,0x41,0x00}, // '['
+            {0x02,0x04,0x08,0x10,0x20}, // '\\'
+            {0x00,0x41,0x41,0x7F,0x00}, // ']'
+            {0x04,0x02,0x01,0x02,0x04}, // '^'
+            {0x40,0x40,0x40,0x40,0x40}, // '_'
+            {0x00,0x01,0x02,0x04,0x00}, // '`'
+            {0x20,0x54,0x54,0x54,0x78}, // 'a'
+            {0x7F,0x48,0x44,0x44,0x38}, // 'b'
+            {0x38,0x44,0x44,0x44,0x20}, // 'c'
+            {0x38,0x44,0x44,0x48,0x7F}, // 'd'
+            {0x38,0x54,0x54,0x54,0x18}, // 'e'
+            {0x08,0x7E,0x09,0x01,0x02}, // 'f'
+            {0x0C,0x52,0x52,0x52,0x3E}, // 'g'
+            {0x7F,0x08,0x04,0x04,0x78}, // 'h'
+            {0x00,0x44,0x7D,0x40,0x00}, // 'i'
+            {0x20,0x40,0x44,0x3D,0x00}, // 'j'
+            {0x7F,0x10,0x28,0x44,0x00}, // 'k'
+            {0x00,0x41,0x7F,0x40,0x00}, // 'l'
+            {0x7C,0x04,0x18,0x04,0x78}, // 'm'
+            {0x7C,0x08,0x04,0x04,0x78}, // 'n'
+            {0x38,0x44,0x44,0x44,0x38}, // 'o'
+            {0x7C,0x14,0x14,0x14,0x08}, // 'p'
+            {0x08,0x14,0x14,0x18,0x7C}, // 'q'
+            {0x7C,0x08,0x04,0x04,0x08}, // 'r'
+            {0x48,0x54,0x54,0x54,0x20}, // 's'
+            {0x04,0x3F,0x44,0x40,0x20}, // 't'
+            {0x3C,0x40,0x40,0x20,0x7C}, // 'u'
+            {0x1C,0x20,0x40,0x20,0x1C}, // 'v'
+            {0x3C,0x40,0x30,0x40,0x3C}, // 'w'
+            {0x44,0x28,0x10,0x28,0x44}, // 'x'
+            {0x0C,0x50,0x50,0x50,0x3C}, // 'y'
+            {0x44,0x64,0x54,0x4C,0x44}, // 'z'
+            {0x00,0x08,0x36,0x41,0x00}, // '{'
+            {0x00,0x00,0x7F,0x00,0x00}, // '|'
+            {0x00,0x41,0x36,0x08,0x00}, // '}'
+            {0x10,0x08,0x08,0x10,0x08}, // '~'
+        };
+
+        void FillRectRGBA(uint8_t* pBuf, int nW, int nH, int x0, int y0, int w, int h,
+                          uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255)
+        {
+            for (int y = y0; y < y0 + h; ++y)
+            {
+                if (y < 0 || y >= nH) continue;
+                for (int x = x0; x < x0 + w; ++x)
+                {
+                    if (x < 0 || x >= nW) continue;
+                    uint8_t* p = pBuf + (y * nW + x) * 4;
+                    p[0] = r; p[1] = g; p[2] = b; p[3] = a;
+                }
+            }
+        }
+
+        void DrawText5x7(uint8_t* pBuf, int nW, int nH, int x0, int y0, int nScale,
+                         const char* pszText, uint8_t r, uint8_t g, uint8_t b)
+        {
+            if (!pszText) return;
+            int cx = x0, cy = y0;
+            const int nAdvX = 6 * nScale;
+            const int nAdvY = 10 * nScale;
+            for (const char* p = pszText; *p; ++p)
+            {
+                if (*p == '\n')
+                {
+                    cx = x0;
+                    cy += nAdvY;
+                    continue;
+                }
+                if (*p == '\r') continue;
+                unsigned char uc = (unsigned char)*p;
+                if (uc < 0x20 || uc > 0x7E) uc = '?';
+                const uint8_t* glyph = kFont5x7[uc - 0x20];
+                for (int col = 0; col < 5; ++col)
+                {
+                    const uint8_t bits = glyph[col];
+                    for (int row = 0; row < 7; ++row)
+                    {
+                        if (bits & (1u << row))
+                        {
+                            FillRectRGBA(pBuf, nW, nH,
+                                         cx + col * nScale, cy + row * nScale,
+                                         nScale, nScale, r, g, b, 255);
+                        }
+                    }
+                }
+                cx += nAdvX;
+            }
+        }
+    }
+
+    void DebugShowErrorScreen(const char* pszTitle, const char* pszBody)
+    {
+        const int kTexW = 640;
+        const int kTexH = 360;
+
+        const ProgramAttrib_t attribs[] =
+        {
+            {
+                "aPosition", 0, offsetof(TexturedVertex_t, m_Position),
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTexCoord", 0, offsetof(TexturedVertex_t, m_TexCoord),
+                GX2_ATTRIB_FORMAT_FLOAT_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_0, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
+        CGX2Program prog;
+        if (!LoadBuiltinProgram(prog, BUILTIN_SHADER_TEXTURED, attribs, 2))
+        {
+            return;
+        }
+
+        TexturedVertex_t* pVerts = static_cast<TexturedVertex_t*>(
+            memalign(GX2_VERTEX_BUFFER_ALIGNMENT, kTexturedVertexStride * 4));
+        uint16_t* pIdx = static_cast<uint16_t*>(
+            memalign(GX2_INDEX_BUFFER_ALIGNMENT, sizeof(uint16_t) * 6));
+        uint8_t* pPixels = static_cast<uint8_t*>(malloc(kTexW * kTexH * 4));
+        if (!pVerts || !pIdx || !pPixels)
+        {
+            free(pVerts);
+            free(pIdx);
+            free(pPixels);
+            prog.Destroy();
+            return;
+        }
+
+        const float pos[4][3] =
+        {
+            { -1.0f,  1.0f, 0.0f },
+            {  1.0f,  1.0f, 0.0f },
+            {  1.0f, -1.0f, 0.0f },
+            { -1.0f, -1.0f, 0.0f },
+        };
+        const float uv[4][2] =
+        {
+            { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f },
+        };
+        for (int i = 0; i < 4; ++i)
+        {
+            pVerts[i].m_Position[0] = pos[i][0];
+            pVerts[i].m_Position[1] = pos[i][1];
+            pVerts[i].m_Position[2] = pos[i][2];
+            pVerts[i].m_TexCoord[0] = uv[i][0];
+            pVerts[i].m_TexCoord[1] = uv[i][1];
+        }
+        const uint16_t indices[6] = { 0, 1, 2, 0, 2, 3 };
+        memcpy(pIdx, indices, sizeof(indices));
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pVerts, kTexturedVertexStride * 4);
+        FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pIdx, sizeof(uint16_t) * 6);
+
+        // Charcoal background + HL2 orange header accent bar.
+        FillRectRGBA(pPixels, kTexW, kTexH, 0, 0, kTexW, kTexH, 22, 24, 28);
+        FillRectRGBA(pPixels, kTexW, kTexH, 24, 22, kTexW - 48, 3, 242, 128, 28);
+        DrawText5x7(pPixels, kTexW, kTexH, 28, 34, 2,
+                    pszTitle ? pszTitle : "HL2U - Half-Life 2 for Wii U",
+                    245, 145, 40);
+        DrawText5x7(pPixels, kTexW, kTexH, 28, 66, 1,
+                    pszBody ? pszBody : "",
+                    232, 235, 240);
+        FillRectRGBA(pPixels, kTexW, kTexH, 24, kTexH - 38, kTexW - 48, 1, 70, 76, 86);
+        DrawText5x7(pPixels, kTexW, kTexH, 28, kTexH - 26, 1,
+                    "Press A, B, +, or HOME to return to the Wii U Menu.",
+                    170, 178, 190);
+
+        CGX2TextureManager texMgr;
+        texMgr.Initialize();
+        CGX2SamplerCache sampCache;
+        TextureHandle hTex = texMgr.AllocateTexture(
+            kTexW, kTexH, GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8);
+        if (hTex.IsValid())
+        {
+            texMgr.UploadTextureData(hTex.m_nID, pPixels, kTexW * kTexH * 4);
+        }
+        free(pPixels);
+
+        const float mvp[16] =
+        {
+            1.0f, 0.0f, 0.0f, 0.0f,
+            0.0f, 1.0f, 0.0f, 0.0f,
+            0.0f, 0.0f, 1.0f, 0.0f,
+            0.0f, 0.0f, 0.0f, 1.0f,
+        };
+
+        auto drawPass = [&](uint32_t vpW, uint32_t vpH)
+        {
+            if (!hTex.IsValid() || !hTex.m_pTexture) return;
+            GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW, FALSE, FALSE);
+            GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);
+            GX2SetColorControl(GX2_LOGIC_OP_COPY, 0, FALSE, TRUE);
+            const GX2ChannelMask kNoChannels = static_cast<GX2ChannelMask>(0);
+            GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA,
+                                     kNoChannels, kNoChannels, kNoChannels,
+                                     kNoChannels, kNoChannels, kNoChannels, kNoChannels);
+            GX2SetViewport(0.0f, 0.0f, (float)vpW, (float)vpH, 0.0f, 1.0f);
+            GX2SetScissor(0, 0, vpW, vpH);
+            StateShadowInvalidate();
+            prog.Apply();
+            GX2SetVertexUniformReg(UniformRegOffset(kMVPConstantRegister),
+                                   UniformRegCount(kMVPRegisterCount), mvp);
+            const GX2Sampler* pSampler = sampCache.GetDefault();
+            if (pSampler)
+            {
+                GX2SetPixelTexture(hTex.m_pTexture, 0);
+                GX2SetPixelSampler(pSampler, 0);
+            }
+            GX2SetAttribBuffer(0, kTexturedVertexStride * 4, kTexturedVertexStride, pVerts);
+            GX2DrawIndexedEx(GX2_PRIMITIVE_MODE_TRIANGLES, 6, GX2_INDEX_TYPE_U16, pIdx, 0, 1);
+            StateShadowInvalidate();
+        };
+
+        // Ignore already-held buttons on entry so the user can actually read the screen.
+        uint32_t nFrames = 0;
+        while (wiiu::isRunning())
+        {
+            if (nFrames > 20)
+            {
+                VPADStatus vpad;
+                VPADReadError err = VPAD_READ_SUCCESS;
+                if (VPADRead(VPAD_CHAN_0, &vpad, 1, &err) > 0 && err == VPAD_READ_SUCCESS)
+                {
+                    if (vpad.trigger & (VPAD_BUTTON_A | VPAD_BUTTON_B | VPAD_BUTTON_PLUS))
+                    {
+                        wiiu::requestExit();
+                        break;
+                    }
+                }
+            }
+
+            wiiu::beginFrame();
+
+            WHBGfxBeginRenderTV();
+            WHBGfxClearColor(0.086f, 0.094f, 0.110f, 1.0f);
+            const GX2ColorBuffer* pTV = WHBGfxGetTVColourBuffer();
+            drawPass(pTV ? pTV->surface.width : 1280, pTV ? pTV->surface.height : 720);
+            WHBGfxFinishRenderTV();
+
+            WHBGfxBeginRenderDRC();
+            WHBGfxClearColor(0.086f, 0.094f, 0.110f, 1.0f);
+            const GX2ColorBuffer* pDRC = WHBGfxGetDRCColourBuffer();
+            drawPass(pDRC ? pDRC->surface.width : 854, pDRC ? pDRC->surface.height : 480);
+            WHBGfxFinishRenderDRC();
+
+            wiiu::endFrame();
+            ++nFrames;
+        }
+
+        texMgr.Shutdown();
+        free(pVerts);
+        free(pIdx);
+        prog.Destroy();
     }
 
 }  // namespace gx2

@@ -1,0 +1,13 @@
+# Ensure shell scripts always check out with LF line endings on Windows so
+# devkitPro MSYS2 bash/sh can execute them directly from a fresh git clone.
+*.sh text eol=lf
+*.ps1 text eol=crlf
+
+# Binary files
+*.png binary
+*.tga binary
+*.vpk binary
+*.bsp binary
+*.gsh binary
+*.rpx binary
+*.wuhb binary

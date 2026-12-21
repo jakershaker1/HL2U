@@ -1459,11 +1459,11 @@ as of 2026-12-12:
 
 | Item | Status |
 |---|---|
-| Refract warp effects (glass brick, heatwave sprite and particles, model refraction) | **Open.** `Refract_DX90` draws (e09d9836) but the surfaces come out almost fully transparent, in Cemu and on the console. Suspects named at the time: output alpha `normal.a * modulation.a` with translucent blending (stock Refract writes opaquely), an empty `_rt_PowerOfTwoFB` copy, `$refractamount`/`$bumpframe` not reaching the shader |
+| Refract warp effects (glass brick, heatwave sprite and particles, model refraction) | **Done** (7bc927c2). Full `Refract_DX90` suite (`refract_b{0,1}_e{0,1}` + rigid/weighted skinning): magnifying lenses, blur, cubemap `$envmap`, corrected Y refraction and `C47` modulation |
 | Materials with shaders the port does not have (`Cloud`, `GooInGlass`, `Camo`, `BaseTimesLightmapWet`, `BaseTimesLightmapTimesDetail`, `BaseTimesMod2xEnvMap`, `predator`, `DecalBaseTimesLightmapAlphaBlendSelfIllum`) | **Open.** They fall back to `Wireframe_DX9`: outlines on the console (solid white quads under Cemu, which ignores line mode). PC draws them differently |
 | Glows and lamp halos pop instead of fading | **Open.** No occlusion queries; `CPixelVisibilitySystem` falls back to a trace (HARDWARE_TEST.md §11) |
 | Blob shadows instead of render-to-texture shadows | By default (`r_shadowrendertotexture 0`; HARDWARE_TEST.md §11) |
-| `$halflambert` not applied | **Open.** VertexLitGeneric and Eyes ignore it (§5.9) |
+| `$halflambert` not applied | **Done** (7bc927c2). Applied in `VertexLitGeneric` (`vertexlit.vsh`) |
 | `SetColorMesh` is a no-op | **Open.** `gx2_mesh.h` |
 | Breen-screen scan-line overlay (`$texture2`) | UnlitTwoTexture samples `$texture2` since d06ad35c; not rechecked on the Breen screens |
 | Queued/threaded rendering | `mat_queue_mode 0` by default; `qms` (2) works but gives no gain on the console (§13, §16) |

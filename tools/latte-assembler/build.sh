@@ -43,6 +43,9 @@ echo "==> fetching the submodules latte-assembler needs"
     libraries/excmd libraries/fmt libraries/cpp-peglib libraries/cnl )
 
 echo "==> configuring"
+# Ensure a cross-compilation parent shell or CMake invocation does not leak
+# target compiler flags or toolchain settings into this host tool build.
+unset CC CXX CFLAGS CXXFLAGS LDFLAGS CMAKE_TOOLCHAIN_FILE
 cmake -S "$HERE" -B "$WORK/build" -G "Unix Makefiles" \
       -DDECAF_DIR="$DECAF" -DCMAKE_BUILD_TYPE=Release
 

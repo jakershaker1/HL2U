@@ -20,6 +20,9 @@
 
 #if defined( __WIIU__ )
 extern "C" void HL2U_DebugHeartbeat( void );
+#define UTL_CACHE_PATH_ID "DEFAULT_WRITE_PATH"
+#else
+#define UTL_CACHE_PATH_ID "MOD"
 #endif
 
 #include "tier0/memdbgon.h"
@@ -364,7 +367,7 @@ bool CUtlCachedFileData<T>::IsUpToDate()
 
 	FileHandle_t fh;
 
-	fh = g_pFullFileSystem->Open( m_sRepositoryFileName, "rb", "MOD" );
+	fh = g_pFullFileSystem->Open( m_sRepositoryFileName, "rb", UTL_CACHE_PATH_ID );
 	if ( fh == FILESYSTEM_INVALID_HANDLE )
 	{
 		return false;
@@ -383,7 +386,7 @@ bool CUtlCachedFileData<T>::IsUpToDate()
 		Assert( !m_bReadOnly );
 		if ( !m_bReadOnly )
 		{
-			g_pFullFileSystem->RemoveFile( m_sRepositoryFileName, "MOD" );
+			g_pFullFileSystem->RemoveFile( m_sRepositoryFileName, UTL_CACHE_PATH_ID );
 		}
 		return false;
 	}
@@ -396,7 +399,7 @@ bool CUtlCachedFileData<T>::IsUpToDate()
 		Assert( !m_bReadOnly );
 		if ( !m_bReadOnly )
 		{
-			g_pFullFileSystem->RemoveFile( m_sRepositoryFileName, "MOD" );
+			g_pFullFileSystem->RemoveFile( m_sRepositoryFileName, UTL_CACHE_PATH_ID );
 		}
 		return false;
 	}
@@ -411,7 +414,7 @@ bool CUtlCachedFileData<T>::IsUpToDate()
 		Assert( !m_bReadOnly );
 		if ( !m_bReadOnly )
 		{
-			g_pFullFileSystem->RemoveFile( m_sRepositoryFileName, "MOD" );
+			g_pFullFileSystem->RemoveFile( m_sRepositoryFileName, UTL_CACHE_PATH_ID );
 		}
 		return false;
 	}
@@ -633,14 +636,14 @@ bool CUtlCachedFileData<T>::Init()
 
 	FileHandle_t fh;
 
-	fh = g_pFullFileSystem->Open( m_sRepositoryFileName, "rb", "MOD" );
+	fh = g_pFullFileSystem->Open( m_sRepositoryFileName, "rb", UTL_CACHE_PATH_ID );
 	if ( fh == FILESYSTEM_INVALID_HANDLE )
 	{
 		// Nothing on disk, we'll recreate everything from scratch...
 		SetDirty( true );
 		return true;
 	}
-	time_t fileTime = g_pFullFileSystem->GetFileTime( m_sRepositoryFileName, "MOD" );
+	time_t fileTime = g_pFullFileSystem->GetFileTime( m_sRepositoryFileName, UTL_CACHE_PATH_ID );
 	int size = g_pFullFileSystem->Size( fh );
 
 	bool deletefile = false;
@@ -659,7 +662,7 @@ bool CUtlCachedFileData<T>::Init()
 		Assert( !m_bReadOnly );
 		if ( !m_bReadOnly )
 		{
-			g_pFullFileSystem->RemoveFile( m_sRepositoryFileName, "MOD" );
+			g_pFullFileSystem->RemoveFile( m_sRepositoryFileName, UTL_CACHE_PATH_ID );
 		}
 		SetDirty( true );
 	}
@@ -674,12 +677,12 @@ void CUtlCachedFileData<T>::Save()
 	Q_strncpy( path, m_sRepositoryFileName, sizeof( path ) );
 	Q_StripFilename( path );
 
-	g_pFullFileSystem->CreateDirHierarchy( path, "MOD" );
+	g_pFullFileSystem->CreateDirHierarchy( path, UTL_CACHE_PATH_ID );
 
-	if ( g_pFullFileSystem->FileExists( m_sRepositoryFileName, "MOD" ) && 
-		!g_pFullFileSystem->IsFileWritable( m_sRepositoryFileName, "MOD" ) )
+	if ( g_pFullFileSystem->FileExists( m_sRepositoryFileName, UTL_CACHE_PATH_ID ) && 
+		!g_pFullFileSystem->IsFileWritable( m_sRepositoryFileName, UTL_CACHE_PATH_ID ) )
 	{
-		g_pFullFileSystem->SetFileWritable( m_sRepositoryFileName, true, "MOD" );
+		g_pFullFileSystem->SetFileWritable( m_sRepositoryFileName, true, UTL_CACHE_PATH_ID );
 	}
 
 	// Now write to file
@@ -796,7 +799,7 @@ bool CUtlCachedFileData<T>::ManifestExists()
 
 	Q_SetExtension( manifest_name, ".manifest", sizeof( manifest_name ) );
 
-	return g_pFullFileSystem->FileExists( manifest_name, "MOD" );
+	return g_pFullFileSystem->FileExists( manifest_name, UTL_CACHE_PATH_ID );
 }
 
 template <class T>
@@ -819,17 +822,17 @@ void CUtlCachedFileData<T>::SaveManifest()
 	Q_strncpy( path, m_sRepositoryFileName, sizeof( path ) );
 	Q_StripFilename( path );
 
-	g_pFullFileSystem->CreateDirHierarchy( path, "MOD" );
+	g_pFullFileSystem->CreateDirHierarchy( path, UTL_CACHE_PATH_ID );
 
 	char manifest_name[ 512 ];
 	Q_strncpy( manifest_name, m_sRepositoryFileName, sizeof( manifest_name ) );
 
 	Q_SetExtension( manifest_name, ".manifest", sizeof( manifest_name ) );
 
-	if ( g_pFullFileSystem->FileExists( manifest_name, "MOD" ) && 
-		!g_pFullFileSystem->IsFileWritable( manifest_name, "MOD" ) )
+	if ( g_pFullFileSystem->FileExists( manifest_name, UTL_CACHE_PATH_ID ) && 
+		!g_pFullFileSystem->IsFileWritable( manifest_name, UTL_CACHE_PATH_ID ) )
 	{
-		g_pFullFileSystem->SetFileWritable( manifest_name, true, "MOD" );
+		g_pFullFileSystem->SetFileWritable( manifest_name, true, UTL_CACHE_PATH_ID );
 	}
 
 	// Now write to file

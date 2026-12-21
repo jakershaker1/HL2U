@@ -105,7 +105,13 @@ static bool g_ConsoleInput = false;
 
 static char g_szMapLoadOverride[32];
 
+// HL2U: scope saves to DEFAULT_WRITE_PATH so steam-dropin never enumerates,
+// loads, ages, or deletes x86 little-endian PC saves from ../hl2/save/.
+#if defined( __WIIU__ )
+#define MOD_DIR "DEFAULT_WRITE_PATH"
+#else
 #define MOD_DIR ( IsX360() ? "DEFAULT_WRITE_PATH" : "MOD" )
+#endif
 
 //-----------------------------------------------------------------------------
 

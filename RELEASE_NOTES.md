@@ -1,0 +1,85 @@
+# HL2U — Half-Life 2 for Wii U (Public Beta Release Notes)
+
+HL2U brings **Half-Life 2** to the **Nintendo Wii U** (Aroma homebrew environment) running Valve's own Source engine code (server, client, studiorender, vphysics/IVP, VGUI2/GameUI, and audio) over a custom **GX2 graphics backend**, **Latte GPU shader suite**, and **AX audio driver**.
+
+> **Important:** No Half-Life 2 game content is included. You must supply your own legitimately owned PC Steam copy of Half-Life 2 switched to Steam's **`steam_legacy`** (pre-20th Anniversary) branch.
+
+---
+
+## 1. Quick Installation (Real Wii U / Aroma)
+
+1. Extract `HL2U-beta-wiiu.zip` to the root of a **FAT32** SD card (at least **4 GB free**), placing the app bundle at:
+   ```text
+   sd:/wiiu/apps/hl2u.wuhb
+   ```
+2. On your PC in Steam:
+   - Right-click **Half-Life 2** -> **Properties** -> **Betas** -> select **`steam_legacy - Pre-20th Anniversary Build`**.
+   - Right-click **Half-Life 2** -> **Manage** -> **Browse local files**.
+3. Copy **both** the `hl2` and `platform` folders unmodified from Steam's `Half-Life 2/` directory into `sd:/wiiu/hl2u/`:
+   ```text
+   sd:/wiiu/apps/hl2u.wuhb
+   sd:/wiiu/hl2u/hl2/          (hl2_*.vpk, maps/, cfg/, scripts/, ...)
+   sd:/wiiu/hl2u/platform/     (platform_misc*.vpk, resource/, ...)
+   ```
+   *(You can also copy the entire `Half-Life 2` folder to `sd:/wiiu/hl2u/Half-Life 2/`. You do **not** need to replace `gameinfo.txt` or modify any Steam file: HL2U automatically creates `sd:/wiiu/hl2u/user/` for Wii U configs, saves, and caches while leaving `hl2/` and `platform/` untouched.)*
+4. Insert the SD card into your Wii U, boot into **Aroma**, and launch **Half-Life 2 (HL2U)** from the Wii U Menu.
+
+### Running in Cemu
+If `cemu/hl2u.rpx` is included in the release archive (built with Cemu JIT workarounds enabled), place your `hl2/` and `platform/` folders under `%APPDATA%\Cemu\sdcard\wiiu\hl2u\` and load `cemu/hl2u.rpx` in Cemu 2.6+. *(Note: the hardware-optimized `hl2u.wuhb` omits Cemu PPC JIT workarounds and requires real hardware or `Cemu.exe --force-interpreter`.)*
+
+---
+
+## 2. Controls
+
+### Wii U GamePad, Pro Controller & Classic Controller
+| Input | Action |
+|---|---|
+| **Left Stick** | Move / Strafe (Navigate menus) |
+| **Right Stick** | Look / Aim |
+| **ZR** | Primary Attack (`+attack`) |
+| **ZL** | Secondary Attack (`+attack2`) |
+| **A** | Jump (`+jump`) / Confirm in menus |
+| **B** | Reload (`+reload`) / Back in menus |
+| **X** | Use / Interact (`+use`) |
+| **Y** | Flashlight (`impulse 100`) |
+| **L** | Sprint (`+speed`) |
+| **R** | Gravity Gun Quick-Swap (`phys_swap`) |
+| **Left Stick Click (L3)** | Toggle Crouch (`toggle_duck`) |
+| **Right Stick Click (R3)** | Suit Zoom (`+zoom`) |
+| **D-Pad Up / Right / Down / Left** | Weapon Categories 1–4 (`slot1`–`slot4`) |
+| **GamePad Touch Screen** | Tap weapon buckets / weapons directly on the GamePad HUD panel |
+| **`+` (Plus / Start)** | Pause / Main Menu |
+| **`-` (Minus / Select)** | Squad Follow / Stay (`impulse 50`) |
+| **HOME** | Wii U HOME Menu (pauses audio cleanly; supports Close Software) |
+
+### USB Keyboard & Mouse
+Plug any standard USB keyboard and/or USB mouse directly into the Wii U's USB ports:
+- Full WASD + Mouse look/aim, weapon number keys, mouse wheel weapon cycling, VGUI menu cursor & focus, quick save (`F6`) / quick load (`F9`), and developer console (`` ` ``).
+
+---
+
+## 3. Wii U Options Tab
+
+Open **Options -> Wii U** from the main or pause menu to configure console-specific features live:
+- **Debug overlay** (`Off` / `Compact` / `Full` FPS, CPU/GPU timing, and MEM2 stats)
+- **Flashlight beam**, **Dynamic shadows**, **Detail props (grass)**, **Particles**, **Bloom / post-process**, **Dynamic lights**, **Decals**, **3D skybox**
+- **GamePad weapon panel** (toggle between the interactive weapon selector on the GamePad screen and TV mirroring)
+
+---
+
+## 4. What Works in This Beta
+
+- Full campaign boot-to-credits engine path (`d1_trainstation_01` through `d3_breen_01`), New Game chapter selection, level transitions, autosaves, quicksaves, and manual save/load.
+- Custom GX2 backend at 1280×720 internal resolution (hardware-scaled to the console's TV output mode) with CPU/GPU frame pipelining (`hl2u_gpu_pipeline 1`).
+- Latte GPU shaders for `LightmappedGeneric` (`$detail`, `$bumpmap` base fallback, `$envmap`), `WorldVertexTransition`, `VertexLitGeneric` (rigid + 3-bone weighted skinning, normal maps, `$envmap`, `$halflambert`), `Water_DX90` (planar reflection/refraction & cheap water), full `Refract_DX90` (blur, magnifying lenses, cubemap envmap, model/sprite refraction), `Eyes` / `EyeRefract` / `Teeth`, projected flashlight cookies, blob/projected shadows, decals, sprites, particles, and 2D/3D skyboxes.
+- AX stereo audio + MP3 music + voice-over lip-sync/choreography (`scenes.image`).
+- Clean Aroma `ProcUI` lifecycle (HOME overlay pause/resume and clean return to Wii U Menu saving `config.cfg` and in-flight saves) and built-in crash/hang diagnostics (`sd:/wiiu/hl2u/hl2u_crash.txt`).
+
+---
+
+## 5. Known Beta Limitations
+
+- **Heavy outdoor map frame rates:** Indoor and mid-sized maps run at ~60 fps on real Wii U hardware; heavy CPU-bound outdoor/combat maps (such as `d2_coast_01`, `d1_eli_01`, `d3_breen_01`) run in the ~40–57 fps range on Espresso's main thread. Optional multi-core host threading (`htm` in `sd:/wiiu/hl2u/hl2u_map.txt`) is available for experimentation.
+- **Synchronous audio mixing by default:** `snd_mix_async` defaults to `0` (~0.6–0.9 ms/frame on the main thread) because running the async mixer thread on real hardware can trigger a CafeOS core-1 interrupt hang during extended sessions.
+- **VSync forced on:** `mat_vsync 0` freezes real Wii U hardware and is intentionally locked to VSync ON.
+- **Minor visual differences vs. PC DX9:** Unported niche shaders (`Cloud`, `GooInGlass`, `Camo`, `predator`) draw as wireframe fallbacks; sprite lamp halos use trace visibility rather than hardware occlusion queries (so halos step rather than smoothly fade); render-to-texture shadows default to blob shadows (`r_shadowrendertotexture 0`) for performance.

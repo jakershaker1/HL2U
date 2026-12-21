@@ -1,15 +1,107 @@
 #!/usr/bin/env bash
-# Run from the devkitPro MSYS2 shell (needs $DEVKITPRO and the MSYS cmake/make).
-set -e
+# One-command build for HL2U from a fresh clone.
+# Run from the devkitPro MSYS2 shell (Windows) or any Linux shell with DEVKITPRO set.
+#
+# Usage:
+#   ./tools/build_wiiu.sh                  # Cemu build (build/)
+#   ./tools/build_wiiu.sh --hw             # Real Wii U hardware release (build_hw/)
+#   ./tools/build_wiiu.sh --both           # Both Cemu and hardware builds
+#   ./tools/build_wiiu.sh --hw --package   # Build hardware release + package dist/HL2U-beta-wiiu.zip
+#   ./tools/build_wiiu.sh --both --package # Build both + package release zip
+set -euo pipefail
 
-if [ -z "$DEVKITPRO" ]; then
-  echo "DEVKITPRO is not set. Run this from the devkitPro MSYS2 shell." >&2
-  exit 1
+if [ -z "${DEVKITPRO:-}" ]; then
+    echo "DEVKITPRO is not set. Run this from the devkitPro MSYS2 shell (or use tools/build_wiiu.ps1)." >&2
+    exit 1
 fi
 
-BUILD_DIR="build"
+REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$REPO_ROOT"
 
-mkdir -p "$BUILD_DIR"
-cd "$BUILD_DIR"
-cmake .. -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/WiiU.cmake" -DWIIU_BUILD=ON
-cmake --build .
+MODE="cemu"
+PACKAGE=0
+JOBS=$(nproc 2>/dev/null || echo 4)
+EXTRA_CMAKE_ARGS=()
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --hw|--hardware)
+            MODE="hw"
+            shift
+            ;;
+        --cemu)
+            MODE="cemu"
+            shift
+            ;;
+        --both|--all)
+            MODE="both"
+            shift
+            ;;
+        --package)
+            PACKAGE=1
+            shift
+            ;;
+        -j|--jobs)
+            JOBS="$2"
+            shift 2
+            ;;
+        -j*)
+            JOBS="${1#-j}"
+            shift
+            ;;
+        -h|--help)
+            sed -n '2,10p' "$0" | sed 's/^# \?//'
+            exit 0
+            ;;
+        *)
+            EXTRA_CMAKE_ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+# 1. Build the host-side Latte GPU shader assembler automatically if absent.
+if [ ! -x "$REPO_ROOT/tools/bin/latte-assembler" ] && [ ! -x "$REPO_ROOT/tools/bin/latte-assembler.exe" ]; then
+    echo "==> Building host tool: latte-assembler"
+    sh "$REPO_ROOT/tools/latte-assembler/build.sh"
+fi
+
+# Prefer a working Python 3 interpreter (avoiding WindowsApps store stubs in MSYS2).
+PYTHON_ARG=()
+if ! python3 -c "import sys" >/dev/null 2>&1; then
+    for cand in python \
+                /c/Users/*/AppData/Local/Programs/Python/Python3*/python.exe \
+                /c/Python3*/python.exe; do
+        if "$cand" -c "import sys" >/dev/null 2>&1; then
+            PYTHON_ARG=("-DPython3_EXECUTABLE=$cand")
+            break
+        fi
+    done
+fi
+
+build_tree() {
+    local dir="$1"
+    local hw_flag="$2"
+    echo "==> Configuring $dir (HL2U_HW_RELEASE=$hw_flag)"
+    cmake -S "$REPO_ROOT" -B "$REPO_ROOT/$dir" -G "Unix Makefiles" \
+          -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/WiiU.cmake" \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DWIIU_BUILD=ON \
+          "-DHL2U_HW_RELEASE=$hw_flag" \
+          "${PYTHON_ARG[@]}" \
+          "${EXTRA_CMAKE_ARGS[@]}"
+    echo "==> Building $dir (-j$JOBS)"
+    cmake --build "$REPO_ROOT/$dir" -j "$JOBS"
+}
+
+if [ "$MODE" = "cemu" ] || [ "$MODE" = "both" ]; then
+    build_tree "build" "OFF"
+fi
+
+if [ "$MODE" = "hw" ] || [ "$MODE" = "both" ]; then
+    build_tree "build_hw" "ON"
+fi
+
+if [ "$PACKAGE" -eq 1 ]; then
+    sh "$REPO_ROOT/tools/package_release.sh"
+fi

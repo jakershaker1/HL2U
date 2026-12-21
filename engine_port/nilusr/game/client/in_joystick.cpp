@@ -535,10 +535,15 @@ void CInput::Joystick_Advanced(void)
 		if ( joy_xcontroller_cfg_loaded.GetInt() < 2 )
 		{
 			engine->ClientCmd_Unrestricted( "exec 360controller.cfg" );
+#if !defined( __WIIU__ )
+			// HL2U: Steam HL2's 360controller-linux.cfg is a leftover TF2 config
+			// (togglescores, voicemenu) that overwrites reload, flashlight, sprint,
+			// phys_swap, and zoom; keep Half-Life 2's 360controller.cfg intact.
 			if ( IsLinux () )
 			{
 				engine->ClientCmd_Unrestricted( "exec 360controller-linux.cfg" );
 			}
+#endif
 			joy_xcontroller_cfg_loaded.SetValue( 2 );
 		}
 	}

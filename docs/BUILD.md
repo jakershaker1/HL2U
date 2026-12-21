@@ -66,11 +66,22 @@ cmake .. -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/WiiU.cmake -DWIIU_BUILD=ON
 cmake --build .
 ```
 
-Or use the wrapper scripts (same thing, run from the MSYS2 shell; from plain
-PowerShell `tools/build_wiiu.ps1` shells into `C:\devkitPro\msys2` for you):
+Or use the one-command wrapper scripts (automatically builds `tools/bin/latte-assembler`
+on a fresh clone, configures CMake, builds in parallel, and optionally packages
+`dist/HL2U-beta-wiiu.zip`; from plain PowerShell `tools/build_wiiu.ps1` shells
+into `C:\devkitPro\msys2` for you):
 
 ```bash
-./tools/build_wiiu.sh
+./tools/build_wiiu.sh                  # Cemu build (build/)
+./tools/build_wiiu.sh --hw             # Real Wii U hardware release (build_hw/)
+./tools/build_wiiu.sh --hw --package   # Hardware release + dist/HL2U-beta-wiiu.zip
+./tools/build_wiiu.sh --both --package # Both builds + release zip
+```
+
+From Windows PowerShell:
+
+```powershell
+.\tools\build_wiiu.ps1 -Hardware -Package
 ```
 
 This produces, under `build/engine_port/`:
@@ -96,6 +107,8 @@ run time by the word `engine` in `hl2u_map.txt`) and the port's own
 | `HL2U_FULL_ENGINE` | OFF | **Only** adds the `hl2u_linkprobe` measurement target and `nilusr_soundsystem` on top of what `hl2u` already links (`engine_port/CMakeLists.txt`, comment above the option). It does *not* switch the real engine on: `hl2u` links the engine in every configuration since ENGINE_BRINGUP §9.13. You do not need it to run the engine path |
 | `HL2U_HW_RELEASE` | OFF | The real-hardware image: forces `HL2U_CEMU_WORKAROUNDS` OFF for this configure (none of the Cemu codegen flags below) and compiles with `HL2U_GPU_DEBUG=0` (the GPU debug kit's per-draw hooks, the startup GPU self-test and its readback probe shaders compiled out, `gx2_gpudebug.h`). Use a separate build directory - "Hardware build profile" below |
 | `HL2U_CEMU_WORKAROUNDS` | ON | The Cemu codegen workarounds in the next table. OFF for hardware; `HL2U_HW_RELEASE` implies OFF |
+| `HL2U_AUTO_BUILD_TOOLS` | ON | Automatically builds `tools/bin/latte-assembler` at CMake configure time if missing |
+| `HL2U_ALLOW_EMPTY_SHADERS` | OFF | Permit configuring with empty shader arrays if `latte-assembler` cannot be built (otherwise configure fails loudly) |
 
 `HL2U_RENDER_HEIGHT` (default 720) is not a CMake option: it is a
 preprocessor define read by `include/platform_wiiu.h` (override with
@@ -173,17 +186,18 @@ embedded in the RPX. CMake does this automatically: every
 into a GFD `.gsh` and wrapped in a C array by `tools/bin2c.cmake`, landing in
 `build/engine_port/generated/shaders/`.
 
-**The assembler is not part of devkitPro and is gitignored, so a fresh clone
-does not have it.** Build it once:
+**The assembler is not part of devkitPro and is gitignored, so CMake and
+`tools/build_wiiu.sh` build it automatically on first configure**
+(`HL2U_AUTO_BUILD_TOOLS=ON`), or you can build it manually:
 
 ```sh
 sh tools/latte-assembler/build.sh
 ```
 
-Without it the configure step prints a warning, the generated arrays come out
-empty, and the port builds and boots but has nothing to draw with. That is
-deliberate — a missing host tool should not break the build for someone working
-on, say, the filesystem layer.
+If `latte-assembler` cannot be built (for example, host `gcc` is missing), CMake
+configure now stops with an explicit error rather than silently producing a
+shaderless image; pass `-DHL2U_ALLOW_EMPTY_SHADERS=ON` if you intentionally want
+empty shader stubs while working on non-graphics layers.
 
 To check what an assembled shader actually contains — worth doing before a
 device round trip, since there is no validation layer between here and the

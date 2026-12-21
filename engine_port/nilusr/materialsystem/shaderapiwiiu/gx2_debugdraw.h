@@ -53,4 +53,9 @@ namespace gx2
     // wrong UV interpolation all visible at a glance.
     void DebugDrawTexturedQuad(float flRotationRadians);
 
+    // Displays a self-contained diagnostic screen on both TV and GamePad using
+    // a built-in 5x7 bitmap font (no external game fonts or assets required),
+    // waiting until the user presses A, B, +, or exits via HOME.
+    void DebugShowErrorScreen(const char* pszTitle, const char* pszBody);
+
 }  // namespace gx2

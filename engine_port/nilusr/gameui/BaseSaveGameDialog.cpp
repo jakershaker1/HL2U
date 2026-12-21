@@ -72,8 +72,14 @@ public:
 			strcpy( ext, ".tga" );
 		}
 
+#if defined( __WIIU__ )
+#define HL2U_SAVE_PATH_ID "DEFAULT_WRITE_PATH"
+#else
+#define HL2U_SAVE_PATH_ID "MOD"
+#endif
+
 		// If a TGA file exists then it is a user created savegame
-		if ( g_pFullFileSystem->FileExists( tga ) )
+		if ( g_pFullFileSystem->FileExists( tga, HL2U_SAVE_PATH_ID ) )
 		{
 			m_pSaveGameImage->SetTGA( tga );
 		}
@@ -227,8 +233,8 @@ void CBaseSaveGameDialog::ScanSavedGames()
 		char szFileName[_MAX_PATH];
 		Q_snprintf(szFileName, sizeof( szFileName ), "save/%s", pFileName);
 
-		// Only load save games from the current mod's save dir
-		if( !g_pFullFileSystem->FileExists( szFileName, "MOD" ) )
+		// Only load save games from the current mod's save dir (DEFAULT_WRITE_PATH on Wii U)
+		if( !g_pFullFileSystem->FileExists( szFileName, HL2U_SAVE_PATH_ID ) )
 		{
 			pFileName = g_pFullFileSystem->FindNext( handle );
 			continue;
@@ -296,7 +302,7 @@ bool CBaseSaveGameDialog::ParseSaveData( char const *pszFileName, char const *ps
 	Q_strncpy( save.szShortName, pszShortName, sizeof(save.szShortName) );
 	Q_strncpy( save.szFileName, pszFileName, sizeof(save.szFileName) );
 
-	FileHandle_t fh = g_pFullFileSystem->Open( pszFileName, "rb", "MOD" );
+	FileHandle_t fh = g_pFullFileSystem->Open( pszFileName, "rb", HL2U_SAVE_PATH_ID );
 	if (fh == FILESYSTEM_INVALID_HANDLE)
 		return false;
 
@@ -366,7 +372,7 @@ bool CBaseSaveGameDialog::ParseSaveData( char const *pszFileName, char const *ps
 	Q_strncpy( save.szElapsedTime, szElapsedTime, sizeof(save.szElapsedTime) );
 
 	// Now get file time stamp.
-	time_t fileTime = g_pFullFileSystem->GetFileTime(pszFileName);
+	time_t fileTime = g_pFullFileSystem->GetFileTime(pszFileName, HL2U_SAVE_PATH_ID);
 	char szFileTime[32];
 	g_pFullFileSystem->FileTimeToString(szFileTime, sizeof(szFileTime), fileTime);
 	char *newline = strstr(szFileTime, "\n");
@@ -650,7 +656,7 @@ void CBaseSaveGameDialog::DeleteSaveGame( const char *fileName )
 		return;
 
 	// delete the save game file
-	g_pFullFileSystem->RemoveFile( fileName, "MOD" );
+	g_pFullFileSystem->RemoveFile( fileName, HL2U_SAVE_PATH_ID );
 
 	// delete the associated tga
 	char tga[_MAX_PATH];
@@ -660,7 +666,7 @@ void CBaseSaveGameDialog::DeleteSaveGame( const char *fileName )
 	{
 		strcpy( ext, ".tga" );
 	}
-	g_pFullFileSystem->RemoveFile( tga, "MOD" );
+	g_pFullFileSystem->RemoveFile( tga, HL2U_SAVE_PATH_ID );
 }
 
 //-----------------------------------------------------------------------------

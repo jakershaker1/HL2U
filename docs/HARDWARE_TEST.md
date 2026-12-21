@@ -9,17 +9,19 @@ USB capture card on the TV output (9.5-9.6) mean nobody has to touch it. See
 ## 1. Stage the card image (on the PC)
 
 ```sh
-sh tools/stage_hardware.sh                      # boots to the main menu
+sh tools/stage_hardware.sh                      # boots to the main menu (Steam drop-in layout)
 sh tools/stage_hardware.sh d1_trainstation_02   # or boots that map
+sh tools/stage_hardware.sh --flat               # legacy flat layout
 ```
 
-This builds `$STAGE` (about 2.2 GB; the script's default is a folder in the
-developer's home, so set `STAGE` on another PC), mirroring the SD root. It
-reads the Steam HL2 folder (`STEAM`; never changes it) and the `.wuhb` in
-`build/engine_port/`, and adds the port's own files: `gameinfo.txt` (from
-`assets/gameinfo/`, replacing Steam's on the card), `resource/
-OptionsSubWiiU.res`, `cfg/autoexec.cfg` (`sv_unlockedchapters 15`, every
-chapter in New Game) and `hl2u_map.txt`.
+This builds `$STAGE` (about 2.2 GB; defaults to `$HOME/hl2u_sd_stage`, override
+with `STAGE=...`), mirroring the SD root. It reads the Steam HL2 folder
+(`STEAM`; never changes it) and prefers `build_hw/engine_port/hl2u.wuhb`
+(falling back to `build/engine_port/hl2u.wuhb`), copying `hl2/` and `platform/`
+into `wiiu/hl2u/hl2/` and `wiiu/hl2u/platform/` (or flat with `--flat`). At
+first boot HL2U automatically creates `sd:/wiiu/hl2u/user/` with its own
+`gameinfo.txt`, `resource/OptionsSubWiiU.res`, `cfg/`, `save/`, and `sound/`
+caches so the Steam folders stay untouched.
 
 ## 2. Copy to the SD card
 
@@ -42,11 +44,12 @@ chapter in New Game) and `hl2u_map.txt`.
 - Level loads show Valve's "LOADING..." dialog with a moving bar (RENDERER.md
   §15); HOME works during a load. The game mounts a lot of VPK data from the
   card, so SD speed matters.
-- `hl2u_map.txt` with the word `engine` alone boots to the main menu; with a
-  map name first (`d1_trainstation_02 engine`) it boots that map.
-- On first run the engine writes to the card: `steam_appid.txt`,
-  `cfg/touch.cfg`, `videoconfig_wiiu.cfg`, `modelsounds.cache`, saves. That is
-  expected.
+- With no `hl2u_map.txt` (or `hl2u_map.txt` containing `engine`), HL2U boots
+  Valve's engine straight to the Half-Life 2 main menu; with a map name first
+  (`d1_trainstation_02`) it boots that map.
+- On first run in Steam drop-in mode the engine writes only inside
+  `sd:/wiiu/hl2u/user/` (`cfg/config.cfg`, `videoconfig_wiiu.cfg`,
+  `modelsounds.cache`, `*.sound.cache`, saves) plus `sd:/wiiu/hl2u/steam_appid.txt`.
 
 ## 5. Changing maps
 
@@ -130,8 +133,11 @@ launching:
 
 The SD card also gets the log: `sd:/wiiu/hl2u/hl2u_log.txt` (the previous
 run's is `hl2u_log_prev.txt`), pushed to the card every few lines and at once
-for breadcrumb, watchdog and crash lines. To drive and watch a running game
-from the PC, see section 9.
+for breadcrumb, watchdog and crash lines. In `HL2U_HW_RELEASE` builds,
+continuous `hl2u_log.txt` writing is opt-in (add `sdlog`, `rcon`, or `debug` to
+`hl2u_map.txt`), while any crash or watchdog hang always writes
+`sd:/wiiu/hl2u/hl2u_crash.txt`. To drive and watch a running game from the PC,
+see section 9.
 
 ## 8. Hardware facts and open problems
 
@@ -276,8 +282,10 @@ every connected client, so a command's output arrives where it was sent.
 Peers outside 10/8, 172.16/12, 192.168/16, 169.254/16 and 127/8 are refused.
 The kit's own lines start with `!`: `!ping`, `!status`, `!shot`,
 `!put <bytes> <path>` (files under `wiiu/hl2u/` only), `!launch <path>`,
-`!quit` (the normal exit to the Wii U menu). Off: the word `norcon` in
-`hl2u_map.txt`, or `hl2u_rcon 0`.
+`!quit` (the normal exit to the Wii U menu). In `HL2U_HW_RELEASE` builds the
+remote console defaults to off (enable with `rcon` in `hl2u_map.txt` or
+`hl2u_rcon 1`); in debug/Cemu builds it defaults to on (disable with `norcon`
+in `hl2u_map.txt`, or `hl2u_rcon 0`).
 
 ### 9.3 Screenshots
 

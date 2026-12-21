@@ -2487,6 +2487,48 @@ CAudioSourceCache::SearchPathCache *CAudioSourceCache::CreateCacheForSearchPath(
 		eOutOfDateMethod = UTL_CACHED_FILE_USE_TIMESTAMP;
 	}
 
+#if defined( __WIIU__ )
+	// HL2U: keep unmodified Steam folders (../hl2, ../platform) untouched by
+	// redirecting any sound.cache outside DEFAULT_WRITE_PATH into DEFAULT_WRITE_PATH
+	// (e.g. sd:/wiiu/hl2u/user/). In flat layout every path already sits under
+	// DEFAULT_WRITE_PATH (sd:/wiiu/hl2u/) except platform/, which now also lands
+	// cleanly in the write root instead of inside platform/.
+	if ( g_pFileSystem )
+	{
+		char szWriteDir[ MAX_PATH ] = { 0 };
+		if ( g_pFileSystem->GetSearchPath( "DEFAULT_WRITE_PATH", false, szWriteDir, sizeof( szWriteDir ) ) > 0 )
+		{
+			if ( char *pszSemi = strchr( szWriteDir, ';' ) )
+				*pszSemi = '\0';
+			V_FixSlashes( szWriteDir );
+			V_AppendSlash( szWriteDir, sizeof( szWriteDir ) );
+			const size_t nWriteLen = strlen( szWriteDir );
+			if ( nWriteLen > 0 && V_strnicmp( szCacheName, szWriteDir, (int)nWriteLen ) != 0 )
+			{
+				if ( dotVpkSlash )
+				{
+					const char *pszBase = V_UnqualifiedFileName( szCacheName );
+					V_snprintf( szCacheName, sizeof( szCacheName ), "%s%s", szWriteDir, pszBase );
+				}
+				else
+				{
+					char szTrim[ MAX_PATH ];
+					V_strcpy_safe( szTrim, szSearchPath );
+					const size_t nTrim = strlen( szTrim );
+					if ( nTrim > 0 && ( szTrim[ nTrim - 1 ] == '/' || szTrim[ nTrim - 1 ] == '\\' ) )
+						szTrim[ nTrim - 1 ] = '\0';
+					const char *pszDirBase = V_UnqualifiedFileName( szTrim );
+					if ( !pszDirBase || !pszDirBase[0] )
+						pszDirBase = "game";
+					V_snprintf( szCacheName, sizeof( szCacheName ),
+								"%ssound" CORRECT_PATH_SEPARATOR_S "%s_sound.cache",
+								szWriteDir, pszDirBase );
+				}
+			}
+		}
+	}
+#endif
+
 	return new SearchPathCache( szCacheName, szSearchPath, eOutOfDateMethod );
 }
 

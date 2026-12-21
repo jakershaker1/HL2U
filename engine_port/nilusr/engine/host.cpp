@@ -1252,8 +1252,16 @@ void Host_WriteConfiguration( const char *filename, bool bAllVars )
 	CUtlBuffer	configBuff( 0, 0, CUtlBuffer::TEXT_BUFFER);
 
 	Q_snprintf( szFileName, sizeof(szFileName), "cfg/%s", filename );
+#if defined( __WIIU__ )
+	// HL2U: isolate Wii U config.cfg to DEFAULT_WRITE_PATH (user/ in steam-dropin)
+	// so an unmodified Steam hl2/cfg/config.cfg is never read or checked here.
+	g_pFileSystem->CreateDirHierarchy( "cfg", "DEFAULT_WRITE_PATH" );
+	if ( g_pFileSystem->FileExists( szFileName, "DEFAULT_WRITE_PATH" ) &&
+		 !g_pFileSystem->IsFileWritable( szFileName, "DEFAULT_WRITE_PATH" ) )
+#else
 	g_pFileSystem->CreateDirHierarchy( "cfg", "MOD" );
 	if ( g_pFileSystem->FileExists( szFileName, "MOD" ) && !g_pFileSystem->IsFileWritable( szFileName, "MOD" ) )
+#endif
 	{
 		ConMsg( "Config file %s is read-only!!\n", szFileName );
 		return;
@@ -1632,10 +1640,20 @@ void Host_ReadConfiguration()
 	const int nSavedWiiUVSync = mat_vsync_ref.IsValid() ? mat_vsync_ref.GetInt() : 1;
 #endif
 
+#if defined( __WIIU__ )
+	// HL2U: only execute config.cfg from DEFAULT_WRITE_PATH (sd:/wiiu/hl2u/user in
+	// steam-dropin, sd:/wiiu/hl2u in flat layout). Never import PC bindings,
+	// joystick=0, or PC video settings from an unmodified Steam ../hl2/cfg/config.cfg.
+	if ( g_pFileSystem->FileExists( "cfg/config.cfg", "DEFAULT_WRITE_PATH" ) )
+	{
+		Cbuf_AddText( "exec config.cfg DEFAULT_WRITE_PATH\n" );
+	}
+#else
 	if ( g_pFileSystem->FileExists( "//mod/cfg/config.cfg" ) )
 	{
 		Cbuf_AddText( "exec config.cfg\n" );
 	}
+#endif
 	else
 	{
 		Cbuf_AddText( "exec config_default.cfg\n" );
@@ -1758,7 +1776,11 @@ void Host_ReadPreStartupConfiguration()
 	}
 	else
 	{
+#if defined( __WIIU__ )
+		f = g_pFileSystem->Open( "cfg/config.cfg", "rt", "DEFAULT_WRITE_PATH" );
+#else
 		f = g_pFileSystem->Open( "//mod/cfg/config.cfg", "rt" );
+#endif
 	}
 
 	if ( !f )

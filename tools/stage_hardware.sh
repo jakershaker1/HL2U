@@ -1,12 +1,15 @@
 #!/bin/sh
 # Build a ready-to-copy SD-card image of the port for a real Wii U (Aroma).
 #
-#   sh tools/stage_hardware.sh [MAP]        (MAP defaults to "menu": boot to the main
-#                                            menu; a map name boots that map)
+#   sh tools/stage_hardware.sh [--flat] [MAP]
+#     MAP defaults to "menu" (boot straight to the Half-Life 2 main menu;
+#     passing a map name writes sd:/wiiu/hl2u/hl2u_map.txt to boot that map).
 #
-# Output: $STAGE (default C:\Users\jscha\hl2u_sd_stage), mirroring the SD root:
+# By default this stages the unmodified Steam drop-in layout:
 #   wiiu/apps/hl2u.wuhb
-#   wiiu/hl2u/...   (hl2/ content, platform/, gameinfo.txt, hl2u_map.txt)
+#   wiiu/hl2u/hl2/...
+#   wiiu/hl2u/platform/...
+# Pass --flat to stage the older flat layout (hl2/ contents directly in wiiu/hl2u/).
 #
 # Files are hard-linked (same volume) or copied; nothing is moved and the Steam
 # folder is only ever read. Copy the CONTENTS of the stage folder to the SD root.
@@ -14,12 +17,37 @@ set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 STEAM=${STEAM:-"/c/Program Files (x86)/Steam/steamapps/common/Half-Life 2"}
-STAGE=${STAGE:-/c/Users/jscha/hl2u_sd_stage}
-CEMU_SD=${CEMU_SD:-"$APPDATA/Cemu/sdcard/wiiu/hl2u"}
-MAP=${1:-menu}
-WUHB="$REPO/build/engine_port/hl2u.wuhb"
+STAGE=${STAGE:-"${HOME:-/tmp}/hl2u_sd_stage"}
+CEMU_SD=${CEMU_SD:-"${APPDATA:-}/Cemu/sdcard/wiiu/hl2u"}
 
-[ -f "$WUHB" ] || { echo "missing $WUHB (build first)"; exit 1; }
+LAYOUT="dropin"
+MAP="menu"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --flat)
+            LAYOUT="flat"
+            shift
+            ;;
+        --dropin)
+            LAYOUT="dropin"
+            shift
+            ;;
+        *)
+            MAP="$1"
+            shift
+            ;;
+    esac
+done
+
+if [ -z "${WUHB:-}" ]; then
+    if [ -f "$REPO/build_hw/engine_port/hl2u.wuhb" ]; then
+        WUHB="$REPO/build_hw/engine_port/hl2u.wuhb"
+    else
+        WUHB="$REPO/build/engine_port/hl2u.wuhb"
+    fi
+fi
+
+[ -f "$WUHB" ] || { echo "missing $WUHB (run ./tools/build_wiiu.sh --hw first)"; exit 1; }
 [ -d "$STEAM/hl2/maps" ] || { echo "Steam HL2 not found at $STEAM"; exit 1; }
 [ -d "$STEAM/platform" ] || { echo "no platform/ in $STEAM"; exit 1; }
 
@@ -38,47 +66,42 @@ lctree() {
     done
 }
 
-echo "== launcher"
+echo "== launcher ($WUHB)"
 lc "$WUHB" "$STAGE/wiiu/apps/hl2u.wuhb"
 
-echo "== hl2/ content (minus bin, media, DownloadLists, save, caches, tmp)"
-for f in "$STEAM"/hl2/*; do
-    n=$(basename "$f")
-    case "$n" in
-        bin|media|DownloadLists|save|*.tmp|*.cache|gamestate.txt|gameinfo.txt) continue ;;
-    esac
-    if [ -d "$f" ]; then lctree "$f" "$DEST/$n"; else lc "$f" "$DEST/$n"; fi
-done
-
-echo "== platform/"
-lctree "$STEAM/platform" "$DEST/platform"
-
-echo "== port files"
-cp "$REPO/assets/gameinfo/gameinfo.txt" "$DEST/gameinfo.txt"
-# The Wii U options tab's layout (engine_port/nilusr/gameui/OptionsSubWiiU.cpp).
-mkdir -p "$DEST/resource"
-cp "$REPO/assets/resource/OptionsSubWiiU.res" "$DEST/resource/OptionsSubWiiU.res"
-mkdir -p "$DEST/save"
-# Sound caches the port itself wrote (Cemu card); the engine rebuilds them if absent.
-if [ -d "$CEMU_SD" ]; then
-    for c in hl2_sound_misc.vpk.sound.cache hl2_sound_vo_english.vpk.sound.cache; do
-        [ -f "$CEMU_SD/$c" ] && lc "$CEMU_SD/$c" "$DEST/$c"
-    done
-fi
-# No BOM, LF, one line.
-if [ "$MAP" = menu ]; then
-    # A bare "engine" (no map word) boots Valve's start-up path to the main
-    # menu (engine_port/src/main.cpp, the HL2U_RunEngine call).
-    printf 'engine\n' > "$DEST/hl2u_map.txt"
+if [ "$LAYOUT" = "dropin" ]; then
+    echo "== hl2/ (unmodified Steam drop-in layout)"
+    lctree "$STEAM/hl2" "$DEST/hl2"
+    echo "== platform/"
+    lctree "$STEAM/platform" "$DEST/platform"
 else
+    echo "== hl2/ content -> flat layout (minus bin, media, DownloadLists, save, caches, tmp)"
+    for f in "$STEAM"/hl2/*; do
+        n=$(basename "$f")
+        case "$n" in
+            bin|media|DownloadLists|save|*.tmp|*.cache|gamestate.txt|gameinfo.txt) continue ;;
+        esac
+        if [ -d "$f" ]; then lctree "$f" "$DEST/$n"; else lc "$f" "$DEST/$n"; fi
+    done
+    echo "== platform/"
+    lctree "$STEAM/platform" "$DEST/platform"
+    echo "== port files"
+    cp "$REPO/assets/gameinfo/gameinfo.txt" "$DEST/gameinfo.txt"
+    mkdir -p "$DEST/resource" "$DEST/save" "$DEST/cfg"
+    cp "$REPO/assets/resource/OptionsSubWiiU.res" "$DEST/resource/OptionsSubWiiU.res"
+    if [ -n "$CEMU_SD" ] && [ -d "$CEMU_SD" ]; then
+        for c in hl2_sound_misc.vpk.sound.cache hl2_sound_vo_english.vpk.sound.cache; do
+            [ -f "$CEMU_SD/$c" ] && lc "$CEMU_SD/$c" "$DEST/$c"
+        done
+    fi
+fi
+
+# Only write hl2u_map.txt when an explicit boot map was requested; with no
+# hl2u_map.txt HL2U boots directly into the Half-Life 2 main menu.
+if [ "$MAP" != "menu" ]; then
     printf '%s engine\n' "$MAP" > "$DEST/hl2u_map.txt"
 fi
-# Every chapter selectable in New Game, for testing. valve.rc runs autoexec.cfg
-# after config.cfg; sv_unlockedchapters is archived, so the card's config.cfg
-# keeps it after the first exit. A new file, never one linked from Steam.
-rm -f "$DEST/cfg/autoexec.cfg"
-printf 'sv_unlockedchapters 15\n' > "$DEST/cfg/autoexec.cfg"
 
 echo "== done"
 SZ=$(du -sh --count-links "$STAGE" | cut -f1)
-echo "stage: $STAGE   total: $SZ   map: $(cat "$DEST/hl2u_map.txt")"
+echo "stage: $STAGE   layout: $LAYOUT   total: $SZ   boot: $MAP"

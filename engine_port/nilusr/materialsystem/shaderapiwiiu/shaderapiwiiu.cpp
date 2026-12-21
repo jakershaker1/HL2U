@@ -592,6 +592,12 @@ public:
         InvalidateHardwareConstants();
     }
 
+    virtual void GetDXLevelDefaults(uint &max_dxlevel, uint &recommended_dxlevel) override
+    {
+        max_dxlevel = 90;
+        recommended_dxlevel = 90;
+    }
+
     //--------------------------------------------------------------------------
     // Stencil: dynamic state, exactly as CShaderAPIDx8 has it (SetRenderState
     // D3DRS_STENCIL*). Applied by RenderPass on top of the snapshot's depth

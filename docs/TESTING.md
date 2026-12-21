@@ -3,13 +3,13 @@
 How to build the port, run it, verify what currently works, and triage a crash
 when it does not.
 
-**Two paths share one image.** The *engine path* (the word `engine` in
-`hl2u_map.txt`) runs Valve's real engine and is what the project is aimed at:
-see [4.0 Running the engine path](#40-running-the-engine-path) and
-[4.3 Cemu instances](#43-cemu-instances-for-parallel-testing). The *default
-path* (no `engine` word) is the port's own renderer, kept for A/B comparisons.
-Running on the console is in [HARDWARE_TEST.md](HARDWARE_TEST.md); this file
-is mostly Cemu.
+**Two paths share one image.** The *engine path* (now the **default** boot path
+even when `hl2u_map.txt` is absent) runs Valve's real engine and is what the
+project ships: see [4.0 Running the engine path](#40-running-the-engine-path)
+and [4.3 Cemu instances](#43-cemu-instances-for-parallel-testing). The *legacy
+standalone path* (selected by the word `legacy` in `hl2u_map.txt`) is the port's
+earlier world renderer, kept for A/B comparisons. Running on the console is in
+[HARDWARE_TEST.md](HARDWARE_TEST.md); this file is mostly Cemu.
 
 If you are chasing a crash, jump to [Triaging a crash](#6-triaging-a-crash);
 that workflow resolved every failure during bring-up.
@@ -124,14 +124,18 @@ at the filesystem group with "gameinfo.txt is missing". The port writes
 
 ### 4.0 Running the engine path
 
-1. Card contents as in section 3 and the README: stock PC `hl2/` content,
-   `platform/` copied to `sd:/wiiu/hl2u/platform/`, and
-   `assets/gameinfo/gameinfo.txt` as `sd:/wiiu/hl2u/gameinfo.txt`.
-2. `sd:/wiiu/hl2u/hl2u_map.txt` holds one line, e.g.
-   `d1_trainstation_01 engine` (section 4.1 for the words, and for which of
-   them the engine path reads).
-3. Run `hl2u.rpx` under Cemu (Option A below) or the `.wuhb` on the console
-   (Option B).
+1. Copy Steam's `steam_legacy` `hl2/` and `platform/` directories unmodified into
+   `sd:/wiiu/hl2u/hl2/` and `sd:/wiiu/hl2u/platform/` (under Cemu:
+   `%APPDATA%\Cemu\sdcard\wiiu\hl2u\`). HL2U automatically provisions
+   `sd:/wiiu/hl2u/user/gameinfo.txt` and `resource/OptionsSubWiiU.res` (flat
+   cards with `hl2/`'s contents directly in `sd:/wiiu/hl2u/` also continue to
+   work).
+2. With no `sd:/wiiu/hl2u/hl2u_map.txt`, HL2U boots directly into the Half-Life 2
+   main menu. Optionally create `sd:/wiiu/hl2u/hl2u_map.txt` holding one line, e.g.
+   `d1_trainstation_01` or `d1_trainstation_01 debug` (section 4.1 for all
+   option keywords).
+3. Run `build/engine_port/hl2u.rpx` under Cemu (Option A below) or
+   `build_hw/engine_port/hl2u.wuhb` on the console (Option B).
 4. Read the log: the engine path prints `HL2U: engine: ...` lines from
    `src/engine/engine_launcher.cpp` (app system group, `SetStartupInfo`,
    `+map`, ConVar count, `engine group Run() -> N`), then the engine's own

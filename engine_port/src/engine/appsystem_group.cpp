@@ -113,14 +113,15 @@ namespace
             mkdir( pszPath, 0777 );
     }
 
-    void WriteGameInfoIfNeeded( const char *pszPath, const char *pszContent, bool bOnlyIfMissing )
+    void WriteTaggedFileIfNeeded( const char *pszPath, const char *pszTag,
+                                  const char *pszContent, bool bOnlyIfMissing )
     {
         if ( !pszPath || !pszContent )
             return;
 
         if ( FILE *fp = fopen( pszPath, "rb" ) )
         {
-            if ( bOnlyIfMissing )
+            if ( bOnlyIfMissing || !pszTag || !pszTag[0] )
             {
                 fclose( fp );
                 return;
@@ -128,7 +129,6 @@ namespace
             char szHead[64] = { 0 };
             const size_t nHead = fread( szHead, 1, sizeof( szHead ) - 1, fp );
             szHead[nHead] = '\0';
-            const char *pszTag = "// HL2U-AUTO-GAMEINFO";
             if ( strncmp( szHead, pszTag, strlen( pszTag ) ) != 0 )
             {
                 fclose( fp );
@@ -140,7 +140,7 @@ namespace
             if ( nSize == (long)nExpected )
             {
                 rewind( fp );
-                char szExisting[2048];
+                char szExisting[8192];
                 if ( nExpected < sizeof( szExisting ) &&
                      fread( szExisting, 1, nExpected, fp ) == nExpected &&
                      memcmp( szExisting, pszContent, nExpected ) == 0 )
@@ -160,6 +160,202 @@ namespace
             fclose( fp );
         }
     }
+
+    // Embedded layout of assets/resource/OptionsSubWiiU.res so an unmodified
+    // Steam Half-Life 2 drop-in (or a flat SD directory without manual file
+    // copies) always has the Options -> Wii U tab laid out properly.
+    static const char kOptionsSubWiiURes[] =
+        "// HL2U-AUTO-RES\n"
+        "\"Resource/OptionsSubWiiU.res\"\n"
+        "{\n"
+        "\t\"OverlayLabel\"\n"
+        "\t{\n"
+        "\t\t\"ControlName\"\t\"Label\"\n"
+        "\t\t\"fieldName\"\t\"OverlayLabel\"\n"
+        "\t\t\"xpos\"\t\"16\"\n"
+        "\t\t\"ypos\"\t\"16\"\n"
+        "\t\t\"wide\"\t\"136\"\n"
+        "\t\t\"tall\"\t\"24\"\n"
+        "\t\t\"autoResize\"\t\"0\"\n"
+        "\t\t\"pinCorner\"\t\"0\"\n"
+        "\t\t\"visible\"\t\"1\"\n"
+        "\t\t\"enabled\"\t\"1\"\n"
+        "\t\t\"tabPosition\"\t\"0\"\n"
+        "\t\t\"labelText\"\t\"Debug overlay\"\n"
+        "\t\t\"textAlignment\"\t\"west\"\n"
+        "\t}\n"
+        "\t\"OverlayCombo\"\n"
+        "\t{\n"
+        "\t\t\"ControlName\"\t\"ComboBox\"\n"
+        "\t\t\"fieldName\"\t\"OverlayCombo\"\n"
+        "\t\t\"xpos\"\t\"156\"\n"
+        "\t\t\"ypos\"\t\"16\"\n"
+        "\t\t\"wide\"\t\"130\"\n"
+        "\t\t\"tall\"\t\"24\"\n"
+        "\t\t\"autoResize\"\t\"0\"\n"
+        "\t\t\"pinCorner\"\t\"0\"\n"
+        "\t\t\"visible\"\t\"1\"\n"
+        "\t\t\"enabled\"\t\"1\"\n"
+        "\t\t\"tabPosition\"\t\"1\"\n"
+        "\t\t\"textHidden\"\t\"0\"\n"
+        "\t\t\"editable\"\t\"0\"\n"
+        "\t}\n"
+        "\t\"FlashlightCheck\"\n"
+        "\t{\n"
+        "\t\t\"ControlName\"\t\"CheckButton\"\n"
+        "\t\t\"fieldName\"\t\"FlashlightCheck\"\n"
+        "\t\t\"xpos\"\t\"16\"\n"
+        "\t\t\"ypos\"\t\"52\"\n"
+        "\t\t\"wide\"\t\"230\"\n"
+        "\t\t\"tall\"\t\"24\"\n"
+        "\t\t\"autoResize\"\t\"0\"\n"
+        "\t\t\"pinCorner\"\t\"0\"\n"
+        "\t\t\"visible\"\t\"1\"\n"
+        "\t\t\"enabled\"\t\"1\"\n"
+        "\t\t\"tabPosition\"\t\"2\"\n"
+        "\t\t\"labelText\"\t\"Flashlight beam\"\n"
+        "\t\t\"textAlignment\"\t\"west\"\n"
+        "\t}\n"
+        "\t\"ShadowsCheck\"\n"
+        "\t{\n"
+        "\t\t\"ControlName\"\t\"CheckButton\"\n"
+        "\t\t\"fieldName\"\t\"ShadowsCheck\"\n"
+        "\t\t\"xpos\"\t\"16\"\n"
+        "\t\t\"ypos\"\t\"86\"\n"
+        "\t\t\"wide\"\t\"230\"\n"
+        "\t\t\"tall\"\t\"24\"\n"
+        "\t\t\"autoResize\"\t\"0\"\n"
+        "\t\t\"pinCorner\"\t\"0\"\n"
+        "\t\t\"visible\"\t\"1\"\n"
+        "\t\t\"enabled\"\t\"1\"\n"
+        "\t\t\"tabPosition\"\t\"3\"\n"
+        "\t\t\"labelText\"\t\"Dynamic shadows\"\n"
+        "\t\t\"textAlignment\"\t\"west\"\n"
+        "\t}\n"
+        "\t\"DetailPropsCheck\"\n"
+        "\t{\n"
+        "\t\t\"ControlName\"\t\"CheckButton\"\n"
+        "\t\t\"fieldName\"\t\"DetailPropsCheck\"\n"
+        "\t\t\"xpos\"\t\"16\"\n"
+        "\t\t\"ypos\"\t\"120\"\n"
+        "\t\t\"wide\"\t\"230\"\n"
+        "\t\t\"tall\"\t\"24\"\n"
+        "\t\t\"autoResize\"\t\"0\"\n"
+        "\t\t\"pinCorner\"\t\"0\"\n"
+        "\t\t\"visible\"\t\"1\"\n"
+        "\t\t\"enabled\"\t\"1\"\n"
+        "\t\t\"tabPosition\"\t\"4\"\n"
+        "\t\t\"labelText\"\t\"Detail props (grass)\"\n"
+        "\t\t\"textAlignment\"\t\"west\"\n"
+        "\t}\n"
+        "\t\"ParticlesCheck\"\n"
+        "\t{\n"
+        "\t\t\"ControlName\"\t\"CheckButton\"\n"
+        "\t\t\"fieldName\"\t\"ParticlesCheck\"\n"
+        "\t\t\"xpos\"\t\"16\"\n"
+        "\t\t\"ypos\"\t\"154\"\n"
+        "\t\t\"wide\"\t\"230\"\n"
+        "\t\t\"tall\"\t\"24\"\n"
+        "\t\t\"autoResize\"\t\"0\"\n"
+        "\t\t\"pinCorner\"\t\"0\"\n"
+        "\t\t\"visible\"\t\"1\"\n"
+        "\t\t\"enabled\"\t\"1\"\n"
+        "\t\t\"tabPosition\"\t\"5\"\n"
+        "\t\t\"labelText\"\t\"Particles\"\n"
+        "\t\t\"textAlignment\"\t\"west\"\n"
+        "\t}\n"
+        "\t\"BloomCheck\"\n"
+        "\t{\n"
+        "\t\t\"ControlName\"\t\"CheckButton\"\n"
+        "\t\t\"fieldName\"\t\"BloomCheck\"\n"
+        "\t\t\"xpos\"\t\"16\"\n"
+        "\t\t\"ypos\"\t\"188\"\n"
+        "\t\t\"wide\"\t\"230\"\n"
+        "\t\t\"tall\"\t\"24\"\n"
+        "\t\t\"autoResize\"\t\"0\"\n"
+        "\t\t\"pinCorner\"\t\"0\"\n"
+        "\t\t\"visible\"\t\"1\"\n"
+        "\t\t\"enabled\"\t\"1\"\n"
+        "\t\t\"tabPosition\"\t\"6\"\n"
+        "\t\t\"labelText\"\t\"Bloom / post-process\"\n"
+        "\t\t\"textAlignment\"\t\"west\"\n"
+        "\t}\n"
+        "\t\"DynamicLightsCheck\"\n"
+        "\t{\n"
+        "\t\t\"ControlName\"\t\"CheckButton\"\n"
+        "\t\t\"fieldName\"\t\"DynamicLightsCheck\"\n"
+        "\t\t\"xpos\"\t\"16\"\n"
+        "\t\t\"ypos\"\t\"222\"\n"
+        "\t\t\"wide\"\t\"230\"\n"
+        "\t\t\"tall\"\t\"24\"\n"
+        "\t\t\"autoResize\"\t\"0\"\n"
+        "\t\t\"pinCorner\"\t\"0\"\n"
+        "\t\t\"visible\"\t\"1\"\n"
+        "\t\t\"enabled\"\t\"1\"\n"
+        "\t\t\"tabPosition\"\t\"7\"\n"
+        "\t\t\"labelText\"\t\"Dynamic lights\"\n"
+        "\t\t\"textAlignment\"\t\"west\"\n"
+        "\t}\n"
+        "\t\"DecalsCheck\"\n"
+        "\t{\n"
+        "\t\t\"ControlName\"\t\"CheckButton\"\n"
+        "\t\t\"fieldName\"\t\"DecalsCheck\"\n"
+        "\t\t\"xpos\"\t\"262\"\n"
+        "\t\t\"ypos\"\t\"52\"\n"
+        "\t\t\"wide\"\t\"230\"\n"
+        "\t\t\"tall\"\t\"24\"\n"
+        "\t\t\"autoResize\"\t\"0\"\n"
+        "\t\t\"pinCorner\"\t\"0\"\n"
+        "\t\t\"visible\"\t\"1\"\n"
+        "\t\t\"enabled\"\t\"1\"\n"
+        "\t\t\"tabPosition\"\t\"8\"\n"
+        "\t\t\"labelText\"\t\"Decals\"\n"
+        "\t\t\"textAlignment\"\t\"west\"\n"
+        "\t}\n"
+        "\t\"Sky3DCheck\"\n"
+        "\t{\n"
+        "\t\t\"ControlName\"\t\"CheckButton\"\n"
+        "\t\t\"fieldName\"\t\"Sky3DCheck\"\n"
+        "\t\t\"xpos\"\t\"262\"\n"
+        "\t\t\"ypos\"\t\"86\"\n"
+        "\t\t\"wide\"\t\"230\"\n"
+        "\t\t\"tall\"\t\"24\"\n"
+        "\t\t\"autoResize\"\t\"0\"\n"
+        "\t\t\"pinCorner\"\t\"0\"\n"
+        "\t\t\"visible\"\t\"1\"\n"
+        "\t\t\"enabled\"\t\"1\"\n"
+        "\t\t\"tabPosition\"\t\"9\"\n"
+        "\t\t\"labelText\"\t\"3D skybox\"\n"
+        "\t\t\"textAlignment\"\t\"west\"\n"
+        "\t}\n"
+        "\t\"GamePadPanelCheck\"\n"
+        "\t{\n"
+        "\t\t\"ControlName\"\t\"CheckButton\"\n"
+        "\t\t\"fieldName\"\t\"GamePadPanelCheck\"\n"
+        "\t\t\"xpos\"\t\"262\"\n"
+        "\t\t\"ypos\"\t\"188\"\n"
+        "\t\t\"wide\"\t\"230\"\n"
+        "\t\t\"tall\"\t\"24\"\n"
+        "\t\t\"autoResize\"\t\"0\"\n"
+        "\t\t\"pinCorner\"\t\"0\"\n"
+        "\t\t\"visible\"\t\"1\"\n"
+        "\t\t\"enabled\"\t\"1\"\n"
+        "\t\t\"tabPosition\"\t\"12\"\n"
+        "\t\t\"labelText\"\t\"GamePad weapon panel\"\n"
+        "\t\t\"textAlignment\"\t\"west\"\n"
+        "\t}\n"
+        "}\n";
+
+    void ProvisionPortResources( const char *pszModDir )
+    {
+        if ( !pszModDir || !pszModDir[0] )
+            return;
+        char szResDir[600], szOptionsRes[640];
+        V_snprintf( szResDir, sizeof( szResDir ), "%s/resource", pszModDir );
+        EnsureDir( szResDir );
+        V_snprintf( szOptionsRes, sizeof( szOptionsRes ), "%s/OptionsSubWiiU.res", szResDir );
+        WriteTaggedFileIfNeeded( szOptionsRes, "// HL2U-AUTO-RES", kOptionsSubWiiURes, false );
+    }
 }
 
 bool HL2U_ResolveGameLayout( char *pszBaseDir, size_t nBaseSize,
@@ -174,10 +370,19 @@ bool HL2U_ResolveGameLayout( char *pszBaseDir, size_t nBaseSize,
     V_snprintf( szBase, sizeof( szBase ), "%s/wiiu/hl2u", pszMount );
     EnsureDir( szBase );
 
-    char szMiscVpk[560], szPakVpk[560];
+    // Support both:
+    //   1) sd:/wiiu/hl2u/hl2 + sd:/wiiu/hl2u/platform (contents of Steam's "Half-Life 2" folder)
+    //   2) sd:/wiiu/hl2u/Half-Life 2/hl2 + .../platform (the "Half-Life 2" folder itself copied in)
+    char szMiscVpk[580], szPakVpk[580];
     V_snprintf( szMiscVpk, sizeof( szMiscVpk ), "%s/hl2/hl2_misc_dir.vpk", szBase );
     V_snprintf( szPakVpk, sizeof( szPakVpk ), "%s/hl2/hl2_pak_dir.vpk", szBase );
-    const bool bSteamLayout = FileExists( szMiscVpk ) || FileExists( szPakVpk );
+    const bool bDirectSteam = FileExists( szMiscVpk ) || FileExists( szPakVpk );
+
+    char szNestedMisc[580], szNestedPak[580];
+    V_snprintf( szNestedMisc, sizeof( szNestedMisc ), "%s/Half-Life 2/hl2/hl2_misc_dir.vpk", szBase );
+    V_snprintf( szNestedPak, sizeof( szNestedPak ), "%s/Half-Life 2/hl2/hl2_pak_dir.vpk", szBase );
+    const bool bNestedSteam = !bDirectSteam && ( FileExists( szNestedMisc ) || FileExists( szNestedPak ) );
+    const bool bSteamLayout = bDirectSteam || bNestedSteam;
 
     char szMod[560];
     if ( bSteamLayout )
@@ -190,13 +395,29 @@ bool HL2U_ResolveGameLayout( char *pszBaseDir, size_t nBaseSize,
         EnsureDir( szSub );
         V_snprintf( szSub, sizeof( szSub ), "%s/save", szMod );
         EnsureDir( szSub );
+        V_snprintf( szSub, sizeof( szSub ), "%s/sound", szMod );
+        EnsureDir( szSub );
 
-        char szRootPlat[560], szNestedPlat[560];
-        V_snprintf( szRootPlat, sizeof( szRootPlat ), "%s/platform", szBase );
-        V_snprintf( szNestedPlat, sizeof( szNestedPlat ), "%s/hl2/platform", szBase );
-        const char *pszPlatRel = ( !FileExists( szRootPlat ) && FileExists( szNestedPlat ) )
-            ? "../hl2/platform"
-            : "../platform";
+        const char *pszHl2Rel = bNestedSteam ? "../Half-Life 2/hl2" : "../hl2";
+        const char *pszPlatRel = "../platform";
+        if ( bNestedSteam )
+        {
+            char szNestedRootPlat[580], szNestedSubPlat[580];
+            V_snprintf( szNestedRootPlat, sizeof( szNestedRootPlat ), "%s/Half-Life 2/platform", szBase );
+            V_snprintf( szNestedSubPlat, sizeof( szNestedSubPlat ), "%s/Half-Life 2/hl2/platform", szBase );
+            pszPlatRel = ( !FileExists( szNestedRootPlat ) && FileExists( szNestedSubPlat ) )
+                ? "../Half-Life 2/hl2/platform"
+                : "../Half-Life 2/platform";
+        }
+        else
+        {
+            char szRootPlat[560], szNestedPlat[560];
+            V_snprintf( szRootPlat, sizeof( szRootPlat ), "%s/platform", szBase );
+            V_snprintf( szNestedPlat, sizeof( szNestedPlat ), "%s/hl2/platform", szBase );
+            pszPlatRel = ( !FileExists( szRootPlat ) && FileExists( szNestedPlat ) )
+                ? "../hl2/platform"
+                : "../platform";
+        }
 
         char szGameInfoPath[600];
         V_snprintf( szGameInfoPath, sizeof( szGameInfoPath ), "%s/gameinfo.txt", szMod );
@@ -218,20 +439,22 @@ bool HL2U_ResolveGameLayout( char *pszBaseDir, size_t nBaseSize,
             "\t\t{\n"
             "\t\t\tgame+mod+mod_write+default_write_path\t|gameinfo_path|.\n"
             "\t\t\tgame_write\t\t\t\t\t\t\t\t|gameinfo_path|.\n"
-            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|../hl2/hl2_misc.vpk\n"
-            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|../hl2/hl2_textures.vpk\n"
-            "\t\t\tgame+mod\t\t\t\t\t\t\t\t|gameinfo_path|../hl2/hl2_pak.vpk\n"
-            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|../hl2/hl2_sound_misc.vpk\n"
-            "\t\t\tgame+mod\t\t\t\t\t\t\t\t|gameinfo_path|../hl2/hl2_sound_vo_english.vpk\n"
-            "\t\t\tmod\t\t\t\t\t\t\t\t\t\t|gameinfo_path|../hl2\n"
-            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|../hl2\n"
-            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|%s/platform_misc.vpk\n"
-            "\t\t\tgame\t\t\t\t\t\t\t\t\t|gameinfo_path|%s\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t\"|gameinfo_path|%s/hl2_misc.vpk\"\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t\"|gameinfo_path|%s/hl2_textures.vpk\"\n"
+            "\t\t\tgame+mod\t\t\t\t\t\t\t\t\"|gameinfo_path|%s/hl2_pak.vpk\"\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t\"|gameinfo_path|%s/hl2_sound_misc.vpk\"\n"
+            "\t\t\tgame+mod\t\t\t\t\t\t\t\t\"|gameinfo_path|%s/hl2_sound_vo_english.vpk\"\n"
+            "\t\t\tmod\t\t\t\t\t\t\t\t\t\t\"|gameinfo_path|%s\"\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t\"|gameinfo_path|%s\"\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t\"|gameinfo_path|%s/platform_misc.vpk\"\n"
+            "\t\t\tgame\t\t\t\t\t\t\t\t\t\"|gameinfo_path|%s\"\n"
             "\t\t}\n"
             "\t}\n"
             "}\n",
-            pszPlatRel, pszPlatRel );
-        WriteGameInfoIfNeeded( szGameInfoPath, szGameInfo, false );
+            pszHl2Rel, pszHl2Rel, pszHl2Rel, pszHl2Rel, pszHl2Rel,
+            pszHl2Rel, pszHl2Rel, pszPlatRel, pszPlatRel );
+        WriteTaggedFileIfNeeded( szGameInfoPath, "// HL2U-AUTO-GAMEINFO", szGameInfo, false );
+        ProvisionPortResources( szMod );
     }
     else
     {
@@ -264,7 +487,8 @@ bool HL2U_ResolveGameLayout( char *pszBaseDir, size_t nBaseSize,
             "\t\t}\n"
             "\t}\n"
             "}\n";
-        WriteGameInfoIfNeeded( szGameInfoPath, kFlatGameInfo, true );
+        WriteTaggedFileIfNeeded( szGameInfoPath, "// HL2U-AUTO-GAMEINFO", kFlatGameInfo, true );
+        ProvisionPortResources( szMod );
     }
 
     if ( pszBaseDir && nBaseSize > 0 )

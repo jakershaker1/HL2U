@@ -1327,7 +1327,11 @@ public:
 			}
 
 			Q_FixSlashes( szName );
+#if defined( __WIIU__ )
+			pCopy = g_pSaveRestoreFileSystem->Open( szName, "wb", "DEFAULT_WRITE_PATH" );
+#else
 			pCopy = g_pSaveRestoreFileSystem->Open( szName, "wb", "MOD" );
+#endif
 			if ( !pCopy )
 				return false;
 			success = FileCopy( pCopy, pFile, fileSize );
@@ -1376,7 +1380,11 @@ public:
 			}
 
 			// Delete the temporary save file
+#if defined( __WIIU__ )
+			g_pFileSystem->RemoveFile( szPath, "DEFAULT_WRITE_PATH" );
+#else
 			g_pFileSystem->RemoveFile( szPath, "MOD" );
+#endif
 
 			// Any more save files
 			findfn = Sys_FindNext( NULL, 0 );

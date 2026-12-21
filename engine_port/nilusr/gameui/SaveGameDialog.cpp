@@ -144,7 +144,11 @@ void CSaveGameDialog::FindSaveSlot( char *buffer, int bufsize )
 	{
 		Q_snprintf(szFileName, sizeof( szFileName ), "save/half-life-%03i.sav", i );
 
+#if defined( __WIIU__ )
+		FileHandle_t fp = g_pFullFileSystem->Open( szFileName, "rb", "DEFAULT_WRITE_PATH" );
+#else
 		FileHandle_t fp = g_pFullFileSystem->Open( szFileName, "rb" );
+#endif
 		if (!fp)
 		{
 			// clean up name

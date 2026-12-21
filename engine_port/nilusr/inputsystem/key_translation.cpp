@@ -224,7 +224,10 @@ static const char *s_pButtonCodeName[ ] =
 	"MWHEELUP",		// MOUSE_WHEEL_UP
 	"MWHEELDOWN",	// MOUSE_WHEEL_DOWN
 
-#if defined ( _X360 ) || defined ( _LINUX )
+// HL2U: keep "JOY1".."JOY10" in s_pButtonCodeName on Wii U so Half-Life 2's
+// stock 360controller.cfg binds resolve cleanly, while s_pXControllerButtonCodeNames
+// still provides "A_BUTTON".."STICK2" for ButtonCodeToString / StringToButtonCode.
+#if defined ( _X360 ) || ( defined ( _LINUX ) && !defined ( __WIIU__ ) )
 	"A_BUTTON",		// JOYSTICK_FIRST_BUTTON		
 	"B_BUTTON",		
 	"X_BUTTON",		

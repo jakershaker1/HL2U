@@ -1936,6 +1936,22 @@ static int HL2UMainBody(int argc, char** argv) {
         return false;
     };
 
+    if (!pFileSystem) {
+        const char* pszErr =
+            "Could not mount the SD card or start the filesystem.\n\n"
+            "Make sure a FAT32-formatted SD card is inserted and writable,\n"
+            "with your Steam Half-Life 2 (steam_legacy) files placed at:\n\n"
+            "  sd:/wiiu/hl2u/hl2/\n"
+            "  sd:/wiiu/hl2u/platform/";
+        HL2U_WriteFatalCrash("MissingSD", pszErr);
+        gx2::DebugShowErrorScreen("HL2U - SD Card Error", pszErr);
+        if (g_bBaseAppSystemsStarted) {
+            HL2U_BaseAppSystemGroup()->Shutdown();
+        }
+        wiiu::shutdown();
+        return 1;
+    }
+
     if (pFileSystem) {
         char szMapFileBuf[512] = { 0 };
         bool bHasMapFile = false;
@@ -1963,6 +1979,37 @@ static int HL2UMainBody(int argc, char** argv) {
              hasWholeWord(pszFile, "phys"));
 
         if (!bWantLegacy) {
+            // Pre-flight check: verify Half-Life 2's core VPKs and platform/
+            // tree are actually mounted before handing off to Host_Init (which
+            // otherwise exits to the Wii U Menu via Sys_Error with no message
+            // on the TV or GamePad).
+            const bool bHasHl2Misc = pFileSystem->FileExists("scripts/surfaceproperties_manifest.txt", "GAME");
+            const bool bHasHl2Pak  = pFileSystem->FileExists("scenes/scenes.image", "GAME");
+            const bool bHasPlat    = pFileSystem->FileExists("resource/SourceSchemeBase.res", "GAME");
+            if (!bHasHl2Misc || !bHasHl2Pak || !bHasPlat) {
+                char szMissing[768];
+                V_snprintf(szMissing, sizeof(szMissing),
+                    "Required Half-Life 2 game files were not found on the SD card.\n\n"
+                    "Copy your PC Steam Half-Life 2 (steam_legacy branch) folders to:\n"
+                    "  sd:/wiiu/hl2u/hl2/       (hl2_*.vpk, maps/, cfg/, ...)\n"
+                    "  sd:/wiiu/hl2u/platform/  (platform_misc*.vpk, resource/, ...)\n\n"
+                    "Detected status:\n"
+                    "  hl2 base content (hl2_misc.vpk) : %s\n"
+                    "  hl2 game pack    (hl2_pak.vpk)  : %s\n"
+                    "  platform tree    (platform/)    : %s",
+                    bHasHl2Misc ? "OK" : "MISSING",
+                    bHasHl2Pak  ? "OK" : "MISSING",
+                    bHasPlat    ? "OK" : "MISSING");
+                Warning("HL2U: %s\n", szMissing);
+                HL2U_WriteFatalCrash("MissingAssets", szMissing);
+                gx2::DebugShowErrorScreen("HL2U - Half-Life 2 Files Missing", szMissing);
+                if (g_bBaseAppSystemsStarted) {
+                    HL2U_BaseAppSystemGroup()->Shutdown();
+                }
+                wiiu::shutdown();
+                return 1;
+            }
+
             Msg("HL2U: engine: hl2u_map.txt = '%s'\n", bHasMapFile ? pszFile : "<absent>");
 
             char szMap[64] = { 0 };
