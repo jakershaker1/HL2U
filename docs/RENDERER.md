@@ -188,7 +188,7 @@ Valve's `BufferClearObeyStencil` material through the material system.
 `Present` blits the TV image onto the DRC (a mirror) in menus, during loads
 and with no local player. In game the DRC shows Valve's weapon-selection HUD
 (`CHudWeaponSelection`, PC layout) painted a second time each frame into a
-render target of the back buffer's size (`src/engine/drc_panel.cpp`), which
+render target 3/4 of the back buffer's size (`src/engine/drc_panel.cpp`), which
 `Present` scales to the DRC. Every slot is open there, so all the weapons the
 player holds are shown; tapping one selects it (touch, TESTING.md). The TV's
 HUD is unchanged.

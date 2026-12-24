@@ -53,10 +53,12 @@ extern IVEngineClient *engineClient;
 static ConVar hl2u_drcpanel( "hl2u_drcpanel", "1", 0,
     "GamePad: show the weapon-selection HUD on the DRC (0 = mirror the TV)" );
 
-// The render target is the TV back buffer's size, and Present() scales it to
-// the DRC. vgui's proportional sizes (boxes, icon fonts) follow the back
-// buffer, so at 854x480 the panel would be 1.5 times too large for 720p sizes
-// and a row with every weapon slot open would not fit.
+// The render target is three quarters of the TV back buffer's size (960x540 at
+// 720p), and Present() scales it to the DRC. vgui's proportional sizes (boxes,
+// icon fonts) follow the back buffer, so this size sets how large the panel
+// looks: a smaller target means larger boxes. At 3/4 a row of five open weapon
+// slots (948 of 960 pixels; HL2's weapons use four) and a column of four
+// weapons (540 of 540) still fit; at 854x480 the row would not.
 static int s_nRTWide = 0;
 static int s_nRTTall = 0;
 static const int kDRCTopMargin = 24;
@@ -129,6 +131,8 @@ void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible )
     if ( !s_pRT )
     {
         materials->GetBackBufferDimensions( s_nRTWide, s_nRTTall );
+        s_nRTWide = s_nRTWide * 3 / 4;
+        s_nRTTall = s_nRTTall * 3 / 4;
         s_pRT = materials->CreateNamedRenderTargetTextureEx( "_rt_HL2U_DRC",
             s_nRTWide, s_nRTTall, RT_SIZE_NO_CHANGE, IMAGE_FORMAT_RGBA8888,
             MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT, 0 );
