@@ -732,7 +732,8 @@ public:
         bool bMirrored = false;
         if (g_bDRCPanelFrame && g_nDRCPanelTexture && m_pFramebuffer && m_pTextureManager)
         {
-            // GamePad step 3: the weapon panel's render target, 1:1.
+            // GamePad step 3: the weapon panel's render target, scaled
+            // from the back buffer's size to the DRC's.
             const gx2::TextureHandle* pPanel = m_pTextureManager->FindTexture(g_nDRCPanelTexture);
             GX2ColorBuffer* pDRC = WHBGfxGetDRCColourBuffer();
             if (pPanel && pPanel->IsValid() && pPanel->m_pColorBuffer && pDRC)

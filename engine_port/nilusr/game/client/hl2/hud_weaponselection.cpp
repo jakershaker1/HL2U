@@ -28,10 +28,12 @@
 struct HL2UDRCBox_t
 {
 	int  x, y, w, h;
-	char szClassname[64];  // the weapon; for a slot's number box, its first weapon
+	char szClassname[64];
 };
 static HL2UDRCBox_t s_HL2UDRCBoxes[ 64 ];
 static int s_nHL2UDRCBoxes = 0;
+// The size of that render target; taps arrive in the GamePad's own pixels.
+static int s_nHL2UDRCTargetWide = 854, s_nHL2UDRCTargetTall = 480;
 
 static void HL2U_AddDRCBox( vgui::Panel *pPanel, int x, int y, int w, int h, const char *pszClassname )
 {
@@ -47,9 +49,8 @@ static void HL2U_AddDRCBox( vgui::Panel *pPanel, int x, int y, int w, int h, con
 }
 
 // The command that selects the weapon of the box under (x, y), as the stock
-// HUD ends up running it once the selection is confirmed: "use <weapon>". A
-// slot's number box selects the first weapon in that slot, as pressing its
-// number does with the PC layout. False when nothing is hit.
+// HUD ends up running it once the selection is confirmed: "use <weapon>".
+// x and y are in the render target's pixels. False when nothing is hit.
 static bool HL2U_DRCWeaponAt( int x, int y, char *pszCmd, int nCmdLen )
 {
 	for ( int i = 0; i < s_nHL2UDRCBoxes; ++i )
@@ -70,7 +71,9 @@ CON_COMMAND_F( hl2u_drc_touch, "GamePad: a tap at x y on the weapon panel", FCVA
 	if ( args.ArgC() < 3 )
 		return;
 	char szCmd[ 96 ];
-	if ( HL2U_DRCWeaponAt( atoi( args[1] ), atoi( args[2] ), szCmd, sizeof( szCmd ) ) )
+	const int x = atoi( args[1] ) * s_nHL2UDRCTargetWide / 854;
+	const int y = atoi( args[2] ) * s_nHL2UDRCTargetTall / 480;
+	if ( HL2U_DRCWeaponAt( x, y, szCmd, sizeof( szCmd ) ) )
 	{
 		Msg( "HL2U: touch %s -> %s\n", args.ArgS(), szCmd );
 		engine->ClientCmd_Unrestricted( szCmd );
@@ -502,6 +505,11 @@ void CHudWeaponSelection::Paint()
 		g_pMatSystemSurface->GetFullscreenViewportAndRenderTarget( nX, nY, nW, nH, &pDRCTarget );
 		CMatRenderContextPtr pRenderContext( materials );
 		bHL2UDRCPaint = pDRCTarget && pDRCTarget == pRenderContext->GetRenderTarget();
+		if ( bHL2UDRCPaint )
+		{
+			s_nHL2UDRCTargetWide = nW;
+			s_nHL2UDRCTargetTall = nH;
+		}
 	}
 	if ( !bHL2UDRCPaint && !ShouldDraw() )
 		return;
@@ -750,16 +758,34 @@ void CHudWeaponSelection::Paint()
 		{
 			// bucket style
 			width = (MAX_WEAPON_SLOTS - 1) * (m_flSmallBoxSize + m_flBoxGap) + largeBoxWide;
-			xpos  = (GetWide() - width) / 2;
-			ypos  = 0;
 
 			int iActiveSlot = (pSelectedWeapon ? pSelectedWeapon->GetSlot() : -1);
+
+#if defined( __WIIU__ )
+			// HL2U: the GamePad opens every slot that holds a weapon, not only
+			// the active one, so the row is wider by each extra open slot.
+			if ( bHL2UDRCPaint )
+			{
+				for ( int i = 0; i < MAX_WEAPON_SLOTS; i++ )
+				{
+					if ( i != iActiveSlot && GetFirstPos( i ) )
+						width += largeBoxWide - m_flSmallBoxSize;
+				}
+			}
+#endif
+			xpos  = (GetWide() - width) / 2;
+			ypos  = 0;
 
 			// draw the bucket set
 			// iterate over all the weapon slots
 			for ( int i = 0; i < MAX_WEAPON_SLOTS; i++ )
 			{
-				if ( i == iActiveSlot )
+				bool bOpenSlot = ( i == iActiveSlot );
+#if defined( __WIIU__ )
+				if ( bHL2UDRCPaint && GetFirstPos( i ) )
+					bOpenSlot = true;
+#endif
+				if ( bOpenSlot )
 				{
 					bool bDrawBucketNumber = true;
 					int iLastPos = GetLastPosInSlot( i );
@@ -767,6 +793,12 @@ void CHudWeaponSelection::Paint()
 					for (int slotpos = 0; slotpos <= iLastPos; slotpos++)
 					{
 						C_BaseCombatWeapon *pWeapon = GetWeaponInSlot( i, slotpos );
+#if defined( __WIIU__ )
+						// HL2U: only owned weapons on the GamePad; placeholders for
+						// missing ones could push a real one off the bottom.
+						if ( bHL2UDRCPaint && ( !pWeapon || !pWeapon->VisibleInWeaponSelection() ) )
+							continue;
+#endif
 						if ( !pWeapon )
 						{
 							if ( !hud_showemptyweaponslots.GetBool() )
@@ -806,11 +838,6 @@ void CHudWeaponSelection::Paint()
 					{
 						// draw has weapon in slot
 						DrawBox(xpos, ypos, m_flSmallBoxSize, m_flSmallBoxSize, m_BoxColor, m_flAlphaOverride, i + 1);
-#if defined( __WIIU__ )
-						// HL2U: remember the box for the GamePad's touch screen.
-						if ( bHL2UDRCPaint )
-							HL2U_AddDRCBox( this, xpos, ypos, m_flSmallBoxSize, m_flSmallBoxSize, GetFirstPos( i )->GetClassname() );
-#endif
 					}
 					else
 					{
