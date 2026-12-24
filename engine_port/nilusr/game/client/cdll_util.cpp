@@ -951,6 +951,12 @@ void UTIL_ReplaceKeyBindings( const wchar_t *inbuf, int inbufsizebytes, OUT_Z_BY
 				}
 				else
 				{
+#ifdef __WIIU__
+					// HL2U: key is a Wii U button label ("A", "ZR"): bracket it so "Press [A] to use" reads as a button
+					if ( key[0] != '<' )
+						Q_snprintf( friendlyName, sizeof(friendlyName), "[%s]", key );
+					else
+#endif
 					Q_snprintf( friendlyName, sizeof(friendlyName), "%s", key );
 				}
 				Q_strupr( friendlyName );

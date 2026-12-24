@@ -1929,3 +1929,10 @@ void HL2U_ReportInputPolls()
 
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CInputSystemWiiU, IInputSystem,
                                   INPUTSYSTEM_INTERFACE_VERSION, g_InputSystemWiiU)
+
+// HL2U: on-screen hints name keyboard keys while a USB keyboard is plugged in
+// (Key_WiiUNameForBinding, engine/keys.cpp).
+extern "C" bool HL2U_UsbKeyboardAttached( void )
+{
+    return __atomic_load_n( &s_nKbdAttachedCount, __ATOMIC_ACQUIRE ) > 0;
+}

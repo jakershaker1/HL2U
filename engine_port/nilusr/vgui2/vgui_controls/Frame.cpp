@@ -760,6 +760,9 @@ Frame::Frame(Panel *parent, const char *panelName, bool showTaskbarIcon /*=true*
 	}
 
 	m_hPreviousModal = 0;
+#ifdef __WIIU__
+	SetPostChildPaintEnabled( true );	// HL2U: pad button legend (PostChildPaint)
+#endif
 
 	_title=null;
 	_moveable=true;
@@ -2472,6 +2475,170 @@ static bool HL2U_FramePad( Frame *pFrame, KeyCode code )
 		return true;
 
 	return false;
+}
+
+//-----------------------------------------------------------------------------
+// HL2U: the pad button legend. Every dialog with an OK / Cancel / Close button
+// is pad-navigable (HL2U_FramePad above), so it says which button does what,
+// in the free space of the bottom row to the left of the dialog buttons. Only
+// what the dialog really answers is listed: OK and Apply need those buttons,
+// the shoulders need a property sheet with more than one tab. When the full
+// text does not fit the entries are dropped, least important first.
+//-----------------------------------------------------------------------------
+#include <vgui_controls/PropertySheet.h>
+
+static PropertySheet *HL2U_FindSheet( Panel *pParent )
+{
+	for ( int i = 0; i < pParent->GetChildCount(); i++ )
+	{
+		Panel *c = pParent->GetChild( i );
+		if ( !c || !c->IsVisible() )
+			continue;
+		if ( PropertySheet *pSheet = dynamic_cast< PropertySheet * >( c ) )
+			return pSheet;
+		if ( PropertySheet *pSheet = HL2U_FindSheet( c ) )
+			return pSheet;
+	}
+	return NULL;
+}
+
+void Frame::PostChildPaint()
+{
+	BaseClass::PostChildPaint();
+
+	if ( dynamic_cast< MessageBox * >( this ) )
+		return;
+
+	// the dialog's own buttons, along the bottom row
+	int nLeft = 0x7fffffff, nRowY = 0, nRowTall = 0, nButtons = 0;
+	bool bOK = false, bApply = false;
+	for ( int i = 0; i < GetChildCount(); i++ )
+	{
+		Button *pButton = dynamic_cast< Button * >( GetChild( i ) );
+		if ( !pButton || !pButton->IsVisible() )
+			continue;
+		KeyValues *pCommand = pButton->GetCommand();
+		const char *psz = pCommand ? pCommand->GetString( "command", "" ) : "";
+		const bool bIsOK = !Q_stricmp( psz, "OK" ), bIsApply = !Q_stricmp( psz, "Apply" );
+		const bool bIsDialog = bIsOK || bIsApply || !Q_stricmp( psz, "Cancel" ) || !Q_stricmp( psz, "Close" );
+		if ( !Q_strnicmp( pButton->GetName(), "frame_", 6 ) )
+			continue;	// the title bar's own buttons
+		int x, y, w, h;
+		pButton->GetBounds( x, y, w, h );
+		if ( y + h / 2 < GetTall() / 2 )
+			continue;	// not on the bottom row
+		nLeft = min( nLeft, x );	// any button on the row limits the text (some dialogs name their OK differently)
+		if ( !bIsDialog )
+			continue;
+		nRowY += y + h / 2;
+		nRowTall = max( nRowTall, h );
+		nButtons++;
+		bOK = bOK || bIsOK;
+		bApply = bApply || ( bIsApply && pButton->IsEnabled() );
+	}
+	if ( !nButtons )
+		return;
+	nRowY /= nButtons;
+
+	PropertySheet *pSheet = HL2U_FindSheet( this );
+
+	// What the pad does here, in display order. nPriority: the lowest is
+	// dropped first when the text does not fit.
+	struct LegendItem_t { const wchar_t *pText; int nPriority; bool bShow; };
+	LegendItem_t items[] =
+	{
+		{ L"(A) Select",		100, true },
+		{ L"(B) Back",			99, true },
+		{ L"(+) OK",			50, bOK },
+		{ L"(X) Apply",			40, bApply },
+		{ L"(L)/(R) Tabs",		30, pSheet && pSheet->GetNumPages() > 1 },
+		{ L"D-pad Move",		20, true },
+	};
+
+	IScheme *pScheme = scheme()->GetIScheme( GetScheme() );
+	const int nPad = IsProportional() ? scheme()->GetProportionalScaledValueEx( GetScheme(), 8 ) : 8;
+	const int nAvail = nLeft - 2 * nPad;
+	if ( nAvail <= 0 )
+		return;
+
+	// Two lines of text in the button row's height, in the largest font that
+	// holds them; items are dropped, least important first, until they fit.
+	static const char *s_pFonts[] = { "Default", "DefaultSmall" };
+	wchar_t lines[2][160];
+	int nLines = 0, th = 0;
+	HFont hFont = 0;
+	for ( ;; )
+	{
+		for ( int f = 0; f < ARRAYSIZE( s_pFonts ); f++ )
+		{
+			hFont = pScheme->GetFont( s_pFonts[f], IsProportional() );
+			if ( !hFont )
+				continue;
+			int tw = 0;
+			th = 0;
+			surface()->GetTextSize( hFont, L"(A)", tw, th );
+			if ( 2 * th > nRowTall + 6 && f + 1 < ARRAYSIZE( s_pFonts ) )
+				continue;
+			// greedy wrap into at most two lines
+			nLines = 0;
+			bool bFits = true;
+			lines[0][0] = lines[1][0] = 0;
+			for ( int i = 0; i < ARRAYSIZE( items ) && bFits; i++ )
+			{
+				if ( !items[i].bShow )
+					continue;
+				for ( ;; )
+				{
+					wchar_t trial[160];
+					V_wcsncpy( trial, lines[nLines], sizeof( trial ) );
+					if ( trial[0] )
+						V_wcsncat( trial, L"  ", sizeof( trial ), COPY_ALL_CHARACTERS );
+					V_wcsncat( trial, items[i].pText, sizeof( trial ), COPY_ALL_CHARACTERS );
+					int w2, h2;
+					surface()->GetTextSize( hFont, trial, w2, h2 );
+					if ( w2 <= nAvail )
+					{
+						V_wcsncpy( lines[nLines], trial, sizeof( lines[nLines] ) );
+						break;
+					}
+					if ( !lines[nLines][0] || nLines == 1 )
+					{
+						bFits = false;	// one item wider than the space, or a third line
+						break;
+					}
+					nLines++;
+				}
+			}
+			if ( bFits )
+			{
+				nLines++;
+				goto fitted;
+			}
+			break;	// a smaller font will not help; drop an item
+		}
+
+		// drop the lowest-priority item still shown (never the first two)
+		{
+			int nDrop = -1;
+			for ( int i = 2; i < ARRAYSIZE( items ); i++ )
+			{
+				if ( items[i].bShow && ( nDrop < 0 || items[i].nPriority < items[nDrop].nPriority ) )
+					nDrop = i;
+			}
+			if ( nDrop < 0 )
+				return;
+			items[nDrop].bShow = false;
+		}
+	}
+fitted:
+	surface()->DrawSetTextFont( hFont );
+	surface()->DrawSetTextColor( Color( 235, 235, 235, 255 ) );
+	int y = nRowY - ( nLines * th ) / 2;
+	for ( int i = 0; i < nLines; i++ )
+	{
+		surface()->DrawSetTextPos( nPad, y + i * th );
+		surface()->DrawPrintText( lines[i], wcslen( lines[i] ) );
+	}
 }
 
 void Frame::OnKeyCodePressed( KeyCode code )

@@ -1111,6 +1111,34 @@ void CBasePanel::PaintBackground()
 		surface()->DrawSetColor(0, 0, 0, m_flBackgroundFillAlpha);
 		surface()->DrawFilledRect(0, 0, swide, stall);
 	}
+
+#ifdef __WIIU__
+	// HL2U: the pad legend for the main menu, along the bottom-left. Only
+	// while the menu itself has the pad; a dialog on top (Options, ...) draws
+	// its own legend.
+	if ( m_pGameMenu && m_pGameMenu->IsVisible() && m_pGameMenu->GetAlpha() > 200 && !g_hLoadingDialog.Get() )
+	{
+		VPANEL vFocus = input()->GetFocus();
+		if ( !vFocus || vFocus == m_pGameMenu->GetVPanel() || ipanel()->HasParent( vFocus, m_pGameMenu->GetVPanel() ) || vFocus == GetVPanel() )
+		{
+			IScheme *pScheme = scheme()->GetIScheme( GetScheme() );
+			HFont hFont = pScheme->GetFont( "DefaultSmall", false );
+			if ( hFont )
+			{
+				const wchar_t *pText = GameUI().IsInLevel() ? L"D-pad Move  (A) Select  (+) Resume" : L"D-pad Move  (A) Select";
+				int tw, th, swide, stall;
+				surface()->GetTextSize( hFont, pText, tw, th );
+				surface()->GetScreenSize( swide, stall );
+				int mx, my;
+				m_pGameMenu->GetPos( mx, my );
+				surface()->DrawSetTextFont( hFont );
+				surface()->DrawSetTextColor( Color( 220, 220, 220, 255 ) );
+				surface()->DrawSetTextPos( max( mx, 16 ), stall - th - 16 );
+				surface()->DrawPrintText( pText, wcslen( pText ) );
+			}
+		}
+	}
+#endif
 }
 
 //-----------------------------------------------------------------------------

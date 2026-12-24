@@ -52,6 +52,8 @@ If `cemu/hl2u.rpx` is included in the release archive (built with Cemu JIT worka
 | **`-` (Minus / Select)** | Squad Follow / Stay (`impulse 50`) |
 | **HOME** | Wii U HOME Menu (pauses audio cleanly; supports Close Software) |
 
+In-game hints and menus name these buttons (for example `[X] TO USE MOUNTED GUN`). While a USB keyboard is plugged in, in-game hints show its keys instead.
+
 ### USB Keyboard & Mouse
 Plug any standard USB keyboard and/or USB mouse directly into the Wii U's USB ports:
 - Full WASD + Mouse look/aim, weapon number keys, mouse wheel weapon cycling, VGUI menu cursor & focus, quick save (`F6`) / quick load (`F9`), and developer console (`` ` ``).
