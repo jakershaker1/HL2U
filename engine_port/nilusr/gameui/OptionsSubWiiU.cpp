@@ -56,6 +56,7 @@ static COptionsSubWiiU::Toggle_t g_Toggles[] =
 	{ "DecalsCheck",		{ "r_decals", NULL },						"0",	NULL },
 	{ "Sky3DCheck",			{ "r_3dsky", NULL },						"0",	NULL },
 	{ "GamePadPanelCheck",	{ "hl2u_drcpanel", NULL },					"0",	NULL },
+	{ "GamepadMenusCheck",	{ "hl2u_gamepadui", NULL },					"0",	NULL },
 };
 
 static bool IsOn( const ConVarRef &ref, const char *pszUnchecked )
@@ -84,6 +85,18 @@ COptionsSubWiiU::COptionsSubWiiU( vgui::Panel *parent ) : PropertyPage( parent, 
 	m_nOverlayShown = 0;
 
 	LoadControlSettings( "Resource\\OptionsSubWiiU.res" );
+
+	// A card set up by an older version keeps its own copy of that file.
+	if ( Panel *pMenus = FindChildByName( "GamepadMenusCheck" ) )
+	{
+		int x, y;
+		pMenus->GetPos( x, y );
+		if ( x == 0 && y == 0 )
+		{
+			pMenus->SetBounds( 262, 222, 230, 24 );
+			static_cast< CheckButton * >( pMenus )->SetText( "Gamepad menus" );
+		}
+	}
 
 	// A convar this build does not have gets no control (the overlay's, a
 	// toggle's): hidden, so the pad's focus search skips it.

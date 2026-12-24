@@ -1385,6 +1385,10 @@ static void screenshot_internal( const CCommand &args )
 
 ConCommand screenshot_internal_command( "__screenshot_internal", screenshot_internal, "Internal command to take a screenshot without renumbering or notifying Steam.", FCVAR_DONTRECORD | FCVAR_HIDDEN );
 
+#if defined( __WIIU__ )
+bool g_bSaveGameScreenshotDue = false;	// HL2U: see below, and SCR_UpdateScreen
+#endif
+
 void CL_TakeSnapshotAndSwap()
 {
 	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s", __FUNCTION__ );
@@ -1520,7 +1524,14 @@ void CL_TakeSnapshotAndSwap()
 	}
 
 	// take a screenshot for savegames if necessary
+#if defined( __WIIU__ )
+	// HL2U: Shader_SwapBuffers has ended the GX2 frame, and nothing is drawn
+	// outside of one: the thumbnail came out as the top left corner of the
+	// picture before it. SCR_UpdateScreen takes it as the next frame begins.
+	g_bSaveGameScreenshotDue = cl.IsActive();
+#else
 	saverestore->UpdateSaveGameScreenshots();
+#endif
 
 	// take screenshot for bx movie maker
 	EngineTool_UpdateScreenshot();

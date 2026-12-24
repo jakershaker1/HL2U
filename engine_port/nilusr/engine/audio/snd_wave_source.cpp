@@ -2507,8 +2507,10 @@ CAudioSourceCache::SearchPathCache *CAudioSourceCache::CreateCacheForSearchPath(
 			{
 				if ( dotVpkSlash )
 				{
-					const char *pszBase = V_UnqualifiedFileName( szCacheName );
-					V_snprintf( szCacheName, sizeof( szCacheName ), "%s%s", szWriteDir, pszBase );
+					// Copy the name out first: it points into the buffer being written.
+					char szBase[ MAX_PATH ];
+					V_strcpy_safe( szBase, V_UnqualifiedFileName( szCacheName ) );
+					V_snprintf( szCacheName, sizeof( szCacheName ), "%s%s", szWriteDir, szBase );
 				}
 				else
 				{

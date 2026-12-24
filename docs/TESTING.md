@@ -636,6 +636,15 @@ censuses.
 - `python tools/gsh_dump.py <file.gsh>` : what an assembled shader contains
   (docs/BUILD.md).
 
+### Driving the menus without a hand on the GamePad
+
+`hl2u_tap x y [x2 y2 [polls]]` touches the GamePad's screen (1280x720
+coordinates; with a second point it drags), and `hl2u_press
+a|b|x|y|l|r|zl|zr|start|back|up|down|left|right [polls]` presses a button.
+Both go in where the real pad is read, so they test the same path; send them
+over rcon (`tools/hw_cmd.py`). `hl2u_gamepadui 0/1` switches between the
+classic and the gamepad menus.
+
 ## 5. What success looks like
 
 On the engine path: the `HL2U: engine:` lines of 4.0, then the engine's own

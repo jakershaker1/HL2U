@@ -237,10 +237,22 @@ public:
 	void RetryAllBadCacheLines();
 
 
+#if defined( __WIIU__ )
+	// HL2U: 32 lines of 128 KB instead of 4 of 1 MB. Every VPK read goes
+	// through these lines, and on the console's SD card a line costs its
+	// whole size in transfer: a material reload reads thousands of small
+	// .vmt/.vtx/.vvd files scattered over the archives, and each miss pulled
+	// in a full megabyte for a few KB (a settings Apply spent ~85% of its 90+
+	// s blocked in FSAReadFile). Same total memory as before (4 MB).
+	static const int k_nCacheBuffersToKeep = 32;
+	static const int k_cubCacheBufferSize = 0x00020000; // 128KB
+	static const int k_nCacheBufferMask = 0x7FFE0000;
+#else
 	// cache 64 MB total
 	static const int k_nCacheBuffersToKeep = 4;
 	static const int k_cubCacheBufferSize = 0x00100000; // 1MB
 	static const int k_nCacheBufferMask = 0x7FF00000;
+#endif
 
 	CThreadRWLock m_rwlock;
 	CUtlRBTree<CachedVPKRead_t> m_treeCachedVPKRead; // all the reads we have done

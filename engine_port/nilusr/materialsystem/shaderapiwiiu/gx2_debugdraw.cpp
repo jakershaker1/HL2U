@@ -12,6 +12,7 @@
 #include "gx2_trace.h"
 #include "gx2_stats.h"   // HL2U: debug overlay counters
 
+#include <coreinit/memory.h>
 #include <gx2/draw.h>
 #include <gx2/mem.h>
 #include <gx2/texture.h>
@@ -27,6 +28,14 @@
 #include <stddef.h>   // offsetof
 #include <stdlib.h>
 #include <string.h>
+
+// The error screen's text (private copy: static, this file only).
+#define STBTT_STATIC
+#define STB_TRUETYPE_IMPLEMENTATION
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "stb_truetype.h"
+#pragma GCC diagnostic pop
 
 namespace gx2
 {
@@ -693,10 +702,233 @@ namespace gx2
         }
     }
 
+    namespace
+    {
+        //--------------------------------------------------------------------
+        // The error screen, drawn like Half-Life 2's own menu: the title over
+        // a hazy backdrop, and a grey GameUI dialog with a dark list box and
+        // an outlined button. No game file can be relied on here, so the text
+        // is the console's own font (OSGetSharedData), which every Wii U has;
+        // the 5x7 font above is the fallback.
+        //--------------------------------------------------------------------
+        struct Canvas_t
+        {
+            uint8_t*       m_pBits;
+            int            m_nW, m_nH;
+            bool           m_bFont;
+            stbtt_fontinfo m_Font;
+            int m_nQuit[4];     // the Quit button: x, y, width, height
+        };
+
+        struct Rgb_t { uint8_t r, g, b; };
+
+        void BlendPixel(Canvas_t& c, int x, int y, Rgb_t col, int a)
+        {
+            if (x < 0 || y < 0 || x >= c.m_nW || y >= c.m_nH || a <= 0) return;
+            uint8_t* p = c.m_pBits + (y * c.m_nW + x) * 4;
+            p[0] = (uint8_t)(p[0] + ((int)col.r - p[0]) * a / 255);
+            p[1] = (uint8_t)(p[1] + ((int)col.g - p[1]) * a / 255);
+            p[2] = (uint8_t)(p[2] + ((int)col.b - p[2]) * a / 255);
+        }
+
+        // Rounded corners as vgui draws a frame's; nRadius 0 for a plain box.
+        void BlendBox(Canvas_t& c, int x0, int y0, int w, int h, int nRadius, Rgb_t col, int a)
+        {
+            for (int y = 0; y < h; ++y)
+            {
+                for (int x = 0; x < w; ++x)
+                {
+                    float flCover = 1.0f;
+                    const int cx = x < nRadius ? nRadius - x : (x >= w - nRadius ? x - (w - nRadius - 1) : 0);
+                    const int cy = y < nRadius ? nRadius - y : (y >= h - nRadius ? y - (h - nRadius - 1) : 0);
+                    if (cx > 0 && cy > 0)
+                    {
+                        flCover = nRadius + 0.5f - sqrtf((float)(cx * cx + cy * cy));
+                        flCover = flCover < 0.0f ? 0.0f : (flCover > 1.0f ? 1.0f : flCover);
+                    }
+                    BlendPixel(c, x0 + x, y0 + y, col, (int)(a * flCover));
+                }
+            }
+        }
+
+        void OutlineBox(Canvas_t& c, int x, int y, int w, int h, Rgb_t col, int a)
+        {
+            BlendBox(c, x, y, w, 1, 0, col, a);
+            BlendBox(c, x, y + h - 1, w, 1, 0, col, a);
+            BlendBox(c, x, y + 1, 1, h - 2, 0, col, a);
+            BlendBox(c, x + w - 1, y + 1, 1, h - 2, 0, col, a);
+        }
+
+        // One line of UTF-8 with its baseline at y; returns the end x. With
+        // bDraw false it only measures.
+        float DrawTextLine(Canvas_t& c, float x, int y, float flPixels, float flSpacing,
+                           const char* psz, int nLen, Rgb_t col, int a, bool bDraw = true)
+        {
+            if (!c.m_bFont)
+            {
+                const int nScale = flPixels >= 36.0f ? 4 : 2;
+                char szGlyph[2] = { 0, 0 };
+                for (int i = 0; i < nLen; ++i)
+                {
+                    if (((unsigned char)psz[i] & 0xC0) == 0x80) continue;
+                    szGlyph[0] = (unsigned char)psz[i] < 0x80 ? psz[i] : 'A';
+                    if (bDraw)
+                    {
+                        DrawText5x7(c.m_pBits, c.m_nW, c.m_nH, (int)x, y - 7 * nScale, nScale,
+                                    szGlyph, col.r, col.g, col.b);
+                    }
+                    x += 6 * nScale;
+                }
+                return x;
+            }
+
+            const float flScale = stbtt_ScaleForMappingEmToPixels(&c.m_Font, flPixels);
+            for (int i = 0; i < nLen; )
+            {
+                int nCode = (unsigned char)psz[i++];
+                if ((nCode & 0xE0) == 0xC0 && i < nLen)
+                {
+                    nCode = ((nCode & 0x1F) << 6) | (psz[i++] & 0x3F);
+                }
+                const int nGlyph = stbtt_FindGlyphIndex(&c.m_Font, nCode);
+                int nAdvance = 0, nBearing = 0;
+                stbtt_GetGlyphHMetrics(&c.m_Font, nGlyph, &nAdvance, &nBearing);
+                if (bDraw)
+                {
+                    const int nPenX = (int)floorf(x);
+                    int gw = 0, gh = 0, gx = 0, gy = 0;
+                    uint8_t* pGlyph = stbtt_GetGlyphBitmapSubpixel(
+                        &c.m_Font, flScale, flScale, x - nPenX, 0.0f, nGlyph, &gw, &gh, &gx, &gy);
+                    for (int yy = 0; pGlyph && yy < gh; ++yy)
+                    {
+                        for (int xx = 0; xx < gw; ++xx)
+                        {
+                            BlendPixel(c, nPenX + gx + xx, y + gy + yy, col,
+                                       pGlyph[yy * gw + xx] * a / 255);
+                        }
+                    }
+                    stbtt_FreeBitmap(pGlyph, NULL);
+                }
+                x += nAdvance * flScale + flSpacing;
+            }
+            return x;
+        }
+
+        float MeasureText(Canvas_t& c, float flPixels, const char* psz)
+        {
+            return DrawTextLine(c, 0.0f, 0, flPixels, 0.0f, psz, (int)strlen(psz),
+                                Rgb_t{ 0, 0, 0 }, 0, false);
+        }
+
+        // Body text: plain lines, and rows of tab-separated columns, which go
+        // in the list box. A last column reading "Missing" is highlighted.
+        void PaintErrorScreen(Canvas_t& c, const char* pszTitle, const char* pszBody)
+        {
+            const Rgb_t kWhite = { 255, 255, 255 };
+            const Rgb_t kText = { 224, 224, 218 };
+            const Rgb_t kDim = { 176, 176, 168 };
+            const Rgb_t kOrange = { 255, 176, 0 };
+            const Rgb_t kBlack = { 0, 0, 0 };
+            const int kLine = 30, kRow = 34;
+
+            // Backdrop: the hazy City 17 sky behind the menu's loading screen.
+            // Dithered, or the gradient bands on a TV.
+            static const float s_Sky[4][4] =
+            {
+                { 0.00f,  84.0f,  88.0f,  84.0f },
+                { 0.58f, 150.0f, 144.0f, 118.0f },
+                { 0.72f, 104.0f,  98.0f,  80.0f },
+                { 1.00f,  44.0f,  42.0f,  36.0f },
+            };
+            uint32_t nSeed = 0x2F6E2B1u;
+            for (int y = 0; y < c.m_nH; ++y)
+            {
+                const float t = (float)y / (c.m_nH - 1);
+                int k = 0;
+                while (k < 2 && t > s_Sky[k + 1][0]) ++k;
+                float f = (t - s_Sky[k][0]) / (s_Sky[k + 1][0] - s_Sky[k][0]);
+                f = f * f * (3.0f - 2.0f * f);
+                for (int x = 0; x < c.m_nW; ++x)
+                {
+                    nSeed = nSeed * 1664525u + 1013904223u;
+                    const float flNoise = (float)(nSeed >> 24) / 255.0f;
+                    uint8_t* p = c.m_pBits + (y * c.m_nW + x) * 4;
+                    for (int i = 0; i < 3; ++i)
+                    {
+                        p[i] = (uint8_t)(s_Sky[k][i + 1] +
+                                         (s_Sky[k + 1][i + 1] - s_Sky[k][i + 1]) * f + flNoise);
+                    }
+                    p[3] = 255;
+                }
+            }
+
+            // The title, spaced out as on the main menu.
+            const char* const kLogo = "H\xCE\xBBLF-LIFE";
+            const float flLogoEnd = DrawTextLine(c, 100.0f, 128, 50.0f, 12.0f, kLogo,
+                                                 (int)strlen(kLogo), kWhite, 255);
+            DrawTextLine(c, flLogoEnd - 4.0f, 106, 26.0f, 0.0f, "2", 1, kWhite, 255);
+
+            // Measure the body, then the frame around it.
+            int nBodyH = 0;
+            for (const char* p = pszBody; ; )
+            {
+                const int nLen = (int)strcspn(p, "\n");
+                nBodyH += !nLen ? kLine / 2 : (memchr(p, '\t', nLen) ? kRow : kLine);
+                if (!p[nLen]) break;
+                p += nLen + 1;
+            }
+            const int fx = 100, fy = 176, fw = c.m_nW - 200;
+            const int fh = 58 + nBodyH + 96;
+            BlendBox(c, fx, fy, fw, fh, 10, Rgb_t{ 70, 70, 66 }, 214);
+            DrawTextLine(c, fx + 24.0f, fy + 34, 20.0f, 0.5f, pszTitle, (int)strlen(pszTitle),
+                         kWhite, 255);
+
+            int y = fy + 58;
+            for (const char* p = pszBody; ; )
+            {
+                const int nLen = (int)strcspn(p, "\n");
+                if (nLen && memchr(p, '\t', nLen))
+                {
+                    static const int s_nColumns[3] = { 14, 330, 870 };
+                    BlendBox(c, fx + 24, y, fw - 48, kRow, 0, kBlack, 120);
+                    int nColumn = 0;
+                    for (int i = 0; i <= nLen && nColumn < 3; ++nColumn)
+                    {
+                        int n = 0;
+                        while (i + n < nLen && p[i + n] != '\t') ++n;
+                        const bool bMissing = n == 7 && !strncmp(p + i, "Missing", 7);
+                        DrawTextLine(c, (float)(fx + 24 + s_nColumns[nColumn]), y + 24, 20.0f, 0.0f,
+                                     p + i, n, bMissing ? kOrange : (nColumn == 1 ? kDim : kText), 255);
+                        i += n + 1;
+                    }
+                    y += kRow;
+                }
+                else
+                {
+                    DrawTextLine(c, fx + 24.0f, y + 22, 21.0f, 0.0f, p, nLen, kText, 255);
+                    y += nLen ? kLine : kLine / 2;
+                }
+                if (!p[nLen]) break;
+                p += nLen + 1;
+            }
+
+            // The button row: what the pad does on the left, Quit on the right.
+            const int by = fy + fh - 56, bw = 130, bh = 34, bx = fx + fw - 24 - bw;
+            BlendBox(c, fx + 24, by - 16, fw - 48, 1, 0, kWhite, 70);
+            OutlineBox(c, bx, by, bw, bh, kWhite, 150);
+            c.m_nQuit[0] = bx; c.m_nQuit[1] = by; c.m_nQuit[2] = bw; c.m_nQuit[3] = bh;
+            DrawTextLine(c, bx + (bw - MeasureText(c, 20.0f, "Quit")) / 2, by + 24, 20.0f, 0.0f,
+                         "Quit", 4, kWhite, 255);
+            const char* const kLegend = "(A) Quit to the Wii U Menu";
+            DrawTextLine(c, fx + 24.0f, by + 24, 18.0f, 0.0f, kLegend, (int)strlen(kLegend),
+                         kDim, 255);
+        }
+    }
+
     void DebugShowErrorScreen(const char* pszTitle, const char* pszBody)
     {
-        const int kTexW = 640;
-        const int kTexH = 360;
+        const int kTexW = 1280;
+        const int kTexH = 720;
 
         const ProgramAttrib_t attribs[] =
         {
@@ -758,19 +990,21 @@ namespace gx2
         FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pVerts, kTexturedVertexStride * 4);
         FlushCPUWrites(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, pIdx, sizeof(uint16_t) * 6);
 
-        // Charcoal background + HL2 orange header accent bar.
-        FillRectRGBA(pPixels, kTexW, kTexH, 0, 0, kTexW, kTexH, 22, 24, 28);
-        FillRectRGBA(pPixels, kTexW, kTexH, 24, 22, kTexW - 48, 3, 242, 128, 28);
-        DrawText5x7(pPixels, kTexW, kTexH, 28, 34, 2,
-                    pszTitle ? pszTitle : "HL2U - Half-Life 2 for Wii U",
-                    245, 145, 40);
-        DrawText5x7(pPixels, kTexW, kTexH, 28, 66, 1,
-                    pszBody ? pszBody : "",
-                    232, 235, 240);
-        FillRectRGBA(pPixels, kTexW, kTexH, 24, kTexH - 38, kTexW - 48, 1, 70, 76, 86);
-        DrawText5x7(pPixels, kTexW, kTexH, 28, kTexH - 26, 1,
-                    "Press A, B, +, or HOME to return to the Wii U Menu.",
-                    170, 178, 190);
+        Canvas_t canvas = {};
+        canvas.m_pBits = pPixels;
+        canvas.m_nW = kTexW;
+        canvas.m_nH = kTexH;
+        void* pFont = NULL;
+        uint32_t nFontSize = 0;
+        if (OSGetSharedData(OS_SHAREDDATATYPE_FONT_STANDARD, 0, &pFont, &nFontSize) && pFont)
+        {
+            const int nOffset = stbtt_GetFontOffsetForIndex(static_cast<uint8_t*>(pFont), 0);
+            canvas.m_bFont = nOffset >= 0 &&
+                stbtt_InitFont(&canvas.m_Font, static_cast<uint8_t*>(pFont), nOffset) != 0;
+        }
+        WHBLogPrintf("HL2U: error screen: system font %s (%u bytes)",
+                     canvas.m_bFont ? "ok" : "unavailable, using the 5x7 one", (unsigned)nFontSize);
+        PaintErrorScreen(canvas, pszTitle ? pszTitle : "Half-Life 2", pszBody ? pszBody : "");
 
         CGX2TextureManager texMgr;
         texMgr.Initialize();
@@ -820,6 +1054,7 @@ namespace gx2
 
         // Ignore already-held buttons on entry so the user can actually read the screen.
         uint32_t nFrames = 0;
+        bool bWasTouched = true;
         while (wiiu::isRunning())
         {
             if (nFrames > 20)
@@ -828,7 +1063,19 @@ namespace gx2
                 VPADReadError err = VPAD_READ_SUCCESS;
                 if (VPADRead(VPAD_CHAN_0, &vpad, 1, &err) > 0 && err == VPAD_READ_SUCCESS)
                 {
-                    if (vpad.trigger & (VPAD_BUTTON_A | VPAD_BUTTON_B | VPAD_BUTTON_PLUS))
+                    // Quit by touch, with a finger's width around the button.
+                    // Calibrated points are 1280x720, as the picture is.
+                    VPADTouchData touch;
+                    VPADGetTPCalibratedPoint(VPAD_CHAN_0, &touch, &vpad.tpNormal);
+                    const bool bTouched = touch.touched && (touch.validity & 0x3) == 0;
+                    const int tx = touch.x - canvas.m_nQuit[0], ty = touch.y - canvas.m_nQuit[1];
+                    const bool bQuitTouched = bTouched && !bWasTouched &&
+                        tx > -24 && tx < canvas.m_nQuit[2] + 24 &&
+                        ty > -24 && ty < canvas.m_nQuit[3] + 24;
+                    bWasTouched = bTouched;
+
+                    if (bQuitTouched ||
+                        (vpad.trigger & (VPAD_BUTTON_A | VPAD_BUTTON_B | VPAD_BUTTON_PLUS)))
                     {
                         wiiu::requestExit();
                         break;

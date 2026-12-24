@@ -527,6 +527,19 @@ void CGameUI::Start()
 		Q_strncpy( szConfigDir, m_szPlatformDir, sizeof( szConfigDir ) );
 		Q_strncat( szConfigDir, "config", sizeof( szConfigDir ), COPY_ALL_CHARACTERS );
 
+#if defined( __WIIU__ )
+		// HL2U: dialog positions are saved here; keep them out of the player's
+		// Steam platform/ folder (it ships platform/config/ingamedialogconfig.vdf).
+		char szWriteDir[512] = { 0 };
+		if ( g_pFullFileSystem->GetSearchPath( "DEFAULT_WRITE_PATH", false, szWriteDir, sizeof( szWriteDir ) ) > 0 )
+		{
+			if ( char *pszSemi = strchr( szWriteDir, ';' ) )
+				*pszSemi = '\0';
+			V_AppendSlash( szWriteDir, sizeof( szWriteDir ) );
+			Q_snprintf( szConfigDir, sizeof( szConfigDir ), "%sconfig", szWriteDir );
+		}
+#endif
+
 		Msg( "Steam config directory: %s\n", szConfigDir );
 
 		g_pFullFileSystem->AddSearchPath(szConfigDir, "CONFIG");

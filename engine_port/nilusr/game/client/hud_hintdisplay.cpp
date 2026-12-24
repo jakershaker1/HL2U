@@ -604,6 +604,12 @@ bool CHudHintKeyDisplay::SetHintText( const char *text )
 					key = "< not bound >";
 				}
 
+#ifdef __WIIU__
+				// HL2U: key is a Wii U button label ("A", "ZR"): bracket it
+				if ( key[0] != '<' )
+					Q_snprintf( friendlyName, sizeof(friendlyName), "#[%s]", key );
+				else
+#endif
 				Q_snprintf( friendlyName, sizeof(friendlyName), "#%s", key );
 				Q_strupr( friendlyName );
 

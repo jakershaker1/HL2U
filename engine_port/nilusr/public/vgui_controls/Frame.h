@@ -141,6 +141,8 @@ protected:
 #ifdef __WIIU__
 	// HL2U: pad navigation for every Frame (Frame.cpp)
 	virtual void OnKeyCodePressed(KeyCode code);
+	// HL2U: the pad button legend along the bottom row (Frame.cpp)
+	virtual void PostChildPaint();
 #endif
 	virtual void OnKeyTyped(wchar_t unichar);
 	// Respond to Key releases

@@ -54,8 +54,9 @@ namespace gx2
     void DebugDrawTexturedQuad(float flRotationRadians);
 
     // Displays a self-contained diagnostic screen on both TV and GamePad using
-    // a built-in 5x7 bitmap font (no external game fonts or assets required),
-    // waiting until the user presses A, B, +, or exits via HOME.
+    // the console's system font (no game fonts or assets required), waiting
+    // until the user presses A, B, +, or exits via HOME. Body lines with tabs
+    // are drawn as list rows of up to three columns.
     void DebugShowErrorScreen(const char* pszTitle, const char* pszBody);
 
 }  // namespace gx2

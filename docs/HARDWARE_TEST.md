@@ -213,6 +213,15 @@ Things the console does that Cemu does not show:
   having the mixer on its own thread does.
   **Fix:** `snd_mix_async` now defaults to 0 (mixing on the main thread,
   0.6-0.9 ms per frame). Why the mixer thread kills core 1 is still open.
+- **The turn soak repeated on 2026-12-24** (d1d5d446 plus the VPK read-cache and
+  button-prompt port, hardware release build, `snd_mix_async 0`): 20 minutes on
+  d2_coast_08 then 20 on d3_c17_01, 1600 turns, no hang (59.9 and 58.4 fps
+  average).
+- **SD load times and the VPK read cache.** With 32 lines of 128 KB and no
+  per-line MD5 (`vpklib/packedstore.h`) instead of 4 x 1 MB, against the
+  2026-12-14 build, two runs each (the second level change of that build only
+  once): engine start to in game on d1_canals_01 101 s -> 68 s; level change
+  to d1_canals_02 26 s -> 12 s.
 - **Memory.** About 430 MiB is malloc'd on `hl2u_testmap` on both the console
   and Cemu, and an in-session map reload keeps it flat. Over long sessions
   with several level changes MEM2 fragments (the largest free block fell from

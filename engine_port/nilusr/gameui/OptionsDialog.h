@@ -29,6 +29,9 @@ public:
 	virtual void Activate();
 
 	void OnKeyCodePressed( vgui::KeyCode code );
+#if defined( __WIIU__ )
+	virtual bool OnOK( bool applyOnly );
+#endif
 
 	vgui::PropertyPage* GetOptionsSubMultiplayer( void ) { return m_pOptionsSubMultiplayer; }
 

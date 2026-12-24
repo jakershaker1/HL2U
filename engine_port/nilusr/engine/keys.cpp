@@ -374,6 +374,134 @@ const char *Key_NameForBinding( const char *pBinding )
 	return NULL;
 }
 
+#ifdef __WIIU__
+// HL2U: the name of the Wii U button a binding is on, for on-screen hints.
+// With a USB keyboard plugged in the hints name its keys instead, as on PC.
+// Otherwise only the pad's codes are searched, and the answer is the label printed on the controller, not Valve's "A_BUTTON".
+// Face buttons map by role, as the input system maps them (A is
+// KEY_XBUTTON_A, ZL/ZR are the two trigger axis-buttons). Upper case because
+// the callers upper-case the name before looking it up.
+static const char *HL2U_WiiUButtonLabel( ButtonCode_t code )
+{
+	switch ( code )
+	{
+	case KEY_XBUTTON_A:				return "A";
+	case KEY_XBUTTON_B:				return "B";
+	case KEY_XBUTTON_X:				return "X";
+	case KEY_XBUTTON_Y:				return "Y";
+	case KEY_XBUTTON_LEFT_SHOULDER:	return "L";
+	case KEY_XBUTTON_RIGHT_SHOULDER:return "R";
+	case KEY_XBUTTON_LTRIGGER:		return "ZL";
+	case KEY_XBUTTON_RTRIGGER:		return "ZR";
+	case KEY_XBUTTON_START:			return "+";
+	case KEY_XBUTTON_BACK:			return "-";
+	case KEY_XBUTTON_STICK1:		return "L STICK CLICK";
+	case KEY_XBUTTON_STICK2:		return "R STICK CLICK";
+	case KEY_XBUTTON_UP:			return "D-PAD UP";
+	case KEY_XBUTTON_DOWN:			return "D-PAD DOWN";
+	case KEY_XBUTTON_LEFT:			return "D-PAD LEFT";
+	case KEY_XBUTTON_RIGHT:			return "D-PAD RIGHT";
+	case KEY_XSTICK1_RIGHT:			return "L STICK RIGHT";
+	case KEY_XSTICK1_LEFT:			return "L STICK LEFT";
+	case KEY_XSTICK1_DOWN:			return "L STICK DOWN";
+	case KEY_XSTICK1_UP:			return "L STICK UP";
+	case KEY_XSTICK2_RIGHT:			return "R STICK RIGHT";
+	case KEY_XSTICK2_LEFT:			return "R STICK LEFT";
+	case KEY_XSTICK2_DOWN:			return "R STICK DOWN";
+	case KEY_XSTICK2_UP:			return "R STICK UP";
+	default:						return NULL;
+	}
+}
+
+// For the gamepad menus' button list (game/gamepadui/gamepadui_options.cpp).
+const char *HL2U_PadButtonLabel( int code )
+{
+	return HL2U_WiiUButtonLabel( (ButtonCode_t)code );
+}
+
+extern "C" bool HL2U_UsbKeyboardAttached( void );	// platform/wiiu/inputsystem_wiiu.cpp
+
+// The keyboard key or mouse button a binding is on. Key_NameForBinding also
+// searches the pad's codes and would answer "A_BUTTON" for an action whose key
+// has been cleared.
+static const char *HL2U_KeyboardNameForBinding( const char *pBind )
+{
+	for ( int i = 0; i < JOYSTICK_FIRST_BUTTON; i++ )
+	{
+		const char *pKey = s_pKeyInfo[i].m_pKeyBinding;
+		if ( !pKey || !*pKey )
+			continue;
+		if ( *pKey == '+' )
+			++pKey;
+		if ( !Q_strcasecmp( pKey, pBind ) )
+			return g_pInputSystem->ButtonCodeToString( (ButtonCode_t)i );
+	}
+
+	if ( !Q_stricmp( "duck", pBind ) )
+		return HL2U_KeyboardNameForBinding( "toggle_duck" );
+	if ( !Q_stricmp( "zoom", pBind ) )
+		return HL2U_KeyboardNameForBinding( "toggle_zoom" );
+
+	return NULL;
+}
+
+const char *Key_WiiUNameForBinding( const char *pBinding )
+{
+	const char *pBind = pBinding;
+	if ( pBind[0] == '+' )
+		++pBind;
+
+	if ( HL2U_UsbKeyboardAttached() )
+	{
+		const char *pKeyName = HL2U_KeyboardNameForBinding( pBind );
+		if ( pKeyName )
+			return pKeyName;
+	}
+
+	for ( int i = JOYSTICK_FIRST_BUTTON; i <= JOYSTICK_LAST_AXIS_BUTTON; i++ )
+	{
+		const char *pKey = s_pKeyInfo[i].m_pKeyBinding;
+		if ( !pKey || !*pKey )
+			continue;
+		if ( *pKey == '+' )
+			++pKey;
+		if ( !Q_strcasecmp( pKey, pBind ) )
+		{
+			const char *pLabel = HL2U_WiiUButtonLabel( (ButtonCode_t)i );
+			if ( pLabel )
+				return pLabel;
+		}
+	}
+
+	// Weapons are switched on the D-pad (360controller.cfg: slot1-4); there is
+	// no next/previous-weapon button, so those hints point at the D-pad.
+	if ( !Q_stricmp( "invnext", pBind ) || !Q_stricmp( "invprev", pBind ) )
+		return Key_WiiUNameForBinding( "slot1" ) ? "D-PAD" : NULL;
+
+	// Moving is a stick's analog axes, not a button binding, so the movement,
+	// crane and airboat hints would read NOT BOUND without this. It is the left
+	// stick unless the Southpaw option swaps the two (in_joystick.cpp).
+	ConVarRef joy_movement_stick( "joy_movement_stick", true );
+	const bool bRightStick = joy_movement_stick.IsValid() && joy_movement_stick.GetBool();
+	if ( !Q_stricmp( "forward", pBind ) )
+		return bRightStick ? "R STICK UP" : "L STICK UP";
+	if ( !Q_stricmp( "back", pBind ) )
+		return bRightStick ? "R STICK DOWN" : "L STICK DOWN";
+	if ( !Q_stricmp( "moveleft", pBind ) )
+		return bRightStick ? "R STICK LEFT" : "L STICK LEFT";
+	if ( !Q_stricmp( "moveright", pBind ) )
+		return bRightStick ? "R STICK RIGHT" : "L STICK RIGHT";
+
+	// Same dual bindings as Key_NameForBinding: duck and zoom are toggles on the pad.
+	if ( !Q_stricmp( "duck", pBind ) )
+		return Key_WiiUNameForBinding( "toggle_duck" );
+	if ( !Q_stricmp( "zoom", pBind ) )
+		return Key_WiiUNameForBinding( "toggle_zoom" );
+
+	return NULL;
+}
+#endif // __WIIU__
+
 /*
 ============
 Key_NameForBinding
@@ -496,6 +624,14 @@ void Key_StartTrapMode( void )
 	s_nTrapKeyUp = BUTTON_CODE_INVALID;
 }
 
+
+// HL2U: stop waiting for a button (a touch in the gamepad menus cancels).
+void HL2U_CancelKeyTrap()
+{
+	s_bTrapMode = false;
+	s_bDoneTrapping = false;
+	s_nTrapKey = BUTTON_CODE_INVALID;
+}
 
 //-----------------------------------------------------------------------------
 // We're done trapping once the first key is hit

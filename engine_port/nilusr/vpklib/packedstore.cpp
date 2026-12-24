@@ -5,6 +5,9 @@
 //===========================================================================//
 
 #include "vpklib/packedstore.h"
+#if defined( __WIIU__ )
+#include <malloc.h>	// HL2U: memalign
+#endif
 #include "packedstore_internal.h"
 #include "tier1/utlintrusivelist.h"
 #include "tier1/generichash.h"
@@ -983,7 +986,16 @@ bool CPackedStoreReadCache::ReadCacheLine( FileHandleTracker_t &fHandle, CachedV
 	m_pFileSystem->Seek( fHandle.m_hFileHandle, fHandle.m_nCurOfs, FILESYSTEM_SEEK_HEAD );
 #endif
 	Assert( cachedVPKRead.m_hMD5RequestHandle == 0 );
+#if defined( __WIIU__ )
+	// HL2U: no MD5 of every cache line on the console. It is sv_pure's
+	// integrity check; it cost a full MD5 per line on a job thread plus a
+	// blocking wait for it before each line was reused, and the VPK's stored
+	// hashes cover 1 MB fractions, which the console's smaller lines
+	// (packedstore.h) no longer are.
+	if ( false )
+#else
 	if ( m_pFileTracker ) // file tracker doesn't exist in the VPK command line tool
+#endif
 	{
 		cachedVPKRead.m_hMD5RequestHandle = m_pFileTracker->SubmitThreadedMD5Request( cachedVPKRead.m_pubBuffer, cachedVPKRead.m_cubBuffer, m_pPackedStore->m_PackFileID, cachedVPKRead.m_nPackFileNumber, cachedVPKRead.m_nFileFraction );
 	}
@@ -1145,7 +1157,13 @@ bool CPackedStoreReadCache::BCanSatisfyFromReadCacheInternal( uint8 *pOutData, C
 
 		if ( cachedVPKRead.m_pubBuffer == NULL )
 		{
+#if defined( __WIIU__ )
+			// HL2U: 64-byte aligned, so the SD read (FSAReadFile, via fread
+			// on an unbuffered FILE) can land in it directly.
+			cachedVPKRead.m_pubBuffer = (uint8 *)memalign( 64, k_cubCacheBufferSize );
+#else
 			cachedVPKRead.m_pubBuffer = (uint8 *)malloc( k_cubCacheBufferSize );
+#endif
 			if ( cachedVPKRead.m_pubBuffer == NULL )
 				Error( "Out of memory" );
 		}
@@ -1190,7 +1208,11 @@ void CPackedStoreReadCache::RetryBadCacheLine( CachedVPKRead_t &cachedVPKRead )
 	ChunkHashFraction_t chunkHashFraction;
 	m_pPackedStore->FindFileHashFraction( cachedVPKRead.m_nPackFileNumber, cachedVPKRead.m_nFileFraction, chunkHashFraction );
 
+#if defined( __WIIU__ )
+	cachedVPKRead.m_pubBuffer = (uint8 *)memalign( 64, k_cubCacheBufferSize );	// HL2U: as above
+#else
 	cachedVPKRead.m_pubBuffer = (uint8 *)malloc( k_cubCacheBufferSize );
+#endif
 	FileHandleTracker_t &fHandle = m_pPackedStore->GetFileHandle( cachedVPKRead.m_nPackFileNumber );
 	fHandle.m_Mutex.Lock();
 	ReadCacheLine( fHandle, cachedVPKRead );

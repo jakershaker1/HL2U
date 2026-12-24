@@ -107,6 +107,9 @@
 IMaterial* BrushModel_GetLightingAndMaterial( const Vector &start, 
 	const Vector &end, Vector &diffuseLightColor, Vector &baseColor );
 const char *Key_NameForBinding( const char *pBinding );
+#ifdef __WIIU__
+const char *Key_WiiUNameForBinding( const char *pBinding ); // HL2U: keys.cpp
+#endif
 void CL_GetBackgroundLevelName( char *pszBackgroundName, int bufSize, bool bMapName );
 CreateInterfaceFn g_ClientFactory = NULL;
 extern	CGlobalVars g_ServerGlobalVariables;
@@ -860,6 +863,10 @@ void CEngineClient::ReadConfiguration( const bool readDefault /*= false*/ )
 
 const char *CEngineClient::Key_LookupBinding( const char *pBinding )
 {
+#ifdef __WIIU__
+	// HL2U: the client asks for hint text; answer with the Wii U button (or the USB keyboard's key when one is attached)
+	return ::Key_WiiUNameForBinding( pBinding );
+#endif
 	return ::Key_NameForBinding( pBinding );
 }
 

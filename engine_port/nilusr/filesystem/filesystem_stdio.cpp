@@ -947,7 +947,10 @@ CStdioFile *CStdioFile::FS_fopen( const char *filenameT, const char *options, in
 //-----------------------------------------------------------------------------
 void CStdioFile::FS_setbufsize( unsigned nBytes )
 {
-#ifdef _WIN32
+// HL2U: the Wii U too, so files opened for reading are unbuffered as Valve
+// intends (filesystem_buffer_size 0) and fread hands a VPK read-cache line to
+// one FSAReadFile instead of going through newlib's FILE buffer.
+#if defined( _WIN32 ) || defined( __WIIU__ )
 	if ( nBytes )
 	{
 		setvbuf( m_pFile, NULL, _IOFBF,  32768 );

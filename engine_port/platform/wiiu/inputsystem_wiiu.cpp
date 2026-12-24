@@ -89,6 +89,8 @@ private:
     enum { MAX_EVENTS = 256 };
 
     void ReadGamePad( PollState_t &state );
+    void QueueMenuTouch( PollState_t &state );
+    void QueueFinger( InputEventType_t type, float x, float y );
     void ReadKPad( PollState_t &state );
     void ReadUsbKeyboard();
     void ReadUsbMouse();
@@ -419,13 +421,44 @@ struct PollState_t
 // The GamePad's touch screen. A touch-down (not-touched to touched) is logged
 // and kept, scaled to the DRC's 854x480 pixels, until HL2U_GetDRCTouchDown
 // (drc_panel.cpp, once a frame) takes it. A touch is not a pad button: it
-// reaches no binding and no vgui event.
+// reaches no binding.
+//
+// While a menu is up the GamePad mirrors the TV, so the touch is also the
+// menus' mouse: PollInputState reports it as IE_FingerDown / _Motion / _Up,
+// which vguimatsurface/Input.cpp turns into the cursor and the left button.
 //-----------------------------------------------------------------------------
 namespace
 {
+    // Written by the drawing side (drc_panel.cpp) once a frame.
+    volatile bool s_bMenuTouch = false;
+    float s_flTouchX = 0.0f, s_flTouchY = 0.0f;     // 0..1, last sample
+    bool  s_bFingerDown = false;                    // reported to vgui
+    bool  s_bParkCursor = false;                    // after a lift
+
+    // "hl2u_tap" / "hl2u_press": injected input, for tests over rcon.
+    struct Inject_t
+    {
+        int   nTouchPolls, nTouchTotal;
+        float x0, y0, x1, y1;
+        int   nPressPolls;
+        uint32_t nButtons;
+    };
+    Inject_t s_Inject = {};
+
     bool s_bTouchHeld = false;
     bool s_bTouchPending = false;
     int  s_nTouchX = 0, s_nTouchY = 0;
+}
+
+// For the gamepad menus (game/gamepadui/gamepadui_touch.h).
+extern "C" bool HL2U_FingerDown( void )
+{
+    return s_bFingerDown;
+}
+
+void HL2U_SetMenuTouch( bool bMenu )
+{
+    s_bMenuTouch = bMenu;
 }
 
 bool HL2U_GetDRCTouchDown( int *pX, int *pY )
@@ -483,6 +516,11 @@ void CInputSystemWiiU::ReadGamePad( PollState_t &state )
         VPADTouchData touch;
         VPADGetTPCalibratedPoint( VPAD_CHAN_0, &touch, &status.tpNormal );
         const bool bTouched = touch.touched != 0 && ( touch.validity & 0x3 ) == 0;
+        if ( bTouched )
+        {
+            s_flTouchX = clamp( touch.x / 1280.0f, 0.0f, 0.999f );
+            s_flTouchY = clamp( touch.y / 720.0f, 0.0f, 0.999f );
+        }
         if ( bTouched && !s_bTouchHeld )
         {
             // Calibrated points are in the 1280x720 touch space.
@@ -1792,6 +1830,108 @@ void CInputSystemWiiU::ReadUsbMouse()
 }
 
 //-----------------------------------------------------------------------------
+// The GamePad touch as the menus' mouse (see HL2U_GetDRCTouchDown above).
+//-----------------------------------------------------------------------------
+void CInputSystemWiiU::QueueFinger( InputEventType_t type, float x, float y )
+{
+    if ( m_nEventCount >= MAX_EVENTS )
+        return;
+    InputEvent_t &e = m_Events[m_nEventCount++];
+    e.m_nType = type;
+    e.m_nTick = m_nPollCount;
+    e.m_nData = 0;
+    memcpy( &e.m_nData2, &x, sizeof( x ) );
+    memcpy( &e.m_nData3, &y, sizeof( y ) );
+}
+
+void CInputSystemWiiU::QueueMenuTouch( PollState_t &state )
+{
+    bool bTouched = s_bTouchHeld;
+    Inject_t &inj = s_Inject;
+    if ( inj.nTouchPolls > 0 )
+    {
+        const float t = inj.nTouchTotal > 1
+            ? 1.0f - (float)( inj.nTouchPolls - 1 ) / (float)( inj.nTouchTotal - 1 ) : 0.0f;
+        s_flTouchX = inj.x0 + ( inj.x1 - inj.x0 ) * t;
+        s_flTouchY = inj.y0 + ( inj.y1 - inj.y0 ) * t;
+        --inj.nTouchPolls;
+        bTouched = true;
+    }
+    if ( inj.nPressPolls > 0 )
+    {
+        --inj.nPressPolls;
+        state.m_bAnyDevice = true;
+        state.m_nButtons |= inj.nButtons;
+    }
+
+    if ( s_bParkCursor )
+    {
+        // A finger does not hover: without this the item last tapped stayed
+        // lit next to the one the pad moves to.
+        s_bParkCursor = false;
+        QueueFinger( IE_FingerMotion, 2.0f, 2.0f );
+    }
+
+    // A touch that began in the game does not become a click when a menu opens.
+    static bool s_bWasTouched = false;
+    const bool bNewTouch = bTouched && !s_bWasTouched;
+    s_bWasTouched = bTouched;
+
+    if ( bNewTouch && s_bMenuTouch )
+    {
+        s_bFingerDown = true;
+        QueueFinger( IE_FingerDown, s_flTouchX, s_flTouchY );
+    }
+    else if ( s_bFingerDown && bTouched )
+    {
+        static float s_flLastX = -1.0f, s_flLastY = -1.0f;
+        if ( s_flLastX != s_flTouchX || s_flLastY != s_flTouchY )
+            QueueFinger( IE_FingerMotion, s_flTouchX, s_flTouchY );
+        s_flLastX = s_flTouchX;
+        s_flLastY = s_flTouchY;
+    }
+    else if ( s_bFingerDown )
+    {
+        s_bFingerDown = false;
+        s_bParkCursor = true;
+        QueueFinger( IE_FingerUp, s_flTouchX, s_flTouchY );
+    }
+}
+
+// Tests over rcon. Coordinates are the 1280x720 the TV and the GamePad's touch
+// panel share.
+CON_COMMAND( hl2u_tap, "Touch the GamePad: hl2u_tap x y [x2 y2 [polls]]" )
+{
+    if ( args.ArgC() < 3 )
+        return;
+    Inject_t &inj = s_Inject;
+    inj.x0 = atof( args[1] ) / 1280.0f;
+    inj.y0 = atof( args[2] ) / 720.0f;
+    inj.x1 = args.ArgC() > 4 ? atof( args[3] ) / 1280.0f : inj.x0;
+    inj.y1 = args.ArgC() > 4 ? atof( args[4] ) / 720.0f : inj.y0;
+    inj.nTouchTotal = args.ArgC() > 5 ? atoi( args[5] ) : ( args.ArgC() > 4 ? 20 : 6 );
+    inj.nTouchPolls = inj.nTouchTotal;
+}
+
+CON_COMMAND( hl2u_press, "Press a pad button: hl2u_press a|b|x|y|l|r|zl|zr|start|back|up|down|left|right [polls]" )
+{
+    static const struct { const char *pszName; int nButton; } s_Names[] =
+    {
+        { "a", LB_A }, { "b", LB_B }, { "x", LB_X }, { "y", LB_Y }, { "l", LB_L }, { "r", LB_R },
+        { "zl", LB_ZL }, { "zr", LB_ZR }, { "start", LB_START }, { "back", LB_BACK },
+        { "up", LB_UP }, { "down", LB_DOWN }, { "left", LB_LEFT }, { "right", LB_RIGHT },
+    };
+    for ( int i = 0; args.ArgC() > 1 && i < ARRAYSIZE( s_Names ); ++i )
+    {
+        if ( !V_stricmp( args[1], s_Names[i].pszName ) )
+        {
+            s_Inject.nButtons = 1u << s_Names[i].nButton;
+            s_Inject.nPressPolls = args.ArgC() > 2 ? atoi( args[2] ) : 4;
+        }
+    }
+}
+
+//-----------------------------------------------------------------------------
 // Read every controller and turn the result into Source input.
 //-----------------------------------------------------------------------------
 void CInputSystemWiiU::PollInputState()
@@ -1811,6 +1951,8 @@ void CInputSystemWiiU::PollInputState()
 
     ReadUsbKeyboard();
     ReadUsbMouse();
+
+    QueueMenuTouch( state );
 
     // "padscript": a scripted state stands in for the pads' (see above).
     ApplyPadScript( state );
@@ -1929,3 +2071,10 @@ void HL2U_ReportInputPolls()
 
 EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CInputSystemWiiU, IInputSystem,
                                   INPUTSYSTEM_INTERFACE_VERSION, g_InputSystemWiiU)
+
+// HL2U: on-screen hints name keyboard keys while a USB keyboard is plugged in
+// (Key_WiiUNameForBinding, engine/keys.cpp).
+extern "C" bool HL2U_UsbKeyboardAttached( void )
+{
+    return __atomic_load_n( &s_nKbdAttachedCount, __ATOMIC_ACQUIRE ) > 0;
+}

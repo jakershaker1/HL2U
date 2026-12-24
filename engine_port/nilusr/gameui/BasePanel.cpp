@@ -1111,6 +1111,34 @@ void CBasePanel::PaintBackground()
 		surface()->DrawSetColor(0, 0, 0, m_flBackgroundFillAlpha);
 		surface()->DrawFilledRect(0, 0, swide, stall);
 	}
+
+#ifdef __WIIU__
+	// HL2U: the pad legend for the main menu, along the bottom-left. Only
+	// while the menu itself has the pad; a dialog on top (Options, ...) draws
+	// its own legend.
+	if ( !m_hMainMenuOverridePanel && m_pGameMenu && m_pGameMenu->IsVisible() && m_pGameMenu->GetAlpha() > 200 && !g_hLoadingDialog.Get() )
+	{
+		VPANEL vFocus = input()->GetFocus();
+		if ( !vFocus || vFocus == m_pGameMenu->GetVPanel() || ipanel()->HasParent( vFocus, m_pGameMenu->GetVPanel() ) || vFocus == GetVPanel() )
+		{
+			IScheme *pScheme = scheme()->GetIScheme( GetScheme() );
+			HFont hFont = pScheme->GetFont( "DefaultSmall", false );
+			if ( hFont )
+			{
+				const wchar_t *pText = GameUI().IsInLevel() ? L"D-pad Move  (A) Select  (+) Resume" : L"D-pad Move  (A) Select";
+				int tw, th, swide, stall;
+				surface()->GetTextSize( hFont, pText, tw, th );
+				surface()->GetScreenSize( swide, stall );
+				int mx, my;
+				m_pGameMenu->GetPos( mx, my );
+				surface()->DrawSetTextFont( hFont );
+				surface()->DrawSetTextColor( Color( 220, 220, 220, 255 ) );
+				surface()->DrawSetTextPos( max( mx, 16 ), stall - th - 16 );
+				surface()->DrawPrintText( pText, wcslen( pText ) );
+			}
+		}
+	}
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -3848,6 +3876,29 @@ int CBasePanel::GetMenuAlpha( void )
 //-----------------------------------------------------------------------------
 void CBasePanel::SetMainMenuOverride( vgui::VPANEL panel )
 {
+#if defined( __WIIU__ )
+	// HL2U: the gamepad menus can be switched off while the game runs. The
+	// override deleted the classic menu's items, so build that menu again.
+	if ( m_hMainMenuOverridePanel && !panel && m_pGameMenu )
+	{
+		CGameMenu *pOld = m_pGameMenu;
+		pOld->SetMainMenuOverride( NULL );
+		const int nAlpha = pOld->GetAlpha();
+		m_pGameMenu = NULL;
+		CreateGameMenu();
+		m_pGameMenu->SetAlpha( nAlpha );
+		pOld->SetAlpha( 0 );
+		pOld->MarkForDeletion();
+		m_hMainMenuOverridePanel = NULL;
+		UpdateGameMenus();
+		m_pGameMenu->OnCommand( "Open" );
+	}
+	// The gamepad menus draw their own title.
+	if ( m_pGameLogo )
+		m_pGameLogo->SetVisible( panel == 0 );
+	for ( int i = 0; i < m_pGameMenuButtons.Count(); ++i )
+		m_pGameMenuButtons[i]->SetVisible( panel == 0 );
+#endif
 	m_hMainMenuOverridePanel = panel;
 
 	if ( m_pGameMenu )
@@ -5010,3 +5061,14 @@ static void RefreshOptionsDialog( const CCommand &args )
 	}
 }
 static ConCommand refresh_options_dialog( "refresh_options_dialog", RefreshOptionsDialog, "Refresh the options dialog.", 0 );
+
+#if defined( __WIIU__ )
+//-----------------------------------------------------------------------------
+// HL2U: the gamepad menus (game/gamepadui) wait for the classic Options dialog
+// to close before they take over.
+//-----------------------------------------------------------------------------
+bool HL2U_ClassicOptionsOpen()
+{
+	return g_hOptionsDialog.Get() && g_hOptionsDialog->IsVisible();
+}
+#endif
