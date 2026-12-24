@@ -46,14 +46,16 @@ jobs:
           python3 tools/interface_audit.py build/engine_port/hl2u.elf
 
       - name: Package Beta Release Archive
+        id: package
         run: |
-          VERSION="${GITHUB_REF_NAME:-beta}"
+          VERSION="$(printf '%s' "${GITHUB_REF_NAME:-beta}" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')"
+          printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
           HL2U_VERSION="$VERSION" sh tools/package_release.sh --version "$VERSION"
 
       - name: Upload Release Zip Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HL2U-${{ github.ref_name }}-wiiu
+          name: HL2U-${{ steps.package.outputs.version }}-wiiu
           path: dist/*.zip
           if-no-files-found: error
 
