@@ -515,6 +515,43 @@ void CHudWeaponSelection::Paint()
 		return;
 	if ( bHL2UDRCPaint )
 		s_nHL2UDRCBoxes = 0;
+
+	// HL2U: closing the TV's selection fades FgColor (the icons of the weapons
+	// not in hand), TextColor and TextScan (the name) as well as the two alphas
+	// drc_panel.cpp sets (scripts/hudanimations.txt, *WeaponSelectionMenu). The
+	// GamePad's paint uses the colours of OpenWeaponSelectionMenu, and puts the
+	// animated ones back on every return for the TV's fades to go on from.
+	struct DRCOpenColors_t
+	{
+		CHudWeaponSelection *m_pPanel;
+		Color m_FgColor, m_TextColor;
+		float m_flTextScan;
+
+		explicit DRCOpenColors_t( CHudWeaponSelection *pPanel ) : m_pPanel( pPanel )
+		{
+			if ( !m_pPanel )
+				return;
+			m_FgColor = m_pPanel->GetFgColor();
+			m_TextColor = m_pPanel->m_TextColor;
+			m_flTextScan = m_pPanel->m_flTextScan;
+
+			vgui::IScheme *pScheme = vgui::scheme()->GetIScheme( m_pPanel->GetScheme() );
+			if ( pScheme )
+			{
+				m_pPanel->SetFgColor( pScheme->GetColor( "FgColor", Color( 255, 220, 0, 100 ) ) );
+				m_pPanel->m_TextColor = pScheme->GetColor( "BrightFg", Color( 255, 220, 0, 255 ) );
+			}
+			m_pPanel->m_flTextScan = 1.0f;
+		}
+		~DRCOpenColors_t()
+		{
+			if ( !m_pPanel )
+				return;
+			m_pPanel->SetFgColor( m_FgColor );
+			m_pPanel->m_TextColor = m_TextColor;
+			m_pPanel->m_flTextScan = m_flTextScan;
+		}
+	} drcOpenColors( bHL2UDRCPaint ? this : NULL );
 #else
 	if (!ShouldDraw())
 		return;
