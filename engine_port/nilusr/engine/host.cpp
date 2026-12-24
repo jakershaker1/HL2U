@@ -1799,7 +1799,13 @@ void Host_ReadPreStartupConfiguration()
 		"sv_unlockedchapters",		// needed to display the startup graphic while loading
 		"snd_legacy_surround",		// needed to init the sound system
 		"gameui_xbox",				// needed to initialize the correct UI
-		"save_in_memory"			// needed to preread data from the correct location in UI
+		"save_in_memory",			// needed to preread data from the correct location in UI
+#if defined( __WIIU__ )
+		// HL2U: before config.cfg itself runs. A saved joy_movement_stick fires
+		// joyadvancedupdate part way through it, and with this still 0 the client
+		// executed 360controller.cfg over the player's own pad bindings.
+		"joy_xcontroller_cfg_loaded",
+#endif
 	};
 
 	// loop through looking for all the cvars to apply

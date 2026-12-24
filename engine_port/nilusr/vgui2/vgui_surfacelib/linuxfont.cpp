@@ -488,12 +488,20 @@ char *TryFindFont(const char *winFontName, bool bBold, int italic)
 
 	return fontFile;
 #else
+#if defined( __WIIU__ )
+	// HL2U: found through the platform search path. "platform/..." only resolved
+	// when the mod directory was platform's parent (the flat card layout), not
+	// with unmodified Steam folders, where the mod directory is wiiu/hl2u/user.
+	#define LINUX_FONT_DIR "resource/linux_fonts/"
+#else
+	#define LINUX_FONT_DIR "platform/resource/linux_fonts/"
+#endif
 	bool bRegularPostfix = false;
 	fontName = "dejavusans";
 
 	if( strcmp( winFontName, "Courier New") == 0 )
 	{
-		strncpy(fontFile, "platform/resource/linux_fonts/liberationmono-regular.ttf", sizeof(fontFile));
+		strncpy(fontFile, LINUX_FONT_DIR "liberationmono-regular.ttf", sizeof(fontFile));
 		return fontFile;
 	}
 
@@ -510,9 +518,9 @@ char *TryFindFont(const char *winFontName, bool bBold, int italic)
 		fontNamePost = NULL;
 
 	if( fontNamePost )
-		snprintf(fontFile, sizeof fontFile, "platform/resource/linux_fonts/%s-%s.ttf", fontName, fontNamePost);
+		snprintf(fontFile, sizeof fontFile, LINUX_FONT_DIR "%s-%s.ttf", fontName, fontNamePost);
 	else
-		snprintf(fontFile, sizeof fontFile, "platform/resource/linux_fonts/%s.ttf", fontName );
+		snprintf(fontFile, sizeof fontFile, LINUX_FONT_DIR "%s.ttf", fontName );
 
 	return fontFile;
 #endif

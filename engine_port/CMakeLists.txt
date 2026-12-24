@@ -915,6 +915,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             "${CMAKE_CURRENT_SOURCE_DIR}/include"
             "${HL2U_VENDORED_NILUSR_DIR}/materialsystem"
             "${HL2U_VENDORED_NILUSR_DIR}"
+            "${HL2U_VENDORED_NILUSR_DIR}/thirdparty/stb"   # gx2_debugdraw.cpp's error screen
             # generated/shaders/*.gsh.h, included as "shaders/<name>_gsh.h"
             "${CMAKE_CURRENT_BINARY_DIR}/generated"
         )

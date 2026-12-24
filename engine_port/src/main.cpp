@@ -1938,13 +1938,13 @@ static int HL2UMainBody(int argc, char** argv) {
 
     if (!pFileSystem) {
         const char* pszErr =
-            "Could not mount the SD card or start the filesystem.\n\n"
-            "Make sure a FAT32-formatted SD card is inserted and writable,\n"
-            "with your Steam Half-Life 2 (steam_legacy) files placed at:\n\n"
-            "  sd:/wiiu/hl2u/hl2/\n"
-            "  sd:/wiiu/hl2u/platform/";
+            "The SD card could not be read.\n\n"
+            "Insert a FAT32 SD card that is not write-protected, with these\n"
+            "folders from the PC version of Half-Life 2 (steam_legacy) on it:\n\n"
+            "hl2\tsd:/wiiu/hl2u/hl2\n"
+            "platform\tsd:/wiiu/hl2u/platform";
         HL2U_WriteFatalCrash("MissingSD", pszErr);
-        gx2::DebugShowErrorScreen("HL2U - SD Card Error", pszErr);
+        gx2::DebugShowErrorScreen("SD CARD ERROR", pszErr);
         if (g_bBaseAppSystemsStarted) {
             HL2U_BaseAppSystemGroup()->Shutdown();
         }
@@ -1989,20 +1989,18 @@ static int HL2UMainBody(int argc, char** argv) {
             if (!bHasHl2Misc || !bHasHl2Pak || !bHasPlat) {
                 char szMissing[768];
                 V_snprintf(szMissing, sizeof(szMissing),
-                    "Required Half-Life 2 game files were not found on the SD card.\n\n"
-                    "Copy your PC Steam Half-Life 2 (steam_legacy branch) folders to:\n"
-                    "  sd:/wiiu/hl2u/hl2/       (hl2_*.vpk, maps/, cfg/, ...)\n"
-                    "  sd:/wiiu/hl2u/platform/  (platform_misc*.vpk, resource/, ...)\n\n"
-                    "Detected status:\n"
-                    "  hl2 base content (hl2_misc.vpk) : %s\n"
-                    "  hl2 game pack    (hl2_pak.vpk)  : %s\n"
-                    "  platform tree    (platform/)    : %s",
-                    bHasHl2Misc ? "OK" : "MISSING",
-                    bHasHl2Pak  ? "OK" : "MISSING",
-                    bHasPlat    ? "OK" : "MISSING");
+                    "Some Half-Life 2 files are not on the SD card.\n\n"
+                    "Half-Life 2 base files\tsd:/wiiu/hl2u/hl2/hl2_misc_*.vpk\t%s\n"
+                    "Half-Life 2 scenes\tsd:/wiiu/hl2u/hl2/hl2_pak_*.vpk\t%s\n"
+                    "Platform files\tsd:/wiiu/hl2u/platform\t%s\n\n"
+                    "Copy the whole hl2 and platform folders from Half-Life 2 on your PC.\n"
+                    "In Steam, choose the steam_legacy beta first.",
+                    bHasHl2Misc ? "Found" : "Missing",
+                    bHasHl2Pak  ? "Found" : "Missing",
+                    bHasPlat    ? "Found" : "Missing");
                 Warning("HL2U: %s\n", szMissing);
                 HL2U_WriteFatalCrash("MissingAssets", szMissing);
-                gx2::DebugShowErrorScreen("HL2U - Half-Life 2 Files Missing", szMissing);
+                gx2::DebugShowErrorScreen("FILES MISSING", szMissing);
                 if (g_bBaseAppSystemsStarted) {
                     HL2U_BaseAppSystemGroup()->Shutdown();
                 }

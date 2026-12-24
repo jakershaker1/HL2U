@@ -3341,6 +3341,69 @@ public:
         }
     }
 
+    //--------------------------------------------------------------------------
+    // The bound target's pixels, for the CPU: the save game thumbnails. A
+    // tiled surface cannot be read directly, so it is copied into a linear one
+    // first (as platform/wiiu/screenshot_wiiu.cpp does), and the CPU waits for
+    // the GPU - a hitch, on a frame that is saving anyway. Whatever cannot be
+    // read comes back black, never as uninitialised memory; that includes
+    // everything under Cemu, which does not write render targets back to RAM.
+    //--------------------------------------------------------------------------
+    virtual void ReadPixels(int x, int y, int width, int height, unsigned char* data,
+                            ImageFormat dstFormat) override
+    {
+        GX2_CHECK_OWNER("ReadPixels");
+        if (!data || width <= 0 || height <= 0)
+        {
+            return;
+        }
+        const int nDstStride = ImageLoader::GetMemRequired(width, 1, 1, dstFormat, false);
+        memset(data, 0, (size_t)nDstStride * height);
+
+        const GX2ColorBuffer* pColor = m_pFramebuffer ? m_pFramebuffer->CurrentColor() : NULL;
+        if (!pColor || !pColor->surface.image || x < 0 || y < 0 ||
+            x + width > (int)pColor->surface.width || y + height > (int)pColor->surface.height ||
+            (pColor->surface.format != GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8 &&
+             pColor->surface.format != GX2_SURFACE_FORMAT_SRGB_R8_G8_B8_A8))
+        {
+            return;
+        }
+        const GX2Surface& src = pColor->surface;
+
+        GX2Surface linear;
+        memset(&linear, 0, sizeof(linear));
+        linear.dim = GX2_SURFACE_DIM_TEXTURE_2D;
+        linear.width = src.width;
+        linear.height = src.height;
+        linear.depth = 1;
+        linear.mipLevels = 1;
+        linear.format = src.format;
+        linear.aa = GX2_AA_MODE1X;
+        linear.use = GX2_SURFACE_USE_TEXTURE;
+        linear.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
+        GX2CalcSurfaceSizeAndAlignment(&linear);
+        linear.image = memalign(linear.alignment, linear.imageSize);
+        if (!linear.image)
+        {
+            return;
+        }
+        memset(linear.image, 0, linear.imageSize);
+        DCFlushRange(linear.image, linear.imageSize);
+
+        gx2::CGX2Framebuffer::FlushColorForSampling(src);
+        GX2CopySurface(&src, 0, 0, &linear, 0, 0);
+        GX2DrawDone();
+        DCInvalidateRange(linear.image, linear.imageSize);
+        m_pFramebuffer->RestoreAfterInternalOp();
+        InvalidateHardwareConstants();
+
+        const uint8_t* pSrc = static_cast<const uint8_t*>(linear.image) +
+                              ((size_t)y * linear.pitch + x) * 4;
+        ImageLoader::ConvertImageFormat(pSrc, IMAGE_FORMAT_RGBA8888, data, dstFormat,
+                                        width, height, linear.pitch * 4, nDstStride);
+        free(linear.image);
+    }
+
     // The reverse: draw a texture into the bound target.
     virtual void CopyTextureToRenderTargetEx(int nRenderTargetID,
                                              ShaderAPITextureHandle_t textureHandle,

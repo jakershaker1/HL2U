@@ -6,6 +6,7 @@
 //=============================================================================//
 
 #include "BasePanel.h"
+#include "EngineInterface.h"
 #include "OptionsDialog.h"
 
 #include "vgui_controls/Button.h"
@@ -151,6 +152,17 @@ void COptionsDialog::OnKeyCodePressed( KeyCode code )
 
 	BaseClass::OnKeyCodePressed( code );
 }
+
+#if defined( __WIIU__ )
+bool COptionsDialog::OnOK( bool applyOnly )
+{
+	const bool bClose = BaseClass::OnOK( applyOnly );
+	// HL2U: save now, behind the commands the pages just queued. The PC writes
+	// config.cfg on exit, but closing the game from the HOME menu never gets there.
+	engine->ClientCmd_Unrestricted( "host_writeconfig\n" );
+	return bClose;
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: Opens the dialog

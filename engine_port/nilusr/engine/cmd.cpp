@@ -571,15 +571,17 @@ void Cmd_Exec_f( const CCommand &args )
 
 	int argc = args.ArgC();
 
-	if ( argc != 2 )
+	if ( argc != 2 && argc != 3 )
 	{
-		ConMsg( "exec <filename>: execute a script file\n" );
+		ConMsg( "exec <filename> [path id]: execute a script file\n" );
 		return;
 	}
 
 	const char *szFile = args[1];
 
-	const char *pPathID = "*";
+	// HL2U: the optional path id restricts the search. Host_ReadConfiguration
+	// needs it to load the port's own config.cfg and never the PC's.
+	const char *pPathID = ( argc == 3 ) ? args[2] : "*";
 
 	Q_snprintf( fileName, sizeof( fileName ), "//%s/cfg/%s", pPathID, szFile );
 	Q_DefaultExtension( fileName, ".cfg", sizeof( fileName ) );

@@ -180,7 +180,8 @@ const char *GetModDirFromPath( const char *pszPath )
 	// the engine names things after this string: resource/<mod>_<language>.txt
 	// (EngineVGui loads it; with "hl2u" the file was not found and the
 	// chapter title drew as #HL2_Chapter1_Title), <mod>_config.cfg, the save
-	// path id (docs/ENGINE_BRINGUP.md section 9.18).
+	// path id (docs/ENGINE_BRINGUP.md section 9.18). With unmodified Steam
+	// folders on the card the mod directory is wiiu/hl2u/user instead.
 	{
 		const char *pszLeaf = pszPath;
 		for ( const char *p = pszPath; *p; ++p )
@@ -188,7 +189,7 @@ const char *GetModDirFromPath( const char *pszPath )
 			if ( *p == '/' || *p == '\\' )
 				pszLeaf = p + 1;
 		}
-		if ( !Q_stricmp( pszLeaf, "hl2u" ) )
+		if ( !Q_stricmp( pszLeaf, "hl2u" ) || !Q_stricmp( pszLeaf, "user" ) )
 			return "hl2";
 	}
 #endif

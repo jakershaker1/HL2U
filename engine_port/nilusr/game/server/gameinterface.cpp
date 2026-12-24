@@ -2167,7 +2167,12 @@ void UpdateChapterRestrictions( const char *mapname )
 			sv_unlockedchapters.SetValue( nNewChapter );
 
 			// HACK: Call up through a better function than this? 7/23/07 - jdw
+#if defined( __WIIU__ )
+			// HL2U: here too - closing the game from the HOME menu writes nothing.
+			if ( true )
+#else
 			if ( IsX360() )
+#endif
 			{
 				engine->ServerCommand( "host_writeconfig\n" );
 			}
