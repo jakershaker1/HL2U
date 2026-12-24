@@ -717,6 +717,7 @@ namespace gx2
             int            m_nW, m_nH;
             bool           m_bFont;
             stbtt_fontinfo m_Font;
+            int m_nQuit[4];     // the Quit button: x, y, width, height
         };
 
         struct Rgb_t { uint8_t r, g, b; };
@@ -915,6 +916,7 @@ namespace gx2
             const int by = fy + fh - 56, bw = 130, bh = 34, bx = fx + fw - 24 - bw;
             BlendBox(c, fx + 24, by - 16, fw - 48, 1, 0, kWhite, 70);
             OutlineBox(c, bx, by, bw, bh, kWhite, 150);
+            c.m_nQuit[0] = bx; c.m_nQuit[1] = by; c.m_nQuit[2] = bw; c.m_nQuit[3] = bh;
             DrawTextLine(c, bx + (bw - MeasureText(c, 20.0f, "Quit")) / 2, by + 24, 20.0f, 0.0f,
                          "Quit", 4, kWhite, 255);
             const char* const kLegend = "(A) Quit to the Wii U Menu";
@@ -1052,6 +1054,7 @@ namespace gx2
 
         // Ignore already-held buttons on entry so the user can actually read the screen.
         uint32_t nFrames = 0;
+        bool bWasTouched = true;
         while (wiiu::isRunning())
         {
             if (nFrames > 20)
@@ -1060,7 +1063,19 @@ namespace gx2
                 VPADReadError err = VPAD_READ_SUCCESS;
                 if (VPADRead(VPAD_CHAN_0, &vpad, 1, &err) > 0 && err == VPAD_READ_SUCCESS)
                 {
-                    if (vpad.trigger & (VPAD_BUTTON_A | VPAD_BUTTON_B | VPAD_BUTTON_PLUS))
+                    // Quit by touch, with a finger's width around the button.
+                    // Calibrated points are 1280x720, as the picture is.
+                    VPADTouchData touch;
+                    VPADGetTPCalibratedPoint(VPAD_CHAN_0, &touch, &vpad.tpNormal);
+                    const bool bTouched = touch.touched && (touch.validity & 0x3) == 0;
+                    const int tx = touch.x - canvas.m_nQuit[0], ty = touch.y - canvas.m_nQuit[1];
+                    const bool bQuitTouched = bTouched && !bWasTouched &&
+                        tx > -24 && tx < canvas.m_nQuit[2] + 24 &&
+                        ty > -24 && ty < canvas.m_nQuit[3] + 24;
+                    bWasTouched = bTouched;
+
+                    if (bQuitTouched ||
+                        (vpad.trigger & (VPAD_BUTTON_A | VPAD_BUTTON_B | VPAD_BUTTON_PLUS)))
                     {
                         wiiu::requestExit();
                         break;

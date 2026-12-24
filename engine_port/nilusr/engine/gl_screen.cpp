@@ -32,6 +32,10 @@
 #endif
 #include "tier0/vprof.h"
 
+#if defined( __WIIU__ )
+#include "host_saverestore.h"
+#endif
+
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -274,6 +278,17 @@ void SCR_UpdateScreen( void )
 	
 	Shader_BeginRendering();
 				
+#if defined( __WIIU__ )
+	// HL2U: the save game thumbnail, due since the last frame's swap
+	// (CL_TakeSnapshotAndSwap). The view below draws over it.
+	extern bool g_bSaveGameScreenshotDue;
+	if ( g_bSaveGameScreenshotDue && cl.IsActive() )
+	{
+		saverestore->UpdateSaveGameScreenshots();
+	}
+	g_bSaveGameScreenshotDue = false;
+#endif
+
 	// Draw world, etc.
 	V_RenderView();
 

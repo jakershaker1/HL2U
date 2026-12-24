@@ -413,6 +413,12 @@ static const char *HL2U_WiiUButtonLabel( ButtonCode_t code )
 	}
 }
 
+// For the gamepad menus' button list (game/gamepadui/gamepadui_options.cpp).
+const char *HL2U_PadButtonLabel( int code )
+{
+	return HL2U_WiiUButtonLabel( (ButtonCode_t)code );
+}
+
 extern "C" bool HL2U_UsbKeyboardAttached( void );	// platform/wiiu/inputsystem_wiiu.cpp
 
 // The keyboard key or mouse button a binding is on. Key_NameForBinding also
@@ -618,6 +624,14 @@ void Key_StartTrapMode( void )
 	s_nTrapKeyUp = BUTTON_CODE_INVALID;
 }
 
+
+// HL2U: stop waiting for a button (a touch in the gamepad menus cancels).
+void HL2U_CancelKeyTrap()
+{
+	s_bTrapMode = false;
+	s_bDoneTrapping = false;
+	s_nTrapKey = BUTTON_CODE_INVALID;
+}
 
 //-----------------------------------------------------------------------------
 // We're done trapping once the first key is hit

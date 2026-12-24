@@ -26,7 +26,8 @@ Structure:
 **On a real Wii U (Aroma) and under Cemu, Valve's engine plays Half-Life 2:**
 - Direct boot to the Half-Life 2 main menu (no manual config files required), New Game and chapter select, level loads with Valve's loading dialog, level transitions, autosave/quicksave/manual save & load, and clean Aroma HOME menu pause/exit.
 - **Unmodified Steam `steam_legacy` drop-in support:** copy Steam's `hl2/` and `platform/` folders straight into `sd:/wiiu/hl2u/`; HL2U isolates all Wii U configs, saves, and caches under `sd:/wiiu/hl2u/user/` without modifying a single Steam file.
-- **Input:** Wii U GamePad (sticks, buttons, and interactive touch-screen weapon selector), Wii U Pro Controller, Classic Controller, and plug-and-play **USB Keyboard & Mouse** (`nsyskbd` + `nsyshid`).
+- **Input:** Wii U GamePad (sticks, buttons, touch-screen menus and weapon selector), Wii U Pro Controller, Classic Controller, and plug-and-play **USB Keyboard & Mouse** (`nsyskbd` + `nsyshid`).
+- **Menus:** controller and touch menus by default (HL2-GamepadUI by Joshua Ashton and contributors, MIT, in `engine_port/nilusr/game/gamepadui/`), with the classic PC menus under Options -> Wii U.
 - **Graphics & Audio:** GX2 720p renderer with CPU/GPU pipelining, dynamic flashlight, planar water reflection/refraction, full `Refract_DX90` (magnifying lenses, blur, cubemap envmap), `$halflambert` & normal-mapped `VertexLitGeneric` with 3-bone weighted skinning, `EyeRefract`, Options -> **Wii U** settings tab, and AX audio + MP3 music.
 - Verified across the 15-map benchmark tour spanning every chapter (`d1_trainstation_02` to `d3_breen_01`) plus 40-minute hardware turn-soak stability testing.
 

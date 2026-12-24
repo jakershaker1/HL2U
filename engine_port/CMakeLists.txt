@@ -1572,6 +1572,23 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr_mathlib nilusr_build_settings
             ${HL2U_LIB_JPEG})
 
+        # The controller menus Valve ships with Half-Life 2 on the Steam Deck,
+        # from the author's MIT release (nilusr/game/gamepadui/LICENSE). The
+        # art, fonts, layouts and text come from the player's own game files.
+        # The client asks for it by GAMEPADUI_INTERFACE_VERSION, so it is
+        # whole-archived with gameui below.
+        file(GLOB HL2U_GAMEPADUI_SOURCES
+            "${HL2U_VENDORED_NILUSR_DIR}/game/gamepadui/*.cpp")
+        add_library(nilusr_gamepadui STATIC ${HL2U_GAMEPADUI_SOURCES})
+        target_include_directories(nilusr_gamepadui PRIVATE
+            "${HL2U_VENDORED_NILUSR_DIR}/game/gamepadui"
+            "${HL2U_VENDORED_NILUSR_DIR}/game/shared"
+            "${HL2U_VENDORED_NILUSR_DIR}/common")
+        target_compile_definitions(nilusr_gamepadui PRIVATE
+            GAMEPADUI_GAME_HL2=1
+            VERSION_SAFE_STEAM_API_INTERFACES=1)
+        target_link_libraries(nilusr_gamepadui PUBLIC nilusr_gameui)
+
         # Every library here publishes itself through
         # EXPOSE_SINGLE_INTERFACE_GLOBALVAR, registering into the
         # InterfaceReg list from a static initializer. Callers reach those
@@ -1742,6 +1759,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             # module and CreateInterface returns NULL at runtime while the
             # build still succeeds.
             nilusr_gameui
+            nilusr_gamepadui
         )
         # Archives the engine module objects need on hl2u's line, at a fixed
         # point in the ordinary (non-whole-archive) part of it. See the
@@ -2632,6 +2650,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_compile_definitions(nilusr_game_client PRIVATE
             CLIENT_DLL=1
             HL2_CLIENT_DLL=1
+            GAMEPADUI=1
             VECTOR=1
             NO_STRING_T=1
             PROTECTED_THINGS_ENABLE=1

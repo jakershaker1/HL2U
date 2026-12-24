@@ -344,6 +344,22 @@ namespace
         "\t\t\"labelText\"\t\"GamePad weapon panel\"\n"
         "\t\t\"textAlignment\"\t\"west\"\n"
         "\t}\n"
+        "\t\"GamepadMenusCheck\"\n"
+        "\t{\n"
+        "\t\t\"ControlName\"\t\"CheckButton\"\n"
+        "\t\t\"fieldName\"\t\"GamepadMenusCheck\"\n"
+        "\t\t\"xpos\"\t\"262\"\n"
+        "\t\t\"ypos\"\t\"222\"\n"
+        "\t\t\"wide\"\t\"230\"\n"
+        "\t\t\"tall\"\t\"24\"\n"
+        "\t\t\"autoResize\"\t\"0\"\n"
+        "\t\t\"pinCorner\"\t\"0\"\n"
+        "\t\t\"visible\"\t\"1\"\n"
+        "\t\t\"enabled\"\t\"1\"\n"
+        "\t\t\"tabPosition\"\t\"13\"\n"
+        "\t\t\"labelText\"\t\"Gamepad menus\"\n"
+        "\t\t\"textAlignment\"\t\"west\"\n"
+        "\t}\n"
         "}\n";
 
     void ProvisionPortResources( const char *pszModDir )

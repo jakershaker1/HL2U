@@ -1805,6 +1805,7 @@ void Host_ReadPreStartupConfiguration()
 		// joyadvancedupdate part way through it, and with this still 0 the client
 		// executed 360controller.cfg over the player's own pad bindings.
 		"joy_xcontroller_cfg_loaded",
+		"hl2u_gamepadui",			// which menus to start with
 #endif
 	};
 

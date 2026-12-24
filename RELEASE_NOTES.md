@@ -47,7 +47,7 @@ If `cemu/hl2u.rpx` is included in the release archive (built with Cemu JIT worka
 | **Left Stick Click (L3)** | Toggle Crouch (`toggle_duck`) |
 | **Right Stick Click (R3)** | Suit Zoom (`+zoom`) |
 | **D-Pad Up / Right / Down / Left** | Weapon Categories 1–4 (`slot1`–`slot4`) |
-| **GamePad Touch Screen** | Tap weapon buckets / weapons directly on the GamePad HUD panel |
+| **GamePad Touch Screen** | Tap menu items and buttons, drag lists and sliders; in the game, tap weapons on the GamePad HUD panel |
 | **`+` (Plus / Start)** | Pause / Main Menu |
 | **`-` (Minus / Select)** | Squad Follow / Stay (`impulse 50`) |
 | **HOME** | Wii U HOME Menu (pauses audio cleanly; supports Close Software) |
@@ -60,7 +60,9 @@ Plug any standard USB keyboard and/or USB mouse directly into the Wii U's USB po
 
 ---
 
-## 3. Wii U Options Tab
+## 3. Menus and the Wii U Options Tab
+
+HL2U starts with menus made for a controller and the GamePad's screen, using the layouts, art and text that are already in your Half-Life 2 files. Everything in them works with the buttons and by touch. To use the classic PC menus instead, set **Options -> Wii U -> Menus** to classic; to come back, tick **Gamepad menus** in the classic Options' **Wii U** tab. Both take effect at once and are remembered.
 
 Open **Options -> Wii U** from the main or pause menu to configure console-specific features live:
 - **Debug overlay** (`Off` / `Compact` / `Full` FPS, CPU/GPU timing, and MEM2 stats)
@@ -71,6 +73,7 @@ Open **Options -> Wii U** from the main or pause menu to configure console-speci
 
 ## 4. What Works in This Beta
 
+- Controller and touch menus with chapter pictures, save thumbnails and button remapping, plus the classic PC menus as a setting.
 - Full campaign boot-to-credits engine path (`d1_trainstation_01` through `d3_breen_01`), New Game chapter selection, level transitions, autosaves, quicksaves, and manual save/load.
 - Custom GX2 backend at 1280×720 internal resolution (hardware-scaled to the console's TV output mode) with CPU/GPU frame pipelining (`hl2u_gpu_pipeline 1`).
 - Latte GPU shaders for `LightmappedGeneric` (`$detail`, `$bumpmap` base fallback, `$envmap`), `WorldVertexTransition`, `VertexLitGeneric` (rigid + 3-bone weighted skinning, normal maps, `$envmap`, `$halflambert`), `Water_DX90` (planar reflection/refraction & cheap water), full `Refract_DX90` (blur, magnifying lenses, cubemap envmap, model/sprite refraction), `Eyes` / `EyeRefract` / `Teeth`, projected flashlight cookies, blob/projected shadows, decals, sprites, particles, and 2D/3D skyboxes.

@@ -176,4 +176,20 @@
 		"labelText"	"GamePad weapon panel"
 		"textAlignment"	"west"
 	}
+	"GamepadMenusCheck"
+	{
+		"ControlName"	"CheckButton"
+		"fieldName"	"GamepadMenusCheck"
+		"xpos"	"262"
+		"ypos"	"222"
+		"wide"	"230"
+		"tall"	"24"
+		"autoResize"	"0"
+		"pinCorner"	"0"
+		"visible"	"1"
+		"enabled"	"1"
+		"tabPosition"	"13"
+		"labelText"	"Gamepad menus"
+		"textAlignment"	"west"
+	}
 }
