@@ -2614,7 +2614,7 @@ void Frame::PostChildPaint()
 				nLines++;
 				goto fitted;
 			}
-			break;	// a smaller font will not help; drop an item
+			// too wide: try the next (smaller) font before dropping an item
 		}
 
 		// drop the lowest-priority item still shown (never the first two)

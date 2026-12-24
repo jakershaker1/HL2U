@@ -415,18 +415,42 @@ static const char *HL2U_WiiUButtonLabel( ButtonCode_t code )
 
 extern "C" bool HL2U_UsbKeyboardAttached( void );	// platform/wiiu/inputsystem_wiiu.cpp
 
-const char *Key_WiiUNameForBinding( const char *pBinding )
+// The keyboard key or mouse button a binding is on. Key_NameForBinding also
+// searches the pad's codes and would answer "A_BUTTON" for an action whose key
+// has been cleared.
+static const char *HL2U_KeyboardNameForBinding( const char *pBind )
 {
-	if ( HL2U_UsbKeyboardAttached() )
+	for ( int i = 0; i < JOYSTICK_FIRST_BUTTON; i++ )
 	{
-		const char *pKeyName = Key_NameForBinding( pBinding );
-		if ( pKeyName )
-			return pKeyName;
+		const char *pKey = s_pKeyInfo[i].m_pKeyBinding;
+		if ( !pKey || !*pKey )
+			continue;
+		if ( *pKey == '+' )
+			++pKey;
+		if ( !Q_strcasecmp( pKey, pBind ) )
+			return g_pInputSystem->ButtonCodeToString( (ButtonCode_t)i );
 	}
 
+	if ( !Q_stricmp( "duck", pBind ) )
+		return HL2U_KeyboardNameForBinding( "toggle_duck" );
+	if ( !Q_stricmp( "zoom", pBind ) )
+		return HL2U_KeyboardNameForBinding( "toggle_zoom" );
+
+	return NULL;
+}
+
+const char *Key_WiiUNameForBinding( const char *pBinding )
+{
 	const char *pBind = pBinding;
 	if ( pBind[0] == '+' )
 		++pBind;
+
+	if ( HL2U_UsbKeyboardAttached() )
+	{
+		const char *pKeyName = HL2U_KeyboardNameForBinding( pBind );
+		if ( pKeyName )
+			return pKeyName;
+	}
 
 	for ( int i = JOYSTICK_FIRST_BUTTON; i <= JOYSTICK_LAST_AXIS_BUTTON; i++ )
 	{
@@ -448,16 +472,19 @@ const char *Key_WiiUNameForBinding( const char *pBinding )
 	if ( !Q_stricmp( "invnext", pBind ) || !Q_stricmp( "invprev", pBind ) )
 		return Key_WiiUNameForBinding( "slot1" ) ? "D-PAD" : NULL;
 
-	// Moving is the left stick's analog axes, not a button binding, so the
-	// movement, crane and airboat hints would read NOT BOUND without this.
+	// Moving is a stick's analog axes, not a button binding, so the movement,
+	// crane and airboat hints would read NOT BOUND without this. It is the left
+	// stick unless the Southpaw option swaps the two (in_joystick.cpp).
+	ConVarRef joy_movement_stick( "joy_movement_stick", true );
+	const bool bRightStick = joy_movement_stick.IsValid() && joy_movement_stick.GetBool();
 	if ( !Q_stricmp( "forward", pBind ) )
-		return "L STICK UP";
+		return bRightStick ? "R STICK UP" : "L STICK UP";
 	if ( !Q_stricmp( "back", pBind ) )
-		return "L STICK DOWN";
+		return bRightStick ? "R STICK DOWN" : "L STICK DOWN";
 	if ( !Q_stricmp( "moveleft", pBind ) )
-		return "L STICK LEFT";
+		return bRightStick ? "R STICK LEFT" : "L STICK LEFT";
 	if ( !Q_stricmp( "moveright", pBind ) )
-		return "L STICK RIGHT";
+		return bRightStick ? "R STICK RIGHT" : "L STICK RIGHT";
 
 	// Same dual bindings as Key_NameForBinding: duck and zoom are toggles on the pad.
 	if ( !Q_stricmp( "duck", pBind ) )
