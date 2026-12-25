@@ -34,6 +34,9 @@ static HL2UDRCBox_t s_HL2UDRCBoxes[ 64 ];
 static int s_nHL2UDRCBoxes = 0;
 // The size of that render target; taps arrive in the GamePad's own pixels.
 static int s_nHL2UDRCTargetWide = 854, s_nHL2UDRCTargetTall = 480;
+// HL2's weapons use the first four slots. The GamePad leaves the others out
+// while they are empty.
+static const int HL2U_DRC_SLOTS = 4;
 
 static void HL2U_AddDRCBox( vgui::Panel *pPanel, int x, int y, int w, int h, const char *pszClassname )
 {
@@ -800,18 +803,43 @@ void CHudWeaponSelection::Paint()
 
 #if defined( __WIIU__ )
 			// HL2U: the GamePad opens every slot that holds a weapon, not only
-			// the active one, so the row is wider by each extra open slot.
+			// the active one, so the row is wider by each extra open slot, and
+			// narrower by each unused slot left out.
+			int iMostWeapons = 1;
 			if ( bHL2UDRCPaint )
 			{
 				for ( int i = 0; i < MAX_WEAPON_SLOTS; i++ )
 				{
 					if ( i != iActiveSlot && GetFirstPos( i ) )
 						width += largeBoxWide - m_flSmallBoxSize;
+					else if ( i != iActiveSlot && i >= HL2U_DRC_SLOTS )
+						width -= m_flSmallBoxSize + m_flBoxGap;
+
+					int iWeapons = 0;
+					for ( int slotpos = 0; slotpos <= GetLastPosInSlot( i ); slotpos++ )
+					{
+						C_BaseCombatWeapon *pWeapon = GetWeaponInSlot( i, slotpos );
+						if ( pWeapon && pWeapon->VisibleInWeaponSelection() )
+							iWeapons++;
+					}
+					iMostWeapons = MAX( iMostWeapons, iWeapons );
 				}
 			}
 #endif
 			xpos  = (GetWide() - width) / 2;
-			ypos  = 0;
+			int iTopY = 0;
+#if defined( __WIIU__ )
+			// HL2U: centred on the GamePad's screen by the tallest column. The
+			// panel itself starts a margin below the top (drc_panel.cpp).
+			if ( bHL2UDRCPaint )
+			{
+				int iPanelX, iPanelY;
+				GetPos( iPanelX, iPanelY );
+				const int iTall = iMostWeapons * largeBoxTall + (int)( ( iMostWeapons - 1 ) * m_flBoxGap );
+				iTopY = MAX( 0, ( s_nHL2UDRCTargetTall - iTall ) / 2 - iPanelY );
+			}
+#endif
+			ypos  = iTopY;
 
 			// draw the bucket set
 			// iterate over all the weapon slots
@@ -821,6 +849,8 @@ void CHudWeaponSelection::Paint()
 #if defined( __WIIU__ )
 				if ( bHL2UDRCPaint && GetFirstPos( i ) )
 					bOpenSlot = true;
+				if ( bHL2UDRCPaint && !bOpenSlot && i >= HL2U_DRC_SLOTS )
+					continue;
 #endif
 				if ( bOpenSlot )
 				{
@@ -886,7 +916,7 @@ void CHudWeaponSelection::Paint()
 				}
 
 				// reset position
-				ypos = 0;
+				ypos = iTopY;
 				xpos += m_flBoxGap;
 			}
 		}
