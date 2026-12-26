@@ -53,8 +53,14 @@ extern IVEngineClient *engineClient;
 static ConVar hl2u_drcpanel( "hl2u_drcpanel", "1", 0,
     "GamePad: show the weapon-selection HUD on the DRC (0 = mirror the TV)" );
 
-static const int kDRCWide = 854;
-static const int kDRCTall = 480;
+// The render target is three quarters of the TV back buffer's size (960x540 at
+// 720p), and Present() scales it to the DRC. vgui's proportional sizes (boxes,
+// icon fonts) follow the back buffer, so this size sets how large the panel
+// looks: a smaller target means larger boxes. At 3/4 a row of five open weapon
+// slots (948 of 960 pixels; HL2's weapons use four) and a column of four
+// weapons (540 of 540) still fit; at 854x480 the row would not.
+static int s_nRTWide = 0;
+static int s_nRTTall = 0;
 static const int kDRCTopMargin = 24;
 
 static vgui::VPANEL FindByName( vgui::VPANEL parent, const char *pszName, int nDepth )
@@ -124,8 +130,11 @@ void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible )
     static ITexture *s_pRT = NULL;
     if ( !s_pRT )
     {
+        materials->GetBackBufferDimensions( s_nRTWide, s_nRTTall );
+        s_nRTWide = s_nRTWide * 3 / 4;
+        s_nRTTall = s_nRTTall * 3 / 4;
         s_pRT = materials->CreateNamedRenderTargetTextureEx( "_rt_HL2U_DRC",
-            kDRCWide, kDRCTall, RT_SIZE_NO_CHANGE, IMAGE_FORMAT_RGBA8888,
+            s_nRTWide, s_nRTTall, RT_SIZE_NO_CHANGE, IMAGE_FORMAT_RGBA8888,
             MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT, 0 );
         if ( !s_pRT )
             return;
@@ -139,7 +148,7 @@ void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible )
     // HL2U: the surface's "fullscreen" viewport is read here, before the RT
     // is pushed. With no override set GetFullscreenViewportAndRenderTarget
     // answers with the render context's current viewport, so reading it after
-    // the push saved the GamePad's 854x480 and the restore below made it the
+    // the push saved the RT's size (then 854x480) and the restore made it the
     // fullscreen viewport for good: every TV HUD element centred on it
     // (crosshair, quickinfo, damage indicator, zoom, PushFullscreenViewport
     // users) landed at 427,240 instead of 640,360.
@@ -148,12 +157,13 @@ void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible )
     g_pMatSystemSurface->GetFullscreenViewportAndRenderTarget( fx, fy, fw, fh, &pFullscreenRT );
 
     CMatRenderContextPtr pRenderContext( materials );
-    pRenderContext->PushRenderTargetAndViewport( s_pRT, 0, 0, kDRCWide, kDRCTall );
+    pRenderContext->PushRenderTargetAndViewport( s_pRT, 0, 0, s_nRTWide, s_nRTTall );
     pRenderContext->ClearColor4ub( 20, 20, 24, 255 );
     pRenderContext->ClearBuffers( true, false, false );
 
     // The PC layout (hud_fastswitch 0, "buckets"): numbered slots across the
-    // top, the selected slot's weapons stacked under its number. The TV keeps
+    // top, each slot's weapons stacked under its number (every slot, not only
+    // the selected one: hud_weaponselection.cpp, Paint). The TV keeps
     // the console "plus" layout 360controller.cfg selects (hud_fastswitch 2).
     // CHudWeaponSelection::Paint reads the cvar at every layout decision, so
     // it is 0 for the duration of this paint only and put back before
@@ -176,8 +186,8 @@ void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible )
     vgui::ipanel()->GetPos( panel, x, y );
     vgui::ipanel()->GetSize( panel, w, h );
     const bool bWasVisible = vgui::ipanel()->IsVisible( panel );
-    g_pMatSystemSurface->SetFullscreenViewportAndRenderTarget( 0, 0, kDRCWide, kDRCTall, s_pRT );
-    vgui::ipanel()->SetPos( panel, kDRCWide / 2 - w / 2, kDRCTopMargin );
+    g_pMatSystemSurface->SetFullscreenViewportAndRenderTarget( 0, 0, s_nRTWide, s_nRTTall, s_pRT );
+    vgui::ipanel()->SetPos( panel, s_nRTWide / 2 - w / 2, kDRCTopMargin );
     // CHud::Think hides the panel (SetVisible) while the selection is
     // closed; PaintTraverse skips an invisible panel.
     vgui::ipanel()->SetVisible( panel, true );

@@ -28,10 +28,15 @@
 struct HL2UDRCBox_t
 {
 	int  x, y, w, h;
-	char szClassname[64];  // the weapon; for a slot's number box, its first weapon
+	char szClassname[64];
 };
 static HL2UDRCBox_t s_HL2UDRCBoxes[ 64 ];
 static int s_nHL2UDRCBoxes = 0;
+// The size of that render target; taps arrive in the GamePad's own pixels.
+static int s_nHL2UDRCTargetWide = 854, s_nHL2UDRCTargetTall = 480;
+// HL2's weapons use the first four slots. The GamePad leaves the others out
+// while they are empty.
+static const int HL2U_DRC_SLOTS = 4;
 
 static void HL2U_AddDRCBox( vgui::Panel *pPanel, int x, int y, int w, int h, const char *pszClassname )
 {
@@ -47,9 +52,8 @@ static void HL2U_AddDRCBox( vgui::Panel *pPanel, int x, int y, int w, int h, con
 }
 
 // The command that selects the weapon of the box under (x, y), as the stock
-// HUD ends up running it once the selection is confirmed: "use <weapon>". A
-// slot's number box selects the first weapon in that slot, as pressing its
-// number does with the PC layout. False when nothing is hit.
+// HUD ends up running it once the selection is confirmed: "use <weapon>".
+// x and y are in the render target's pixels. False when nothing is hit.
 static bool HL2U_DRCWeaponAt( int x, int y, char *pszCmd, int nCmdLen )
 {
 	for ( int i = 0; i < s_nHL2UDRCBoxes; ++i )
@@ -70,7 +74,9 @@ CON_COMMAND_F( hl2u_drc_touch, "GamePad: a tap at x y on the weapon panel", FCVA
 	if ( args.ArgC() < 3 )
 		return;
 	char szCmd[ 96 ];
-	if ( HL2U_DRCWeaponAt( atoi( args[1] ), atoi( args[2] ), szCmd, sizeof( szCmd ) ) )
+	const int x = atoi( args[1] ) * s_nHL2UDRCTargetWide / 854;
+	const int y = atoi( args[2] ) * s_nHL2UDRCTargetTall / 480;
+	if ( HL2U_DRCWeaponAt( x, y, szCmd, sizeof( szCmd ) ) )
 	{
 		Msg( "HL2U: touch %s -> %s\n", args.ArgS(), szCmd );
 		engine->ClientCmd_Unrestricted( szCmd );
@@ -502,11 +508,53 @@ void CHudWeaponSelection::Paint()
 		g_pMatSystemSurface->GetFullscreenViewportAndRenderTarget( nX, nY, nW, nH, &pDRCTarget );
 		CMatRenderContextPtr pRenderContext( materials );
 		bHL2UDRCPaint = pDRCTarget && pDRCTarget == pRenderContext->GetRenderTarget();
+		if ( bHL2UDRCPaint )
+		{
+			s_nHL2UDRCTargetWide = nW;
+			s_nHL2UDRCTargetTall = nH;
+		}
 	}
 	if ( !bHL2UDRCPaint && !ShouldDraw() )
 		return;
 	if ( bHL2UDRCPaint )
 		s_nHL2UDRCBoxes = 0;
+
+	// HL2U: closing the TV's selection fades FgColor (the icons of the weapons
+	// not in hand), TextColor and TextScan (the name) as well as the two alphas
+	// drc_panel.cpp sets (scripts/hudanimations.txt, *WeaponSelectionMenu). The
+	// GamePad's paint uses the colours of OpenWeaponSelectionMenu, and puts the
+	// animated ones back on every return for the TV's fades to go on from.
+	struct DRCOpenColors_t
+	{
+		CHudWeaponSelection *m_pPanel;
+		Color m_FgColor, m_TextColor;
+		float m_flTextScan;
+
+		explicit DRCOpenColors_t( CHudWeaponSelection *pPanel ) : m_pPanel( pPanel )
+		{
+			if ( !m_pPanel )
+				return;
+			m_FgColor = m_pPanel->GetFgColor();
+			m_TextColor = m_pPanel->m_TextColor;
+			m_flTextScan = m_pPanel->m_flTextScan;
+
+			vgui::IScheme *pScheme = vgui::scheme()->GetIScheme( m_pPanel->GetScheme() );
+			if ( pScheme )
+			{
+				m_pPanel->SetFgColor( pScheme->GetColor( "FgColor", Color( 255, 220, 0, 100 ) ) );
+				m_pPanel->m_TextColor = pScheme->GetColor( "BrightFg", Color( 255, 220, 0, 255 ) );
+			}
+			m_pPanel->m_flTextScan = 1.0f;
+		}
+		~DRCOpenColors_t()
+		{
+			if ( !m_pPanel )
+				return;
+			m_pPanel->SetFgColor( m_FgColor );
+			m_pPanel->m_TextColor = m_TextColor;
+			m_pPanel->m_flTextScan = m_flTextScan;
+		}
+	} drcOpenColors( bHL2UDRCPaint ? this : NULL );
 #else
 	if (!ShouldDraw())
 		return;
@@ -750,16 +798,61 @@ void CHudWeaponSelection::Paint()
 		{
 			// bucket style
 			width = (MAX_WEAPON_SLOTS - 1) * (m_flSmallBoxSize + m_flBoxGap) + largeBoxWide;
-			xpos  = (GetWide() - width) / 2;
-			ypos  = 0;
 
 			int iActiveSlot = (pSelectedWeapon ? pSelectedWeapon->GetSlot() : -1);
+
+#if defined( __WIIU__ )
+			// HL2U: the GamePad opens every slot that holds a weapon, not only
+			// the active one, so the row is wider by each extra open slot, and
+			// narrower by each unused slot left out.
+			int iMostWeapons = 1;
+			if ( bHL2UDRCPaint )
+			{
+				for ( int i = 0; i < MAX_WEAPON_SLOTS; i++ )
+				{
+					if ( i != iActiveSlot && GetFirstPos( i ) )
+						width += largeBoxWide - m_flSmallBoxSize;
+					else if ( i != iActiveSlot && i >= HL2U_DRC_SLOTS )
+						width -= m_flSmallBoxSize + m_flBoxGap;
+
+					int iWeapons = 0;
+					for ( int slotpos = 0; slotpos <= GetLastPosInSlot( i ); slotpos++ )
+					{
+						C_BaseCombatWeapon *pWeapon = GetWeaponInSlot( i, slotpos );
+						if ( pWeapon && pWeapon->VisibleInWeaponSelection() )
+							iWeapons++;
+					}
+					iMostWeapons = MAX( iMostWeapons, iWeapons );
+				}
+			}
+#endif
+			xpos  = (GetWide() - width) / 2;
+			int iTopY = 0;
+#if defined( __WIIU__ )
+			// HL2U: centred on the GamePad's screen by the tallest column. The
+			// panel itself starts a margin below the top (drc_panel.cpp).
+			if ( bHL2UDRCPaint )
+			{
+				int iPanelX, iPanelY;
+				GetPos( iPanelX, iPanelY );
+				const int iTall = iMostWeapons * largeBoxTall + (int)( ( iMostWeapons - 1 ) * m_flBoxGap );
+				iTopY = MAX( 0, ( s_nHL2UDRCTargetTall - iTall ) / 2 - iPanelY );
+			}
+#endif
+			ypos  = iTopY;
 
 			// draw the bucket set
 			// iterate over all the weapon slots
 			for ( int i = 0; i < MAX_WEAPON_SLOTS; i++ )
 			{
-				if ( i == iActiveSlot )
+				bool bOpenSlot = ( i == iActiveSlot );
+#if defined( __WIIU__ )
+				if ( bHL2UDRCPaint && GetFirstPos( i ) )
+					bOpenSlot = true;
+				if ( bHL2UDRCPaint && !bOpenSlot && i >= HL2U_DRC_SLOTS )
+					continue;
+#endif
+				if ( bOpenSlot )
 				{
 					bool bDrawBucketNumber = true;
 					int iLastPos = GetLastPosInSlot( i );
@@ -767,6 +860,12 @@ void CHudWeaponSelection::Paint()
 					for (int slotpos = 0; slotpos <= iLastPos; slotpos++)
 					{
 						C_BaseCombatWeapon *pWeapon = GetWeaponInSlot( i, slotpos );
+#if defined( __WIIU__ )
+						// HL2U: only owned weapons on the GamePad; placeholders for
+						// missing ones could push a real one off the bottom.
+						if ( bHL2UDRCPaint && ( !pWeapon || !pWeapon->VisibleInWeaponSelection() ) )
+							continue;
+#endif
 						if ( !pWeapon )
 						{
 							if ( !hud_showemptyweaponslots.GetBool() )
@@ -806,11 +905,6 @@ void CHudWeaponSelection::Paint()
 					{
 						// draw has weapon in slot
 						DrawBox(xpos, ypos, m_flSmallBoxSize, m_flSmallBoxSize, m_BoxColor, m_flAlphaOverride, i + 1);
-#if defined( __WIIU__ )
-						// HL2U: remember the box for the GamePad's touch screen.
-						if ( bHL2UDRCPaint )
-							HL2U_AddDRCBox( this, xpos, ypos, m_flSmallBoxSize, m_flSmallBoxSize, GetFirstPos( i )->GetClassname() );
-#endif
 					}
 					else
 					{
@@ -822,7 +916,7 @@ void CHudWeaponSelection::Paint()
 				}
 
 				// reset position
-				ypos = 0;
+				ypos = iTopY;
 				xpos += m_flBoxGap;
 			}
 		}

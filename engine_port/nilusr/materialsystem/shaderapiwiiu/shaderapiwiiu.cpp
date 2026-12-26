@@ -728,11 +728,23 @@ public:
         // scan buffer. Blit's ApplyTargetState re-binds the TV target, and the
         // next BeginFrame's WHBGfxBeginRenderTV restores the TV context state.
         // Falls back to the step-1 clear when the blit is unavailable.
+        //
+        // HL2U: the loading screen (V_RenderVGuiOnly, V_RenderSwapBuffers) calls
+        // EndFrame before the swap, which closed the TV pass: Blit refused and
+        // the GamePad stayed on the fallback clear for the whole load. BeginFrame
+        // reopens the pass (context state only; it clears nothing) and the
+        // EndFrame below copies the same finished picture to the scan buffer
+        // again. It does nothing when the frame is still open, as in game.
+        if (m_pFramebuffer)
+        {
+            m_pFramebuffer->BeginFrame();
+        }
         WHBGfxBeginRenderDRC();
         bool bMirrored = false;
         if (g_bDRCPanelFrame && g_nDRCPanelTexture && m_pFramebuffer && m_pTextureManager)
         {
-            // GamePad step 3: the weapon panel's render target, 1:1.
+            // GamePad step 3: the weapon panel's render target, scaled
+            // to the DRC's size.
             const gx2::TextureHandle* pPanel = m_pTextureManager->FindTexture(g_nDRCPanelTexture);
             GX2ColorBuffer* pDRC = WHBGfxGetDRCColourBuffer();
             if (pPanel && pPanel->IsValid() && pPanel->m_pColorBuffer && pDRC)
