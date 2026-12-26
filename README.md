@@ -77,6 +77,10 @@ From the devkitPro MSYS2 shell or Linux, with `$DEVKITPRO` set:
 ./tools/build_wiiu.sh --both --package      # both, in one release zip
 ```
 
+With Java and your Wii U's common key, Wii U builds also make a package that
+installs to the Wii U Menu (`HL2U-<version>-wup.zip`):
+[BUILD.md](docs/BUILD.md#installable-package-wup).
+
 The Wii U and Cemu images are different builds; [BUILD.md](docs/BUILD.md)
 explains why, with every configure option. GitHub Actions builds both on every
 push to `main`, and publishes a release for a `v*` tag.

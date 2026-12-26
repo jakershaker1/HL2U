@@ -5,6 +5,8 @@ tools/colorbars_wiiu/build/
 dist/
 # Scratch checkout + build dir for host tools (see tools/latte-assembler).
 build_tools/
+# The Wii U common key, for tools/package_wup.py. Never commit it.
+wiiu_common_key.txt
 # Host tools built from source (tools/latte-assembler/build.sh installs here).
 tools/bin/
 *.obj

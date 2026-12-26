@@ -8,6 +8,9 @@
 #   ./tools/build_wiiu.sh --both           # Both Cemu and hardware builds
 #   ./tools/build_wiiu.sh --hw --package   # Build hardware release + package dist/HL2U-<version>-wiiu.zip
 #   ./tools/build_wiiu.sh --both --package # Build both + package release zip
+#
+# A hardware build also makes the installable package, dist/HL2U-<version>-wup.zip,
+# if the Wii U common key is available (docs/BUILD.md, "Installable package").
 set -euo pipefail
 
 if [ -z "${DEVKITPRO:-}" ]; then
@@ -50,7 +53,7 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         -h|--help)
-            sed -n '2,10p' "$0" | sed 's/^# \?//'
+            sed -n '2,13p' "$0" | sed 's/^# \?//'
             exit 0
             ;;
         *)
@@ -68,12 +71,14 @@ fi
 
 # Prefer a working Python 3 interpreter (avoiding WindowsApps store stubs in MSYS2).
 PYTHON_ARG=()
+PYTHON=python3
 if ! python3 -c "import sys" >/dev/null 2>&1; then
     for cand in python \
                 /c/Users/*/AppData/Local/Programs/Python/Python3*/python.exe \
                 /c/Python3*/python.exe; do
         if "$cand" -c "import sys" >/dev/null 2>&1; then
             PYTHON_ARG=("-DPython3_EXECUTABLE=$cand")
+            PYTHON="$cand"
             break
         fi
     done
@@ -100,6 +105,7 @@ fi
 
 if [ "$MODE" = "hw" ] || [ "$MODE" = "both" ]; then
     build_tree "build_hw" "ON"
+    "$PYTHON" "$REPO_ROOT/tools/package_wup.py" --if-key
 fi
 
 if [ "$PACKAGE" -eq 1 ]; then

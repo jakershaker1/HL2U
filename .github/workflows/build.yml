@@ -24,7 +24,7 @@ jobs:
       - name: Install host build prerequisites
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential cmake git python3 ca-certificates
+          apt-get install -y --no-install-recommends build-essential cmake git python3 ca-certificates default-jre-headless
 
       # The checkout belongs to another user than the container's root, so git
       # refuses to read it and builds would be labelled "unknown". Fails here
@@ -61,6 +61,18 @@ jobs:
           VERSION="$(printf '%s' "${GITHUB_REF_NAME:-dev}" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')"
           printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
           HL2U_VERSION="$VERSION" sh tools/package_release.sh --version "$VERSION"
+
+      # The installable title. Needs the repository secret WIIU_COMMON_KEY;
+      # without it (forks, pull requests from them) this only leaves a warning.
+      - name: Package installable title (WUP)
+        env:
+          WIIU_COMMON_KEY: ${{ secrets.WIIU_COMMON_KEY }}
+          HL2U_VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          if [ -z "$WIIU_COMMON_KEY" ]; then
+            echo "::warning::No WIIU_COMMON_KEY secret, so no installable WUP package was made (docs/BUILD.md)"
+          fi
+          python3 tools/package_wup.py --if-key
 
       - name: Upload Release Zip Artifact
         uses: actions/upload-artifact@v4

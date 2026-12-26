@@ -178,6 +178,36 @@ or the debug kit's 10 s watchdog calls the slow load a hang) or on the console.
 Checked that way on 2026-12-10: hl2u_testmap's first eleven bays under the
 interpreter, no crash, pictures as the Cemu image's.
 
+## Installable package (WUP)
+
+`tools/build_wiiu.sh --hw` (and `--both`) also packs `hl2u.rpx` as a title that
+WUP Installer GX2 can install to the console, so HL2U gets its own place on the
+Wii U Menu. The result is `dist/HL2U-<version>-wup.zip`, holding
+`install/HL2U/` (`title.tmd`, `title.tik`, `*.app`, `*.h3`). A package is that
+folder, not one file. It still needs Aroma running and the game data on the SD
+card.
+
+It needs two things the rest of the build does not:
+
+- **Java**, on `PATH` or in `JAVA_HOME`. It runs
+  [NUSPacker](https://github.com/Maschell/nuspacker), which the script downloads
+  at a fixed version and checks by hash.
+- **The Wii U common key.** It is Nintendo's and is not in this repository; do
+  not commit it. It is in your own console's OTP dump (`otp.bin`, 16 bytes at
+  offset `0xE0`). Give it as 32 hex digits in `wiiu_common_key.txt` at the root
+  of the repository (gitignored) or in the `WIIU_COMMON_KEY` environment
+  variable. The script recognises a wrong key and stops.
+
+Without the key the package is skipped and the rest of the build is unchanged.
+On GitHub Actions the key is the repository secret `WIIU_COMMON_KEY`.
+
+To pack an existing build: `python3 tools/package_wup.py --version v1.1`.
+
+The title's settings are in `assets/wup/`. The title ID is `00050000-1484C320`;
+keep it, or an update installs as a second title. `cos.xml` gives the title the
+memory limits Aroma gives a `.wuhb` (64 MB of code, 1 GB in all), so both forms
+run alike. The images are made from the ones below.
+
 ## App icon and splash screens
 
 `wut_create_wuhb` in `engine_port/CMakeLists.txt` puts three images from
@@ -189,8 +219,8 @@ interpreter, no crash, pictures as the Cemu image's.
 | `tv_splash.png` | 1280x720 | TV, while the app starts |
 | `drc_splash.png` | 854x480 | GamePad, while the app starts |
 
-To change one, replace the file at the same size and rebuild. They are only in
-the `.wuhb`; the `.rpx` has no icon or splash.
+To change one, replace the file at the same size and rebuild. They are in
+the `.wuhb` and the installable package; the `.rpx` has no icon or splash.
 
 ## Shaders
 
