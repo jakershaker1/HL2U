@@ -79,7 +79,7 @@ namespace gx2
         // gx2_programcache.h for why nothing is the worse answer.
         BUILTIN_SHADER_MISSING,
 
-        // HL2U (R15-S): the programs behind the shaders the engine's own
+        // HL2U: the programs behind the shaders the engine's own
         // materials need (shaderwiiu/wiiu_shadow.cpp and friends).
 
         // The blob shadow: five-tap soft edge on the texture's alpha.
@@ -173,7 +173,7 @@ namespace gx2
         BUILTIN_SHADER_SC_DUALANIM,
         BUILTIN_SHADER_SC_DUALANIMSELF,
 
-        // HL2U (R20-E): Eyes and Teeth, by skinning combo.
+        // HL2U: Eyes and Teeth, by skinning combo.
         BUILTIN_SHADER_EYES,
         BUILTIN_SHADER_EYES_SKINNED,
         BUILTIN_SHADER_EYES_WEIGHTED,

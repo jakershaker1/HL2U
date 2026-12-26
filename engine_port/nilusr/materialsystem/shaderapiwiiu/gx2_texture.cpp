@@ -74,7 +74,7 @@ namespace gx2
             free(pTexture);
         }
 
-        // HL2U (R16-R): the render-target structs share pTexture's image, so
+        // HL2U: the render-target structs share pTexture's image, so
         // only the structs themselves are freed here.
         void DestroyTargets(TextureHandle& handle)
         {
@@ -212,7 +212,7 @@ namespace gx2
             return result;
         }
 
-        // HL2U (R21-P): a block-compressed cubemap is stored decoded, as
+        // HL2U: a block-compressed cubemap is stored decoded, as
         // R8G8B8A8. Under Cemu 2.6 a linear BC cube's slices are fetched at
         // four times the stride GX2CalcSurfaceSizeAndAlignment gives them
         // (pitch x height in texel rows rather than block rows), so every
@@ -388,7 +388,7 @@ namespace gx2
         }
 
         //--------------------------------------------------------------------
-        // HL2U (R21-P): BC1/BC2/BC3 to R8G8B8A8, for cubemaps (see
+        // HL2U: BC1/BC2/BC3 to R8G8B8A8, for cubemaps (see
         // AllocateTexture). The block data is the PC's: its 16- and 32-bit
         // fields are little-endian, and are read here byte by byte so the
         // host's byte order does not enter into it.
@@ -695,7 +695,7 @@ namespace gx2
             return;
         }
 
-        // HL2U (R21-P): a block-compressed cube's data is decoded here into
+        // HL2U: a block-compressed cube's data is decoded here into
         // the R8G8B8A8 it is stored as (AllocateTexture).
         struct DecodeBuffer_t
         {
@@ -1061,7 +1061,7 @@ namespace gx2
     }
 
     //------------------------------------------------------------------------
-    // Render targets (HL2U R16-R; docs/RENDERER.md section 8).
+    // Render targets (HL2U; docs/RENDERER.md section 8).
     //------------------------------------------------------------------------
     TextureHandle CGX2TextureManager::Register(int nSlot, GX2Texture* pTexture,
                                                GX2ColorBuffer* pColorBuffer,

@@ -63,7 +63,7 @@ the main thread's sound frame. The main thread keeps the spatialisation
 paint, as on the 360. The thread pins itself to `hl2u_snd_mix_core` (default
 0; read when the thread starts). **Default 0 since 2026-12-13**: with the thread on, the real Wii U
 freezes in game (core 1 stops taking interrupts, on either mixer core;
-HARDWARE_TEST.md ง8), so mixing is back on the main thread (0.6-0.9 ms per
+HARDWARE_TEST.md ยง8), so mixing is back on the main thread (0.6-0.9 ms per
 frame). `snd_mix_async 1` starts the thread again; `0`
 stops the thread and mixes on the main thread again, at once. The census line
 then counts 33 ms paints instead of per-frame ones. The device side is
@@ -123,7 +123,7 @@ own through `CUtlCachedFileData`, written and read on this host. A PC-built
 ## What plays and what does not
 
 - PCM 8- and 16-bit, mono and stereo, and MS-ADPCM: play.
-- **MP3 plays** (R20-E). The decoder is Valve's own `vaudio_minimp3`
+- **MP3 plays**. The decoder is Valve's own `vaudio_minimp3`
   (`engine/voice_codecs/minimp3/mp3codecs.cpp`, an `IVAudio` that wraps lieff's
   minimp3), now built into `nilusr_engine`; `snd_dma.cpp`'s `VAudioInit` finds it
   through the static `Sys_LoadModule`/`CreateInterface`. It was excluded because

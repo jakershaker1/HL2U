@@ -4197,7 +4197,7 @@ bool SLoadTextureBitsFromFile( IVTFTexture **ppOutVtfTexture, FileHandle_t hFile
 		// what byteswaps them - so this one field has to be swapped by hand.
 		// Espresso is big-endian and every VTF on disk is little-endian, so
 		// read raw it yields a header size around 1.3GB and seeks the handle
-		// far past EOF. See README.md, "Endianness".
+		// far past EOF. See docs/PORTING_NOTES.md, "Endianness".
 		nBytesRead = nHeaderSize = LittleLong( ( ( VTFFileBaseHeader_t * ) buf.Base() )->headerSize );
 		g_pFullFileSystem->Seek( hFile, nHeaderSize, FILESYSTEM_SEEK_HEAD );
 	}

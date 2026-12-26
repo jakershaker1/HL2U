@@ -11,7 +11,9 @@ This repository contains:
    `thirdpartylegalnotices.txt`.
 
 No Half-Life 2 game assets (maps, textures, models, audio, VPKs) are included in
-this repository or in compiled HL2U binary distributions. Running HL2U requires
+this repository or in compiled HL2U binary distributions. The app icon and splash
+screens (`assets/meta/`) use Half-Life 2 logo and promotional artwork, which
+belongs to Valve Corporation. Running HL2U requires
 a legitimately owned PC Steam copy of Half-Life 2.
 
 HL2U is distributed strictly free of charge for non-commercial use in accordance

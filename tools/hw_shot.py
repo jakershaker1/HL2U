@@ -61,7 +61,7 @@ def main():
         for w in which:
             fname = "%s_%s.tga" % (args.name, w)
             url = "ftp://%s/fs/vol/external01/wiiu/hl2u/screenshots/%s" % (args.host, fname)
-            r = subprocess.run(["curl", "-sS", "--fail", "--user", "jake:", url], capture_output=True)
+            r = subprocess.run(["curl", "-sS", "--fail", "--user", os.environ.get("HL2U_FTP_USER", "anonymous:"), url], capture_output=True)
             if r.returncode != 0:
                 print("hw_shot: %s: %s" % (fname, r.stderr.decode().strip()), file=sys.stderr)
                 ok = False

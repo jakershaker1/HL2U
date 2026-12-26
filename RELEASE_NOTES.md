@@ -1,14 +1,14 @@
-# HL2U — Half-Life 2 for Wii U (Public Beta Release Notes)
+# HL2U — Half-Life 2 for Wii U (v1.0 Release Notes)
 
 HL2U brings **Half-Life 2** to the **Nintendo Wii U** (Aroma homebrew environment) running Valve's own Source engine code (server, client, studiorender, vphysics/IVP, VGUI2/GameUI, and audio) over a custom **GX2 graphics backend**, **Latte GPU shader suite**, and **AX audio driver**.
 
-> **Important:** No Half-Life 2 game content is included. You must supply your own legitimately owned PC Steam copy of Half-Life 2 switched to Steam's **`steam_legacy`** (pre-20th Anniversary) branch.
+> **Important:** The game's maps, models, textures and sounds are not included. You must supply your own legitimately owned PC Steam copy of Half-Life 2 switched to Steam's **`steam_legacy`** (pre-20th Anniversary) branch.
 
 ---
 
 ## 1. Quick Installation (Real Wii U / Aroma)
 
-1. Extract `HL2U-beta-wiiu.zip` to the root of a **FAT32** SD card (at least **4 GB free**), placing the app bundle at:
+1. Extract `HL2U-<version>-wiiu.zip` to the root of a **FAT32** SD card (at least **4 GB free**), placing the app bundle at:
    ```text
    sd:/wiiu/apps/hl2u.wuhb
    ```
@@ -47,7 +47,7 @@ If `cemu/hl2u.rpx` is included in the release archive (built with Cemu JIT worka
 | **Left Stick Click (L3)** | Toggle Crouch (`toggle_duck`) |
 | **Right Stick Click (R3)** | Suit Zoom (`+zoom`) |
 | **D-Pad Up / Right / Down / Left** | Weapon Categories 1–4 (`slot1`–`slot4`) |
-| **GamePad Touch Screen** | Tap menu items and buttons, drag lists and sliders; in the game, tap weapons on the GamePad HUD panel |
+| **GamePad Touch Screen** | Tap menu items and buttons, drag lists and sliders; in the game, tap any weapon you hold on the GamePad's weapon panel |
 | **`+` (Plus / Start)** | Pause / Main Menu |
 | **`-` (Minus / Select)** | Squad Follow / Stay (`impulse 50`) |
 | **HOME** | Wii U HOME Menu (pauses audio cleanly; supports Close Software) |
@@ -71,8 +71,10 @@ Open **Options -> Wii U** from the main or pause menu to configure console-speci
 
 ---
 
-## 4. What Works in This Beta
+## 4. What Works
 
+- A Half-Life 2 icon on the Wii U Menu and a splash screen on the TV and GamePad at launch.
+- A GamePad weapon panel showing every weapon you hold, and the loading screen on both screens.
 - Controller and touch menus with chapter pictures, save thumbnails and button remapping, plus the classic PC menus as a setting.
 - Full campaign boot-to-credits engine path (`d1_trainstation_01` through `d3_breen_01`), New Game chapter selection, level transitions, autosaves, quicksaves, and manual save/load.
 - Custom GX2 backend at 1280×720 internal resolution (hardware-scaled to the console's TV output mode) with CPU/GPU frame pipelining (`hl2u_gpu_pipeline 1`).
@@ -82,7 +84,7 @@ Open **Options -> Wii U** from the main or pause menu to configure console-speci
 
 ---
 
-## 5. Known Beta Limitations
+## 5. Known Limitations
 
 - **Heavy outdoor map frame rates:** Indoor and mid-sized maps run at ~60 fps on real Wii U hardware; heavy CPU-bound outdoor/combat maps (such as `d2_coast_01`, `d1_eli_01`, `d3_breen_01`) run in the ~40–57 fps range on Espresso's main thread. Optional multi-core host threading (`htm` in `sd:/wiiu/hl2u/hl2u_map.txt`) is available for experimentation.
 - **Synchronous audio mixing by default:** `snd_mix_async` defaults to `0` (~0.6–0.9 ms/frame on the main thread) because running the async mixer thread on real hardware can trigger a CafeOS core-1 interrupt hang during extended sessions.

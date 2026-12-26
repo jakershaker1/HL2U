@@ -68,13 +68,13 @@ cmake --build .
 
 Or use the one-command wrapper scripts (automatically builds `tools/bin/latte-assembler`
 on a fresh clone, configures CMake, builds in parallel, and optionally packages
-`dist/HL2U-beta-wiiu.zip`; from plain PowerShell `tools/build_wiiu.ps1` shells
+`dist/HL2U-<version>-wiiu.zip`; from plain PowerShell `tools/build_wiiu.ps1` shells
 into `C:\devkitPro\msys2` for you):
 
 ```bash
 ./tools/build_wiiu.sh                  # Cemu build (build/)
 ./tools/build_wiiu.sh --hw             # Real Wii U hardware release (build_hw/)
-./tools/build_wiiu.sh --hw --package   # Hardware release + dist/HL2U-beta-wiiu.zip
+./tools/build_wiiu.sh --hw --package   # Hardware release + dist/HL2U-<version>-wiiu.zip
 ./tools/build_wiiu.sh --both --package # Both builds + release zip
 ```
 
@@ -94,9 +94,9 @@ Sizes: `hl2u.rpx` and `hl2u.wuhb` about 21 MB each, `hl2u.elf` about 650 MB
 `.elf` of the build that ran). A build tree needs about 4 GB of disk. A
 from-scratch build time is not measured.
 
-The one image contains both paths: the engine path (Valve's engine, selected at
-run time by the word `engine` in `hl2u_map.txt`) and the port's own
-"default path" renderer. There is no build option that chooses between them.
+The one image contains both paths: Valve's engine, which is what runs by
+default, and the port's earlier standalone renderer, selected at run time by
+the word `legacy` in `hl2u_map.txt`. There is no build option that chooses between them.
 
 ### Configure options
 
@@ -178,6 +178,20 @@ or the debug kit's 10 s watchdog calls the slow load a hang) or on the console.
 Checked that way on 2026-12-10: hl2u_testmap's first eleven bays under the
 interpreter, no crash, pictures as the Cemu image's.
 
+## App icon and splash screens
+
+`wut_create_wuhb` in `engine_port/CMakeLists.txt` puts three images from
+`assets/meta/` into the bundle:
+
+| File | Size | Shown |
+|---|---|---|
+| `icon.png` | 128x128 | Wii U Menu |
+| `tv_splash.png` | 1280x720 | TV, while the app starts |
+| `drc_splash.png` | 854x480 | GamePad, while the app starts |
+
+To change one, replace the file at the same size and rebuild. They are only in
+the `.wuhb`; the `.rpx` has no icon or splash.
+
 ## Shaders
 
 Latte has no runtime shader compiler, so shaders are assembled on the host and
@@ -251,13 +265,11 @@ Built separately from the port, and only when you need them:
 
 ## Running
 
-For the engine path and every runtime switch (`hl2u_map.txt`), see
-[TESTING.md](TESTING.md) §3-§4.1. In short: put the content and the port's
-`assets/gameinfo/gameinfo.txt` on the card, write `d1_trainstation_01 engine`
-into `sd:/wiiu/hl2u/hl2u_map.txt`, and run under Cemu with
-`--force-interpreter` or with the build flags above. The Options dialog's
-"Wii U" tab needs `assets/resource/OptionsSubWiiU.res` at
-`sd:/wiiu/hl2u/resource/` (`tools/stage_hardware.sh` copies it).
+Copy Steam's `hl2/` and `platform/` folders to the card as in the
+[README](../README.md); nothing else is needed to reach the main menu. HL2U
+writes its own `gameinfo.txt` and options page. The optional
+`sd:/wiiu/hl2u/hl2u_map.txt` boots straight into a map and holds the developer
+switches: [TESTING.md](TESTING.md) §4.1.
 
 - **Cemu** (Wii U emulator): load `hl2u.rpx` directly, or the `.wuhb`.
   **Enable *Debug → Logging → OSReport*** or you will see none of the port's

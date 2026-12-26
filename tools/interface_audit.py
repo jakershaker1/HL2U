@@ -92,7 +92,7 @@ back correctly as one string because it just follows the pointer - it does
 not need to know C++ string literal concatenation happened at all.
 
 Known limitation: this recognises exactly the lis+addi/ori pattern GCC 16
-(devkitPPC, -std=c++11 -fpermissive, see README.md) emits for loading a
+(devkitPPC, -std=c++11 -fpermissive, see docs/PORTING_NOTES.md) emits for loading a
 32-bit constant into r5 ahead of a direct call. A different compiler, a
 different optimisation level that keeps the string pointer in a differently
 allocated register across a spill, or PIC-style GOT-indirect addressing

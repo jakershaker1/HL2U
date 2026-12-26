@@ -107,16 +107,11 @@ sd:/wiiu/hl2u/            <- must exist and be writable
 sd:/wiiu/apps/hl2u/hl2u.rpx   (only for the .rpx deployment route)
 ```
 
-With HL2 content on the card the directory also needs the port's
-`gameinfo.txt` (`assets/gameinfo/gameinfo.txt`; README, "Assets are expected at
-..."). `PreInit` builds every search path from it, so a card without one stops
-at the filesystem group with "gameinfo.txt is missing". The port writes
-`hl2u_fs_probe.txt` into the directory and reads it back.
-
-> The text above is the minimum for the bring-up screens of section 5. For
-> anything real, the card needs the full stock PC `hl2/` content plus
-> `platform/` (README, "Assets are expected at ...") and the port's
-> `gameinfo.txt`.
+The game itself needs Steam's `steam_legacy` `hl2/` and `platform/` folders there
+too (section 4.0). HL2U writes its own `gameinfo.txt` when the card has none
+(PORTING_NOTES.md, "SD card layouts and search paths"). `PreInit` builds every
+search path from it. The port also writes `hl2u_fs_probe.txt` into the directory
+and reads it back.
 
 ---
 
@@ -292,13 +287,14 @@ and nothing else. So a one-line file on the card does the job instead —
 **`sd:/wiiu/hl2u/hl2u_map.txt`** (under Cemu:
 `%APPDATA%\Cemu\sdcard\wiiu\hl2u\hl2u_map.txt`).
 
-**Which path reads which word.** The engine path (`engine` present) is entered
-from `main()` before the default path's flag parsing, and acts on only these
-words (found in `main.cpp`, `engine_launcher.cpp`, `appsystem_group.cpp` and
+**Which path reads which word.** The engine path runs unless the line
+has `legacy`, `uitest`, `lookat` or `phys`. It is entered from `main()` before
+the legacy path's flag parsing, and acts on only these words (found in `main.cpp`, `engine_launcher.cpp`, `appsystem_group.cpp` and
 `inputsystem_wiiu.cpp`): the map name, `engine`, `enginepark`, `padscript`,
 `cmdscript`, `qms`, `htm`, `core2main`/`coremove`, `nodim`, `debug`,
-`gputest`/`nogputest` and `vguimessages`. `engine` alone (no map name) boots
-to the main menu. Every other word below (`freeze`, `lookat`,
+`gputest`/`nogputest` and `vguimessages`; the platform layer also reads `rcon`,
+`sdlog` and `nosdlog`. With no file, or no map name, it boots to the main menu.
+`engine` is optional except with `core2main`, which is ignored without it. Every other word below (`freeze`, `lookat`,
 `nopvs`, `noskin`, the bone probes, `uitest`, ...) is read by the default path
 only. (`freeze` is parsed at `main.cpp` line 2087, after the engine path has
 already returned.) `enginepark` holds the engine inside `Sys_InitGame` once
@@ -319,7 +315,7 @@ background01 nopvs freeze
 
 | Word | Effect |
 |---|---|
-| *(first token)* | Map to load at boot, without the `maps/` or `.bsp`. Omit the file entirely and the port loads the smallest map on the card |
+| *(first token)* | Map to load at boot, without the `maps/` or `.bsp`. Omit it and the engine path opens the main menu (the legacy path loads the smallest map on the card) |
 | `nofrustum` | Frustum culling off. The reference half of the culling A/B in WORLD.md §7 |
 | `nopvs` | PVS off. Separate from `nofrustum` on purpose — the 3D skybox makes "draw everything" a different picture from "draw the PVS" |
 | `boneprobe <units>` | Displace bone table slot 0 by this many units in z. The only test that can see a broken per-vertex bone index, because the bind pose makes a wrong slot land in the right place anyway. Part of the model moving means slots are reaching the shader; the whole model moving means they are not (WORLD.md §9.10.5). Slot 0 is the one slot a broken relative constant read still resolves, so prefer `slotprobe` |
@@ -549,7 +545,7 @@ Two ways it lies, both with a cheap tell:
 
 ### 4.3 Cemu instances for parallel testing
 
-One Cemu is a bottleneck when several people (or agents) test at once, so there
+One Cemu is a bottleneck when several people test at once, so there
 are four independent instances on this machine. Paths and layout were checked on
 disk on 2026-10-14; the pitfalls marked *reported* come from the instance
 set-up notes and were not re-measured here.
@@ -1018,7 +1014,7 @@ See docs/ENGINE_BRINGUP.md §3.4. `EXPOSE_SINGLE_INTERFACE_GLOBALVAR` and
 `EXPOSE_INTERFACE` each create a file-local static `InterfaceReg` whose
 constructor registers a `(version string, factory)` pair on one process-wide
 list (there is only one `tier1/interface.cpp` in this image, so only one
-`InterfaceReg::s_pInterfaceRegs` — see README.md's porting notes). If two
+`InterfaceReg::s_pInterfaceRegs` — see PORTING_NOTES.md). If two
 translation units register the *same* version string, `CreateInterface`
 silently returns whichever constructor ran first, decided by static-init
 order rather than by which module actually asked. This is the one failure in

@@ -195,7 +195,7 @@ HUD is unchanged.
 
 ### 3.5 Resolution
 
-**The port renders into a 1280x720 back buffer** (R16-R, 2026-10-06), whatever
+**The port renders into a 1280x720 back buffer** (2026-10-06), whatever
 the console's TV output is. One switch: `HL2U_RENDER_HEIGHT` in
 `engine_port/include/platform_wiiu.h`, 720 by default, 1080 to follow a 1080
 console again.
@@ -520,7 +520,7 @@ references by symbol — the same trap as `EXPOSE_SINGLE_INTERFACE_GLOBALVAR`. A
 object file containing shaders must be in `HL2U_WHOLE_ARCHIVE_LIBS` or the linker
 drops it and the shader dictionary comes up empty.
 
-### 5.7 The engine's own materials' shaders (R15-S, 2026-10-03)
+### 5.7 The engine's own materials' shaders (2026-10-03)
 
 When Valve's engine starts (`engine` in `hl2u_map.txt`, ENGINE_BRINGUP §9.14) its
 `InitDebugMaterials`, `CStudioRender::InitDebugMaterials` and `CMaterialSystem`
@@ -540,7 +540,7 @@ in `shaderwiiu/` over programs in `shaders/latte/`, transcribed from Valve's
 | `BufferClearObeyStencil` | `wiiu_bufferclear.cpp` | the clip-space position+colour program | complete; drawn by `ClearBuffersObeyStencil[Ex]` under the stencil state (verified) |
 | `DebugLuxels`, `Fillrate`, `DebugDepth`, `DebugNormalMap`, `DebugDrawEnvmapMask` | `wiiu_debugshaders.cpp` | `debugluxel`, `fillrate`, `debugdepth`; the textured program | the `mat_*` overlays; unskinned, see the file header |
 
-What these were waiting on, and got in R16-R (§8):
+What these were waiting on, and got with the render-target work (§8):
 
 - **Render targets.** ShadowBuild and EyeGlint draw *into a render target by
   design*. With `SetRenderTargetEx` real they do: a harness pushed an
@@ -575,7 +575,7 @@ combo exercises), Shadow's fade by vertex alpha, DebugLuxels with real lightmap
 coordinates, and anything about the skinning combos driven by real StudioRender
 meshes.
 
-### 5.8 Sprites, cables, particles and the screen-space effects (R15-S, 2026-10-06)
+### 5.8 Sprites, cables, particles and the screen-space effects (2026-10-06)
 
 A second batch of the shaders the engine's materials name, found the same way
 (the engine path's precache logged 417 "uses unknown shader" lines; it now logs
@@ -644,7 +644,7 @@ transform, and any of it driven by the particle system rather than the harness.
 Under Cemu's recompiler the engine path now reaches further and crashes inside
 `Cemu.exe` during texture uploads; with `--force-interpreter` it does not.
 
-### 5.9 Eyes and Teeth (R20-E, 2026-10-13)
+### 5.9 Eyes and Teeth (2026-10-13)
 
 `Eyes` (alias `Eyes_dx9`, and `Eyes_DX8`) and `Teeth`
 are real shaders (`shaderwiiu/wiiu_eyes.cpp`), transcribed from Valve's
@@ -671,7 +671,7 @@ step instead of in linear light. The projection is taken relative to the eye's
 centre with the offset folded on the CPU in double precision (Valve does it from
 the world position): irrelevant on PC, but costs nothing.
 
-**EyeRefract** (R20-E, Vortigaunt eyes). `models/vortigaunt/{vort_eye,upmideyeball,
+**EyeRefract** (Vortigaunt eyes). `models/vortigaunt/{vort_eye,upmideyeball,
 uplefteyeball,uprighteyeball}.vmt` are `EyeRefract` with `$iris` = `new_vort_eye`, a
 red eye with a glowing orange iris - the whole eye, not an iris over a sclera. Falling
 back through the VMT's `Eyes_dx8` block drew `eyeball`/`pupil` as the Eyes shader (on
@@ -692,7 +692,7 @@ is never exported, and the pixel shader reads zeros for that input.
 `vertexlitenvmap.vsh` had the second form, so its reflection vector input was
 undefined: every enveloped model (the train car's seats and rails, the benches)
 took a tint that was constant within a run and different between runs.
-Fixed in R20-E (job 2); no other program used the `[1]` form.
+Fixed; no other program used the `[1]` form.
 
 **`$envmapcontrast` / `$envmapsaturation` (found later).** The seats were still
 glossy: `traincar_seats001` has `$envmaptint .8` and `$envmapcontrast 1`, and Valve's
@@ -971,7 +971,7 @@ Three details that are not obvious:
 
 - **The draw's region is latched at `Draw()`, not read at `RenderPass()`.** The
   next lock moves the bump on, and a multipass material renders after that.
-- **A lock that wrote nothing draws nothing** (R21-P, 2026-10-14). `Unlock`
+- **A lock that wrote nothing draws nothing** (2026-10-14). `Unlock`
   records the written counts on a dynamic mesh even when they are zero; it
   used to keep the previous lock's, so `CMeshBuilder::End` + `Draw()` with
   nothing written drew the *new* region with the *old* counts — whatever an
@@ -987,7 +987,7 @@ Three details that are not obvious:
   `CMeshBuilder` wrote — which count from zero within its lock — address it
   directly, with no base-vertex arithmetic.
 - **A lock past the end of a page moves to another page; it is neither
-  wrapped nor refused** (R16-R, 2026-10-07). Wrapping would hand out memory an
+  wrapped nor refused** (2026-10-07). Wrapping would hand out memory an
   already-submitted draw is still reading. Refusing - what this did until then
   - dropped the geometry, and the engine's world path made that the normal
   case: `gl_rsurf` locks `GetMaxIndicesToRender()` indices for *every* batch
@@ -1078,7 +1078,7 @@ updates every frame, which is painful against a tiled layout.
   Z-up world convention do not match GX2's `+X,-X,+Y,-Y,+Z,-Z` — expect to swap
   faces, and expect a wrong swap to look like *plausible* reflections pointing
   the wrong way.
-- **A block-compressed cube is stored decoded** (R21-P, 2026-10-14). Under Cemu
+- **A block-compressed cube is stored decoded** (2026-10-14). Under Cemu
   2.6 a linear BC cube's slices are fetched at four times the stride
   `GX2CalcSurfaceSizeAndAlignment` gives them (pitch × height in texel rows,
   not block rows), so every face after the first came from past the end of the
@@ -1135,7 +1135,7 @@ render target (§8.6).
 
 ---
 
-## 8. Render targets, viewports and stencil (R16-R, 2026-10-03)
+## 8. Render targets, viewports and stencil (2026-10-03)
 
 HL2 needs more than the backbuffer: `_rt_FullFrameFB` (refract), water
 reflection/refraction, shadow pages, monitors and the power-of-two frame

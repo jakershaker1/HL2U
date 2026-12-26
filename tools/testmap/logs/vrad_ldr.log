@@ -5,7 +5,7 @@ Valve Software - vrad.exe SSE (Nov 17 2022)
 [Reading texlights from 'lights.rad']
 [45 texlights parsed from 'lights.rad']
 
-Loading c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.bsp
+Loading %TEMP%\hl2u_testmap_build\hl2u_testmap.bsp
 Setting up ray-trace acceleration structure... Done (0.08 seconds)
 1234 faces
 872634 square feet [125659360.00 square inches]
@@ -97,5 +97,5 @@ physics terrain       [variable]        1558/1048576  ( 0.1%)
 Level flags = 1
 
 Total triangle count: 3146
-Writing c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.bsp
+Writing %TEMP%\hl2u_testmap_build\hl2u_testmap.bsp
 4 seconds elapsed

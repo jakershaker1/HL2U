@@ -10,6 +10,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # to publish the release for a version tag
     container:
       image: devkitpro/devkitppc:latest
     env:
@@ -23,6 +25,14 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends build-essential cmake git python3 ca-certificates
+
+      # The checkout belongs to another user than the container's root, so git
+      # refuses to read it and builds would be labelled "unknown". Fails here
+      # if the commit still cannot be read.
+      - name: Let git read the checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git rev-parse --short=8 HEAD
 
       - name: Build host Latte shader assembler
         run: sh tools/latte-assembler/build.sh
@@ -45,10 +55,10 @@ jobs:
           python3 tools/interface_audit.py build_hw/engine_port/hl2u.elf
           python3 tools/interface_audit.py build/engine_port/hl2u.elf
 
-      - name: Package Beta Release Archive
+      - name: Package Release Archive
         id: package
         run: |
-          VERSION="$(printf '%s' "${GITHUB_REF_NAME:-beta}" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')"
+          VERSION="$(printf '%s' "${GITHUB_REF_NAME:-dev}" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')"
           printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
           HL2U_VERSION="$VERSION" sh tools/package_release.sh --version "$VERSION"
 
@@ -63,6 +73,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          prerelease: true
+          name: HL2U ${{ github.ref_name }}
+          # v1.0 is a full release; v1.1-rc1 and the like are pre-releases
+          prerelease: ${{ contains(github.ref_name, '-') }}
           body_path: RELEASE_NOTES.md
           files: dist/*.zip

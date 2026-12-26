@@ -116,7 +116,7 @@
 ; $ATTRIB_VARS[3].type = "vec4"
 ; $ATTRIB_VARS[3].location = 3
 
-; HL2U (R20-E): the third interpolator is SEMANTIC_2 of the FIRST id register
+; HL2U: the third interpolator is SEMANTIC_2 of the FIRST id register
 ; (each register names the semantics of params 0-3). It was declared as
 ; ID[1].SEMANTIC_0, which names param 4 - never exported - so the pixel shader
 ; read an undefined reflection vector: a tint that was constant within a run

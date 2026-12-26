@@ -412,7 +412,7 @@ public:
     // Viewports
     //--------------------------------------------------------------------------
     //--------------------------------------------------------------------------
-    // HL2U (R16-R): the viewport is real GX2 state now, as
+    // HL2U: the viewport is real GX2 state now, as
     // CShaderAPIDx8::SetViewports makes it D3D state: one viewport, clamped to
     // the bound target, re-applied whenever the target changes. It used to be
     // recorded and dropped, so every draw covered the whole TV surface - the
@@ -497,7 +497,7 @@ public:
         m_pFramebuffer->SetClearColor(pColor[0] / 255.0f, pColor[1] / 255.0f,
                                       pColor[2] / 255.0f, pColor[3] / 255.0f);
 
-        // HL2U (R16-R): a D3D9 Clear covers the viewport (and honours the
+        // HL2U: a D3D9 Clear covers the viewport (and honours the
         // scissor), not the surface. GX2's clears only do whole surfaces, so a
         // buffer the viewport covers entirely is cleared with them, as before,
         // and anything smaller with a quad (CGX2Framebuffer::ClearRect). The
@@ -698,7 +698,7 @@ public:
     // (300/s under Cemu) and none reached the screen
     // (docs/ENGINE_BRINGUP.md section 9.15).
     //
-    // HL2U (R18-V): the TV pass is closed here, before the swap. The engine's
+    // HL2U: the TV pass is closed here, before the swap. The engine's
     // order is BeginFrame, the frame's draws, SwapBuffers, EndFrame
     // (Shader_SwapBuffers runs before materials->EndFrame), and EndFrame is
     // where WHBGfxFinishRenderTV - GX2CopyColorBufferToScanBuffer - used to
@@ -1074,7 +1074,7 @@ public:
     }
 
     //--------------------------------------------------------------------------
-    // HL2U (R18-V): CShaderAPIDx8::IsTranslucent / IsAlphaTested - the
+    // HL2U: CShaderAPIDx8::IsTranslucent / IsAlphaTested - the
     // snapshot's alpha-blend and alpha-test enables. Both were stubs that
     // answered false, so CMaterial::IsTranslucent was true only for a
     // material carrying the $translucent flag: an $additive material, or any
@@ -1702,7 +1702,7 @@ public:
 
         const bool bCubemap = (flags & TEXTURE_CREATE_CUBEMAP) != 0;
 
-        // HL2U (R16-R): render targets and depth buffers are their own kind of
+        // HL2U: render targets and depth buffers are their own kind of
         // surface - tiled, and bound through a GX2ColorBuffer/GX2DepthBuffer.
         if (flags & TEXTURE_CREATE_DEPTHBUFFER)
         {
@@ -2651,7 +2651,7 @@ public:
         }
     }
 
-    // HL2U (R20-E): as CShaderAPIDx8::GetAmbientLightCubeLuminance.
+    // HL2U: as CShaderAPIDx8::GetAmbientLightCubeLuminance.
     virtual float GetAmbientLightCubeLuminance() override
     {
         if (m_bAmbientLuminanceDirty)
@@ -3161,7 +3161,7 @@ private:
 public:
 
     //--------------------------------------------------------------------------
-    // Render targets (HL2U R16-R). CShaderAPIDx8::SetRenderTargetEx: the
+    // Render targets (HL2U). CShaderAPIDx8::SetRenderTargetEx: the
     // colour handle is the back buffer or a texture created with
     // TEXTURE_CREATE_RENDERTARGET; the depth handle is the back buffer's
     // depth-stencil, a CreateDepthTexture surface, or none.
@@ -3532,7 +3532,7 @@ public:
     virtual int TextureMemorySize() const override { return 512 * 1024 * 1024; }
     virtual int MaxViewports() const override { return 1; }
     virtual bool UseFastClipping() const override { return true; }
-    // HL2U (R16-R): a render target may use the back buffer's larger
+    // HL2U: a render target may use the back buffer's larger
     // depth-stencil (MATERIAL_RT_DEPTH_SHARED), as on DX9. Answering false -
     // the old GL restriction, which CMaterialSystem applies to every POSIX
     // build - gives each differently-sized shared target a depth surface of
@@ -5181,7 +5181,7 @@ private:
     LightDesc_t m_Lights[MAX_DYNAMIC_LIGHTS];
     // Fog, as the render context last set it.
     MaterialFogMode_t m_FogMode = MATERIAL_FOG_NONE;
-    float m_flAmbientCubeLuminance = 0.0f;   // HL2U (R20-E)
+    float m_flAmbientCubeLuminance = 0.0f;   // HL2U
     bool m_bAmbientLuminanceDirty = true;    // HL2U (perf): recompute on demand
     Vector4D m_AmbientLightCube[6];          // HL2U: for the pixel-shader copy
     Vector4D m_PSLightState[6];              // HL2U (perf): CommitPixelShaderLighting's last result
@@ -5199,7 +5199,7 @@ private:
     // Target of the current ModifyTexture()/TexImage2D() pair.
     ShaderAPITextureHandle_t m_hModifyTexture = INVALID_SHADERAPI_TEXTURE_HANDLE;
 
-    // HL2U (R16-R): dynamic stencil state, with D3D9's defaults.
+    // HL2U: dynamic stencil state, with D3D9's defaults.
     struct StencilState_t
     {
         bool m_bEnable = false;

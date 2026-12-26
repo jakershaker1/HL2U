@@ -39,7 +39,7 @@
 //      description's own block and offset. Frame 0 is in section 0.
 //
 // The decoder was written and validated on the host first
-// (scratchpad/anim_probe.py) precisely because of that. A wrong guess costs a
+// precisely because of that. A wrong guess costs a
 // second there and a three-minute emulator cycle here.
 //
 // See docs/WORLD.md section 9.11.

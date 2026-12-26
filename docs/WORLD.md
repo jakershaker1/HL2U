@@ -133,7 +133,7 @@ if ( header.ident != IDBSPHEADER || header.version < MINBSPVERSION || header.ver
 ```
 
 On big-endian that test always fails and the function returns quietly. This is
-the *same shape of bug* as the VPK marker test the README documents — a magic
+the *same shape of bug* as the VPK marker test PORTING_NOTES.md documents — a magic
 number compared before anything is swapped — and the consequence is the same
 class of thing: the map's embedded pak lump holds its built cubemap VTFs and any
 map-specific materials, so those all resolve to the error material and nothing
@@ -167,7 +167,7 @@ lump finds: a single `materials/maps/credits/cubemapdefault.vtf`.
 The offline route is tempting because `SwapBSPFile` already exists. Reject it:
 it makes every user preprocess their own assets, it forks the content tree, and
 it contradicts the position the port has already taken and validated for VTF and
-VPK — *read stock little-endian PC assets and swap them ourselves*. The README
+VPK — *read stock little-endian PC assets and swap them ourselves*. PORTING_NOTES.md
 says this in as many words, and `IsByteswappedAssetPlatform()` exists precisely
 so endianness gates do not accidentally select 360 asset *variants*. Use it
 here too; do not reach for `IsX360()`.
@@ -758,7 +758,7 @@ bound in Cemu's input settings or real hardware; the fallback path and the
 handover latch are verified on-emulator, the motion is not.
 
 Trivial, and it should not be skipped: a static viewpoint hides most world bugs.
-Wire VPAD sticks through `inputsystem_wiiu.cpp` — which the README already names
+Wire VPAD sticks through `inputsystem_wiiu.cpp` — which PORTING_NOTES.md already names
 as the right home for real input — to a free-fly camera feeding the view matrix.
 
 Source's world convention is x forward, y left, z up, while
@@ -3814,7 +3814,7 @@ before the padding. After that, every model the cache loads has a
 work unchanged.
 
 Content checks made before relying on this, host-side over every MDL in the
-mounted VPKs (`scratchpad` scripts, not in the tree):
+mounted VPKs (one-off scripts, not in the tree):
 
 - `Studio_ConvertStudioHdrToNewVersion`, which the cache runs and the flat
   cache never did, changes nothing here. It disables sectioned animations

@@ -1047,7 +1047,7 @@ namespace gx2
             { "wiiu_vertexlit_vs", kAnyStaticIndex, 3,
               BUILTIN_SHADER_VERTEXLIT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
 
-            // ---- HL2U (R20-E): Eyes and Teeth, by skinning combo (dynamic
+            // ---- HL2U: Eyes and Teeth, by skinning combo (dynamic
             // 0 unskinned, 1 rigid, 2 and 3 weighted), as the model shader.
             { "wiiu_eyes_vs", kAnyStaticIndex, 0,
               BUILTIN_SHADER_EYES, kAttribsPosNrmUvCol, 4 },
@@ -1074,7 +1074,7 @@ namespace gx2
             { "wiiu_eyerefract_vs", kAnyStaticIndex, 3,
               BUILTIN_SHADER_EYEREFRACT_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
 
-            // ---- HL2U (R15-S): the engine's own materials' shaders ----------
+            // ---- HL2U: the engine's own materials' shaders ----------
 
             // Clip-space position + colour, no transform: what
             // BufferClearObeyStencil's full-screen quad is drawn with.

@@ -1,16 +1,16 @@
 #!/bin/sh
-# Package a ready-to-release HL2U Beta archive under dist/.
+# Package a ready-to-release HL2U archive under dist/.
 #
 # Usage:
 #   sh tools/package_release.sh [--version <tag>]
 #
 # Output:
-#   dist/HL2U-beta/            (SD-card-root folder structure + documentation/licenses)
-#   dist/HL2U-beta-wiiu.zip    (ready for GitHub Releases)
+#   dist/HL2U-<version>/            (SD-card-root folder structure + documentation/licenses)
+#   dist/HL2U-<version>-wiiu.zip    (ready for GitHub Releases)
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-VERSION=${HL2U_VERSION:-beta}
+VERSION=${HL2U_VERSION:-dev}
 
 while [ $# -gt 0 ]; do
     case "$1" in

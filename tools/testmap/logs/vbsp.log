@@ -2,7 +2,7 @@ Valve Software - vbsp.exe (Nov 17 2022)
 16 threads
 Using shader api: shaderapiempty.dll
 materialPath: C:\Program Files (x86)\Steam\steamapps\common\Half-Life 2\hl2\materials
-Loading C:\Users\jscha\AppData\Local\Temp\hl2u_testmap_build\hl2u_testmap.vmf
+Loading %TEMP%\hl2u_testmap_build\hl2u_testmap.vmf
 "materials/concrete/blendconcretegravel001a.vtf": cached version doesn't exist
 "materials/dev/dev_windowportal.vtf": cached version doesn't exist
 "materials/shadertest/glassbrick.vtf": cached version doesn't exist
@@ -20,7 +20,7 @@ FixTjuncs...
 PruneNodes...
 WriteBSP...
 done (0)
-writing C:\Users\jscha\AppData\Local\Temp\hl2u_testmap_build\hl2u_testmap.prt...Building visibility clusters...
+writing %TEMP%\hl2u_testmap_build\hl2u_testmap.prt...Building visibility clusters...
 done (0)
 Creating default LDR cubemaps for env_cubemap using skybox materials:
    skybox/sky_day01_01*.vmt
@@ -38,5 +38,5 @@ Water found with no water_lod_control entity, creating a default one.
 Compacting texture/material tables...
 Reduced 165 texinfos to 131
 Reduced 72 texdatas to 61 (2680 bytes to 2322)
-Writing C:\Users\jscha\AppData\Local\Temp\hl2u_testmap_build\hl2u_testmap.bsp
+Writing %TEMP%\hl2u_testmap_build\hl2u_testmap.bsp
 0 seconds elapsed

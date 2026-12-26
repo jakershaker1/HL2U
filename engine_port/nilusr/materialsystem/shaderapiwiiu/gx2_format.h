@@ -71,7 +71,7 @@ namespace gx2
     // into first.
     FormatMapping MapImageFormat(ImageFormat fmt);
 
-    // HL2U (R16-R): the colour-buffer format for a render target created as
+    // HL2U: the colour-buffer format for a render target created as
     // `fmt`. Not MapImageFormat: there the compMap undoes the byte order of
     // data the CPU uploads, while a render target's bytes come from the pixel
     // shader, which writes logical RGBA whatever Source calls the format
