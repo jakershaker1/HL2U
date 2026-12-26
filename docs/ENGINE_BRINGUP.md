@@ -81,7 +81,7 @@ What happened after this file's section 9 and where it is recorded:
 bench tours (tools/bench), the feature test map (tools/testmap), the console
 kit (HARDWARE_TEST.md), Cemu instances (docs/TESTING.md §4.3).
 
-**Open items** are in RELEASE_NOTES.md ("Known Beta Limitations"). The plan
+**Open items** are in RELEASE_NOTES.md ("Known Limitations"). The plan
 table in §9.4 below is annotated with where each task ended up.
 
 ---

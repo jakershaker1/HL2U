@@ -1,4 +1,4 @@
-# HL2U — Half-Life 2 for Wii U (Public Beta Release Notes)
+# HL2U — Half-Life 2 for Wii U (v1.0 Release Notes)
 
 HL2U brings **Half-Life 2** to the **Nintendo Wii U** (Aroma homebrew environment) running Valve's own Source engine code (server, client, studiorender, vphysics/IVP, VGUI2/GameUI, and audio) over a custom **GX2 graphics backend**, **Latte GPU shader suite**, and **AX audio driver**.
 
@@ -71,7 +71,7 @@ Open **Options -> Wii U** from the main or pause menu to configure console-speci
 
 ---
 
-## 4. What Works in This Beta
+## 4. What Works
 
 - A Half-Life 2 icon on the Wii U Menu and a splash screen on the TV and GamePad at launch.
 - A GamePad weapon panel showing every weapon you hold, and the loading screen on both screens.
@@ -84,7 +84,7 @@ Open **Options -> Wii U** from the main or pause menu to configure console-speci
 
 ---
 
-## 5. Known Beta Limitations
+## 5. Known Limitations
 
 - **Heavy outdoor map frame rates:** Indoor and mid-sized maps run at ~60 fps on real Wii U hardware; heavy CPU-bound outdoor/combat maps (such as `d2_coast_01`, `d1_eli_01`, `d3_breen_01`) run in the ~40–57 fps range on Espresso's main thread. Optional multi-core host threading (`htm` in `sd:/wiiu/hl2u/hl2u_map.txt`) is available for experimentation.
 - **Synchronous audio mixing by default:** `snd_mix_async` defaults to `0` (~0.6–0.9 ms/frame on the main thread) because running the async mixer thread on real hardware can trigger a CafeOS core-1 interrupt hang during extended sessions.
