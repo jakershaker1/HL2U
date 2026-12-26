@@ -6,23 +6,29 @@ HL2U brings **Half-Life 2** to the **Nintendo Wii U** (Aroma homebrew environmen
 
 ---
 
-## 1. Quick Installation (Real Wii U / Aroma)
+## 1. Installation
 
-1. Extract `HL2U-<version>-wiiu.zip` to the root of a **FAT32** SD card (at least **4 GB free**), placing the app bundle at:
-   ```text
-   sd:/wiiu/apps/hl2u.wuhb
-   ```
-2. On your PC in Steam:
-   - Right-click **Half-Life 2** -> **Properties** -> **Betas** -> select **`steam_legacy - Pre-20th Anniversary Build`**.
-   - Right-click **Half-Life 2** -> **Manage** -> **Browse local files**.
-3. Copy **both** the `hl2` and `platform` folders unmodified from Steam's `Half-Life 2/` directory into `sd:/wiiu/hl2u/`:
+**You need**
+- A Wii U running [Aroma](https://aroma.foryour.cafe/).
+- A **FAT32** SD card with at least **4 GB free**.
+- Half-Life 2 on Steam, on a PC.
+
+**Steps**
+1. **Download** `HL2U-v1.0-wiiu.zip` from this release's *Assets*. (Not the "Source code" downloads: those don't contain the app.)
+2. **Extract** it to the root of the SD card, merging with the `wiiu` folder that is already there. The app should end up at `sd:/wiiu/apps/hl2u.wuhb`.
+3. **Switch Half-Life 2 to the older version in Steam.** Right-click **Half-Life 2** -> **Properties** -> **Betas**, choose **`steam_legacy`**, and wait for the download to finish. The current default version is not supported.
+4. **Open the game's folder.** Right-click **Half-Life 2** -> **Manage** -> **Browse local files**.
+5. **Copy the `hl2` and `platform` folders**, unmodified, into `sd:/wiiu/hl2u/`. The card should now look like this:
    ```text
    sd:/wiiu/apps/hl2u.wuhb
    sd:/wiiu/hl2u/hl2/          (hl2_*.vpk, maps/, cfg/, scripts/, ...)
    sd:/wiiu/hl2u/platform/     (platform_misc*.vpk, resource/, ...)
    ```
-   *(You can also copy the entire `Half-Life 2` folder to `sd:/wiiu/hl2u/Half-Life 2/`. You do **not** need to replace `gameinfo.txt` or modify any Steam file: HL2U automatically creates `sd:/wiiu/hl2u/user/` for Wii U configs, saves, and caches while leaving `hl2/` and `platform/` untouched.)*
-4. Insert the SD card into your Wii U, boot into **Aroma**, and launch **Half-Life 2 (HL2U)** from the Wii U Menu.
+6. **Put the SD card in the Wii U**, start Aroma, and open **Half-Life 2 (HL2U)** from the Wii U Menu.
+
+If something is missing, HL2U shows what to copy on the TV and GamePad. You don't need to edit any game files: settings, saves and caches go in `sd:/wiiu/hl2u/user/`.
+
+**Updating:** replace `sd:/wiiu/apps/hl2u.wuhb` with the new version. Your saves and settings are kept.
 
 ### Running in Cemu
 If `cemu/hl2u.rpx` is included in the release archive (built with Cemu JIT workarounds enabled), place your `hl2/` and `platform/` folders under `%APPDATA%\Cemu\sdcard\wiiu\hl2u\` and load `cemu/hl2u.rpx` in Cemu 2.6+. *(Note: the hardware-optimized `hl2u.wuhb` omits Cemu PPC JIT workarounds and requires real hardware or `Cemu.exe --force-interpreter`.)*
