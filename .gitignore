@@ -25,3 +25,6 @@ __pycache__/
 .tmp_check/
 hw_shots/
 aroma_kbm_wiimote/
+
+# Per-user Claude Code permissions
+.claude/settings.local.json

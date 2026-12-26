@@ -38,11 +38,12 @@ set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 HOST=${HL2U_WIIU:-192.168.1.26}
 FILE="$REPO/build/engine_port/hl2u.wuhb"
-UDPLOG=${HL2U_UDPLOG:-"$LOCALAPPDATA/Temp/claude/C--Users-jscha-Documents-HL2U/3ab82a92-a1e4-492a-892e-1f5ea44d24f0/scratchpad/wiiu_udp.log"}
 STATE=${HL2U_KIT_STATE:-"$REPO/build/hw_kit"}
+UDPLOG=${HL2U_UDPLOG:-"$STATE/wiiu_udp.log"}
 PY=${PYTHON:-python}
 command -v "$PY" >/dev/null 2>&1 || PY=/c/Python314/python.exe
 WIILOAD_EXE=${WIILOAD_EXE:-/c/devkitPro/tools/bin/wiiload.exe}
+FTP_USER=${HL2U_FTP_USER:-anonymous:}
 FTP="ftp://$HOST/fs/vol/external01"
 MAP=""
 VIA=""
@@ -70,7 +71,7 @@ mkdir -p "$STATE"
 port_open() {  # host port
     "$PY" -c "import socket,sys; s=socket.socket(); s.settimeout(2); sys.exit(0 if s.connect_ex(('$1',$2))==0 else 1)"
 }
-ftp_up() { curl -s -m 5 --user "jake:" "$FTP/wiiu/hl2u/" --list-only >/dev/null 2>&1; }
+ftp_up() { curl -s -m 5 --user "$FTP_USER" "$FTP/wiiu/hl2u/" --list-only >/dev/null 2>&1; }
 
 # NEVER probe the Wiiload port (4299) with a bare connect: the plugin's
 # recvwait() spins forever on a peer that closes without sending (recv
@@ -78,7 +79,7 @@ ftp_up() { curl -s -m 5 --user "jake:" "$FTP/wiiu/hl2u/" --list-only >/dev/null 
 # until the plugin is restarted (an app launch or a reboot). Whether the
 # plugin is installed is read off the card over FTP instead.
 wiiload_installed() {
-    curl -s -m 5 --user "jake:" "$FTP/wiiu/environments/aroma/plugins/" --list-only 2>/dev/null |
+    curl -s -m 5 --user "$FTP_USER" "$FTP/wiiu/environments/aroma/plugins/" --list-only 2>/dev/null |
         grep -qi 'wiiload\.wps'
 }
 
@@ -102,7 +103,7 @@ save_map_once() {
         echo "hw_run: (cannot read the current map line while the game runs; not saved)"
         return 0
     fi
-    curl -sS --user "jake:" "$FTP/wiiu/hl2u/hl2u_map.txt" -o "$STATE/map_saved.txt" &&
+    curl -sS --user "$FTP_USER" "$FTP/wiiu/hl2u/hl2u_map.txt" -o "$STATE/map_saved.txt" &&
         echo "hw_run: saved the console's map line to $STATE/map_saved.txt: $(cat "$STATE/map_saved.txt")"
 }
 put_map() {  # file
@@ -116,7 +117,7 @@ ok = con.put("wiiu/hl2u/hl2u_map.txt", open(sys.argv[2], "rb").read(), print)
 sys.exit(0 if ok else 1)
 EOF
     else
-        curl -sS --user "jake:" -T "$1" "$FTP/wiiu/hl2u/hl2u_map.txt"
+        curl -sS --user "$FTP_USER" -T "$1" "$FTP/wiiu/hl2u/hl2u_map.txt"
     fi
 }
 export REPO
@@ -166,7 +167,7 @@ EOF
         ;;
     ftp)
         echo "hw_run: uploading $FILE to sd:/wiiu/apps/hl2u.wuhb (replaces the card's copy)"
-        curl -sS --user "jake:" -T "$FILE" "$FTP/wiiu/apps/hl2u.wuhb"
+        curl -sS --user "$FTP_USER" -T "$FILE" "$FTP/wiiu/apps/hl2u.wuhb"
         echo "hw_run: uploaded. Nothing can start it from here: launch HL2U from the Wii U menu."
         ;;
     *) echo "hw_run: unknown --via $VIA" >&2; exit 2 ;;

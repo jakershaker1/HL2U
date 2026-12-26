@@ -1,7 +1,7 @@
 //=============================================================================
 // EyeRefract - the single, textured, glossy eye of the Vortigaunt.
 //
-// HL2U (R20-E). Valve's stdshaders/eye_refract.cpp + eye_refract_vs20.fxc /
+// HL2U. Valve's stdshaders/eye_refract.cpp + eye_refract_vs20.fxc /
 // eye_refract_ps2x.fxc. models/vortigaunt/{vort_eye,upmideyeball,uplefteyeball,
 // uprighteyeball}.vmt all use it: $iris is the whole eye (a red eyeball with a
 // glowing orange iris, new_vort_eye.vtf), not an iris to lay over a sclera.

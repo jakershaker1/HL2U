@@ -5,7 +5,7 @@
 # Examples:
 #   .\tools\build_wiiu.ps1                      # Cemu build (build/)
 #   .\tools\build_wiiu.ps1 -Hardware            # Real Wii U hardware release (build_hw/)
-#   .\tools\build_wiiu.ps1 -Both -Package       # Build both + stage dist/HL2U-beta-wiiu.zip
+#   .\tools\build_wiiu.ps1 -Both -Package       # Build both + stage dist/HL2U-<version>-wiiu.zip
 param(
     [switch]$Hardware,
     [switch]$Cemu,

@@ -1,7 +1,7 @@
 //=============================================================================
 // Eyes_dx9 and Teeth_DX9 - the faces of Half-Life 2's characters.
 //
-// HL2U (R20-E). Valve's stdshaders/eyes_dx9.cpp + eyes_dx8_dx9_helper.cpp +
+// HL2U. Valve's stdshaders/eyes_dx9.cpp + eyes_dx8_dx9_helper.cpp +
 // eyes_vs20.fxc / eyes_ps2x.fxc, and teeth.cpp + teeth_vs20.fxc, on this
 // backend. Until now they were aliased to VertexLitGeneric (wiiu_character.cpp
 // kept the old note), which drew an eyeball's sclera and nothing else: blank

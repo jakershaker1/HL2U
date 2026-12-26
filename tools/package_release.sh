@@ -5,8 +5,8 @@
 #   sh tools/package_release.sh [--version <tag>]
 #
 # Output:
-#   dist/HL2U-beta/            (SD-card-root folder structure + documentation/licenses)
-#   dist/HL2U-beta-wiiu.zip    (ready for GitHub Releases)
+#   dist/HL2U-<version>/            (SD-card-root folder structure + documentation/licenses)
+#   dist/HL2U-<version>-wiiu.zip    (ready for GitHub Releases)
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)

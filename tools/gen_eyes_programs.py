@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the Eyes and Teeth vertex programs from the model shader's.
 
-HL2U (R20-E). Valve's eyes_vs20.fxc / teeth_vs20.fxc are the model shader's
+HL2U. Valve's eyes_vs20.fxc / teeth_vs20.fxc are the model shader's
 skin-and-light vertex program with two changes, so the Latte programs are the
 three vertexlit*.vsh (unskinned, rigid, weighted) with the same two changes
 spliced in by this script rather than three more hand-copied 400-line files:

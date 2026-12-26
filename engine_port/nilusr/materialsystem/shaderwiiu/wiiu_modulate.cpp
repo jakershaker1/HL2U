@@ -135,7 +135,7 @@ DEFINE_FALLBACK_SHADER( DecalModulate, ModulateWiiU )
 DEFINE_FALLBACK_SHADER( Sky, UnlitGeneric )
 
 //-----------------------------------------------------------------------------
-// HL2U (R18-V): UnlitTwoTexture - monitors, overlays, weapon screens.
+// HL2U: UnlitTwoTexture - monitors, overlays, weapon screens.
 //
 // Valve's unlittwotexture_dx9.cpp: base texel * second texel * modulation
 // colour, with the blend chosen from $additive and from whether anything is

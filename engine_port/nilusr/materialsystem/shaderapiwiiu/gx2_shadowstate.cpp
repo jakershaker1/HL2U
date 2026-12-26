@@ -425,7 +425,7 @@ namespace gx2
             GX2_LOGIC_OP_COPY,
             m_bBlend ? 0x01 : 0x00,
             FALSE,                          // multi-write
-            // HL2U (R15-S): on when either colour or alpha is written, not
+            // HL2U: on when either colour or alpha is written, not
             // colour alone. This bit disables the whole colour buffer write;
             // the per-channel masks below already separate rgb from a. A pass
             // that writes alpha only (BufferClearObeyStencil's alpha clear)

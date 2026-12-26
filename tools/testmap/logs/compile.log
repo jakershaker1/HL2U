@@ -3,7 +3,7 @@
 
 Using shader api: shaderapiempty.dll
 materialPath: C:\Program Files (x86)\Steam\steamapps\common\Half-Life 2\hl2\materials
-Loading C:\Users\jscha\AppData\Local\Temp\hl2u_testmap_build\hl2u_testmap.vmf
+Loading %TEMP%\hl2u_testmap_build\hl2u_testmap.vmf
 "materials/concrete/blendconcretegravel001a.vtf": cached version doesn't exist
 "materials/dev/dev_windowportal.vtf": cached version doesn't exist
 "materials/shadertest/glassbrick.vtf": cached version doesn't exist
@@ -19,7 +19,7 @@ FixTjuncs...
 PruneNodes...
 WriteBSP...
 done (0)
-writing C:\Users\jscha\AppData\Local\Temp\hl2u_testmap_build\hl2u_testmap.prt...Building visibility clusters...
+writing %TEMP%\hl2u_testmap_build\hl2u_testmap.prt...Building visibility clusters...
 done (0)
 Creating default LDR cubemaps for env_cubemap using skybox materials:
    skybox/sky_day01_01*.vmt
@@ -37,14 +37,14 @@ Water found with no water_lod_control entity, creating a default one.
 Compacting texture/material tables...
 Reduced 165 texinfos to 131
 Reduced 72 texdatas to 61 (2680 bytes to 2322)
-Writing C:\Users\jscha\AppData\Local\Temp\hl2u_testmap_build\hl2u_testmap.bsp
+Writing %TEMP%\hl2u_testmap_build\hl2u_testmap.bsp
 0 seconds elapsed
 
 
 
 16 threads
-reading c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.bsp
-reading c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.prt
+reading %TEMP%\hl2u_testmap_build\hl2u_testmap.bsp
+reading %TEMP%\hl2u_testmap_build\hl2u_testmap.prt
  175 portalclusters
  441 numportals
 0...1...2...3...4...5...6...7...8...9...100...1...2...3...4...5...6...7...8...9...10Optimized: 47 visible clusters (0.25%)
@@ -53,7 +53,7 @@ Average clusters visible: 107
 Building PAS...
 Average clusters audible: 171
 visdatasize:9231  compressed from 8400
-writing c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.bsp
+writing %TEMP%\hl2u_testmap_build\hl2u_testmap.bsp
 0 seconds elapsed
 
 
@@ -61,7 +61,7 @@ writing c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.bsp
 [Reading texlights from 'lights.rad']
 [45 texlights parsed from 'lights.rad']
 
-Loading c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.bsp
+Loading %TEMP%\hl2u_testmap_build\hl2u_testmap.bsp
 1234 faces
 872634 square feet [125659360.00 square inches]
 4 Displacements
@@ -139,7 +139,7 @@ physics terrain       [variable]        1558/1048576  ( 0.1%)
 Level flags = 1
 
 Total triangle count: 3146
-Writing c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.bsp
+Writing %TEMP%\hl2u_testmap_build\hl2u_testmap.bsp
 4 seconds elapsed
 
 
@@ -147,7 +147,7 @@ Writing c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.bsp
 [Reading texlights from 'lights.rad']
 [45 texlights parsed from 'lights.rad']
 
-Loading c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.bsp
+Loading %TEMP%\hl2u_testmap_build\hl2u_testmap.bsp
 1234 faces
 872634 square feet [125659360.00 square inches]
 4 Displacements
@@ -225,5 +225,5 @@ physics terrain       [variable]        1558/1048576  ( 0.1%)
 Level flags = 3
 
 Total triangle count: 3146
-Writing c:\users\jscha\appdata\local\temp\hl2u_testmap_build\hl2u_testmap.bsp
+Writing %TEMP%\hl2u_testmap_build\hl2u_testmap.bsp
 4 seconds elapsed

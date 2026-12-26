@@ -243,8 +243,11 @@ once HL2U is running. Console side: `engine_port/platform/wiiu/debugkit_wiiu.cpp
 (remote console, watchdog, crash handler), `screenshot_wiiu.cpp` and
 `engine_port/src/engine/remote_debug.cpp` (the console commands). PC side:
 `tools/hw_*.py`, `tools/hw_run.sh`. The console's address comes from
-`HL2U_WIIU` (default 192.168.1.26). udplogserver must be running for
-`hw_run.sh` to show the log.
+`HL2U_WIIU` (default 192.168.1.26), the
+FTP login from `HL2U_FTP_USER` (`user:password`, default `anonymous:`) and the
+UDP log file from `HL2U_UDPLOG` (default `build/hw_kit/wiiu_udp.log`).
+udplogserver must be running, writing to that file, for `hw_run.sh` to show the
+log.
 
 | Tool | What it does |
 |------|--------------|

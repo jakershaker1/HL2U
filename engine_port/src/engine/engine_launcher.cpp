@@ -2,8 +2,8 @@
 // engine_launcher.cpp - Valve's engine start-up, reached the way the launcher
 // reaches it (docs/ENGINE_BRINGUP.md section 9.14).
 //
-// Selected by the word "engine" in hl2u_map.txt; without it main() runs the
-// port's own path and nothing in this file executes.
+// The default path. With the word "legacy" in hl2u_map.txt main() runs the
+// port's own renderer instead and nothing in this file executes.
 //
 // The launcher's sequence (LauncherMain -> CSteamApplication ->
 // CSourceAppSystemGroup), and where each step happens here:

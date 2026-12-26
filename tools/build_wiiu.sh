@@ -6,7 +6,7 @@
 #   ./tools/build_wiiu.sh                  # Cemu build (build/)
 #   ./tools/build_wiiu.sh --hw             # Real Wii U hardware release (build_hw/)
 #   ./tools/build_wiiu.sh --both           # Both Cemu and hardware builds
-#   ./tools/build_wiiu.sh --hw --package   # Build hardware release + package dist/HL2U-beta-wiiu.zip
+#   ./tools/build_wiiu.sh --hw --package   # Build hardware release + package dist/HL2U-<version>-wiiu.zip
 #   ./tools/build_wiiu.sh --both --package # Build both + package release zip
 set -euo pipefail
 

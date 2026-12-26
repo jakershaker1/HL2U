@@ -34,8 +34,8 @@
 // input system has no header, and one function does not justify inventing one.
 extern void HL2U_ReportInputPolls();
 
-// From src/engine/engine_launcher.cpp: Valve's engine start-up, selected by the
-// word "engine" in hl2u_map.txt. One function; same reasoning as above.
+// From src/engine/engine_launcher.cpp: Valve's engine start-up, the
+// default unless hl2u_map.txt says "legacy". One function; same reasoning as above.
 extern int HL2U_RunEngine(bool bParkAfterHostInit, const char* pszMap);
 
 // The scripted pad for that path: "padscript <file>" in hl2u_map.txt

@@ -1017,7 +1017,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         # weighted forms; three pixel halves pair with each.
         hl2u_add_latte_shader(shadow g_ShadowShader)
         hl2u_add_latte_shader(eyeglint g_EyeGlintShader)
-        # Eyes and Teeth (R20-E): vertex halves generated from the vertexlit
+        # Eyes and Teeth: vertex halves generated from the vertexlit
         # ones by tools/gen_eyes_programs.py; teeth share vertexlit's pixel half.
         hl2u_add_latte_shader(eyes g_EyesShader)
         hl2u_add_latte_shader(eyesskinned g_EyesSkinnedShader eyes)
@@ -1025,7 +1025,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_latte_shader(teeth g_TeethShader vertexlit)
         hl2u_add_latte_shader(teethskinned g_TeethSkinnedShader vertexlit)
         hl2u_add_latte_shader(teethweighted g_TeethWeightedShader vertexlit)
-        # EyeRefract (R20-E): the eyes vertex halves, its own pixel half.
+        # EyeRefract: the eyes vertex halves, its own pixel half.
         hl2u_add_latte_shader(eyerefract g_EyeRefractShader eyerefract eyes)
         hl2u_add_latte_shader(eyerefractskinned g_EyeRefractSkinnedShader eyerefract eyesskinned)
         hl2u_add_latte_shader(eyerefractweighted g_EyeRefractWeightedShader eyerefract eyesweighted)
@@ -1718,11 +1718,11 @@ if(HL2U_USE_VENDORED_NILUSR)
             #    references would resolve to zero, and tier0's thread-local
             #    g_nThreadID would kill the process before main() with
             #    "Out of thread local storage!" - the exact failure the
-            #    README's TLS note describes, reintroduced silently.
+            #    docs/PORTING_NOTES.md's TLS note describes, reintroduced silently.
             #  - Being first keeps these objects where they used to be. They
             #    were hl2u's own sources, i.e. at the very front of the link
             #    line, which on this toolchain means their constructors run
-            #    LAST (devkitPPC walks .ctors backward - see the README's
+            #    LAST (devkitPPC walks .ctors backward - see docs/PORTING_NOTES.md's
             #    init_priority note). First in this group is the nearest
             #    position to that, and tier0 stays last on the whole line,
             #    which is the invariant that note actually depends on.
@@ -1774,7 +1774,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         # which both need, and NOT appended after nilusr_tier0 by a later
         # target_link_libraries call: every object ld pulls from them would
         # then sit after tier0's in .ctors and construct before the allocator
-        # does (README, init_priority note). Not whole-archived: neither
+        # does (docs/PORTING_NOTES.md, init_priority note). Not whole-archived: neither
         # registers an interface, so only what vphysics references is wanted.
         #
         # By archive path, not target name, because nilusr_ivp's include
@@ -1808,7 +1808,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         # and why. Whole-archived, after HL2U_WHOLE_ARCHIVE_LIBS so that
         # hl2u_platform stays first in the group; on this toolchain that means
         # the engine's static constructors run after tier0's, tier1's and the
-        # rest of the line's and before the group's own (README, init_priority
+        # rest of the line's and before the group's own (docs/PORTING_NOTES.md, init_priority
         # note) - engine.dll is likewise loaded before materialsystem.dll and
         # the others on PC. By archive path, like HL2U_ENGINE_MODULE_LIBS, so
         # none of nilusr_engine's PUBLIC include directories (engine/,
@@ -1987,7 +1987,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         # ---- nilusr_mathlib_polyhedron ------------------------------------------
         #
         # Bring-up step 1, docs/ENGINE_BRINGUP.md section 5 point 7, first
-        # half. nilusr_mathlib's own comment (and the README) says
+        # half. nilusr_mathlib's own comment (and docs/PORTING_NOTES.md) says
         # polyhedron.cpp was excluded because it "pulls in
         # tier1/utlvector.h -> vstdlib/random.h -> tier1/interface.h, which
         # needs real dlopen()-based module loading (CreateInterface)... real
@@ -2229,7 +2229,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         #
         # As plain objects they are "hl2u's own sources" to the linker: at the
         # front of the line, so their constructors run last, after tier0's
-        # allocator (README, init_priority note), and no --whole-archive is
+        # allocator (docs/PORTING_NOTES.md, init_priority note), and no --whole-archive is
         # needed - an object file is always linked whole. The two archives
         # they need that hl2u did not already link, nilusr_ivp and
         # nilusr_mathlib_polyhedron (both for vphysics), are placed in the
@@ -2501,7 +2501,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             "${HL2U_VENDORED_NILUSR_DIR}/common"
             "${HL2U_VENDORED_NILUSR_DIR}/engine/audio"
             "${CMAKE_CURRENT_SOURCE_DIR}/platform/wiiu/compat")
-        # HL2U (R20-E): vaudio_minimp3's decoder (voice_codecs/minimp3/mp3codecs.cpp,
+        # HL2U: vaudio_minimp3's decoder (voice_codecs/minimp3/mp3codecs.cpp,
         # EXPOSE_INTERFACE IVAudio) over lieff/minimp3, CC0, vendored from the
         # nilusr submodule's thirdparty/ - minimp3.h and minimp3_ex.h. Whole-archived
         # with the rest of nilusr_engine, so its InterfaceReg survives the link.

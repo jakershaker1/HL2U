@@ -746,7 +746,7 @@ bool CHL2UAppSystemGroup::Create()
 #endif
         // Before vgui2, so it replaces vgui2's own surface - Valve's comment,
         // and load-bearing here too: vgui2 keeps a private g_pSurface that
-        // only CVGui::Connect populates (README).
+        // only CVGui::Connect populates (docs/PORTING_NOTES.md).
         VGUI_SURFACE_INTERFACE_VERSION,        // nilusr_vguimatsurface
         VGUI_IVGUI_INTERFACE_VERSION,          // nilusr_vgui2
     };
@@ -769,7 +769,7 @@ bool CHL2UAppSystemGroup::Create()
 
 //-----------------------------------------------------------------------------
 // Construct-on-first-use, not file-scope objects: CAppSystemGroup's
-// constructor allocates (m_SystemDict is a CUtlDict), and the README's
+// constructor allocates (m_SystemDict is a CUtlDict), and docs/PORTING_NOTES.md's
 // init_priority note makes construction order link order, with Source's
 // allocator not first. Same treatment KeyValuesSystem() and FontManager()
 // needed.

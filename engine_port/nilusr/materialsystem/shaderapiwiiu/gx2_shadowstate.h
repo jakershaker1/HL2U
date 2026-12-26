@@ -91,7 +91,7 @@ namespace gx2
         // Queried through IShaderAPI::IsDepthWriteEnabled( snapshot ).
         uint32_t m_bDepthWrite;
 
-        // HL2U (R16-R): the depth half of m_DepthStencil in logical form.
+        // HL2U: the depth half of m_DepthStencil in logical form.
         // Stencil is dynamic state in Source (IShaderAPI::SetStencil*; the
         // IShaderShadow stencil methods are no-ops in shaderapidx9 too), so
         // when it is on the shader API rebuilds the register from these plus
@@ -99,7 +99,7 @@ namespace gx2
         uint32_t m_bDepthTest;
         uint32_t m_nDepthFunc;          // GX2CompareFunction
 
-        // HL2U (R18-V): queried through IShaderAPI::IsTranslucent and
+        // HL2U: queried through IShaderAPI::IsTranslucent and
         // IsAlphaTested( snapshot ), which is where CMaterial learns that a
         // material blends - see the note in shaderapiwiiu.cpp.
         uint32_t m_bBlend;

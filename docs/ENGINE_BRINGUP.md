@@ -81,7 +81,7 @@ What happened after this file's section 9 and where it is recorded:
 bench tours (tools/bench), the feature test map (tools/testmap), the console
 kit (HARDWARE_TEST.md), Cemu instances (docs/TESTING.md §4.3).
 
-**Open items** are in README.md ("Status") and the docs it names. The plan
+**Open items** are in RELEASE_NOTES.md ("Known Beta Limitations"). The plan
 table in §9.4 below is annotated with where each task ended up.
 
 ---
@@ -441,7 +441,7 @@ Six interfaces are registered twice once the full engine is on the line:
 | `IEngineVGui` / `VENGINE_VGUI_VERSION` | `src/engine/engine_vgui.cpp` | `engine/vgui_baseui_interface.cpp` | no |
 
 The four marked "yes" are live collisions the moment `nilusr_engine` joins
-`hl2u`'s link line, with no diagnostic of any kind. The README's audit —
+`hl2u`'s link line, with no diagnostic of any kind. PORTING_NOTES.md's audit —
 `powerpc-eabi-nm -C hl2u.elf | grep '_reg$' | sort` — does not catch these,
 because the registration symbols are per-translation-unit statics with distinct
 mangled names; only the strings collide. An audit that reads the string
@@ -671,7 +671,7 @@ targets, the client module's required export list becomes **empty**, and the
   binary (the client archive is 330 MB of debug objects, the server 365 MB);
   §6's memory question is untouched and gets harder, not easier.
 - Two `ConVar` objects named `sv_cheats` still construct and still both register.
-  That is what PC does, and `CCvar::Connect` (README) already makes the
+  That is what PC does, and `CCvar::Connect` (PORTING_NOTES.md) already makes the
   duplicate-name path work — but it means 498 distinct ConVar names and 29
   ConCommand names from `game/shared` register twice, and any behaviour that
   depends on *which* object the console writes to is now decided by
@@ -773,7 +773,7 @@ Two things follow from this being in the tree.
   it.
 - **The port already has its first half.** `Sys_LoadModule` returning
   `SYS_STATIC_SELF_MODULE` and `Sys_GetFactory` mapping it to this image's
-  own factory (README, "Porting notes") is the same idea with one entry
+  own factory (PORTING_NOTES.md) is the same idea with one entry
   instead of a list, and it works because — as section 3.4 measured — there
   is exactly one `CreateInterface` and one `InterfaceReg` list in this image
   anyway.
@@ -909,7 +909,7 @@ other modules *do* reach into them by symbol. Each is one name:
 | symbol | pair | resolution |
 |---|---|---|
 | `COM_GetModDirectory()` | `engine/common.cpp` vs `materialsystem/shadersystem.cpp` | **exclude one definition.** `shadersystem.cpp` carries its own copy of a function `engine/common.cpp` also defines and upstream's materialsystem.dll needs because it has no engine to ask. Here it does. Narrow `objcopy --localize-symbol=` on `nilusr_materialsystem`, or a `__WIIU__` guard on `shadersystem.cpp`'s copy — the first keeps the vendored file untouched and is the same tool at single-symbol granularity |
-| `mat_debugalttab` | `engine/matsys_interface.cpp` vs `materialsystem/cmaterialsystem.cpp` | same, same archive, and the README already documents `cmaterialsystem.cpp` as the file where this port has had to `__DEVKITPPC__`-guard re-exported names before |
+| `mat_debugalttab` | `engine/matsys_interface.cpp` vs `materialsystem/cmaterialsystem.cpp` | same, same archive, and PORTING_NOTES.md already documents `cmaterialsystem.cpp` as the file where this port has had to `__DEVKITPPC__`-guard re-exported names before |
 | `cl_language` | `engine/cl_main.cpp` vs `vgui_surfacelib/linuxfont.cpp` | same — the font backend reads the language ConVar and declares its own when there is no engine |
 | `g_pSourceVR` | `engine/sys_dll2.cpp` vs `gameui/GameUI_Interface.cpp` | same, and this is now **the entire** engine-vs-gameui collision: `nm` over both archives, strong symbols only, finds no other. `CBasePanel` went with `bd1f327` |
 
@@ -937,7 +937,7 @@ Linking is the smallest part of this list.
 
 - **A `CAppSystemGroup`, or a decision not to have one.** 11 undefined symbols
   today. `main.cpp` stands every system up by hand — cvar, filesystem,
-  materialsystem, tier3, vgui, gameui, audio — in an order the README
+  materialsystem, tier3, vgui, gameui, audio — in an order PORTING_NOTES.md
   documents in detail because getting it wrong crashes before `main()`.
   `Host_Init` expects the app framework to have done that. Two hand-rolled
   startup sequences in one image is the kind of thing that works until it
@@ -1211,7 +1211,7 @@ them individually rather than rejecting `CEngineAPI` forever.
   rather than running before the group is built. That is a real edit to
   `main.cpp`, not an addition beside it.
 - `CAppSystemGroup`'s constructor allocates (`m_SystemDict` is a `CUtlDict`),
-  so it cannot be a file-scope object: the README's `init_priority` inversion
+  so it cannot be a file-scope object: PORTING_NOTES.md's `init_priority` inversion
   makes construction order link order, and Source's allocator is 4th, not
   first. Construct-on-first-use, like `KeyValuesSystem()` and `FontManager()`.
 - `s_pCurrentAppSystem` (`AppSystemGroup.cpp:344`) is a single global that
@@ -1240,14 +1240,14 @@ which §1 calls "compile-only": built, and **not on `hl2u`'s link line**
 | `gameinfo.txt` parsed | **no — and never attempted** | `BringUpFileSystem` calls `AddSearchPath` directly; `FileSystem_LoadSearchPaths` has zero call sites in `engine_port/src/`. The file itself is on the card (it is part of Steam's `hl2/`) | `COM_InitFilesystem` (`common.cpp:871`) calls it during `CEngineAPI::SetStartupInfo`. Untested code reading an untested file; `com_gamedir` and the mod search path both come out of it |
 | client/server `CreateInterface` handshake | **mechanically yes, never exercised** | `ClientDLL_Load` (`cdll_engine_int.cpp:1727`) calls `g_pFileSystem->LoadModule("client","GAMEBIN",false)`; `CBaseFileSystem::LoadModule` (`basefilesystem.cpp:5099`) falls through to `Sys_LoadModule(pFileName)` when no search path matches, and that returns `SYS_STATIC_SELF_MODULE` (`tier1/interface.cpp:319-326`), which `Sys_GetFactory` maps to `Sys_GetFactoryThis()`. So it works with **no** `GAMEBIN` path registered | `Sys_Error("Could not get client.dll interface from library client")` if `CLIENT_DLL_INTERFACE_VERSION` is not registered — i.e. if `nilusr_game_client_module.o` is not whole-linked |
 | the module signature check | **yes, by being a no-op** | `Host_AllowLoadModule` (`host.cpp:4004`) opens `#if defined(SWDS) \|\| defined(OSX) \|\| defined(LINUX) return true;`, and `LINUX=1` is in this build's `CXX_DEFINES` (`flags.make`) | — |
-| `Sys_InitMemory()` | **NO — hard stop** (a `__WIIU__` branch exists since 2026-09-28 and has never run — §9.4 task 3) | `sys_dll.cpp:681`, the `LINUX` branch: `open("/proc/meminfo")`, and `if (fd < 0) Sys_Error("Can't open /proc/meminfo")`. CafeOS has no `/proc`. This runs in `Sys_InitGame` immediately before `Host_Init` | `Sys_Error` — process dies before `Host_Init` is entered. Same class of bug as the README's `/proc/cpuinfo` CPU-count note, same fix shape |
+| `Sys_InitMemory()` | **NO — hard stop** (a `__WIIU__` branch exists since 2026-09-28 and has never run — §9.4 task 3) | `sys_dll.cpp:681`, the `LINUX` branch: `open("/proc/meminfo")`, and `if (fd < 0) Sys_Error("Can't open /proc/meminfo")`. CafeOS has no `/proc`. This runs in `Sys_InitGame` immediately before `Host_Init` | `Sys_Error` — process dies before `Host_Init` is entered. Same class of bug as PORTING_NOTES.md's `/proc/cpuinfo` CPU-count note, same fix shape |
 | `Memory_Init()` (the hunk) | unmeasured, and there is no fallback | `zone.cpp:133` asks `g_HunkMemoryStack.Init` for 48 MB. Its retry loop halves and then errors if the result is below `MINIMUM_WIN_MEMORY`, which `zone.cpp:26` defines as `0x03000000` — 48 MB. So the first halving is already below the floor: it is 48 MB or `Error()`, on the first try. And on this platform that is a real allocation, not a reservation: `CMemoryStack::Init`'s non-`_WIN32` branch (`tier1/memstack.cpp:117`) is `MemAlloc_AllocAligned( m_maxSize, … )`, where Windows reserves address space and commits 2.5 MB | `Error("Failed to allocate minimum memory requirement for game (48 MB)")`. WORLD.md §7 measures 758 MB free with a level loaded, so 48 MB is plausible — but contiguous, from Valve's allocator, and nobody has asked for it |
 | `g_pCVar->Init()` | **yes** | `BringUpCvarSystem` already calls `Connect` then `Init` (`main.cpp:912`) | `Host_Init` calls it a second time; `CCvar::Init` is idempotent, but this is one of the double-Connect hazards §9.2 lists |
 | `NET_Init( false )` | **unmeasured — was "hard stop", and the reason given for that was wrong** | `net_ws.cpp:3305` calls `OpenSocketInternal( NS_CLIENT, …, bTryAny=true )` with default `flags = USE_IPNAME\|FAIL`; on failure that is `Sys_Exit("Couldn't allocate any client IP port")` (`net_ws.cpp:2633`). `-noip` does not help: its only effect is inside `#if defined(_WIN32)`, and the socket open below it is unconditional. This row used to say nothing calls wut's `socket_lib_init()` (`nsysnet/_socket.h:45`), on the strength of grep finding no call site in the port. **Corrected 2026-09-28:** wut calls it before `main()`. `__init_wut` tail-calls `__init_wut_socket` whenever that weak symbol is linked, and `__init_wut_socket`'s first call is `socket_lib_init`. It is linked here (it arrives with `WHBLogUdp`). Checked in `build/engine_port/hl2u.elf`: `nm` shows `__init_wut_socket` (`W`) and `socket_lib_init` (`T`), and `objdump` shows both calls. A temporary `socket()` probe at platform init (R8-A, 2026-09-28, not committed) returned fd 4 under Cemu. So the socket library is up. Whether `OpenSocketInternal`'s bind/`USE_IPNAME` path then succeeds has never been run | if the open fails: `Sys_Exit`. That is a clean quit with a message, so at least it is legible |
 | string tables | unmeasured | `networkstringtable.cpp` is in `nilusr_engine_bootstrap`: compiled, never run. `sv.Init()` creates them | unknown |
 | `g_GameEventManager.Init()` | unmeasured | `GameEventManager.cpp:126` loads `resource/serverevents.res`; no one has checked that it is in the mounted VPKs | returns true regardless (`LoadEventsFromFile`'s result is discarded) — a silent empty event table, which surfaces much later |
 | the datacache | **no — not linked** (linked, not initialised, since §9.6) | `nilusr_datacache` is in `HL2U_LINKPROBE_NEW_LIBS`, not in `HL2U_WHOLE_ARCHIVE_LIBS`. §3.5 already names the consequence: `src/world/studio_glue.cpp` exists because "no datacache, so `g_pMDLCache` is NULL" | `CEngineAPI::Connect` tests `!g_pDataCache \|\| !g_pMDLCache` and returns false |
-| `InitMaterialSystem()` | **half** (2026-09-30: its `UpdateConfig( false )` runs and returns "no change" — §9.9; `InitWellKnownRenderTargets` is still open) | it calls `UpdateMaterialSystemConfig()` → `materials->UpdateConfig(false)`, the call `main.cpp:1179` documents as having crashed six ways, and `InitWellKnownRenderTargets()`, which creates `_rt_PowerOfTwoFB` and the full-frame/teeny FB textures — render targets are README/WORLD.md §10's *open* item | the six crashes, or a null render target |
+| `InitMaterialSystem()` | **half** (2026-09-30: its `UpdateConfig( false )` runs and returns "no change" — §9.9; `InitWellKnownRenderTargets` is still open) | it calls `UpdateMaterialSystemConfig()` → `materials->UpdateConfig(false)`, the call `main.cpp:1179` documents as having crashed six ways, and `InitWellKnownRenderTargets()`, which creates `_rt_PowerOfTwoFB` and the full-frame/teeny FB textures — render targets are PORTING_NOTES.md/WORLD.md §10's *open* item | the six crashes, or a null render target |
 | `SV_InitGameDLL`, `CL_Init`, `EngineVGui()->Init`, `ClientDLL_Init`, `R_Init`, `SCR_Init`, `Decal_Init`, `S_Init` | unmeasured, all of them | every one is in an archive that compiles and has never executed an instruction | unknown, and that is the honest state |
 
 Three of these are **stops before the first `Host_Init` line runs or during
@@ -1266,14 +1266,14 @@ next one to have started.
 | 1 | **Put the five missing systems on `hl2u`'s link line**: `nilusr_datacache`, `nilusr_studiorender`, `nilusr_vphysics` (module objects, §2.6) and whatever their `--whole-archive` needs are. Delete `src/world/studio_glue.cpp` at the same time — §3.5 already decided it, and its stated reason ("no datacache") expires here | `hl2u.rpx` builds; `tools/interface_audit.py hl2u.elf` reports no *new* collision; under Cemu the existing world/menu path renders exactly as it does today (same first-frame log lines). Size delta recorded. **Done 2026-09-28 (link and Cemu A/B); `studio_glue.cpp` not deleted — §9.6, task 2b** |
 | 2 | **Stand up `CHL2UAppSystemGroup`** (§9.5's skeleton, filled in). `Create()` adds the ten systems; `PreInit()` holds the search paths; `main.cpp` calls `Startup()` instead of its `BringUp*` `Connect`/`Init` calls and `Shutdown()` at the end. Nothing else moves | `g_pMatSystemSurface` is non-NULL — log it. Every one of the ten `AddSystem` calls succeeds (the group names the failure otherwise). The port's frame output is unchanged: same menu, same map, same FPS line. **Done (2026-09-28, 45f83b9), as two groups rather than one — §9.7.** A base group (cvar, filesystem; `PreInit` mounts the search paths, now the only copy) is started where `BringUpFileSystem` ran. `CHL2UAppSystemGroup` is its child (input, materials, vguimatsurface, vgui2, plus datacache ×3, studiorender and vphysics in a `-DHL2U_FULL_ENGINE=ON` image) and is started where `BringUpMaterialSystem` ran. Every `AddSystem` succeeds in both images. `g_pMatSystemSurface` is non-NULL and logged. Under Cemu the `HL2U:` lines differ only in five new startup lines, the moved `cvar system connected` line, seven moved vguimatsurface lines, and timing-dependent `anim:` counters; both maps' pictures match outside the animated citizens and the FPS digits. `Shutdown()` runs child then parent, and was run once per image (§9.7) |
 | 2b | **Route models through `g_pMDLCache`, and delete `src/world/studio_glue.cpp`** (inserted 2026-09-28; §9.6 has the reasons). Depends on 2, which is what Connects/Inits the datacache. Three parts, in one change. (a) `mdl_load.cpp`/`mdl_anim.cpp` load through `g_pMDLCache->FindMDL`/`GetStudioHdr`/`GetVertexData`/`GetHardwareData` instead of `world::FindOrLoadGroupFile`/`ReadAndSwapVVD`/`ReadAndSwapVTX`. (b) An `// HL2U:` edit to `datacache/mdlcache.cpp`. It swaps `.mdl`/`.vvd`/`.vtx` on read, before `ReadFileNative`'s studiohdr2 padding. It also moves the port's per-block `.ani` swap (`SwapAnimationData`) into the anim-block path, because Valve's `ByteswapANI` hangs here (WORLD.md §9.10.11). (c) Delete `studio_glue.cpp` and export the five `studiohdr_t`/`virtualgroup_t` methods from `nilusr_datacache_exports.txt`. That export is a bridge: it has to be undone when `nilusr_engine` brings `ModelInfo.cpp`'s copies. They must be one change: while both definitions are live, the studio code and datacache disagree about what `virtualgroup_t::cache` holds (§9.6 item 6) | `hl2u` links with no `studio_glue.o`. `d1_trainstation_01` shows the same models, poses and `mdl:`/`anim:` census lines as before. That includes a model with `$includemodel`s (a citizen), which is where the two `cache` meanings would part. Must land before the first task that links `nilusr_engine` (9 at the latest), which cannot link while `studio_glue.cpp` exists. **Done 2026-09-28 (b3cc479); Cemu acceptance met — §9.8.** Census identical on both maps and both images. Two pre-existing bugs it exposed were fixed on the way: e8c260c and cd1ef3a. `studio_glue.cpp` is deleted; the default build now links the three modules too (option (a)); the five methods are exported through a hl2u-only variant of the datacache module, because the probe links `ModelInfo.cpp`'s |
-| 3 | **`Sys_InitMemory` and CPU count**: give `sys_dll.cpp`'s `LINUX` branch a `__WIIU__` branch that reports the application partition instead of reading `/proc/meminfo`, the same way the README's CPU-count note replaced `/proc/cpuinfo` with `OSGetCoreCount()` | a one-file test harness (or `hl2u` itself, behind an option) prints `host_parms.memsize` and does not `Sys_Error`. The number is checked against `wiiu::reportMemory`'s, not asserted. **Branch written, never executed (2026-09-28, 0a3b0a4).** `sys_dll.cpp` has a `__WIIU__` branch ahead of the `LINUX` one. It takes the application's MEM2 arena from `OSGetMemBound( OS_MEM2 )`, which R8-A measured at 1020 MiB under Cemu 2.6. That value then goes through the same quarter-and-clamp arithmetic as Linux's `MemTotal`, so ~255 MiB of `memsize` is expected, not observed. `sys_dll.cpp` is in the compile-only `nilusr_engine_bootstrap`, so no image runs it yet. The CPU-count half was already done (README) **Ran 2026-10-02 (§9.14):** `host_parms.memsize` = 256,791 KiB under Cemu, no `Sys_Error`; `Memory_Init`'s 48 MiB hunk allocated first try. |
+| 3 | **`Sys_InitMemory` and CPU count**: give `sys_dll.cpp`'s `LINUX` branch a `__WIIU__` branch that reports the application partition instead of reading `/proc/meminfo`, the same way PORTING_NOTES.md's CPU-count note replaced `/proc/cpuinfo` with `OSGetCoreCount()` | a one-file test harness (or `hl2u` itself, behind an option) prints `host_parms.memsize` and does not `Sys_Error`. The number is checked against `wiiu::reportMemory`'s, not asserted. **Branch written, never executed (2026-09-28, 0a3b0a4).** `sys_dll.cpp` has a `__WIIU__` branch ahead of the `LINUX` one. It takes the application's MEM2 arena from `OSGetMemBound( OS_MEM2 )`, which R8-A measured at 1020 MiB under Cemu 2.6. That value then goes through the same quarter-and-clamp arithmetic as Linux's `MemTotal`, so ~255 MiB of `memsize` is expected, not observed. `sys_dll.cpp` is in the compile-only `nilusr_engine_bootstrap`, so no image runs it yet. The CPU-count half was already done (PORTING_NOTES.md) **Ran 2026-10-02 (§9.14):** `host_parms.memsize` = 256,791 KiB under Cemu, no `Sys_Error`; `Memory_Init`'s 48 MiB hunk allocated first try. |
 | 4 | **`NET_Init`**: find out whether `OpenSocketInternal( NS_CLIENT, … )` succeeds under Cemu. The fix this row used to prescribe, calling `socket_lib_init()`, is already done: wut's `__init_wut` → `__init_wut_socket` calls it before `main()` (§9.3, corrected 2026-09-28), and a plain `socket()` has returned a descriptor under Cemu. That leaves the bind and the `USE_IPNAME` path, which nobody has run. If they fail, the fallback is still a `__WIIU__` branch on that one call that drops `OSOCKET_FLAG_FAIL` | `NET_Init(false)` returns without `Sys_Exit`, under Cemu, with the result of the socket open logged either way. `NET_ConfigLoopbackBuffers(true)` having run is the part a listen server actually needs **Ran 2026-10-02 (§9.14):** returns under Cemu with no `Sys_Exit` and no message; the bound address/port was not logged. |
 | 5 | **`gameinfo.txt` for real**: replace `BringUpFileSystem`'s hardcoded path list with `FileSystem_LoadSearchPaths`, or prove the two produce the same search path set and keep the hardcoded one | `g_pFullFileSystem->PrintSearchPaths()` before and after are the same set, or the difference is enumerated and justified. This is the last point at which the two sequences can disagree about where content is. **Measured 2026-10-01, list kept — §9.10.** Valve's loader mounts no VPK here: the devoptab-prefixed `getcwd()` makes its base directory relative, and the card is not in the Steam layout its `gameinfo.txt` describes. Eight differences enumerated; the three changes that would close them are listed there **Update: done 2026-10-02, other way round — §9.12.** `PreInit` runs `FileSystem_LoadSearchPaths` over the port's own `gameinfo.txt`; the hardcoded list is gone from the engine path |
 | 6 | **`videomode` and `game`**: add `CVideoMode_MaterialSystem` and `sys_stubwind.cpp`'s `CGame` to the image, call `game->Init(NULL)` and `videomode->Init()` from the group's `PreInit`, and let `videomode->CreateGameWindow()` do the `SetMode` that `BringUpMaterialSystem` does today | the GX2 device comes up at the same resolution by the same route (`wiiu::getTVSize` is what both call) and the frame still draws. `videomode->GetModeWidth()` agrees with `ISurface::GetScreenSize` — the "two answers to how big is the screen" check `main.cpp:1179` already documents. **Stopped at the link measurement 2026-10-01 — §9.11.** `sys_getmodes.cpp` pulls 188 of `nilusr_engine`'s 217 objects, leaves 80 symbols undefined and collides 32 times (21 with the world module): it is task 9's link **Update: done inside task 9 (§9.13, §9.14).** `hl2u` links `nilusr_engine`; `CEngineAPI::RunListenServer` calls `videomode->CreateGameWindow` as Valve's launcher does, over `sys_stubwind.cpp`'s no-window `CGame` |
 | 7 | **`materials->ModInit()` + `InitMaterialSystemConfig()`**, with content mounted this time. This is the six-crash call chain, re-attempted on the premise §9.1 states and does not assume | it returns, and the standard textures exist without `EndLightmapAllocation()` being used as a lever. If it crashes, the *sixth* crash site is recorded — the previous attempt's value was thrown away when it was abandoned. **Done 2026-09-30 — §9.9.** The cause was not content: the GX2 backend answered `IsUsingGraphics()` true before `SetMode`, which sent the first config update down the live-device path. With that fixed, `ModInit`, the config and `UpdateConfig` run in Valve's order and return; `SetMode` creates the standard textures; `EndLightmapAllocation()` is no longer used as a lever; frames, census and memory unchanged |
 | 8 | **`Sys_InitGame` up to but not including `Host_Init`**: `InitMathlib`, `Sys_Init`, `Sys_InitMemory`, with `host_parms` filled in from the group | the function reaches the `TRACEINIT( Host_Init… )` line. Logged, then returned from early behind a temporary flag **Done 2026-10-02 (§9.14),** without the temporary flag: `Sys_Init` and `Sys_InitMemory` logged entered/returned, and `Host_Init` follows. |
 | 9 | **`Host_Init(false)`**, reached through `CModAppSystemGroup` so that `ClientDLL_Load`/`ServerDLL_Load` and the shared-app-system merge run for real | `host_initialized == true`. Every one of the 33 `TRACEINIT` steps logged as entered and returned; the first one that does not is the next task. **Link half done 2026-10-02 — §9.13:** `hl2u` links `nilusr_engine`, the bootstrap and both game modules in every configuration; 0/0/0 link log, audit 170/170 PASS, frame unchanged under Cemu. Nothing calls `Host_Init` yet **Run half done 2026-10-02 — §9.14:** `host_initialized == true` behind `engine` in `hl2u_map.txt`; all 27 non-dedicated `TRACEINIT`s (plus `S_Init`'s two nested) entered and returned. Six fixes on the way: scenefilecache, a `Wireframe_DX9` shader, `sv_uploadgamestats.cpp`, double-constructed weakened ConVars, `.pcf` and caption byte swaps. |
-| 10 | **`Host_Frame` draws one frame**, replacing `main.cpp`'s loop body | one frame through `eng->Frame()`, with `gl_rsurf.cpp` drawing the world rather than `src/world/bsp_render.cpp` — which is what WORLD.md §1 built `worldbrushdata_t` for and has never been exercised **Update: done in substance (§9.15-§9.26).** The loop is Valve's `CEngineAPI::MainLoop` -> `Host_Frame`, the world is drawn by the engine's `gl_rsurf` path, and the map plays: spawn, intro, walking, saves, a level change. The open rendering and input bugs are listed in README.md |
+| 10 | **`Host_Frame` draws one frame**, replacing `main.cpp`'s loop body | one frame through `eng->Frame()`, with `gl_rsurf.cpp` drawing the world rather than `src/world/bsp_render.cpp` — which is what WORLD.md §1 built `worldbrushdata_t` for and has never been exercised **Update: done in substance (§9.15-§9.26).** The loop is Valve's `CEngineAPI::MainLoop` -> `Host_Frame`, the world is drawn by the engine's `gl_rsurf` path, and the map plays: spawn, intro, walking, saves, a level change. The open rendering and input bugs are listed in PORTING_NOTES.md |
 
 **The riskiest step is 7**, and it is not close. Every other task either has a
 named mechanism that has been read (1, 2, 2b, 4, 6, 8, 9), is a two-line platform
@@ -1326,7 +1326,7 @@ Two placement details, both measured rather than chosen:
   variable that is empty when the option is off), because a
   `target_link_libraries` call appended after `nilusr_tier0` would put every
   member ld pulls from them after tier0's in `.ctors`, i.e. constructing
-  *before* the allocator (README, init_priority note). The link map confirms
+  *before* the allocator (PORTING_NOTES.md, init_priority note). The link map confirms
   the result: `.ctors` goes from 145 non-empty inputs to 154; the nine new ones
   are the three module objects (positions 14–16, so they construct last) and
   five IVP members plus `polyhedron.o` (136–141), all ahead of tier1's four
@@ -1617,7 +1617,7 @@ nine systems §9.7 lists for the full image. vphysics cannot be left out:
 
 What it costs, measured in a clean scratch tree built from `git archive
 HEAD`, configured like `build/` (identical `link.txt` and `flags.make`
-modulo paths), with R10-B's uncommitted instrumentation absent:
+modulo paths), without local instrumentation:
 
 | default image | before (HEAD) | after | delta |
 |---|---:|---:|---:|
@@ -2223,7 +2223,7 @@ map shows:
 |---|---|---|---|
 | `host_state`, `CCommonHostState::SetWorldModel` | `src/world/bsp_load.cpp` | `libnilusr_engine_bootstrap.a(host.o)` | definitions deleted; the loader writes the engine's `host_state.worldbrush` (exception rule: the port fills the engine's object) |
 | `materialSortInfoArray` | `bsp_load.cpp` | `libnilusr_engine.a(matsys_interface.o)` | deleted; `AllocateLightmaps` fills the engine's pointer (`gl_matsysiface.h` now included for the declaration) |
-| `r_surfacevisframe` | `src/world/bsp_render.cpp` (R11-L's `hl2u_rlight` stand-ins, WORLD.md §9.14.6) | `gl_rsurf.o` | deleted |
+| `r_surfacevisframe` | `src/world/bsp_render.cpp` (the `hl2u_rlight` stand-ins, WORLD.md §9.14.6) | `gl_rsurf.o` | deleted |
 | `d_lightstylevalue` | `bsp_render.cpp` | `matsys_interface.o` | deleted; `ResetModelLightCache` still writes 264 into it, now the engine's array |
 | `SurfHasBumpedLightmaps` | `bsp_render.cpp` (a verbatim copy) | `gl_matsysiface.o` | deleted |
 | `CDebugOverlay::AddLineOverlay` | `bsp_render.cpp` (empty) | `debugoverlay.o` | deleted; reached only with `r_visualizelighttraces` set |
@@ -2396,7 +2396,7 @@ The largest new contributors are the server module (465), the client module
 
 The last four inputs before libstdc++/crtend are still `libnilusr_tier0.a`'s
 `commandline`, `dbg`, `memstd` and `threadtools`, so tier0's allocator still
-constructs first (README, `init_priority` note). No object pulled from the
+constructs first (PORTING_NOTES.md, `init_priority` note). No object pulled from the
 transitive tail after `nilusr_tier0` contributes a constructor.
 
 Under Cemu, no constructor printed anything. The `[OSConsole]` line count up
@@ -2587,8 +2587,8 @@ Then: engine audio was Valve's null device (now the AX device,
 docs/AUDIO.md); unknown-shader materials drew as wireframe (still true for
 shaders the port lacks, RENDERER.md §10). The engine writes its configs and
 caches into the mod directory on the card by design (`cfg/`,
-`videoconfig_wiiu.cfg`, `*.cache`, saves); README "Release goals" lists that
-as a gap for an unmodified Steam folder.
+`videoconfig_wiiu.cfg`, `*.cache`, saves). With the Steam folder layout that
+directory is `sd:/wiiu/hl2u/user/`, so Steam's files are never written to.
 
 #### What happens after `Host_Init` (the next blocker)
 
