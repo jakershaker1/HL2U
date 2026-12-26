@@ -24,6 +24,14 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends build-essential cmake git python3 ca-certificates
 
+      # The checkout belongs to another user than the container's root, so git
+      # refuses to read it and builds would be labelled "unknown". Fails here
+      # if the commit still cannot be read.
+      - name: Let git read the checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git rev-parse --short=8 HEAD
+
       - name: Build host Latte shader assembler
         run: sh tools/latte-assembler/build.sh
 
