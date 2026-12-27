@@ -113,7 +113,7 @@
        w: MULADD R16.w, R3.x, (0x3EE66666, 0.45f), C51.w
     24 x: ADD R17.x, C16.x, -R10.w
     25 x: MUL R17.x, R17.x, C16.y
-    26 x: MAX R17.x, R17.x, 0.0f
+    26 x: MAX R17.x, R17.x, C16.z
     27 z: MIN R3.z, R17.x, 1.0f
     28 w: MOV R3.w, 1.0f
 02 EXP_DONE: POS0, R10.xyzw

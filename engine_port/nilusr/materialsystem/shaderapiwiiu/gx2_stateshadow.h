@@ -96,6 +96,9 @@ namespace gx2
     // sets the register outside a snapshot).
     void SetDepthStencilControlRegFiltered(const GX2DepthStencilControlReg* pReg);
 
+    // The same for GX2SetTargetChannelMasksReg (height fog's alpha writes).
+    void SetTargetChannelMasksRegFiltered(const GX2TargetChannelMaskReg* pReg);
+
     // Bit-exact compare of two register blocks (each a few uint32_t).
     template <typename T>
     inline bool StateRegEqual(const T& a, const T& b)

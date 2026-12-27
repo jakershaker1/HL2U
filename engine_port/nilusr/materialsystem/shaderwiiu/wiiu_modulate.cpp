@@ -125,14 +125,83 @@ DEFINE_FALLBACK_SHADER( Modulate, ModulateWiiU )
 DEFINE_FALLBACK_SHADER( DecalModulate, ModulateWiiU )
 
 //-----------------------------------------------------------------------------
-// Sky is the backdrop of every outdoor map - 2.5% of the game's materials, and
-// visible from most of them. Valve's own low-end path falls it back to
-// UnlitGeneric (see stdshaders/sky_dx6.cpp), which is exactly what this port
-// already provides, so the mapping is theirs rather than a guess. What the DX9
-// sky shader adds on top is sRGB and HDR handling, neither of which exists
-// here yet.
+// HL2U: Sky, after Valve's sky_dx9.cpp: base texel * $color, no fog, no depth
+// test, and $basetexturetransform. Episode Two's side faces are half-height
+// textures with "scale 1 2"; without the transform their clouds were stretched
+// to twice their height. The sRGB, HDR and four-tap filtering are not done.
+//
+// It borrows the UnlitTwoTexture programs, which have the transform, with white
+// as the second texture. gl_warp.cpp writes a position and one texture
+// coordinate only, hence static combo 1 (white vertex colour).
 //-----------------------------------------------------------------------------
-DEFINE_FALLBACK_SHADER( Sky, UnlitGeneric )
+#include "wiiu_shaderutil.h"
+
+BEGIN_SHADER( SkyWiiU, "Help for Sky" )
+
+    BEGIN_SHADER_PARAMS
+    END_SHADER_PARAMS
+
+    SHADER_INIT_PARAMS()
+    {
+        SET_FLAGS( MATERIAL_VAR_NOFOG );
+        SET_FLAGS( MATERIAL_VAR_IGNOREZ );
+    }
+
+    SHADER_INIT
+    {
+        if ( params[BASETEXTURE]->IsDefined() )
+        {
+            LoadTexture( BASETEXTURE );
+        }
+    }
+
+    SHADER_DRAW
+    {
+        SHADOW_STATE
+        {
+            pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
+            pShaderShadow->EnableTexture( SHADER_SAMPLER1, true );
+
+            int nTexCoordDims = 2;
+            pShaderShadow->VertexShaderVertexFormat( VERTEX_POSITION, 1, &nTexCoordDims, 0 );
+            pShaderShadow->SetVertexShader( "wiiu_unlittwotexture_vs", 1 );
+            pShaderShadow->SetPixelShader( "wiiu_unlittwotexture_ps", 1 );
+            DefaultFog();
+        }
+
+        DYNAMIC_STATE
+        {
+            if ( params[BASETEXTURE]->IsDefined() )
+            {
+                BindTexture( SHADER_SAMPLER0, BASETEXTURE, FRAME );
+            }
+            else
+            {
+                pShaderAPI->BindStandardTexture( SHADER_SAMPLER0, TEXTURE_WHITE );
+            }
+            pShaderAPI->BindStandardTexture( SHADER_SAMPLER1, TEXTURE_WHITE );
+
+            wiiu_shader::SetVertexShaderTextureTransform( pShaderAPI, params,
+                VERTEX_SHADER_SHADER_SPECIFIC_CONST_0, BASETEXTURETRANSFORM );
+            wiiu_shader::SetVertexShaderTextureTransform( pShaderAPI, params,
+                VERTEX_SHADER_SHADER_SPECIFIC_CONST_2, BASETEXTURETRANSFORM );
+
+            // Pixel C1: the backend rewrites C0 with the fog colour.
+            float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+            if ( params[COLOR]->IsDefined() )
+            {
+                params[COLOR]->GetVecValue( color, 3 );
+            }
+            pShaderAPI->SetPixelShaderConstant( 1, color, 1 );
+            pShaderAPI->SetVertexShaderIndex( 0 );
+        }
+
+        Draw();
+    }
+
+END_SHADER
+
+DEFINE_FALLBACK_SHADER( Sky, SkyWiiU )
 
 //-----------------------------------------------------------------------------
 // HL2U: UnlitTwoTexture - monitors, overlays, weapon screens.

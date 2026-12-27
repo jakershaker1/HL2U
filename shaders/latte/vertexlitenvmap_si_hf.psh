@@ -1,0 +1,180 @@
+; vertexlitenvmap_si_hf.psh - GENERATED from vertexlitenvmap_si.psh by tools/gen_heightfog_programs.py; do not edit.
+;
+; vertexlitenvmap_si.psh - GENERATED from vertexlitenvmap.psh by tools/gen_selfillum_programs.py; do not edit.
+;
+; vertexlitenvmap.psh - VertexLitGeneric with a cubemap reflection.
+;
+; $envmap is the most common option on model materials in the game: a census of
+; the content puts it on 44.4% of the 1,304 VertexLitGeneric materials, ahead
+; of $selfillum at 15.9% and $bumpmap at 13.0%. It is what makes metal look
+; like metal.
+;
+; This is the first thing in the port to sample a cubemap, which on this
+; generation of hardware is not a matter of handing the texture unit a
+; direction. The unit wants a face index and a 2D coordinate within that face,
+; and computing them is the shader's job:
+;
+;   CUBE is a reduction instruction, like DOT4 - it occupies all four slots of
+;   a group and reads the direction through a fixed pair of swizzles,
+;   src0 = dir.zzxy and src1 = dir.yxzz. It produces
+;
+;       .x = T coordinate      .z = 2 * major axis
+;       .y = S coordinate      .w = face index
+;
+;   The coordinates are scaled by the major axis and biased by 1.5, which is
+;   the range this hardware's cube addressing expects. The reciprocal is taken
+;   of the ABSOLUTE major axis - it is negative for three of the six faces, and
+;   without the abs those three sample mirrored.
+;
+;   RECIP_IEEE is a transcendental, so it goes in the t slot rather than one of
+;   x/y/z/w. It is also why the reciprocal sits in its own group: the result is
+;   read by the group after it.
+;
+; The S/T/face triple is assembled into R5.xyz so the fetch can use a straight
+; swizzle. Putting the reordering in the ALU rather than in the sample's source
+; select keeps the two halves independently readable - the alternative is a
+; sample whose swizzle silently transposes its inputs.
+;
+; Interpolators:
+;   R0.xy  base texture coordinate, R0.z fog factor
+;   R1     lighting colour from the vertex shader
+;   R2.xyz world-space reflection vector
+;
+; Constants:
+;   C0     fog colour
+;   C1.rgb envmap tint, C1.w $envmapcontrast
+;   C2     the mask selectors: factor = ( C2.x + C2.y * base.a ) *
+;          lerp( mask.rgb, mask.aaa, C2.z )
+;   C3.rgb $envmapsaturation
+;
+; The reflection is added, scaled by Valve's specularFactor
+; (vertexlit_and_unlit_generic_ps2x.fxc): $envmapmask's colour, the normal
+; map's alpha under $normalmapalphaenvmapmask, and ( 1 - base alpha ) under
+; $basealphaenvmapmask. Unit 2 is the mask texture - white when the material
+; has none - and C2 picks the rest (wiiu_vertexlit.cpp), so one program covers
+; every combination. The base alpha is read before the vertex alpha is
+; multiplied in.
+;
+; HL2U: then, as Valve's pixel shaders do (vertexlit_and_unlit_generic_bump_ps2x.fxc
+; and _ps2x.fxc), the tinted reflection goes through $envmapcontrast and
+; $envmapsaturation before it is added:
+;
+;   spec = cube * factor * tint
+;   spec = lerp( spec, spec * spec, contrast )
+;   spec = lerp( dot( spec, (0.299, 0.587, 0.114) ), spec, saturation )
+;
+; These were missing. The train car's seats (traincar_seats001: $envmaptint .8,
+; $envmapcontrast 1) took the reflection unsquared - roughly twice as bright as
+; on PC in the mid-tones - which is the glossy white streaking over the vinyl.
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 3
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[1].SEMANTIC = 1
+; $SPI_PS_INPUT_CNTL[1].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[2].SEMANTIC = 2
+; $SPI_PS_INPUT_CNTL[2].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "sBase"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+; $SAMPLER_VARS[1].name = "sEnvMap"
+; $SAMPLER_VARS[1].type = "SamplerCube"
+; $SAMPLER_VARS[1].location = 1
+; $SAMPLER_VARS[2].name = "sEnvMask"
+; $SAMPLER_VARS[2].type = "Sampler2D"
+; $SAMPLER_VARS[2].location = 2
+
+00 ALU:
+    0  x: CUBE R3.x, R2.z, R2.y
+       y: CUBE R3.y, R2.z, R2.x
+       z: CUBE R3.z, R2.x, R2.z
+       w: CUBE R3.w, R2.y, R2.z
+    1  t: RECIP_IEEE R4.x, |R3|.z
+    2  x: MULADD R5.x, R3.y, R4.x, (0x3FC00000, 1.5f)
+       y: MULADD R5.y, R3.x, R4.x, (0x3FC00000, 1.5f)
+       z: MOV R5.z, R3.w
+01 TEX:
+    3  SAMPLE R6.xyzw, R0.xy0x, t0, s0
+    4  SAMPLE R7.xyzw, R5.xyzx, t1, s1
+    5  SAMPLE R9.xyzw, R0.xy0x, t2, s2
+02 ALU:
+    6  x: ADD R10.x, R9.w, -R9.x
+       y: ADD R10.y, R9.w, -R9.y
+       z: ADD R10.z, R9.w, -R9.z
+       w: MULADD R10.w, R6.w, C2.y, C2.x VEC_120
+    7  x: MULADD R9.x, R10.x, C2.z, R9.x
+       y: MULADD R9.y, R10.y, C2.z, R9.y
+       z: MULADD R9.z, R10.z, C2.z, R9.z
+    8  x: MUL R9.x, R9.x, R10.w
+       y: MUL R9.y, R9.y, R10.w
+       z: MUL R9.z, R9.z, R10.w
+    9  x: MUL R7.x, R7.x, R9.x
+       y: MUL R7.y, R7.y, R9.y
+       z: MUL R7.z, R7.z, R9.z
+    10 x: ADD R14.x, C4.y, -R1.x
+       y: ADD R14.y, C4.z, -R1.y
+       z: ADD R14.z, C4.w, -R1.z
+    11 x: MULADD R1.x, R14.x, R6.w, R1.x
+       y: MULADD R1.y, R14.y, R6.w, R1.y
+       z: MULADD R1.z, R14.z, R6.w, R1.z
+    12 w: MOV R6.w, 1.0f
+    13 x: MUL R6.x, R6.x, R1.x
+       y: MUL R6.y, R6.y, R1.y
+       z: MUL R6.z, R6.z, R1.z
+       w: MUL R6.w, R6.w, R1.w
+    14 x: MUL R7.x, R7.x, C1.x
+       y: MUL R7.y, R7.y, C1.y
+       z: MUL R7.z, R7.z, C1.z
+    15 x: MUL R11.x, R7.x, R7.x
+       y: MUL R11.y, R7.y, R7.y
+       z: MUL R11.z, R7.z, R7.z
+    16 x: ADD R11.x, R11.x, -R7.x
+       y: ADD R11.y, R11.y, -R7.y
+       z: ADD R11.z, R11.z, -R7.z
+    17 x: MULADD R7.x, R11.x, C1.w, R7.x
+       y: MULADD R7.y, R11.y, C1.w, R7.y
+       z: MULADD R7.z, R11.z, C1.w, R7.z
+    18 x: MUL R12.x, R7.x, (0x3E991687, 0.299f)
+    19 x: MULADD R12.x, R7.y, (0x3F1645A2, 0.587f), R12.x
+    20 x: MULADD R12.x, R7.z, (0x3DE978D5, 0.114f), R12.x
+    21 x: ADD R13.x, R7.x, -R12.x
+       y: ADD R13.y, R7.y, -R12.x
+       z: ADD R13.z, R7.z, -R12.x
+    22 x: MULADD R7.x, R13.x, C3.x, R12.x
+       y: MULADD R7.y, R13.y, C3.y, R12.x
+       z: MULADD R7.z, R13.z, C3.z, R12.x
+    23 x: ADD R6.x, R6.x, R7.x
+       y: ADD R6.y, R6.y, R7.y
+       z: ADD R6.z, R6.z, R7.z
+    24 x: ADD R8.x, R0.z, C31.x
+    25 x: MAX R8.x, R8.x, (0x3C23D70A, 0.01f)
+    26 t: RECIP_IEEE R8.x, R8.x
+    27 x: MUL R8.x, R0.w, C31.y
+       w: MUL R8.w, R0.z, R8.x
+    28 w: MAX R8.w, R8.w, 0.0f
+    29 w: MIN R8.w, R8.w, 1.0f
+    30 w: MUL R8.w, R8.w, R8.x
+    31 w: MAX R8.w, R8.w, 0.0f
+    32 w: MIN R8.w, R8.w, 1.0f
+    33 x: MUL R6.x, R6.x, R6.x
+       y: MUL R6.y, R6.y, R6.y
+       z: MUL R6.z, R6.z, R6.z
+    34 x: MULADD R8.x, C0.x, C0.x, -R6.x
+       y: MULADD R8.y, C0.y, C0.y, -R6.y
+       z: MULADD R8.z, C0.z, C0.z, -R6.z
+    35 x: MULADD R6.x, R8.x, R8.w, R6.x
+       y: MULADD R6.y, R8.y, R8.w, R6.y
+       z: MULADD R6.z, R8.z, R8.w, R6.z
+    36 t: RECIPSQRT_CLAMPED R8.x, R6.x
+    37 x: MUL R6.x, R6.x, R8.x
+       t: RECIPSQRT_CLAMPED R8.y, R6.y
+    38 y: MUL R6.y, R6.y, R8.y
+       t: RECIPSQRT_CLAMPED R8.z, R6.z
+    39 z: MUL R6.z, R6.z, R8.z
+    40 x: ADD R8.x, R8.w, -R6.w
+    41 w: MULADD R6.w, R8.x, C0.w, R6.w
+03 EXP_DONE: PIX0, R6.xyzw
+END_OF_PROGRAM

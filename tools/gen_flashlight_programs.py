@@ -51,8 +51,7 @@ pow 2.2 as everywhere else here the pass is
   ( spot^2.2 * base^2.2 * k )^(1/2.2) = spot * base * k^(1/2.2)
 with k the scalar-times-colour lighting term: exact, three pows per pixel.
 The vertex colour multiplies the model pass as in vertexlit.vsh (white unless
-the model has one). Fog goes to black (Valve's FogToBlack) as a multiply by
-the vertex fog factor, the port's fog convention (1 unfogged).
+the model has one). Fog goes to black (Valve's FogToBlack), see latte_fog.py.
 
 Constants (Valve's registers throughout):
   vertex  C48 flashlight origin, C49..C52 world-to-texture, C53 attenuation
@@ -69,6 +68,9 @@ Run:  python tools/gen_flashlight_programs.py
 """
 import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import latte_fog  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gen_vertexlitbump_programs as vb  # noqa: E402  (shared emit helpers)
@@ -115,7 +117,7 @@ def fog(dst):
     # saturate( ( end - w ) / ( end - start ) ), as lightmapped.vsh / vertexlit.vsh
     return [['x: ADD R17.x, C16.x, -R10.w'],
             ['x: MUL R17.x, R17.x, C16.y'],
-            ['x: MAX R17.x, R17.x, 0.0f'],
+            ['x: MAX R17.x, R17.x, C16.z'],
             ['x: MIN %s, R17.x, 1.0f' % dst]]
 
 
@@ -234,9 +236,7 @@ def lm_pixel(name, wvt):
         # spot * base * k^(1/2.2); alpha is the base alpha (alpha test)
         vec3('MUL', 'R7', 'R7', 'R8'),
         vec3('MUL', 'R7', 'R7', 'R14') + ['w: MOV R7.w, R8.w'],
-        # FogToBlack
-        vec3('MUL', 'R7', 'R7', ('R1', 'z')),
-    ]
+    ] + latte_fog.to_black('R7', 'R15', 'R1.z')
     p.alu(body)
     samplers = [('sSpot', 0), ('sBase', 1)] + ([('sBase2', 4)] if wvt else [])
     return (pheader(name, 'The world flashlight pass (flashlight_ps2x.fxc, WORLDVERTEXTRANSITION %d).'
@@ -334,9 +334,7 @@ def vl_pixel():
         vec3('MUL', 'R6', 'R6', 'R1', comps='xyzw'),
         vec3('MUL', 'R6', 'R6', 'R7'),
         vec3('MUL', 'R6', 'R6', 'R11'),
-        # FogToBlack
-        vec3('MUL', 'R6', 'R6', ('R0', 'z')),
-    ]
+    ] + latte_fog.to_black('R6', 'R12', 'R0.z')
     p.alu(body)
     return (pheader('vlflashlight', 'The model flashlight pass (vertexlit_and_unlit_generic_ps2x.fxc, '
                     'FLASHLIGHT 1, DoFlashlight).', 4, [('sBase', 0), ('sSpot', 7)])

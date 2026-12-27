@@ -27,9 +27,12 @@
 // built. The static index picks the pixel variant; combinations outside them
 // fold to the nearest one (and say so once).
 //
+// $splinetype (splinecard, the particle system's render_rope: one material,
+// particle/bendibeam_cheap) has its own vertex format and vertex half, with the
+// plain pixel half: static index 7. $addself and the other pixel options are
+// not combined with it, as no material does.
+//
 // NOT implemented, because no HL2 material asks for it or it cannot work:
-//   - $splinetype (splinecard: one material, particle/bendibeam_cheap). Its
-//     vertex format is a different one; the material draws nothing.
 //   - $depthblend ("soft particles", set by 51 of the 81 materials). Valve
 //     gates it on pixel shader 2b, which this backend does not report, so the
 //     original does the same here: DEPTHBLEND is forced to 0 in
@@ -144,13 +147,6 @@ BEGIN_SHADER_FLAGS( Spritecard, "Help for Spritecard", SHADER_NOT_EDITABLE )
         const bool bAdditive2ndTexture = params[ADDBASETEXTURE2]->GetFloatValue() != 0.0f;
         const int nSplineType = params[SPLINETYPE]->GetIntValue();
 
-        if ( nSplineType )
-        {
-            // splinecard: a different vertex format, not ported (header).
-            ShaderWarning( "shader Spritecard: $splinetype is not supported, not drawn\n" );
-            return;
-        }
-
         SHADOW_STATE
         {
             const bool bSecondSequence = params[DUALSEQUENCE]->GetIntValue() != 0;
@@ -204,14 +200,29 @@ BEGIN_SHADER_FLAGS( Spritecard, "Help for Spritecard", SHADER_NOT_EDITABLE )
             {
                 numTexCoords = 8;
             }
-            pShaderShadow->VertexShaderVertexFormat( flags, numTexCoords, s_TexCoordSize, 0 );
+            // Valve declares a fifth texcoord for the spline format as well;
+            // nothing writes or reads it, and its bytes hold slot 3 here
+            // (gx2_mesh.h).
+            static int s_TexCoordSizeSpline[4] = { 4, 4, 4, 4 };    // the control points
+            if ( nSplineType )
+            {
+                pShaderShadow->VertexShaderVertexFormat( flags, 4, s_TexCoordSizeSpline, 0 );
+            }
+            else
+            {
+                pShaderShadow->VertexShaderVertexFormat( flags, numTexCoords, s_TexCoordSize, 0 );
+            }
 
             // The pixel variant (static index), see the file header. Indices
             // are the order of PS_VARIANTS in the generator:
             //   0 anim  1 plain  2 anim+self  3 self  4 anim+add2
-            //   5 dual+anim  6 dual+anim+self
+            //   5 dual+anim  6 dual+anim+self  7 spline
             int nVariant;
-            if ( bSecondSequence )
+            if ( nSplineType )
+            {
+                nVariant = 7;
+            }
+            else if ( bSecondSequence )
             {
                 nVariant = bAddSelf ? 6 : 5;
             }

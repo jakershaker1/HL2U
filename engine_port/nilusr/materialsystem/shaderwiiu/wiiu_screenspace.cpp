@@ -19,7 +19,7 @@
 //     its HSV step, ss_intro5).
 //   Executed only on rare paths, simplified:
 //     Engine_Post: the client uses it only for colour correction or (360-only)
-//     software AA; this is its bloom term - no AA, no 3D colour lookups.
+//     software AA; bloom and colour correction are done, AA is not.
 //     MotionBlur: opt-in ($mat_motion_blur_enabled); exact.
 //   Reachable only with HDR on (HDR_TYPE_FLOAT / _INTEGER), which this port
 //   never selects: Downsample, floattoscreen, floatcombine, and screenspace
@@ -490,7 +490,7 @@ BEGIN_SHADER_FLAGS( BlurFilterY, "Help for BlurFilterY", SHADER_NOT_EDITABLE )
 END_SHADER
 
 //-----------------------------------------------------------------------------
-// Engine_Post: bloom (the frame plus the bloom texture) of the combined pass.
+// Engine_Post: bloom (the frame plus the bloom texture) and colour correction.
 //-----------------------------------------------------------------------------
 DEFINE_FALLBACK_SHADER( Engine_Post, Engine_Post_dx9 )
 BEGIN_SHADER_FLAGS( Engine_Post_dx9, "Engine post-processing effects (software anti-aliasing, bloom, color-correction", SHADER_NOT_EDITABLE )
@@ -549,6 +549,12 @@ BEGIN_SHADER_FLAGS( Engine_Post_dx9, "Engine post-processing effects (software a
             pShaderShadow->EnableTexture( SHADER_SAMPLER0, true );
             pShaderShadow->EnableTexture( SHADER_SAMPLER1, true );
 
+            // Up to 4 colour-correction lookups.
+            pShaderShadow->EnableTexture( SHADER_SAMPLER2, true );
+            pShaderShadow->EnableTexture( SHADER_SAMPLER3, true );
+            pShaderShadow->EnableTexture( SHADER_SAMPLER4, true );
+            pShaderShadow->EnableTexture( SHADER_SAMPLER5, true );
+
             pShaderShadow->VertexShaderVertexFormat( VERTEX_POSITION, 1, NULL, 0 );
 
             pShaderShadow->SetVertexShader( "wiiu_ssfx_vs", SSFX_ENGINE_POST );
@@ -569,6 +575,22 @@ BEGIN_SHADER_FLAGS( Engine_Post_dx9, "Engine post-processing effects (software a
             const float flBloomFactor = ( params[BLOOMENABLE]->GetIntValue() == 0 ) ? 0.0f : 1.0f;
             float bloomConstant[4] = { flBloomFactor, flBloomFactor, flBloomFactor, flBloomFactor };
             pShaderAPI->SetPixelShaderConstant( 6, bloomConstant, 1 );
+
+            // c3, c4 -> C4, C5: the colour-correction weights.
+            ShaderColorCorrectionInfo_t ccInfo;
+            pShaderAPI->GetCurrentColorCorrection( &ccInfo );
+            const int nLookups = ccInfo.m_nLookupCount;
+            for ( int i = 0; i < nLookups; i++ )
+            {
+                pShaderAPI->BindStandardTexture( (Sampler_t)( SHADER_SAMPLER2 + i ),
+                    (StandardTextureId_t)( TEXTURE_COLOR_CORRECTION_VOLUME_0 + i ) );
+            }
+            const float defaultWeight[4] = { ccInfo.m_flDefaultWeight, 0.0f, 0.0f, 0.0f };
+            pShaderAPI->SetPixelShaderConstant( 4, defaultWeight, 1 );
+            pShaderAPI->SetPixelShaderConstant( 5, ccInfo.m_pLookupWeights, 1 );
+
+            // COL_CORRECT_NUM_LOOKUPS.
+            pShaderAPI->SetVertexShaderIndex( ccInfo.m_bIsEnabled ? nLookups : 0 );
         }
 
         Draw();

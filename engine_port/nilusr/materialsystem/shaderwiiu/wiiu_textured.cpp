@@ -175,7 +175,9 @@ BEGIN_SHADER( TexturedWiiU,
             pShaderShadow->SetPixelShader( "wiiu_sprite_ps",
                                            bVertexColor ? 0 : 1 );
 
-            FogToFogColor();
+            // HL2U: as Valve's UnlitGeneric: an additive material fades to
+            // black, not to the fog colour (which it would add).
+            DefaultFog();
         }
 
         DYNAMIC_STATE

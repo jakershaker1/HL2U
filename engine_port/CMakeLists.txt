@@ -2,6 +2,34 @@ cmake_minimum_required(VERSION 3.10)
 project(engine_port)
 
 option(WIIU_BUILD "Enable WiiU-specific build settings" OFF)
+# Which game the image is. On PC that is the client.dll/server.dll pair in the
+# mod's bin directory plus its gameinfo.txt; here the two modules are linked in,
+# so each game is its own image in its own build directory.
+#
+#   hl2   server_hl2.vpc / client_hl2.vpc
+#   ep1   server_episodic.vpc / client_episodic.vpc, mounts episodic/ + hl2/
+#   ep2   the same two modules as ep1, mounts ep2/ + episodic/ + hl2/
+#
+# Only the mounts (src/engine/appsystem_group.cpp), main.cpp's file check and
+# the launcher's title differ between ep1 and ep2.
+set(HL2U_GAME "hl2" CACHE STRING "Game to build: hl2, ep1 or ep2")
+set_property(CACHE HL2U_GAME PROPERTY STRINGS hl2 ep1 ep2)
+if(HL2U_GAME STREQUAL "hl2")
+    set(HL2U_VPC_SUFFIX "")
+    set(HL2U_GAME_TITLE "Half-Life 2 (HL2U)")
+    set(HL2U_GAME_SHORTNAME "HL2U")
+elseif(HL2U_GAME STREQUAL "ep1")
+    set(HL2U_VPC_SUFFIX ":episodic")
+    set(HL2U_GAME_TITLE "Half-Life 2: Episode One (HL2U)")
+    set(HL2U_GAME_SHORTNAME "HL2U Episode One")
+elseif(HL2U_GAME STREQUAL "ep2")
+    set(HL2U_VPC_SUFFIX ":episodic")
+    set(HL2U_GAME_TITLE "Half-Life 2 Ep 2")
+    set(HL2U_GAME_SHORTNAME "Half-Life 2 Ep 2")
+else()
+    message(FATAL_ERROR "HL2U_GAME must be hl2, ep1 or ep2, not '${HL2U_GAME}'")
+endif()
+message(STATUS "HL2U: game: ${HL2U_GAME}")
 option(HL2U_USE_VENDORED_NILUSR "Use vendored Nilusr tree from engine_port/nilusr" ON)
 
 # Off by default. What it adds is the link probe, hl2u_linkprobe - an empty
@@ -44,6 +72,11 @@ set(ENGINE_PORT_SOURCES
 
 add_executable(hl2u ${ENGINE_PORT_SOURCES})
 target_include_directories(hl2u PUBLIC include)
+if(HL2U_GAME STREQUAL "ep1")
+    target_compile_definitions(hl2u PRIVATE HL2U_GAME_EP1=1)
+elseif(HL2U_GAME STREQUAL "ep2")
+    target_compile_definitions(hl2u PRIVATE HL2U_GAME_EP2=1)
+endif()
 
 if(HL2U_USE_VENDORED_NILUSR)
     if(EXISTS "${HL2U_VENDORED_NILUSR_DIR}/README.md")
@@ -875,6 +908,8 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_debugshaders.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_sprite.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_cable.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_volumeclouds.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_aftershock.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_windowimposter.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_spritecard.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_particlesphere.cpp
@@ -1078,6 +1113,14 @@ if(HL2U_USE_VENDORED_NILUSR)
                               refract_b1_e1 refractskinned)
         hl2u_add_latte_shader(refract_b1_e1_weighted g_RefractB1E1WeightedShader
                               refract_b1_e1 refractweighted)
+        # tools/gen_volumeclouds_programs.py: Episode Two's Citadel storm.
+        hl2u_add_latte_shader(volumeclouds g_VolumeCloudsShader)
+        hl2u_add_latte_shader(volumecloudsskinned g_VolumeCloudsSkinnedShader volumeclouds)
+        hl2u_add_latte_shader(volumecloudsweighted g_VolumeCloudsWeightedShader volumeclouds)
+        # tools/gen_aftershock_programs.py: Episode Two's Combine sphere.
+        hl2u_add_latte_shader(aftershock g_AftershockShader)
+        hl2u_add_latte_shader(aftershockskinned g_AftershockSkinnedShader aftershock)
+        hl2u_add_latte_shader(aftershockweighted g_AftershockWeightedShader aftershock)
         # The mat_* diagnostic overlays. DebugLuxels reuses the textured pixel
         # half; Fillrate the transform vertex half.
         hl2u_add_latte_shader(debugluxel g_DebugLuxelShader
@@ -1094,6 +1137,46 @@ if(HL2U_USE_VENDORED_NILUSR)
                               sprite tex_vertexcolorweighted)
         # Cable: its own pair.
         hl2u_add_latte_shader(cable g_CableShader cable cable)
+        # $selfillum (tools/gen_selfillum_programs.py): the pixel half differs, and
+        # the world's vertex half applies $basetexturetransform.
+        hl2u_add_latte_shader(lightmapped_si g_LightmappedSiShader lightmapped_si lightmapped_si)
+        hl2u_add_latte_shader(lightmapped_detail_si g_LightmappedDetailSiShader lightmapped_detail_si lightmapped_si)
+        hl2u_add_latte_shader(vertexlit_si g_VertexLitSiShader vertexlit_si vertexlit)
+        hl2u_add_latte_shader(vertexlit_si_skinned g_VertexLitSiSkinnedShader vertexlit_si vertexlitskinned)
+        hl2u_add_latte_shader(vertexlit_si_weighted g_VertexLitSiWeightedShader vertexlit_si vertexlitweighted)
+        hl2u_add_latte_shader(vertexlitenvmap_si g_VertexLitEnvMapSiShader vertexlitenvmap_si vertexlitenvmap)
+        hl2u_add_latte_shader(vertexlitbump_si g_VertexLitBumpSiShader vertexlitbump_si vertexlitbump)
+        hl2u_add_latte_shader(vertexlitbump_si_skinned g_VertexLitBumpSiSkinnedShader vertexlitbump_si vertexlitbumpskinned)
+        hl2u_add_latte_shader(vertexlitbump_si_weighted g_VertexLitBumpSiWeightedShader vertexlitbump_si vertexlitbumpweighted)
+        hl2u_add_latte_shader(vertexlitbumpenvmap_si g_VertexLitBumpEnvMapSiShader vertexlitbumpenvmap_si vertexlitbump)
+        hl2u_add_latte_shader(vertexlitbumpenvmap_si_skinned g_VertexLitBumpEnvMapSiSkinnedShader vertexlitbumpenvmap_si vertexlitbumpskinned)
+        hl2u_add_latte_shader(vertexlitbumpenvmap_si_weighted g_VertexLitBumpEnvMapSiWeightedShader vertexlitbumpenvmap_si vertexlitbumpweighted)
+        # Height fog into alpha, for the world under water (tools/gen_heightfog_programs.py).
+        hl2u_add_latte_shader(lightmapped_hf g_LightmappedHfShader lightmapped_hf lightmapped_hf)
+        hl2u_add_latte_shader(worldvertextransition_hf g_WorldVertexTransitionHfShader worldvertextransition_hf lightmapped_hf)
+        hl2u_add_latte_shader(lightmapped_detail_hf g_LightmappedDetailHfShader lightmapped_detail_hf lightmapped_hf)
+        hl2u_add_latte_shader(lightmapped_si_hf g_LightmappedSiHfShader lightmapped_si_hf lightmapped_si_hf)
+        hl2u_add_latte_shader(lightmapped_detail_si_hf g_LightmappedDetailSiHfShader lightmapped_detail_si_hf lightmapped_si_hf)
+        hl2u_add_latte_shader(vertexlitenvmap_hf g_VertexLitEnvMapHfShader vertexlitenvmap_hf vertexlitenvmap_hf)
+        hl2u_add_latte_shader(vertexlit_hf g_VertexLitHfShader vertexlit_hf vertexlit_hf)
+        hl2u_add_latte_shader(vertexlitskinned_hf g_VertexLitSkinnedHfShader vertexlit_hf vertexlitskinned_hf)
+        hl2u_add_latte_shader(vertexlitweighted_hf g_VertexLitWeightedHfShader vertexlit_hf vertexlitweighted_hf)
+        hl2u_add_latte_shader(vertexlitbump_hf g_VertexLitBumpHfShader vertexlitbump_hf vertexlitbump_hf)
+        hl2u_add_latte_shader(vertexlitbumpskinned_hf g_VertexLitBumpSkinnedHfShader vertexlitbump_hf vertexlitbumpskinned_hf)
+        hl2u_add_latte_shader(vertexlitbumpweighted_hf g_VertexLitBumpWeightedHfShader vertexlitbump_hf vertexlitbumpweighted_hf)
+        hl2u_add_latte_shader(vertexlitbumpenvmap_hf g_VertexLitBumpEnvMapHfShader vertexlitbumpenvmap_hf vertexlitbump_hf)
+        hl2u_add_latte_shader(vertexlitbumpenvmapskinned_hf g_VertexLitBumpEnvMapSkinnedHfShader vertexlitbumpenvmap_hf vertexlitbumpskinned_hf)
+        hl2u_add_latte_shader(vertexlitbumpenvmapweighted_hf g_VertexLitBumpEnvMapWeightedHfShader vertexlitbumpenvmap_hf vertexlitbumpweighted_hf)
+        hl2u_add_latte_shader(vertexlitenvmap_si_hf g_VertexLitEnvMapSiHfShader vertexlitenvmap_si_hf vertexlitenvmap_hf)
+        hl2u_add_latte_shader(vertexlit_si_hf g_VertexLitSiHfShader vertexlit_si_hf vertexlit_hf)
+        hl2u_add_latte_shader(vertexlit_si_skinned_hf g_VertexLitSiSkinnedHfShader vertexlit_si_hf vertexlitskinned_hf)
+        hl2u_add_latte_shader(vertexlit_si_weighted_hf g_VertexLitSiWeightedHfShader vertexlit_si_hf vertexlitweighted_hf)
+        hl2u_add_latte_shader(vertexlitbump_si_hf g_VertexLitBumpSiHfShader vertexlitbump_si_hf vertexlitbump_hf)
+        hl2u_add_latte_shader(vertexlitbump_si_skinned_hf g_VertexLitBumpSiSkinnedHfShader vertexlitbump_si_hf vertexlitbumpskinned_hf)
+        hl2u_add_latte_shader(vertexlitbump_si_weighted_hf g_VertexLitBumpSiWeightedHfShader vertexlitbump_si_hf vertexlitbumpweighted_hf)
+        hl2u_add_latte_shader(vertexlitbumpenvmap_si_hf g_VertexLitBumpEnvMapSiHfShader vertexlitbumpenvmap_si_hf vertexlitbump_hf)
+        hl2u_add_latte_shader(vertexlitbumpenvmap_si_skinned_hf g_VertexLitBumpEnvMapSiSkinnedHfShader vertexlitbumpenvmap_si_hf vertexlitbumpskinned_hf)
+        hl2u_add_latte_shader(vertexlitbumpenvmap_si_weighted_hf g_VertexLitBumpEnvMapSiWeightedHfShader vertexlitbumpenvmap_si_hf vertexlitbumpweighted_hf)
         hl2u_add_latte_shader(particlesphere g_ParticleSphereShader
                               particlesphere particlesphere)
         # The screen-space effects: ssfx.vsh with each ss_*.psh.
@@ -1113,6 +1196,14 @@ if(HL2U_USE_VENDORED_NILUSR)
                               ss_blur ssfx)
         hl2u_add_latte_shader(ss_engine_post g_SsEnginePostShader
                               ss_engine_post ssfx)
+        hl2u_add_latte_shader(ss_engine_post_cc1 g_SsEnginePostCc1Shader
+                              ss_engine_post_cc1 ssfx)
+        hl2u_add_latte_shader(ss_engine_post_cc2 g_SsEnginePostCc2Shader
+                              ss_engine_post_cc2 ssfx)
+        hl2u_add_latte_shader(ss_engine_post_cc3 g_SsEnginePostCc3Shader
+                              ss_engine_post_cc3 ssfx)
+        hl2u_add_latte_shader(ss_engine_post_cc4 g_SsEnginePostCc4Shader
+                              ss_engine_post_cc4 ssfx)
         hl2u_add_latte_shader(ss_floatcombine g_SsFloatcombineShader
                               ss_floatcombine ssfx)
         hl2u_add_latte_shader(ss_motion1 g_SsMotion1Shader
@@ -1175,6 +1266,9 @@ if(HL2U_USE_VENDORED_NILUSR)
                               spritecard_dualanim spritecarddual)
         hl2u_add_latte_shader(sc_dualanimself g_SC_dualanimself
                               spritecard_dualanimself spritecarddual)
+        # tools/gen_splinecard_program.py: $splinetype, the rope particles.
+        hl2u_add_latte_shader(sc_spline g_SC_spline
+                              spritecard_plain splinecard)
         # nilusr_bitmap for ImageLoader::GetMemRequired/ImageFormatInfo, which
         # gx2_format.cpp uses to size uploads from the source format rather
         # than assuming 4 bytes per texel.
@@ -1304,7 +1398,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             COMMAND "${Python3_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/../tools/vpc_sources.py"
                     --nilusr "${HL2U_VENDORED_NILUSR_DIR}"
-                    --project game/server
+                    --project "game/server${HL2U_VPC_SUFFIX}"
                     --output-variable HL2U_NILUSR_GAME_SERVER_SOURCES
                     # Compiled once into nilusr_public_shared instead - see
                     # that target. These are public/ sources that several
@@ -1350,6 +1444,13 @@ if(HL2U_USE_VENDORED_NILUSR)
             NO_STEAM=1
             NO_WARN_X86_INTRINSICS=1
             VERSION_SAFE_STEAM_API_INTERFACES=1)
+        if(HL2U_VPC_SUFFIX STREQUAL ":episodic")
+            # server_episodic.vpc's additions to the two settings above.
+            target_include_directories(nilusr_game_server PUBLIC
+                "${HL2U_VENDORED_NILUSR_DIR}/game/shared/episodic"
+                "${HL2U_VENDORED_NILUSR_DIR}/game/server/episodic")
+            target_compile_definitions(nilusr_game_server PRIVATE HL2_EPISODIC=1)
+        endif()
         # Linked into hl2u since docs/ENGINE_BRINGUP.md section 9.13, as the
         # localised nilusr_game_server_module.o (hl2u_add_game_module below),
         # never as this raw archive.
@@ -2531,7 +2632,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             COMMAND "${Python3_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/../tools/vpc_sources.py"
                     --nilusr "${HL2U_VENDORED_NILUSR_DIR}"
-                    --project game/client
+                    --project "game/client${HL2U_VPC_SUFFIX}"
                     --output-variable HL2U_NILUSR_GAME_CLIENT_SOURCES
                     # Compiled once into nilusr_public_shared instead - see
                     # that target. These are public/ sources that several
@@ -2658,6 +2759,12 @@ if(HL2U_USE_VENDORED_NILUSR)
             NO_STEAM=1
             NO_WARN_X86_INTRINSICS=1
             VERSION_SAFE_STEAM_API_INTERFACES=1)
+        if(HL2U_VPC_SUFFIX STREQUAL ":episodic")
+            # client_episodic.vpc's additions to the two settings above.
+            target_include_directories(nilusr_game_client PUBLIC
+                "${HL2U_VENDORED_NILUSR_DIR}/game/shared/episodic")
+            target_compile_definitions(nilusr_game_client PRIVATE HL2_EPISODIC=1)
+        endif()
         target_link_libraries(nilusr_game_client PUBLIC
             nilusr_tier3 nilusr_tier2 nilusr_vgui_controls nilusr_materialsystem
             nilusr_mathlib nilusr_build_settings nilusr_choreoobjects)
@@ -3261,8 +3368,8 @@ endif()
 if(WIIU_BUILD OR CAFEOS)
     wut_create_rpx(hl2u)
     wut_create_wuhb(hl2u
-        NAME "Half-Life 2 (HL2U)"
-        SHORTNAME "HL2U"
+        NAME "${HL2U_GAME_TITLE}"
+        SHORTNAME "${HL2U_GAME_SHORTNAME}"
         AUTHOR "HL2U Contributors"
         ICON "${CMAKE_SOURCE_DIR}/assets/meta/icon.png"
         TVSPLASH "${CMAKE_SOURCE_DIR}/assets/meta/tv_splash.png"

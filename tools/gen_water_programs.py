@@ -18,6 +18,9 @@ Pixel programs:
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import latte_fog  # noqa: E402
+
 DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'shaders', 'latte')
 
 
@@ -111,7 +114,7 @@ def vertex_program(multitexture):
         # Fog factor: saturate( ( C16.x - vProjPos.w ) * C16.y )
         ['x: ADD R17.x, C16.x, -R10.w'],
         ['x: MUL R17.x, R17.x, C16.y'],
-        ['x: MAX R17.x, R17.x, 0.0f'],
+        ['x: MAX R17.x, R17.x, C16.z'],
         ['z: MIN R14.z, R17.x, 1.0f', 'w: MOV R14.w, R10.w'],
         # Reflection & refraction projected coordinates:
         # R15.x = (R10.x + R10.w) * 0.5f  (reflect X / refract X)
@@ -263,46 +266,48 @@ def pixel_program(bRefract, bReflect, bMultiTexture, bAboveWater):
         ['x: MUL R14.x, R14.x, R17.w'],
     ]
 
-    # Shoreline Fresnel scale: saturate( ( waterFogDepthValue - 0.05 ) * 20.0 )
+    # Shoreline Fresnel scale: saturate( ( waterFogDepthValue - 0.05 ) * 20.0 ),
+    # the depth from the perturbed refraction sample's alpha.
     if bRefract and bAboveWater:
         alu4 += [
-            ['x: ADD R17.x, R4.x, -(0x3D4CCCCD, 0.05f)'],
+            ['x: ADD R17.x, R10.w, -(0x3D4CCCCD, 0.05f)'],
             ['x: MUL R17.x, R17.x, (0x41A00000, 20.0f)'],
             ['x: MAX R17.x, R17.x, 0.0f'],
             ['x: MIN R17.x, R17.x, 1.0f'],
             ['x: MUL R14.x, R14.x, R17.x'],
         ]
 
-    # Tint & water fog for refraction
+    # Tint & water fog for refraction. From here the colours are in linear
+    # light (gamma 2.0), as latte_fog's: the blends are Valve's linear ones.
     if bRefract:
         alu4 += [
             vec3('MUL', 'R10', 'R10', 'C1'),
+            vec3('MUL', 'R10', 'R10', 'R10'),
         ]
+        # The factor is in R17.w: the colour difference takes R17.xyz.
         if bAboveWater:
-            # vRefractColor = lerp( vRefractColor, C4, saturate( waterFogDepthValue - 0.05 ) )
-            alu4 += [
-                ['x: ADD R17.y, R4.x, -(0x3D4CCCCD, 0.05f)'],
-                ['x: MAX R17.y, R17.y, 0.0f'],
-                ['x: MIN R17.y, R17.y, 1.0f'],
-                vec3('ADD', 'R17', 'C4', '-R10'),
-                vec3('MULADD', 'R10', 'R17', ('R17', 'y'), 'R10'),
-            ]
+            # saturate( waterFogDepthValue - 0.05 ); the height-fog programs
+            # (gen_heightfog_programs.py) write the depth to the target's alpha
+            alu4 += [['w: ADD R17.w, R10.w, -(0x3D4CCCCD, 0.05f)']]
         else:
             # Underwater fog factor
             alu4 += [
-                ['x: ADD R17.y, R0.w, -C7.x'],
+                ['w: ADD R17.w, R0.w, -C7.x'],
                 ['t: RECIP_IEEE R17.z, C7.y'],
-                ['x: MUL R17.y, R17.y, R17.z'],
-                ['x: MAX R17.y, R17.y, 0.0f'],
-                ['x: MIN R17.y, R17.y, 1.0f'],
-                vec3('ADD', 'R17', 'C4', '-R10'),
-                vec3('MULADD', 'R10', 'R17', ('R17', 'y'), 'R10'),
+                ['w: MUL R17.w, R17.w, R17.z'],
             ]
+        alu4 += [
+            ['w: MAX R17.w, R17.w, 0.0f'],
+            ['w: MIN R17.w, R17.w, 1.0f'],
+            vec3('MULADD', 'R17', 'C4', 'C4', '-R10'),
+            vec3('MULADD', 'R10', 'R17', ('R17', 'w'), 'R10'),
+        ]
 
     # Tint for reflection
     if bReflect:
         alu4 += [
             vec3('MUL', 'R11', 'R11', 'C2'),
+            vec3('MUL', 'R11', 'R11', 'R11'),
         ]
 
     # Combine reflection and refraction
@@ -320,11 +325,8 @@ def pixel_program(bRefract, bReflect, bMultiTexture, bAboveWater):
         alu4 += [['x: MOV R16.x, 0.0f', 'y: MOV R16.y, 0.0f',
                   'z: MOV R16.z, 0.0f', 'w: MOV R16.w, 1.0f']]
 
-    # Fixed function scene fog toward C0 by R0.z
-    alu4 += [
-        vec3('ADD', 'R17', 'R16', '-C0'),
-        vec3('MULADD', 'R16', 'R17', ('R0', 'z'), 'C0') + ['w: MOV R16.w, 1.0f'],
-    ]
+    # Scene fog toward C0
+    alu4 += latte_fog.blend('R16', 'R17', 'R0.z', squared=True) + [['w: MOV R16.w, 1.0f']]
     p.alu(alu4)
 
     combo_name = 'water_r%d_m%d_t%d_a%d' % (

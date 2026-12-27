@@ -68,7 +68,7 @@
        w: DOT4 ____, R2.w, C49.w
     6  x: ADD R6.x, C16.x, -R4.w
     7  x: MUL R6.x, R6.x, C16.y
-    8  x: MAX R6.x, R6.x, 0.0f
+    8  x: MAX R6.x, R6.x, C16.z
     9  z: MIN R5.z, R6.x, 1.0f
        w: MOV R5.w, 1.0f
 02 EXP_DONE: POS0, R4.xyzw

@@ -154,6 +154,8 @@ namespace gx2
     {
         FlushBatchUpload();
         m_bBatchUpload = false;
+        free(m_pStagingArena);
+        m_pStagingArena = NULL;
         for (int i = 0; i < MAX_TEXTURES; ++i)
         {
             if (m_Textures[i].IsValid())
@@ -867,11 +869,54 @@ namespace gx2
 
         for (int i = 0; i < m_nBatchStagingCount; ++i)
         {
-            free(m_BatchStaging[i]);
+            StagingFree(m_BatchStaging[i]);
             m_BatchStaging[i] = NULL;
         }
         m_nBatchStagingCount = 0;
+        m_nStagingUsed = 0;
         m_pBatchTexture = NULL;
+    }
+
+    //------------------------------------------------------------------------
+    // Staging memory for UploadTiledLevel. It has addresses of its own: from
+    // the heap, a staging surface could land where a freed texture had been,
+    // and Cemu's texture cache still knows that texture.
+    // The caller waits for the GPU before the space is used again. A level
+    // larger than the arena comes from the heap.
+    //------------------------------------------------------------------------
+    void* CGX2TextureManager::StagingAlloc(uint32_t nBytes, uint32_t nAlign)
+    {
+        if (nAlign < 256)
+        {
+            nAlign = 256;
+        }
+        if (!m_pStagingArena)
+        {
+            m_pStagingArena = static_cast<uint8_t*>(memalign(0x2000, STAGING_ARENA_BYTES));
+        }
+        if (m_pStagingArena && nAlign <= 0x2000 && nBytes <= STAGING_ARENA_BYTES)
+        {
+            uint32_t nAt = (m_nStagingUsed + nAlign - 1) & ~(nAlign - 1);
+            if (nAt + nBytes > STAGING_ARENA_BYTES)
+            {
+                FlushBatchUpload();
+                nAt = 0;
+            }
+            m_nStagingUsed = nAt + nBytes;
+            return m_pStagingArena + nAt;
+        }
+        return memalign(nAlign, nBytes);
+    }
+
+    void CGX2TextureManager::StagingFree(void* p)
+    {
+        const uint8_t* pByte = static_cast<const uint8_t*>(p);
+        if (m_pStagingArena && pByte >= m_pStagingArena &&
+            pByte < m_pStagingArena + STAGING_ARENA_BYTES)
+        {
+            return;
+        }
+        free(p);
     }
 
     //------------------------------------------------------------------------
@@ -907,7 +952,13 @@ namespace gx2
         {
             return;
         }
-        staging.image = memalign(staging.alignment, staging.imageSize);
+        // Before the staging memory is taken: a flush hands all of it back.
+        if (m_bBatchUpload && ((m_pBatchTexture && m_pBatchTexture != pTexture) ||
+                               m_nBatchStagingCount >= MAX_BATCH_STAGING))
+        {
+            FlushBatchUpload();
+        }
+        staging.image = StagingAlloc(staging.imageSize, staging.alignment);
         if (!staging.image)
         {
             WHBLogPrintf("HL2U: no memory for a %u-byte upload staging surface - level %u dropped",
@@ -920,11 +971,6 @@ namespace gx2
 
         if (m_bBatchUpload)
         {
-            if ((m_pBatchTexture && m_pBatchTexture != pTexture) ||
-                m_nBatchStagingCount >= MAX_BATCH_STAGING)
-            {
-                FlushBatchUpload();
-            }
             m_pBatchTexture = pTexture;
             m_BatchStaging[m_nBatchStagingCount++] = staging.image;
             GX2CopySurface(&staging, 0, 0, &pTexture->surface, nLevel, nSlice);
@@ -960,7 +1006,8 @@ namespace gx2
                              staging.width, staging.height);
             }
         }
-        free(staging.image);
+        StagingFree(staging.image);
+        m_nStagingUsed = 0;
     }
 
     //------------------------------------------------------------------------
