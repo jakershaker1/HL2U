@@ -917,3 +917,37 @@ void CInput::JoyStickMove( float frametime, CUserCmd *cmd )
 
 	engine->SetViewAngles( viewangles );
 }
+
+#if defined( __WIIU__ )
+//-----------------------------------------------------------------------------
+// HL2U: aim with the Wii U GamePad's gyro, on top of the right stick.
+//-----------------------------------------------------------------------------
+static ConVar hl2u_gyro( "hl2u_gyro", "0", FCVAR_ARCHIVE, "Aim by turning the Wii U GamePad." );
+static ConVar hl2u_gyro_sensitivity( "hl2u_gyro_sensitivity", "1.5", FCVAR_ARCHIVE, "Degrees the view turns for each degree the GamePad turns." );
+static ConVar hl2u_gyro_inverty( "hl2u_gyro_inverty", "0", FCVAR_ARCHIVE, "Whether to invert the GamePad's up and down gyro aim." );
+
+extern "C" void HL2U_TakeGyroAim( float *pYaw, float *pPitch );	// platform/wiiu/inputsystem_wiiu.cpp
+
+void CInput::GyroMove( void )
+{
+	// Always taken, so nothing builds up behind the cursor or while it is off.
+	float flYaw, flPitch;
+	HL2U_TakeGyroAim( &flYaw, &flPitch );
+
+	if ( !hl2u_gyro.GetBool() || vgui::surface()->IsCursorVisible() )
+		return;
+
+	// Zoomed in, the view turns slower, as it does for the stick.
+	const float flScale = hl2u_gyro_sensitivity.GetFloat() * gHUD.GetFOVSensitivityAdjust();
+	flYaw *= flScale;
+	flPitch *= hl2u_gyro_inverty.GetBool() ? -flScale : flScale;
+
+	QAngle viewangles;
+	engine->GetViewAngles( viewangles );
+	viewangles[YAW] += CAM_CapYaw( flYaw );
+	viewangles[PITCH] += flPitch;
+	ClampAngles( viewangles );
+	view->StopPitchDrift();
+	engine->SetViewAngles( viewangles );
+}
+#endif // __WIIU__

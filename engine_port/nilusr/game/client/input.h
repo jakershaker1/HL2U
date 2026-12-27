@@ -143,6 +143,9 @@ private:
 	// Joystick  movement input helpers
 	void		ControllerMove ( float frametime, CUserCmd *cmd );
 	void		JoyStickMove ( float frametime, CUserCmd *cmd );
+#if defined( __WIIU__ )
+	void		GyroMove ( void );	// HL2U: aim with the GamePad's gyro
+#endif
 	float		ScaleAxisValue( const float axisValue, const float axisThreshold );
 	virtual float JoyStickAdjustYaw( float flSpeed ) { return flSpeed; }
 

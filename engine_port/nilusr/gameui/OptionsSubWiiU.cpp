@@ -55,6 +55,8 @@ static COptionsSubWiiU::Toggle_t g_Toggles[] =
 	{ "DynamicLightsCheck",	{ "r_dynamic", NULL },						"0",	NULL },
 	{ "DecalsCheck",		{ "r_decals", NULL },						"0",	NULL },
 	{ "Sky3DCheck",			{ "r_3dsky", NULL },						"0",	NULL },
+	{ "GyroAimCheck",		{ "hl2u_gyro", NULL },						"0",	NULL },
+	{ "GyroInvertCheck",	{ "hl2u_gyro_inverty", NULL },				"0",	NULL },
 	{ "GamePadPanelCheck",	{ "hl2u_drcpanel", NULL },					"0",	NULL },
 	{ "GamepadMenusCheck",	{ "hl2u_gamepadui", NULL },					"0",	NULL },
 };
@@ -87,14 +89,25 @@ COptionsSubWiiU::COptionsSubWiiU( vgui::Panel *parent ) : PropertyPage( parent, 
 	LoadControlSettings( "Resource\\OptionsSubWiiU.res" );
 
 	// A card set up by an older version keeps its own copy of that file.
-	if ( Panel *pMenus = FindChildByName( "GamepadMenusCheck" ) )
+	static const struct { const char *pszControl; int y; const char *pszText; } s_Added[] =
 	{
+		{ "GyroAimCheck",		120,	"GamePad gyro aim" },
+		{ "GyroInvertCheck",	154,	"Invert gyro up/down" },
+		{ "GamepadMenusCheck",	222,	"Gamepad menus" },
+	};
+	for ( int i = 0; i < ARRAYSIZE( s_Added ); i++ )
+	{
+		Panel *pBox = FindChildByName( s_Added[i].pszControl );
+		if ( !pBox )
+			continue;
 		int x, y;
-		pMenus->GetPos( x, y );
+		pBox->GetPos( x, y );
 		if ( x == 0 && y == 0 )
 		{
-			pMenus->SetBounds( 262, 222, 230, 24 );
-			static_cast< CheckButton * >( pMenus )->SetText( "Gamepad menus" );
+			pBox->SetBounds( 262, s_Added[i].y, 230, 24 );
+			// The dialog puts every control back at its pin offset when it is sized.
+			pBox->SetPinCorner( PIN_TOPLEFT, 262, s_Added[i].y );
+			static_cast< CheckButton * >( pBox )->SetText( s_Added[i].pszText );
 		}
 	}
 

@@ -948,6 +948,10 @@ void CInput::ControllerMove( float frametime, CUserCmd *cmd )
 
 	JoyStickMove( frametime, cmd);
 
+#if defined( __WIIU__ )
+	GyroMove();
+#endif
+
 	TouchMove( cmd );
 
 	// NVNT if we have a haptic device..

@@ -36,6 +36,7 @@
 #include "../../nilusr/inputsystem/key_translation.h"
 
 #include <coreinit/atomic.h>
+#include <coreinit/time.h>
 #include <nsyskbd/nsyskbd.h>
 #include <nsyshid/hid.h>
 #include <vpad/input.h>
@@ -44,6 +45,7 @@
 
 #include <whb/sdcard.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -472,14 +474,173 @@ bool HL2U_GetDRCTouchDown( int *pX, int *pY )
 }
 
 //-----------------------------------------------------------------------------
+// The GamePad's gyro, turned into the degrees the player has aimed since the
+// client last asked (CInput::GyroMove, game/client/in_joystick.cpp).
+//
+// VPAD reports turn rate in revolutions per second, about the pad's own axes:
+//   +x  the top edge tips away from the player (aim down)
+//   +y  about the screen's normal; a left turn when the pad lies flat
+//   +z  about the pad's vertical; a left turn when the pad stands upright
+// People hold it somewhere between flat and upright, so neither y nor z alone
+// is "turn left". The accelerometer reads (0,-1,0) with the pad flat, that is,
+// it points down in these same axes, so the turn about the room's vertical is
+// the rate projected on its opposite. That works at any holding angle.
+//-----------------------------------------------------------------------------
+namespace
+{
+    const int   GYRO_MAX_SAMPLES   = 16;        // per poll; the pad samples faster than we draw
+    const float GYRO_MAX_STEP      = 0.1f;      // s: a longer gap is a hitch, not a turn
+    const float GYRO_GRAVITY_TIME  = 0.1f;      // s: smooths hand shake out of "down"
+    const float GYRO_STILL_TIME    = 1.0f;      // s at rest before the drift is measured
+    const float GYRO_STILL_RANGE   = 0.003f;    // rev/s: more spread than this is a hand
+    const float GYRO_MAX_BIAS      = 0.01f;     // rev/s: more than this is a slow turn
+    const float GYRO_STEADY_RATE   = 1.0f;      // deg/s: turns slower than this are damped
+
+    struct GyroState_t
+    {
+        OSTime  nLastRead;          // 0: no sample yet
+        OSTime  nLastTaken;
+        bool    bHaveDown;
+        float   down[3];
+        float   bias[3];
+        // The window the drift is measured over.
+        float   lo[3], hi[3], sum[3];
+        float   flStill;
+        // Degrees not yet taken, in Source's signs: +yaw left, +pitch down.
+        float   flYaw, flPitch;
+    };
+    GyroState_t s_Gyro = {};
+
+    float SecondsSince( OSTime nNow, OSTime nThen )
+    {
+        return (float)OSTicksToMicroseconds( nNow - nThen ) * 1.0e-6f;
+    }
+
+    // Newer wut spells the field "accelerometer", older "accelorometer".
+    template< class T >
+    auto GetAcc( const T *p, int ) -> decltype( &p->accelerometer.acc ) { return &p->accelerometer.acc; }
+    template< class T >
+    auto GetAcc( const T *p, long ) -> decltype( &p->accelorometer.acc ) { return &p->accelorometer.acc; }
+
+    void ReadGyro( const VPADStatus *pSamples, int nSamples )
+    {
+        GyroState_t &g = s_Gyro;
+
+        const OSTime nNow = OSGetTime();
+        const float dt = g.nLastRead ? SecondsSince( nNow, g.nLastRead ) : 0.0f;
+        g.nLastRead = nNow;
+        if ( dt <= 0.0f || dt > GYRO_MAX_STEP )
+        {
+            g.flStill = 0.0f;
+            return;
+        }
+
+        float rate[3] = {}, acc[3] = {};
+        for ( int i = 0; i < nSamples; ++i )
+        {
+            const VPADVec3D *pAcc = GetAcc( &pSamples[i], 0 );
+            rate[0] += pSamples[i].gyro.x;
+            rate[1] += pSamples[i].gyro.y;
+            rate[2] += pSamples[i].gyro.z;
+            acc[0]  += pAcc->x;
+            acc[1]  += pAcc->y;
+            acc[2]  += pAcc->z;
+        }
+
+        // A pad lying still reads a small constant: that is the drift.
+        bool bStill = true;
+        for ( int i = 0; i < 3; ++i )
+        {
+            rate[i] /= nSamples;
+            acc[i] /= nSamples;
+            if ( g.flStill <= 0.0f )
+            {
+                g.lo[i] = g.hi[i] = rate[i];
+                g.sum[i] = 0.0f;
+            }
+            g.lo[i] = MIN( g.lo[i], rate[i] );
+            g.hi[i] = MAX( g.hi[i], rate[i] );
+            g.sum[i] += rate[i] * dt;
+            if ( g.hi[i] - g.lo[i] > GYRO_STILL_RANGE || fabsf( rate[i] ) > GYRO_MAX_BIAS )
+                bStill = false;
+        }
+        g.flStill = bStill ? g.flStill + dt : 0.0f;
+        if ( g.flStill >= GYRO_STILL_TIME )
+        {
+            for ( int i = 0; i < 3; ++i )
+                g.bias[i] = g.sum[i] / g.flStill;
+            g.flStill = 0.0f;
+        }
+        for ( int i = 0; i < 3; ++i )
+            rate[i] -= g.bias[i];
+
+        const float flBlend = g.bHaveDown ? dt / ( GYRO_GRAVITY_TIME + dt ) : 1.0f;
+        for ( int i = 0; i < 3; ++i )
+            g.down[i] += ( acc[i] - g.down[i] ) * flBlend;
+        g.bHaveDown = true;
+
+        const float flDown = sqrtf( g.down[0] * g.down[0] + g.down[1] * g.down[1] +
+                                    g.down[2] * g.down[2] );
+        // No usable "down" (free fall, or no accelerometer data): take the pad
+        // as lying flat.
+        float flYaw = rate[1];
+        if ( flDown > 0.2f )
+            flYaw = -( rate[0] * g.down[0] + rate[1] * g.down[1] +
+                       rate[2] * g.down[2] ) / flDown;
+        flYaw *= 360.0f;
+        float flPitch = rate[0] * 360.0f;
+
+        // Fade out the last of the noise instead of cutting it off, so a slow
+        // aim starts smoothly.
+        const float flSpeed = sqrtf( flYaw * flYaw + flPitch * flPitch );
+        if ( flSpeed < GYRO_STEADY_RATE )
+        {
+            flYaw *= flSpeed / GYRO_STEADY_RATE;
+            flPitch *= flSpeed / GYRO_STEADY_RATE;
+        }
+
+        g.flYaw += flYaw * dt;
+        g.flPitch += flPitch * dt;
+    }
+}
+
+// The aim since the last call, in degrees. Whatever built up while nobody was
+// asking (a menu, a pause, a load) is dropped, or the view would jump.
+extern "C" void HL2U_TakeGyroAim( float *pYaw, float *pPitch )
+{
+    const OSTime nNow = OSGetTime();
+    const bool bFresh = s_Gyro.nLastTaken &&
+                        SecondsSince( nNow, s_Gyro.nLastTaken ) < 0.25f;
+    s_Gyro.nLastTaken = nNow;
+    *pYaw = bFresh ? s_Gyro.flYaw : 0.0f;
+    *pPitch = bFresh ? s_Gyro.flPitch : 0.0f;
+    s_Gyro.flYaw = s_Gyro.flPitch = 0.0f;
+}
+
+// For tests over rcon, like hl2u_tap: the pad turned by this much at once.
+CON_COMMAND( hl2u_gyro_turn, "Turn the GamePad: hl2u_gyro_turn yaw pitch (degrees, + is left and down)" )
+{
+    if ( args.ArgC() < 3 )
+    {
+        Msg( "usage: hl2u_gyro_turn yaw pitch\n" );
+        return;
+    }
+    s_Gyro.flYaw += (float)atof( args[1] );
+    s_Gyro.flPitch += (float)atof( args[2] );
+}
+
+//-----------------------------------------------------------------------------
 // The GamePad, through VPAD.
 //-----------------------------------------------------------------------------
 void CInputSystemWiiU::ReadGamePad( PollState_t &state )
 {
-    VPADStatus status;
+    // Every sample since the last poll, newest first. The gyro wants them all;
+    // buttons, sticks and touch use the newest.
+    VPADStatus samples[GYRO_MAX_SAMPLES];
+    const VPADStatus &status = samples[0];
     VPADReadError err = VPAD_READ_SUCCESS;
 
-    const int32_t nRead = VPADRead( VPAD_CHAN_0, &status, 1, &err );
+    const int32_t nRead = VPADRead( VPAD_CHAN_0, samples, GYRO_MAX_SAMPLES, &err );
 
     // NO_SAMPLES is not a failure, and treating it as one is a bug this code
     // had. The GamePad produces a sample every 1/60 s; the game polls once per
@@ -506,11 +667,14 @@ void CInputSystemWiiU::ReadGamePad( PollState_t &state )
     if ( nRead <= 0 || err != VPAD_READ_SUCCESS )
     {
         memset( &m_LastGamePad, 0, sizeof( m_LastGamePad ) );
+        s_Gyro.nLastRead = 0;
         return;
     }
 
     state.m_bAnyDevice = true;
     m_LastGamePad.m_bConnected = true;
+
+    ReadGyro( samples, MIN( (int)nRead, GYRO_MAX_SAMPLES ) );
 
     {
         VPADTouchData touch;

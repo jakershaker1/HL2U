@@ -25,8 +25,7 @@
 //
 // Differences from Valve, all deliberate:
 //   - No flashlight pass (in the flashlight snapshot the eye draws its
-//     base pass again, at the same depth; Valve adds the cookie), no
-//     $intro / WorldSpaceVertexProcess (Episode One's intro only), no $dilation
+//     base pass again, at the same depth; Valve adds the cookie), no $dilation
 //     (Valve's own pixel shader has it commented out), no vertex-flex morph
 //     (the engine path software-flexes: flexed vertices arrive in the stream).
 //   - $halflambert is not honoured by the lighting loop (the shared vertexlit
@@ -122,7 +121,8 @@ BEGIN_SHADER( Eyes_dx9, "Eyes: sclera, iris projected from the look direction, g
                 VERTEX_POSITION | VERTEX_NORMAL | VERTEX_COLOR,
                 1, &nTexCoordDims, 0 );
 
-            pShaderShadow->SetVertexShader( "wiiu_eyes_vs", 0 );
+            // Static 1 warps the model with the rest of Alyx (INTRO).
+            pShaderShadow->SetVertexShader( "wiiu_eyes_vs", params[INTRO]->GetIntValue() ? 1 : 0 );
             pShaderShadow->SetPixelShader( "wiiu_eyes_ps", 0 );
         }
 
@@ -161,6 +161,13 @@ BEGIN_SHADER( Eyes_dx9, "Eyes: sclera, iris projected from the look direction, g
                                    (double)v[k][1] * v[0][1] + (double)v[k][2] * v[0][2] );
             }
             pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_0, &v[0][0], 6 );
+
+            if ( params[INTRO]->GetIntValue() )
+            {
+                float timeVec[4] = { 0.0f, 0.0f, 0.0f, params[WARPPARAM]->GetFloatValue() };
+                params[ENTITYORIGIN]->GetVecValue( timeVec, 3 );
+                pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_6, timeVec, 1 );
+            }
 
             // Valve: damp the glint to nothing in the dark.
             float flDamp = pShaderAPI->GetAmbientLightCubeLuminance();
@@ -242,7 +249,8 @@ BEGIN_SHADER( Teeth_DX9, "Teeth: vertex-lit, scaled by facing and $illumfactor."
                 VERTEX_POSITION | VERTEX_NORMAL | VERTEX_COLOR,
                 1, &nTexCoordDims, 0 );
 
-            pShaderShadow->SetVertexShader( "wiiu_teeth_vs", 0 );
+            // Static 1 warps the model with the rest of Alyx (INTRO).
+            pShaderShadow->SetVertexShader( "wiiu_teeth_vs", params[INTRO]->GetIntValue() ? 1 : 0 );
             pShaderShadow->SetPixelShader( "wiiu_teeth_ps", 0 );
         }
 
@@ -257,6 +265,13 @@ BEGIN_SHADER( Teeth_DX9, "Teeth: vertex-lit, scaled by facing and $illumfactor."
             params[FORWARD]->GetVecValue( lighting, 3 );
             lighting[3] = params[ILLUMFACTOR]->GetFloatValue();
             pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_0, lighting, 1 );
+
+            if ( params[INTRO]->GetIntValue() )
+            {
+                float timeVec[4] = { 0.0f, 0.0f, 0.0f, params[WARPPARAM]->GetFloatValue() };
+                params[ENTITYORIGIN]->GetVecValue( timeVec, 3 );
+                pShaderAPI->SetVertexShaderConstant( VERTEX_SHADER_SHADER_SPECIFIC_CONST_1, timeVec, 1 );
+            }
 
             int nBones = pShaderAPI->GetCurrentNumBones();
             if ( nBones > 3 )

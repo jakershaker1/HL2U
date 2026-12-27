@@ -101,6 +101,28 @@ The one image contains both paths: Valve's engine, which is what runs by
 default, and the port's earlier standalone renderer, selected at run time by
 the word `legacy` in `hl2u_map.txt`. There is no build option that chooses between them.
 
+### Episode One and Episode Two (`HL2U_GAME`)
+
+On PC an episode is its own `client.dll`/`server.dll` plus a `gameinfo.txt`.
+Here the two game modules are linked into the image, so each game is its own
+image: configure with `-DHL2U_GAME=ep2` and a build directory of its own. The
+episodes are still in development, so `tools/build_wiiu.sh`, the GitHub builds
+and the releases do not make them.
+
+| `HL2U_GAME` | Game modules | Mounts, newest first |
+|---|---|---|
+| `hl2` (default) | `server_hl2.vpc`, `client_hl2.vpc` | `hl2/` |
+| `ep1` | `server_episodic.vpc`, `client_episodic.vpc` (`HL2_EPISODIC`) | `episodic/`, `hl2/` |
+| `ep2` | the same two as `ep1` | `ep2/`, `episodic/`, `hl2/` |
+| `portal` | `server_portal.vpc`, `client_portal.vpc` ([PORTAL.md](PORTAL.md)) | `portal/`, `hl2/` |
+
+The card needs Steam's `hl2`, `episodic`, `ep2` and `platform` folders beside
+each other in `sd:/wiiu/hl2u/`, unmodified (Episode One does not need `ep2`).
+The image writes only to `sd:/wiiu/hl2u/user/ep2/` (`user/episodic/` for
+Episode One): saves, configuration and its own generated `gameinfo.txt`. It
+passes the engine `-game ep2`, as Steam's shortcut does; the chapter list and
+the AI node graph check compare that name.
+
 ### Configure options
 
 | Option | Default | Meaning |

@@ -313,7 +313,12 @@ bool CHL2UEngineGroup::PreInit()
     StartupInfo_t info;
     info.m_pInstance = NULL;
     info.m_pBaseDirectory = m_szBaseDir;
+#if defined( HL2U_GAME_EP1 ) || defined( HL2U_GAME_EP2 )
+    // "-game" is the bare mod name here (HL2U_ResolveGameLayout), not a path.
+    info.m_pInitialMod = m_szModDir;
+#else
     info.m_pInitialMod = CommandLine()->ParmValue( "-game", m_szModDir );
+#endif
 #if defined( HL2U_GAME_PORTAL )
     // On the command line as well: GamepadUI reads "-defaultgamedir" from it
     // to decide whether the game has commentary and bonus maps.

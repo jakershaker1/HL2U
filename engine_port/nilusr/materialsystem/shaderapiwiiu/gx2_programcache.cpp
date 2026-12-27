@@ -1088,6 +1088,16 @@ namespace gx2
 
             // ---- HL2U: Eyes and Teeth, by skinning combo (dynamic
             // 0 unskinned, 1 rigid, 2 and 3 weighted), as the model shader.
+            // Static 1 is $intro (Valve's INTRO combo); above the
+            // kAnyStaticIndex rows, which would otherwise answer.
+            { "wiiu_eyes_vs", 1, 0, BUILTIN_SHADER_EYES_WARP, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_eyes_vs", 1, 1, BUILTIN_SHADER_EYES_WARP_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_eyes_vs", 1, 2, BUILTIN_SHADER_EYES_WARP_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_eyes_vs", 1, 3, BUILTIN_SHADER_EYES_WARP_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_teeth_vs", 1, 0, BUILTIN_SHADER_TEETH_WARP, kAttribsPosNrmUvCol, 4 },
+            { "wiiu_teeth_vs", 1, 1, BUILTIN_SHADER_TEETH_WARP_SKINNED, kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_teeth_vs", 1, 2, BUILTIN_SHADER_TEETH_WARP_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_teeth_vs", 1, 3, BUILTIN_SHADER_TEETH_WARP_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
             { "wiiu_eyes_vs", kAnyStaticIndex, 0,
               BUILTIN_SHADER_EYES, kAttribsPosNrmUvCol, 4 },
             { "wiiu_eyes_vs", kAnyStaticIndex, 1,
@@ -1305,6 +1315,18 @@ namespace gx2
               BUILTIN_SHADER_SHATTEREDGLASS, kAttribsShatteredGlassCol, 6 },
             { "wiiu_shatteredglass_vs", 3, kAnyDynamicIndex,
               BUILTIN_SHADER_SHATTEREDGLASS_ENVMAP, kAttribsShatteredGlassCol, 6 },
+
+            // HL2U: Core (wiiu_core_vs): refract's vertex layout; dynamic
+            // index = skinning combos 0..3.
+            { "wiiu_core_vs", 0, 0, BUILTIN_SHADER_CORE, kAttribsPosNrmUvWhite, 4 },
+            { "wiiu_core_vs", 0, 1, BUILTIN_SHADER_CORE_SKINNED, kAttribsPosNrmUvWhiteBone, 5 },
+            { "wiiu_core_vs", 0, 2, BUILTIN_SHADER_CORE_WEIGHTED, kAttribsPosNrmUvWhiteBoneWeight, 6 },
+            { "wiiu_core_vs", 0, 3, BUILTIN_SHADER_CORE_WEIGHTED, kAttribsPosNrmUvWhiteBoneWeight, 6 },
+            // HL2U: VortWarp, with the bump path's vertex layout.
+            { "wiiu_vortwarp_vs", 0, 0, BUILTIN_SHADER_VORTWARP, kAttribsPosNrmUvColTan, 5 },
+            { "wiiu_vortwarp_vs", 0, 1, BUILTIN_SHADER_VORTWARP_SKINNED, kAttribsPosNrmUvColBoneTan, 6 },
+            { "wiiu_vortwarp_vs", 0, 2, BUILTIN_SHADER_VORTWARP_WEIGHTED, kAttribsPosNrmUvColBoneWeightTan, 7 },
+            { "wiiu_vortwarp_vs", 0, 3, BUILTIN_SHADER_VORTWARP_WEIGHTED, kAttribsPosNrmUvColBoneWeightTan, 7 },
 
             // HL2U: Refract (wiiu_refract_vs / wiiu_refract_ps):
             // static index = blur | (envmap << 1) | (colorModulate << 2) (0..7)
