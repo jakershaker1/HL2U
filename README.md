@@ -9,7 +9,7 @@ written for this port. It is based on the
 **You need your own copy of Half-Life 2 on Steam.** The game's maps, models,
 textures and sounds are not included.
 
-Current version: **1.1**. What works, the controls and the known limitations are
+Current version: **1.2**. What works, the controls and the known limitations are
 in the [release notes](RELEASE_NOTES.md).
 
 ## Install
