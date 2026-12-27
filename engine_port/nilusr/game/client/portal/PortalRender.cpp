@@ -823,7 +823,7 @@ void CPortalRender::DrawPortalsToTextures( CViewRender *pViewRender, const CView
 // orange portal's on its right (engine_port/src/engine/drc_panel.cpp puts the
 // two targets on its screen). A view is a whole extra scene, so by default only
 // one of the two is redrawn each frame, in turn. A half whose portal is
-// not placed is the empty rim.
+// not placed is a closed portal.
 static ConVar hl2u_drcportals_both( "hl2u_drcportals_both", "0", FCVAR_CLIENTDLL | FCVAR_ARCHIVE,
 	"GamePad: 1 = redraw both portal views every frame, 0 = one of the two each frame, in turn" );
 

@@ -641,9 +641,9 @@ void CPortalRenderable_FlatBasic::RenderPortalViewToTexture( CViewRender *pViewR
 	CopyToCurrentView( pViewRender, cameraView );
 }
 
-// HL2U: the GamePad's half for a portal that is not placed: the rim with nothing
-// in it. There is no entity to take the opening from, so the material is set to
-// fully open, no static (its proxies leave both alone without one), and the
+// HL2U: the GamePad's half for a portal that is not placed: closed, the
+// way the game draws a portal with no partner. There is no entity to take the
+// opening from, so the material is set to fully open, all static (its proxies leave both alone without one), and the
 // quad is the one DrawSimplePortalMesh draws for a portal at the origin.
 void CPortalRenderable_FlatBasic::HL2U_RenderBlankGamePadPortal( CViewRender *pViewRender, const CViewSetup &cameraView, ITexture *pRenderTarget, bool bPortal2 )
 {
@@ -673,7 +673,7 @@ void CPortalRenderable_FlatBasic::HL2U_RenderBlankGamePadPortal( CViewRender *pV
 		pVar->SetFloatValue( 1.0f );
 	pVar = pMaterial->FindVar( "$PortalStatic", &bFound, false );
 	if( bFound )
-		pVar->SetFloatValue( 0.0f );
+		pVar->SetFloatValue( 1.0f );
 
 	CMatRenderContextPtr pRenderContext( materials );
 	render->Push3DView( faceView, 0, pRenderTarget, pViewRender->GetFrustum() );
