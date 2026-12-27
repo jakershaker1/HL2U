@@ -60,6 +60,8 @@ public:
 	virtual void	RenderPortalViewToBackBuffer( CViewRender *pViewRender, const CViewSetup &cameraView );
 	virtual void	RenderPortalViewToTexture( CViewRender *pViewRender, const CViewSetup &cameraView );
 
+	void			HL2U_RenderGamePadView( CViewRender *pViewRender, const CViewSetup &cameraView, ITexture *pRenderTarget );	// HL2U
+
 	void			AddToVisAsExitPortal( ViewCustomVisibility_t *pCustomVisibility );
 
 	virtual bool	ShouldUpdatePortalView_BasedOnView( const CViewSetup &currentView, CUtlVector<VPlane> &currentComplexFrustum ); //portal is both visible, and will display at least some portion of a remote view

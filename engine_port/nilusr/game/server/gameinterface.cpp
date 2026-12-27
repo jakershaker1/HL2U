@@ -2893,6 +2893,8 @@ void CServerGameClients::ClientSettingsChanged( edict_t *pEdict )
 // Input  : pAreaPortal - The Area portal to test for visibility from portals
 // Output : int - 1 if any portal needs this area portal open, 0 otherwise.
 //-----------------------------------------------------------------------------
+extern bool HL2U_GamePadShowsPortals( void ); // HL2U: portal_player.cpp
+
 int TestAreaPortalVisibilityThroughPortals ( CFuncAreaPortalBase* pAreaPortal, edict_t *pViewEntity, unsigned char *pvs, int pvssize  )
 {
 	int iPortalCount = CProp_Portal_Shared::AllPortals.Count();
@@ -2909,8 +2911,9 @@ int TestAreaPortalVisibilityThroughPortals ( CFuncAreaPortalBase* pAreaPortal, e
 			CProp_Portal* pRemotePortal = pLocalPortal->m_hLinkedPortal.Get();
 
 			// Make sure this portal's linked portal is in the PVS before we add what it can see
-			if ( pRemotePortal && pRemotePortal->m_bActivated && pRemotePortal->NetworkProp() && 
-				pRemotePortal->NetworkProp()->IsInPVS( pViewEntity, pvs, pvssize ) )
+			if ( HL2U_GamePadShowsPortals() || // HL2U
+				( pRemotePortal && pRemotePortal->m_bActivated && pRemotePortal->NetworkProp() && 
+				pRemotePortal->NetworkProp()->IsInPVS( pViewEntity, pvs, pvssize ) ) )
 			{
 				bool bIsOpenOnClient = true;
 				float fovDistanceAdjustFactor = 1.0f;

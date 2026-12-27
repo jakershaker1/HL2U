@@ -87,3 +87,21 @@ materials honour that matrix only together with `$selfillum`.
   lightmap.
 - `decals/decalporthole001b` uses `DecalBaseTimesLightmapAlphaBlendSelfIllum`,
   which the port does not have.
+
+## GamePad: what the two portals see
+
+In game the GamePad's screen is split: the blue portal's view on the left, the
+orange portal's on the right, each a camera sitting in the portal and looking
+straight out. A half whose portal is not placed is that colour, dimmed. Menus and
+loading still mirror the TV.
+
+- `CPortalRender::HL2U_DrawGamePadViews` (PortalRender.cpp) picks the portals (a
+  linked one first, then the nearest) and draws each into its own 427x480 target;
+  `PaintDRCPortals` (src/engine/drc_panel.cpp) puts the two side by side.
+- Portals inside these views show their closed surface, and water is the cheap kind.
+- The server sends what is around every open portal (`HL2U_GamePadShowsPortals`,
+  portal_player.cpp), so a view stays right when the player is far away.
+- `hl2u_drcportals 0` turns it off (the GamePad mirrors the TV). By default one of
+  the two views is redrawn each frame, in turn; `hl2u_drcportals_both 1` redraws
+  both. In Cemu on testchmb_a_02 the CPU frame time was 8.3 ms off, about 11 ms
+  by default and about 13 ms with both.

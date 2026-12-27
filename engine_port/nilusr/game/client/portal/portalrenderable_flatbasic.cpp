@@ -641,6 +641,59 @@ void CPortalRenderable_FlatBasic::RenderPortalViewToTexture( CViewRender *pViewR
 	CopyToCurrentView( pViewRender, cameraView );
 }
 
+// HL2U: the scene as a camera sitting in this portal sees it, looking straight
+// out, for one half of the GamePad's screen. RenderPortalViewToTexture above
+// with the view fixed to the portal instead of following the player's eye, so
+// "this" is the exit portal and a portal with no partner works too. The caller
+// has filled the target with the portal's colour; its edge stays as a border.
+void CPortalRenderable_FlatBasic::HL2U_RenderGamePadView( CViewRender *pViewRender, const CViewSetup &cameraView, ITexture *pRenderTarget )
+{
+	const int nBorder = 3;
+
+	CViewSetup portalView = cameraView;
+	Frustum frustumBackup;
+	memcpy( frustumBackup, pViewRender->GetFrustum(), sizeof( Frustum ) );
+
+	portalView.x = nBorder;
+	portalView.y = nBorder;
+	portalView.width = pRenderTarget->GetActualWidth() - nBorder * 2;
+	portalView.height = pRenderTarget->GetActualHeight() - nBorder * 2;
+	portalView.origin = m_InternallyMaintainedData.m_ptForwardOrigin;
+	VectorAngles( m_vForward, m_vUp, portalView.angles );
+	portalView.fov = 90.0f;
+	portalView.zNear = 1.0f;
+	portalView.m_bOrtho = false;
+	portalView.m_bViewToProjectionOverride = false;
+	portalView.m_flAspectRatio = (float)portalView.width / (float)portalView.height;
+
+	CopyToCurrentView( pViewRender, portalView );
+	render->Push3DView( portalView, VIEW_CLEAR_DEPTH, pRenderTarget, pViewRender->GetFrustum() );
+	{
+		ViewCustomVisibility_t customVisibility;
+		AddToVisAsExitPortal( &customVisibility );
+
+		SetRemainingViewDepth( 0 );
+		SetViewRecursionLevel( 1 );
+		SetViewEntranceAndExitPortals( m_pLinkedPortal ? m_pLinkedPortal : this, this );
+
+		bool bDrew3dSkybox = false;
+		SkyboxVisibility_t nSkyboxVisible = SKYBOX_NOT_VISIBLE;
+		int nClearFlags = 0;
+		Draw3dSkyboxworld_Portal( pViewRender, portalView, nClearFlags, bDrew3dSkybox, nSkyboxVisible, pRenderTarget );
+
+		ViewDrawScene( pViewRender, bDrew3dSkybox, nSkyboxVisible, portalView, nClearFlags, (view_id_t)g_pPortalRender->GetCurrentViewId(), false, 0, &customVisibility );
+
+		SetViewEntranceAndExitPortals( NULL, NULL );
+		SetRemainingViewDepth( 1 );
+		SetViewRecursionLevel( 0 );
+	}
+	render->PopView( pViewRender->GetFrustum() );
+
+	memcpy( pViewRender->GetFrustum(), frustumBackup, sizeof( Frustum ) );
+	render->OverrideViewFrustum( pViewRender->GetFrustum() );
+	CopyToCurrentView( pViewRender, cameraView );
+}
+
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // AddToVisAsExitPortal
 // input -  pViewRender: pointer to the CViewRender class used to render this scene.

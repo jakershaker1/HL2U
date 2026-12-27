@@ -3124,6 +3124,7 @@ void CViewRender::DrawMonitors( const CViewSetup &cameraView )
 {
 #ifdef PORTAL
 	g_pPortalRender->DrawPortalsToTextures( this, cameraView );
+	g_pPortalRender->HL2U_DrawGamePadViews( this, cameraView );	// HL2U: the GamePad's two portal views
 #endif
 
 #ifdef USE_MONITORS

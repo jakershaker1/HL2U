@@ -2002,6 +2002,15 @@ void CPortal_Player::ResetThisLevelStats( void )
 }
 
 
+// HL2U: with the GamePad showing what each portal sees (PortalRender.cpp,
+// HL2U_DrawGamePadViews), the client needs what is around every open portal,
+// also one that is far away or has no partner.
+bool HL2U_GamePadShowsPortals( void )
+{
+	static ConVarRef s_hl2u_drcportals( "hl2u_drcportals" );
+	return s_hl2u_drcportals.GetBool();
+}
+
 //-----------------------------------------------------------------------------
 // Purpose: Update the area bits variable which is networked down to the client to determine
 //			which area portals should be closed based on visibility.
@@ -2018,6 +2027,7 @@ void CPortal_Player::UpdatePortalViewAreaBits( unsigned char *pvs, int pvssize )
 	CProp_Portal **pPortals = CProp_Portal_Shared::AllPortals.Base();
 	int *portalArea = (int *)stackalloc( sizeof( int ) * iPortalCount );
 	bool *bUsePortalForVis = (bool *)stackalloc( sizeof( bool ) * iPortalCount );
+	memset( bUsePortalForVis, 0, sizeof( bool ) * iPortalCount ); // HL2U: was read uninitialised for portals skipped below
 
 	unsigned char *portalTempBits = (unsigned char *)stackalloc( sizeof( unsigned char ) * 32 * iPortalCount );
 	COMPILE_TIME_ASSERT( (sizeof( unsigned char ) * 32) >= sizeof( ((CPlayerLocalData*)0)->m_chAreaBits ) );
@@ -2032,8 +2042,9 @@ void CPortal_Player::UpdatePortalViewAreaBits( unsigned char *pvs, int pvssize )
 			CProp_Portal* pRemotePortal = pLocalPortal->m_hLinkedPortal.Get();
 
 			// Make sure this portal's linked portal is in the PVS before we add what it can see
-			if ( pRemotePortal && pRemotePortal->m_bActivated && pRemotePortal->NetworkProp() && 
-				pRemotePortal->NetworkProp()->IsInPVS( edict(), pvs, pvssize ) )
+			if ( HL2U_GamePadShowsPortals() || // HL2U
+				( pRemotePortal && pRemotePortal->m_bActivated && pRemotePortal->NetworkProp() && 
+				pRemotePortal->NetworkProp()->IsInPVS( edict(), pvs, pvssize ) ) )
 			{
 				portalArea[ i ] = engine->GetArea( pPortals[ i ]->GetAbsOrigin() );
 
@@ -2110,6 +2121,13 @@ void PortalSetupVisibility( CBaseEntity *pPlayer, int area, unsigned char *pvs, 
 
 		if ( pPortal && pPortal->m_bActivated )
 		{
+			// HL2U: every open portal, seen or not
+			if ( HL2U_GamePadShowsPortals() )
+			{
+				AddPortalCornersToEnginePVS( pPortal );
+				continue;
+			}
+
 			if ( pPortal->NetworkProp()->IsInPVS( pPlayer->edict(), pvs, pvssize ) )
 			{
 				if ( engine->CheckAreasConnected( area, pPortal->NetworkProp()->AreaNum() ) )

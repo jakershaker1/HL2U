@@ -93,6 +93,14 @@ ITexture* CPortalRenderTargets::GetDepthDoublerTexture()
 }
 
 
+// HL2U: one half of the GamePad's screen (854x480) for each portal's view. The
+// names are what engine_port/src/engine/drc_panel.cpp looks up. Each has its
+// own depth buffer: a clear covers a whole target.
+ITexture* CPortalRenderTargets::HL2U_GetGamePadTexture( bool bPortal2 )
+{
+	return m_HL2UGamePadTextures[ bPortal2 ? 1 : 0 ];
+}
+
 void CPortalRenderTargets::InitPortalWaterTextures( IMaterialSystem* pMaterialSystem )
 {
 	if ( IsX360() )
@@ -194,6 +202,18 @@ void CPortalRenderTargets::InitClientRenderTargets( IMaterialSystem* pMaterialSy
 
 	m_DepthDoublerTexture.Init( InitDepthDoublerTexture( pMaterialSystem ) );
 
+	// HL2U: the GamePad's two portal views.
+	for ( int i = 0; i < 2; ++i )
+	{
+		m_HL2UGamePadTextures[i].Init( pMaterialSystem->CreateNamedRenderTargetTextureEx2(
+			i ? "_rt_HL2U_PortalOrange" : "_rt_HL2U_PortalBlue",
+			427, 480, RT_SIZE_NO_CHANGE,
+			pMaterialSystem->GetBackBufferFormat(),
+			MATERIAL_RT_DEPTH_SEPARATE,
+			TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT,
+			CREATERENDERTARGETFLAGS_HDR ) );
+	}
+
 	if ( IsPC() || !IsX360() )
 	{
 		InitPortalWaterTextures( pMaterialSystem );
@@ -212,6 +232,8 @@ void CPortalRenderTargets::ShutdownClientRenderTargets()
 	m_Portal1Texture.Shutdown();
 	m_Portal2Texture.Shutdown();
 	m_DepthDoublerTexture.Shutdown();
+	m_HL2UGamePadTextures[0].Shutdown();
+	m_HL2UGamePadTextures[1].Shutdown();
 
 	for ( int i = 0; i < 2; ++i )
 	{

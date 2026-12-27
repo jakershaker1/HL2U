@@ -34,6 +34,7 @@ public:
 	ITexture* GetPortal1Texture( void );
 	ITexture* GetPortal2Texture( void );
 	ITexture* GetDepthDoublerTexture( void );
+	ITexture* HL2U_GetGamePadTexture( bool bPortal2 );	// HL2U: PortalRender.cpp, HL2U_DrawGamePadViews
 
 	//recursive views require different water textures
 	ITexture* GetWaterReflectionTextureForStencilDepth( int iStencilDepth );
@@ -43,6 +44,7 @@ private:
 	CTextureReference m_Portal1Texture;
 	CTextureReference m_Portal2Texture;
 	CTextureReference m_DepthDoublerTexture;
+	CTextureReference m_HL2UGamePadTextures[2];
 
 	CTextureReference m_WaterRefractionTextures[2];
 	CTextureReference m_WaterReflectionTextures[2];

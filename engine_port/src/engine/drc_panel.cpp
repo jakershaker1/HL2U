@@ -29,6 +29,7 @@
 #include "materialsystem/imaterialsystem.h"
 #include "tier1/callqueue.h"
 #include "materialsystem/itexture.h"
+#include "materialsystem/imaterial.h"
 #include "VGuiMatSurface/IMatSystemSurface.h"
 #include "cdll_int.h"
 #include <vgui_controls/Panel.h>
@@ -80,6 +81,70 @@ static vgui::VPANEL FindByName( vgui::VPANEL parent, const char *pszName, int nD
     return 0;
 }
 
+#if defined( HL2U_GAME_PORTAL )
+// portal:U - the GamePad shows what the two portals see, blue on the left and
+// orange on the right, in place of the weapon panel (Portal has one weapon).
+// The client draws the two views (game/client/portal/PortalRender.cpp,
+// HL2U_DrawGamePadViews) into the targets named here; this copies them side by
+// side into the DRC's target, one pixel to one.
+static ConVar hl2u_drcportals( "hl2u_drcportals", "1", FCVAR_ARCHIVE,
+    "GamePad: show what the blue portal (left) and the orange portal (right) see; 0 = mirror the TV" );
+
+static const int kDRCWide = 854;
+static const int kDRCTall = 480;
+
+static void PaintDRCPortals()
+{
+    using namespace wiiu;
+
+    static ITexture *s_pRT = NULL;
+    static ITexture *s_pView[2] = { NULL, NULL };
+    static IMaterial *s_pMaterial[2] = { NULL, NULL };
+    if ( !s_pRT )
+    {
+        static const char *const s_pszView[2] = { "_rt_HL2U_PortalBlue", "_rt_HL2U_PortalOrange" };
+        for ( int i = 0; i < 2; ++i )
+        {
+            s_pView[i] = materials->FindTexture( s_pszView[i], TEXTURE_GROUP_RENDER_TARGET, false );
+            if ( IsErrorTexture( s_pView[i] ) )
+                return;
+            s_pView[i]->IncrementReferenceCount();
+            KeyValues *pKV = new KeyValues( "UnlitGeneric" );
+            pKV->SetString( "$basetexture", s_pszView[i] );
+            pKV->SetInt( "$ignorez", 1 );
+            pKV->SetInt( "$nofog", 1 );
+            pKV->SetInt( "$nocull", 1 );
+            s_pMaterial[i] = materials->CreateMaterial( i ? "hl2u_drc_portal_orange" : "hl2u_drc_portal_blue", pKV );
+            s_pMaterial[i]->IncrementReferenceCount();
+        }
+        s_pRT = materials->CreateNamedRenderTargetTextureEx( "_rt_HL2U_DRC",
+            kDRCWide, kDRCTall, RT_SIZE_NO_CHANGE, IMAGE_FORMAT_RGBA8888,
+            MATERIAL_RT_DEPTH_NONE, TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT, 0 );
+        if ( !s_pRT )
+            return;
+        s_pRT->IncrementReferenceCount();
+        Msg( "HL2U: drc: portal views, %dx%d each\n",
+             s_pView[0]->GetActualWidth(), s_pView[0]->GetActualHeight() );
+    }
+
+    CMatRenderContextPtr pRenderContext( materials );
+    pRenderContext->PushRenderTargetAndViewport( s_pRT, 0, 0, kDRCWide, kDRCTall );
+    for ( int i = 0; i < 2; ++i )
+    {
+        const int w = s_pView[i]->GetActualWidth(), h = s_pView[i]->GetActualHeight();
+        pRenderContext->DrawScreenSpaceRectangle( s_pMaterial[i], i * kDRCWide / 2, 0,
+            kDRCWide / 2, kDRCTall, 0, 0, w - 1, h - 1, w, h );
+    }
+    pRenderContext->PopRenderTargetAndViewport();
+
+    // On the thread that presents, with this frame's draws (see below).
+    if ( ICallQueue *pCallQueue = pRenderContext->GetCallQueue() )
+        pCallQueue->QueueCall( markDRCPanelFrame );
+    else
+        markDRCPanelFrame();
+}
+#endif
+
 // Defined in inputsystem_wiiu.cpp: a new touch-down, in DRC pixels.
 bool HL2U_GetDRCTouchDown( int *pX, int *pY );
 // Whether touches are the menus' mouse just now.
@@ -110,6 +175,12 @@ void HL2U_PaintDRCPanel( vgui::VPANEL clientRoot, bool bGameUIVisible )
         return;
     if ( !engineClient || !engineClient->IsInGame() || engineClient->IsLevelMainMenuBackground() )
         return;
+
+#if defined( HL2U_GAME_PORTAL )
+    if ( hl2u_drcportals.GetBool() )
+        PaintDRCPortals();
+    return;
+#endif
 
     // The panel, cached by vgui handle so a deleted panel is noticed.
     static vgui::HPanel s_hPanel = 0;

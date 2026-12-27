@@ -18,6 +18,7 @@
 #include "tier1/KeyValues.h"
 #include "view_scene.h"
 #include "viewrender.h"
+#include "portalrenderable_flatbasic.h" // HL2U: HL2U_DrawGamePadViews
 #include "vprof.h"
 
 CLIENTEFFECT_REGISTER_BEGIN( PrecachePortalDrawingMaterials )
@@ -214,6 +215,7 @@ CPortalRender::CPortalRender()
 	m_pRenderingViewExitPortal = NULL;
 
 	m_PortalViewIDNodeChain[0] = &m_HeadPortalViewIDNode;
+	m_bHL2UGamePadView = false;
 }
 
 
@@ -247,6 +249,10 @@ bool CPortalRender::ShouldUseStencilsToRenderPortals( ) const
 
 int CPortalRender::ShouldForceCheaperWaterLevel() const
 {
+	// HL2U: also, the GamePad's views have no entry in the view id tree read below.
+	if( m_bHL2UGamePadView )
+		return 0;
+
 	if( r_forcecheapwater.GetBool() )
 		return 0;
 
@@ -275,7 +281,7 @@ int CPortalRender::ShouldForceCheaperWaterLevel() const
 
 bool CPortalRender::ShouldObeyStencilForClears() const
 {
-	return (m_iViewRecursionLevel > 0) && ShouldUseStencilsToRenderPortals();
+	return (m_iViewRecursionLevel > 0) && ShouldUseStencilsToRenderPortals() && !m_bHL2UGamePadView; // HL2U: that view is not inside a stencil
 }
 
 void CPortalRender::WaterRenderingHandler_PreReflection() const
@@ -498,7 +504,7 @@ bool CPortalRender::DrawPortalsUsingStencils( CViewRender *pViewRender )
 
 	const int iMaxDepth = MIN( r_portal_stencil_depth.GetInt(), MIN( MAX_PORTAL_RECURSIVE_VIEWS, (1 << materials->StencilBufferBits()) ) - 1 );
 
-	if( m_iViewRecursionLevel >= iMaxDepth ) //can't support any more views	
+	if( m_iViewRecursionLevel >= iMaxDepth || m_bHL2UGamePadView ) // HL2U: GamePad views stop here too //can't support any more views	
 	{
 		m_iRemainingPortalViewDepth = 0; //special case handler for max depth 0 cases
 		for( int i = 0; i != iNumRenderablePortals; ++i )
@@ -810,6 +816,85 @@ void CPortalRender::DrawPortalsToTextures( CViewRender *pViewRender, const CView
 #ifdef _DEBUG
 	g_bRenderingCameraView = false;
 #endif
+}
+
+// HL2U: the GamePad shows the blue portal's view on its left half and the
+// orange portal's on its right (engine_port/src/engine/drc_panel.cpp puts the
+// two targets on its screen). A view is a whole extra scene, so by default only
+// one of the two is redrawn each frame, in turn. A half whose portal is not
+// placed is that portal's colour, dimmed.
+static ConVar hl2u_drcportals_both( "hl2u_drcportals_both", "0", FCVAR_CLIENTDLL | FCVAR_ARCHIVE,
+	"GamePad: 1 = redraw both portal views every frame, 0 = one of the two each frame, in turn" );
+
+void CPortalRender::HL2U_DrawGamePadViews( CViewRender *pViewRender, const CViewSetup &cameraView )
+{
+	static ConVarRef s_hl2u_drcportals( "hl2u_drcportals" );
+	if( !s_hl2u_drcportals.GetBool() || engine->IsLevelMainMenuBackground() )
+		return;
+
+	// A map can hold several pairs. Show a linked portal before an unlinked
+	// one, then the nearest.
+	CPortalRenderable_FlatBasic *pShown[2] = { NULL, NULL };
+	float fBest[2] = { 0.0f, 0.0f };
+	for( int i = m_ActivePortals.Count(); --i >= 0; )
+	{
+		CPortalRenderable_FlatBasic *pPortal = dynamic_cast<CPortalRenderable_FlatBasic *>( m_ActivePortals[i] );
+		if( !pPortal || pPortal->m_bIsPlaybackPortal )
+			continue;
+
+		float fScore = (pPortal->m_ptOrigin - cameraView.origin).Length();
+		if( pPortal->GetLinkedPortal() == NULL )
+			fScore += 1000000.0f;
+
+		int iSide = pPortal->m_bIsPortal2 ? 1 : 0;
+		if( !pShown[iSide] || fScore < fBest[iSide] )
+		{
+			pShown[iSide] = pPortal;
+			fBest[iSide] = fScore;
+		}
+	}
+
+	// View ids of their own, so glow visibility is not mixed up with the
+	// views the player sees.
+	static PortalViewIDNode_t *s_pNodes[2] = { NULL, NULL };
+
+	static int s_iTurn = 0;
+	s_iTurn ^= 1;
+
+	for( int iSide = 0; iSide != 2; ++iSide )
+	{
+		if( iSide != s_iTurn && !hl2u_drcportals_both.GetBool() )
+			continue;
+
+		ITexture *pTarget = portalrendertargets->HL2U_GetGamePadTexture( iSide == 1 );
+		if( !pTarget )
+			continue;
+
+		CMatRenderContextPtr pRenderContext( materials );
+		// The whole target in the portal's colour: dimmed when there is no
+		// portal, the border around the view when there is.
+		const int iDim = pShown[iSide] ? 1 : 4;
+		pRenderContext->PushRenderTargetAndViewport( pTarget );
+		if( iSide )
+			pRenderContext->ClearColor4ub( 255 / iDim, 128 / iDim, 0, 255 );
+		else
+			pRenderContext->ClearColor4ub( 0, 104 / iDim, 255 / iDim, 255 );
+		pRenderContext->ClearBuffers( true, false, false );
+		pRenderContext->PopRenderTargetAndViewport();
+		pRenderContext->ClearColor4ub( 0, 0, 0, 255 );
+
+		if( !pShown[iSide] )
+			continue;
+
+		if( !s_pNodes[iSide] )
+			s_pNodes[iSide] = AllocPortalViewIDNode( 0 );
+
+		m_PortalViewIDNodeChain[1] = s_pNodes[iSide];
+		m_bHL2UGamePadView = true;
+		pShown[iSide]->HL2U_RenderGamePadView( pViewRender, cameraView, pTarget );
+		m_bHL2UGamePadView = false;
+		m_PortalViewIDNodeChain[1] = NULL;
+	}
 }
 
 void CPortalRender::AddPortal( CPortalRenderable *pPortal )

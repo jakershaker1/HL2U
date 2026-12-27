@@ -201,6 +201,10 @@ public:
 	void DrawPortalsToTextures( CViewRender *pViewRender, const CViewSetup &cameraView ); //updates portal textures
 	void OverlayPortalRenderTargets( float w, float h );
 
+	// HL2U: what each portal sees, for the two halves of the GamePad's screen.
+	void HL2U_DrawGamePadViews( CViewRender *pViewRender, const CViewSetup &cameraView );
+	bool m_bHL2UGamePadView;	// one of those views is being drawn: no portal views inside it, cheap water
+
 	void UpdateDepthDoublerTexture( const CViewSetup &viewSetup ); //our chance to update all depth doubler texture before the view model is added to the back buffer
 
 	void EnteredPortal( CPortalRenderable *pEnteredPortal ); //does a bit of internal maintenance whenever the player/camera has logically passed the portal threshold
