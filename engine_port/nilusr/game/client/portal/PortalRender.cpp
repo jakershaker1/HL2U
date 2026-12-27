@@ -216,6 +216,7 @@ CPortalRender::CPortalRender()
 
 	m_PortalViewIDNodeChain[0] = &m_HeadPortalViewIDNode;
 	m_bHL2UGamePadView = false;
+	m_bHL2UGamePadRim = false;
 }
 
 
@@ -871,15 +872,15 @@ void CPortalRender::HL2U_DrawGamePadViews( CViewRender *pViewRender, const CView
 			continue;
 
 		CMatRenderContextPtr pRenderContext( materials );
-		// The whole target in the portal's colour: dimmed when there is no
-		// portal, the border around the view when there is.
-		const int iDim = pShown[iSide] ? 1 : 4;
+		// Around the portal: near black. No portal: its colour, dimmed.
 		pRenderContext->PushRenderTargetAndViewport( pTarget );
-		if( iSide )
-			pRenderContext->ClearColor4ub( 255 / iDim, 128 / iDim, 0, 255 );
+		if( pShown[iSide] )
+			pRenderContext->ClearColor4ub( 10, 11, 13, 255 );
+		else if( iSide )
+			pRenderContext->ClearColor4ub( 26, 13, 0, 255 );
 		else
-			pRenderContext->ClearColor4ub( 0, 104 / iDim, 255 / iDim, 255 );
-		pRenderContext->ClearBuffers( true, false, false );
+			pRenderContext->ClearColor4ub( 0, 11, 26, 255 );
+		pRenderContext->ClearBuffers( true, true, true );
 		pRenderContext->PopRenderTargetAndViewport();
 		pRenderContext->ClearColor4ub( 0, 0, 0, 255 );
 

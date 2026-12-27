@@ -91,12 +91,15 @@ materials honour that matrix only together with `$selfillum`.
 ## GamePad: what the two portals see
 
 In game the GamePad's screen is split: the blue portal's view on the left, the
-orange portal's on the right, each a camera sitting in the portal and looking
-straight out. A half whose portal is not placed is that colour, dimmed. Menus and
+orange portal's on the right. Each is drawn as the portal looks on a wall, the oval
+with its burning rim, and through it a camera sitting in the portal looks straight
+out. A portal with no partner shows its view too, not the static it has in the
+world. A half whose portal is not placed is that colour, dimmed. Menus and
 loading still mirror the TV.
 
 - `CPortalRender::HL2U_DrawGamePadViews` (PortalRender.cpp) picks the portals (a
-  linked one first, then the nearest) and draws each into its own 427x480 target;
+  linked one first, then the nearest) and draws each into its own 427x480 target,
+  hole into the stencil buffer, scene, then the rim, with the game's own materials;
   `PaintDRCPortals` (src/engine/drc_panel.cpp) puts the two side by side.
 - Portals inside these views show their closed surface, and water is the cheap kind.
 - The server sends what is around every open portal (`HL2U_GamePadShowsPortals`,

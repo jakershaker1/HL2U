@@ -46,6 +46,10 @@ bool CPortalStaticProxy::Init( IMaterial *pMaterial, KeyValues *pKeyValues )
 
 float CPortalStaticProxy::ComputeStaticAmount( CPortalRenderable_FlatBasic *pFlatBasic )
 {
+	// HL2U: the GamePad shows every open portal's view, also with no partner.
+	if ( g_pPortalRender->m_bHL2UGamePadRim )
+		return 0.0f;
+
 	float flStaticAmount = pFlatBasic->m_fStaticAmount;
 
 	if ( !pFlatBasic->GetLinkedPortal() )

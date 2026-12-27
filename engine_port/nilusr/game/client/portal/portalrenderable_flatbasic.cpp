@@ -641,23 +641,24 @@ void CPortalRenderable_FlatBasic::RenderPortalViewToTexture( CViewRender *pViewR
 	CopyToCurrentView( pViewRender, cameraView );
 }
 
-// HL2U: the scene as a camera sitting in this portal sees it, looking straight
-// out, for one half of the GamePad's screen. RenderPortalViewToTexture above
-// with the view fixed to the portal instead of following the player's eye, so
-// "this" is the exit portal and a portal with no partner works too. The caller
-// has filled the target with the portal's colour; its edge stays as a border.
+// HL2U: one half of the GamePad's screen: this portal as it looks on a wall, the
+// oval with its burning rim, seen straight on. Through the oval is the scene as
+// a camera sitting in the portal sees it, looking straight out. It is drawn the
+// way DrawPortalsUsingStencils draws a portal in the main view: the hole into
+// the stencil buffer, the scene where the hole is, then the rim. The view is
+// RenderPortalViewToTexture's, fixed to the portal instead of following the
+// player's eye, so "this" is the exit portal and a portal with no partner works
+// too. The caller has cleared the target.
 void CPortalRenderable_FlatBasic::HL2U_RenderGamePadView( CViewRender *pViewRender, const CViewSetup &cameraView, ITexture *pRenderTarget )
 {
-	const int nBorder = 3;
-
-	CViewSetup portalView = cameraView;
 	Frustum frustumBackup;
 	memcpy( frustumBackup, pViewRender->GetFrustum(), sizeof( Frustum ) );
 
-	portalView.x = nBorder;
-	portalView.y = nBorder;
-	portalView.width = pRenderTarget->GetActualWidth() - nBorder * 2;
-	portalView.height = pRenderTarget->GetActualHeight() - nBorder * 2;
+	CViewSetup portalView = cameraView;
+	portalView.x = 0;
+	portalView.y = 0;
+	portalView.width = pRenderTarget->GetActualWidth();
+	portalView.height = pRenderTarget->GetActualHeight();
 	portalView.origin = m_InternallyMaintainedData.m_ptForwardOrigin;
 	VectorAngles( m_vForward, m_vUp, portalView.angles );
 	portalView.fov = 90.0f;
@@ -666,8 +667,36 @@ void CPortalRenderable_FlatBasic::HL2U_RenderGamePadView( CViewRender *pViewRend
 	portalView.m_bViewToProjectionOverride = false;
 	portalView.m_flAspectRatio = (float)portalView.width / (float)portalView.height;
 
+	// Looking at the portal from in front, from as far away as makes it exactly
+	// as tall as the target.
+	CViewSetup faceView = portalView;
+	faceView.origin = m_ptOrigin + m_vForward * PORTAL_HALF_HEIGHT;
+	VectorAngles( -m_vForward, m_vUp, faceView.angles );
+	faceView.fov = RAD2DEG( 2.0f * atanf( portalView.m_flAspectRatio ) );
+
+	CMatRenderContextPtr pRenderContext( materials );
+
+	// 1. the hole
+	pRenderContext->SetStencilEnable( true );
+	pRenderContext->SetStencilCompareFunction( STENCILCOMPARISONFUNCTION_ALWAYS );
+	pRenderContext->SetStencilPassOperation( STENCILOPERATION_REPLACE );
+	pRenderContext->SetStencilFailOperation( STENCILOPERATION_KEEP );
+	pRenderContext->SetStencilZFailOperation( STENCILOPERATION_KEEP );
+	pRenderContext->SetStencilTestMask( 0xFF );
+	pRenderContext->SetStencilWriteMask( 0xFF );
+	pRenderContext->SetStencilReferenceValue( 1 );
+
+	render->Push3DView( faceView, 0, pRenderTarget, pViewRender->GetFrustum() );
+	pRenderContext->FogMode( MATERIAL_FOG_NONE );
+	DrawSimplePortalMesh( m_Materials.m_Portal_Stencil_Hole );
+	render->PopView( pViewRender->GetFrustum() );
+
+	// 2. the scene, inside the hole
+	pRenderContext->SetStencilCompareFunction( STENCILCOMPARISONFUNCTION_EQUAL );
+	pRenderContext->SetStencilPassOperation( STENCILOPERATION_KEEP );
+
 	CopyToCurrentView( pViewRender, portalView );
-	render->Push3DView( portalView, VIEW_CLEAR_DEPTH, pRenderTarget, pViewRender->GetFrustum() );
+	render->Push3DView( portalView, 0, pRenderTarget, pViewRender->GetFrustum() );
 	{
 		ViewCustomVisibility_t customVisibility;
 		AddToVisAsExitPortal( &customVisibility );
@@ -687,6 +716,19 @@ void CPortalRenderable_FlatBasic::HL2U_RenderGamePadView( CViewRender *pViewRend
 		SetRemainingViewDepth( 1 );
 		SetViewRecursionLevel( 0 );
 	}
+	render->PopView( pViewRender->GetFrustum() );
+
+	pRenderContext->SetStencilEnable( false );
+	pRenderContext->SetStencilCompareFunction( STENCILCOMPARISONFUNCTION_NEVER );
+	pRenderContext->SetStencilReferenceValue( 0 );
+
+	// 3. the rim
+	render->Push3DView( faceView, VIEW_CLEAR_DEPTH, pRenderTarget, pViewRender->GetFrustum() );
+	pRenderContext->FogMode( MATERIAL_FOG_NONE );
+	g_pPortalRender->m_bHL2UGamePadRim = true;
+	DrawSimplePortalMesh( m_Materials.m_PortalStaticOverlay[m_bIsPortal2?1:0] );
+	pRenderContext->Flush( false );
+	g_pPortalRender->m_bHL2UGamePadRim = false;
 	render->PopView( pViewRender->GetFrustum() );
 
 	memcpy( pViewRender->GetFrustum(), frustumBackup, sizeof( Frustum ) );
