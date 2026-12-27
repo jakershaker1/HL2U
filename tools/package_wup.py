@@ -147,6 +147,21 @@ def make_image(png, tga, w, h, bits):
     write_tga(tga, w, h, rows, bits)
 
 
+def check_ids():
+    app = (REPO / "assets/wup/code/app.xml").read_text(encoding="utf-8")
+    meta = (REPO / "assets/wup/meta/meta.xml").read_text(encoding="utf-8")
+    ids = [[int(re.search(rf"<{tag}[^>]*>([0-9A-Fa-f]+)<", xml)[1], 16)
+            for tag in ("title_id", "group_id")] for xml in (app, meta)]
+    title, group = ids[0]
+    if ids[0] != ids[1] or group != (title >> 8) & 0xFFFF:
+        die("the title and group IDs in assets/wup do not agree")
+    # NUSPacker sign-extends the group ID: 84C3 becomes FFFF84C3 in the FST,
+    # which no longer matches the title.
+    if group >= 0x8000:
+        die(f"group ID {group:04X} is over 7FFF, which NUSPacker writes wrongly; "
+            "choose another title ID")
+
+
 def stage_title(title, rpx):
     shutil.copytree(REPO / "assets" / "wup", title)
     shutil.copyfile(rpx, title / "code" / "hl2u.rpx")
@@ -230,6 +245,7 @@ def main():
         return
     if not args.rpx.is_file():
         die(f"{args.rpx} not found; build with tools/build_wiiu.sh --hw first")
+    check_ids()
     java = find_java()
     get_jar()
 

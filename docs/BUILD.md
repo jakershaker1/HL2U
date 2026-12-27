@@ -203,8 +203,10 @@ On GitHub Actions the key is the repository secret `WIIU_COMMON_KEY`.
 
 To pack an existing build: `python3 tools/package_wup.py --version v1.1`.
 
-The title's settings are in `assets/wup/`. The title ID is `00050000-1484C320`;
-keep it, or an update installs as a second title. `cos.xml` gives the title the
+The title's settings are in `assets/wup/`. The title ID is `00050000-10484C00`;
+keep it, or an update installs as a second title. (NUSPacker writes a wrong
+group ID, digits 3 to 6 of the second half, if it is over `7FFF`; the script
+checks this.) `cos.xml` gives the title the
 memory limits Aroma gives a `.wuhb` (64 MB of code, 1 GB in all), so both forms
 run alike. The images are made from the ones below.
 
