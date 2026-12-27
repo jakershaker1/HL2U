@@ -748,5 +748,11 @@ CBaseHandle CPortalGameMovement::TestPlayerPosition( const Vector& pos, int coll
 static CPortalGameMovement g_GameMovement;
 IGameMovement *g_pGameMovement = ( IGameMovement * )&g_GameMovement;
 
-EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CGameMovement, IGameMovement,INTERFACENAME_GAMEMOVEMENT, g_GameMovement );
+// HL2U: one name per module, as in hl_gamemovement.cpp: client and server share
+// this image's single interface list.
+#if defined( CLIENT_DLL )
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CGameMovement, IGameMovement, INTERFACENAME_GAMEMOVEMENT "_client", g_GameMovement );
+#else
+EXPOSE_SINGLE_INTERFACE_GLOBALVAR(CGameMovement, IGameMovement, INTERFACENAME_GAMEMOVEMENT "_server", g_GameMovement );
+#endif
 
