@@ -187,6 +187,13 @@ Wii U Menu. The result is `dist/HL2U-<version>-wup.zip`, holding
 folder, not one file. It still needs Aroma running and the game data on the SD
 card.
 
+The package is unsigned. Aroma does not include signature patches, so the
+console needs `01_sigpatches.rpx`
+([SigpatchesModuleWiiU](https://github.com/marco-calautti/SigpatchesModuleWiiU))
+in `sd:/wiiu/environments/aroma/modules/setup/`, both to install the title and
+to start it. The `.wuhb` does not need this and is the better choice for most
+players.
+
 It needs two things the rest of the build does not:
 
 - **Java**, on `PATH` or in `JAVA_HOME`. It runs

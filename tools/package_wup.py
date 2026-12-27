@@ -214,6 +214,12 @@ def pack(title, out, key, java, work):
 
 NOTE = """HL2U - Half-Life 2 for Wii U, installable package ({version})
 
+Most players should use hl2u.wuhb from the -wiiu.zip instead: it is the same
+game and needs no signature patches. This package is unsigned, so the console
+only accepts it with signature patches (01_sigpatches.rpx) in
+sd:/wiiu/environments/aroma/modules/setup/. Those turn off the console's
+signature check for every title while Aroma runs: install only what you trust.
+
 1. Extract this zip to the root of the SD card.
 2. Put Half-Life 2's "hl2" and "platform" folders in sd:/wiiu/hl2u/
    (see README.md). They are not included.
