@@ -2045,6 +2045,13 @@ int FindOrAddMesh( IMaterial *pMaterial, int vertexCount )
 	CMatRenderContextPtr pRenderContext( materials );
 
 	int nMaxVertices = pRenderContext->GetMaxVerticesToRender( pMaterial );
+#ifdef __WIIU__
+	// HL2U: that is the dynamic buffer's size. These meshes are static and own
+	// their buffers, so only the 16-bit indices bound them (0xFFFF marks "no
+	// buffer"). Splitting big maps at 16384 vertices exceeded
+	// MAX_VERTEX_FORMAT_CHANGES in ep1_citadel_03 and dropped world surfaces.
+	nMaxVertices = 65535;
+#endif
 	int worldLimit = mat_max_worldmesh_vertices.GetInt();
 	worldLimit = max(worldLimit,1024);
 	if ( nMaxVertices > worldLimit )

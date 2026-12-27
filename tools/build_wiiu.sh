@@ -8,6 +8,7 @@
 #   ./tools/build_wiiu.sh --both           # Both Cemu and hardware builds
 #   ./tools/build_wiiu.sh --hw --package   # Build hardware release + package dist/HL2U-<version>-wiiu.zip
 #   ./tools/build_wiiu.sh --both --package # Build both + package release zip
+#   ./tools/build_wiiu.sh --game ep2       # Episode Two (build_ep2/, build_hw_ep2/); ep1 likewise
 #
 # A hardware build also makes the installable package, dist/HL2U-<version>-wup.zip,
 # if the Wii U common key is available (docs/BUILD.md, "Installable package").
@@ -22,6 +23,7 @@ REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$REPO_ROOT"
 
 MODE="cemu"
+GAME="hl2"
 PACKAGE=0
 JOBS=$(nproc 2>/dev/null || echo 4)
 EXTRA_CMAKE_ARGS=()
@@ -44,6 +46,10 @@ while [ $# -gt 0 ]; do
             PACKAGE=1
             shift
             ;;
+        --game)
+            GAME="$2"
+            shift 2
+            ;;
         -j|--jobs)
             JOBS="$2"
             shift 2
@@ -53,7 +59,7 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         -h|--help)
-            sed -n '2,13p' "$0" | sed 's/^# \?//'
+            sed -n '2,14p' "$0" | sed 's/^# \?//'
             exit 0
             ;;
         *)
@@ -62,6 +68,17 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+# Each game is its own image, so each has its own build directories.
+case "$GAME" in
+    hl2)     SUFFIX="" ;;
+    ep1|ep2) SUFFIX="_$GAME" ;;
+    *)       echo "--game must be hl2, ep1 or ep2, not '$GAME'" >&2; exit 1 ;;
+esac
+if [ "$GAME" != "hl2" ] && [ "$PACKAGE" -eq 1 ]; then
+    echo "--package only knows the hl2 image so far" >&2
+    exit 1
+fi
 
 # 1. Build the host-side Latte GPU shader assembler automatically if absent.
 if [ ! -x "$REPO_ROOT/tools/bin/latte-assembler" ] && [ ! -x "$REPO_ROOT/tools/bin/latte-assembler.exe" ]; then
@@ -93,6 +110,7 @@ build_tree() {
           -DCMAKE_BUILD_TYPE=Release \
           -DWIIU_BUILD=ON \
           "-DHL2U_HW_RELEASE=$hw_flag" \
+          "-DHL2U_GAME=$GAME" \
           "${PYTHON_ARG[@]}" \
           "${EXTRA_CMAKE_ARGS[@]}"
     echo "==> Building $dir (-j$JOBS)"
@@ -100,12 +118,14 @@ build_tree() {
 }
 
 if [ "$MODE" = "cemu" ] || [ "$MODE" = "both" ]; then
-    build_tree "build" "OFF"
+    build_tree "build$SUFFIX" "OFF"
 fi
 
 if [ "$MODE" = "hw" ] || [ "$MODE" = "both" ]; then
-    build_tree "build_hw" "ON"
-    "$PYTHON" "$REPO_ROOT/tools/package_wup.py" --if-key
+    build_tree "build_hw$SUFFIX" "ON"
+    if [ "$GAME" = "hl2" ]; then
+        "$PYTHON" "$REPO_ROOT/tools/package_wup.py" --if-key
+    fi
 fi
 
 if [ "$PACKAGE" -eq 1 ]; then

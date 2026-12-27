@@ -2,6 +2,34 @@ cmake_minimum_required(VERSION 3.10)
 project(engine_port)
 
 option(WIIU_BUILD "Enable WiiU-specific build settings" OFF)
+# Which game the image is. On PC that is the client.dll/server.dll pair in the
+# mod's bin directory plus its gameinfo.txt; here the two modules are linked in,
+# so each game is its own image in its own build directory.
+#
+#   hl2   server_hl2.vpc / client_hl2.vpc
+#   ep1   server_episodic.vpc / client_episodic.vpc, mounts episodic/ + hl2/
+#   ep2   the same two modules as ep1, mounts ep2/ + episodic/ + hl2/
+#
+# Only the mounts (src/engine/appsystem_group.cpp), main.cpp's file check and
+# the launcher's title differ between ep1 and ep2.
+set(HL2U_GAME "hl2" CACHE STRING "Game to build: hl2, ep1 or ep2")
+set_property(CACHE HL2U_GAME PROPERTY STRINGS hl2 ep1 ep2)
+if(HL2U_GAME STREQUAL "hl2")
+    set(HL2U_VPC_SUFFIX "")
+    set(HL2U_GAME_TITLE "Half-Life 2 (HL2U)")
+    set(HL2U_GAME_SHORTNAME "HL2U")
+elseif(HL2U_GAME STREQUAL "ep1")
+    set(HL2U_VPC_SUFFIX ":episodic")
+    set(HL2U_GAME_TITLE "Half-Life 2: Episode One (HL2U)")
+    set(HL2U_GAME_SHORTNAME "HL2U Episode One")
+elseif(HL2U_GAME STREQUAL "ep2")
+    set(HL2U_VPC_SUFFIX ":episodic")
+    set(HL2U_GAME_TITLE "Half-Life 2: Episode Two (HL2U)")
+    set(HL2U_GAME_SHORTNAME "HL2U Episode Two")
+else()
+    message(FATAL_ERROR "HL2U_GAME must be hl2, ep1 or ep2, not '${HL2U_GAME}'")
+endif()
+message(STATUS "HL2U: game: ${HL2U_GAME}")
 option(HL2U_USE_VENDORED_NILUSR "Use vendored Nilusr tree from engine_port/nilusr" ON)
 
 # Off by default. What it adds is the link probe, hl2u_linkprobe - an empty
@@ -44,6 +72,11 @@ set(ENGINE_PORT_SOURCES
 
 add_executable(hl2u ${ENGINE_PORT_SOURCES})
 target_include_directories(hl2u PUBLIC include)
+if(HL2U_GAME STREQUAL "ep1")
+    target_compile_definitions(hl2u PRIVATE HL2U_GAME_EP1=1)
+elseif(HL2U_GAME STREQUAL "ep2")
+    target_compile_definitions(hl2u PRIVATE HL2U_GAME_EP2=1)
+endif()
 
 if(HL2U_USE_VENDORED_NILUSR)
     if(EXISTS "${HL2U_VENDORED_NILUSR_DIR}/README.md")
@@ -871,6 +904,8 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_eyes.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_eyerefract.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_refract.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_core.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_vortwarp.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_bufferclear.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_debugshaders.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_sprite.cpp
@@ -997,6 +1032,21 @@ if(HL2U_USE_VENDORED_NILUSR)
         hl2u_add_latte_shader(shatteredglass g_ShatteredGlassShader)
         hl2u_add_latte_shader(shatteredglass_envmap g_ShatteredGlassEnvMapShader
                               shatteredglass_envmap shatteredglass)
+        # Core: Episode One's Citadel reactor core (skinning 0..3).
+        hl2u_add_latte_shader(core g_CoreShader)
+        hl2u_add_latte_shader(coreskinned g_CoreSkinnedShader core coreskinned)
+        hl2u_add_latte_shader(coreweighted g_CoreWeightedShader core coreweighted)
+        # VortWarp (tools/gen_vortwarp_programs.py) and the eyes and teeth under
+        # $intro: Episode One's Vortigaunts and the Alyx of its opening.
+        hl2u_add_latte_shader(vortwarp g_VortWarpShader)
+        hl2u_add_latte_shader(vortwarpskinned g_VortWarpSkinnedShader vortwarp vortwarpskinned)
+        hl2u_add_latte_shader(vortwarpweighted g_VortWarpWeightedShader vortwarp vortwarpweighted)
+        hl2u_add_latte_shader(eyeswarp g_EyesWarpShader eyes eyeswarp)
+        hl2u_add_latte_shader(eyeswarpskinned g_EyesWarpSkinnedShader eyes eyeswarpskinned)
+        hl2u_add_latte_shader(eyeswarpweighted g_EyesWarpWeightedShader eyes eyeswarpweighted)
+        hl2u_add_latte_shader(teethwarp g_TeethWarpShader vertexlit teethwarp)
+        hl2u_add_latte_shader(teethwarpskinned g_TeethWarpSkinnedShader vertexlit teethwarpskinned)
+        hl2u_add_latte_shader(teethwarpweighted g_TeethWarpWeightedShader vertexlit teethwarpweighted)
         # Skinned variant; same pixel half, the vertex work differs.
         hl2u_add_latte_shader(vertexlitskinned g_VertexLitSkinnedShader
                               vertexlit)
@@ -1304,7 +1354,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             COMMAND "${Python3_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/../tools/vpc_sources.py"
                     --nilusr "${HL2U_VENDORED_NILUSR_DIR}"
-                    --project game/server
+                    --project "game/server${HL2U_VPC_SUFFIX}"
                     --output-variable HL2U_NILUSR_GAME_SERVER_SOURCES
                     # Compiled once into nilusr_public_shared instead - see
                     # that target. These are public/ sources that several
@@ -1350,6 +1400,13 @@ if(HL2U_USE_VENDORED_NILUSR)
             NO_STEAM=1
             NO_WARN_X86_INTRINSICS=1
             VERSION_SAFE_STEAM_API_INTERFACES=1)
+        if(HL2U_VPC_SUFFIX STREQUAL ":episodic")
+            # server_episodic.vpc's additions to the two settings above.
+            target_include_directories(nilusr_game_server PUBLIC
+                "${HL2U_VENDORED_NILUSR_DIR}/game/shared/episodic"
+                "${HL2U_VENDORED_NILUSR_DIR}/game/server/episodic")
+            target_compile_definitions(nilusr_game_server PRIVATE HL2_EPISODIC=1)
+        endif()
         # Linked into hl2u since docs/ENGINE_BRINGUP.md section 9.13, as the
         # localised nilusr_game_server_module.o (hl2u_add_game_module below),
         # never as this raw archive.
@@ -2531,7 +2588,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             COMMAND "${Python3_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/../tools/vpc_sources.py"
                     --nilusr "${HL2U_VENDORED_NILUSR_DIR}"
-                    --project game/client
+                    --project "game/client${HL2U_VPC_SUFFIX}"
                     --output-variable HL2U_NILUSR_GAME_CLIENT_SOURCES
                     # Compiled once into nilusr_public_shared instead - see
                     # that target. These are public/ sources that several
@@ -2658,6 +2715,12 @@ if(HL2U_USE_VENDORED_NILUSR)
             NO_STEAM=1
             NO_WARN_X86_INTRINSICS=1
             VERSION_SAFE_STEAM_API_INTERFACES=1)
+        if(HL2U_VPC_SUFFIX STREQUAL ":episodic")
+            # client_episodic.vpc's additions to the two settings above.
+            target_include_directories(nilusr_game_client PUBLIC
+                "${HL2U_VENDORED_NILUSR_DIR}/game/shared/episodic")
+            target_compile_definitions(nilusr_game_client PRIVATE HL2_EPISODIC=1)
+        endif()
         target_link_libraries(nilusr_game_client PUBLIC
             nilusr_tier3 nilusr_tier2 nilusr_vgui_controls nilusr_materialsystem
             nilusr_mathlib nilusr_build_settings nilusr_choreoobjects)
@@ -3261,8 +3324,8 @@ endif()
 if(WIIU_BUILD OR CAFEOS)
     wut_create_rpx(hl2u)
     wut_create_wuhb(hl2u
-        NAME "Half-Life 2 (HL2U)"
-        SHORTNAME "HL2U"
+        NAME "${HL2U_GAME_TITLE}"
+        SHORTNAME "${HL2U_GAME_SHORTNAME}"
         AUTHOR "HL2U Contributors"
         ICON "${CMAKE_SOURCE_DIR}/assets/meta/icon.png"
         TVSPLASH "${CMAKE_SOURCE_DIR}/assets/meta/tv_splash.png"

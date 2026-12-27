@@ -1,5 +1,8 @@
 build/
 build_hw/
+# build_wiiu.sh --game ep1 / ep2
+build_ep*/
+build_hw_ep*/
 # tools/colorbars_wiiu (capture-card test pattern app) builds here.
 tools/colorbars_wiiu/build/
 dist/

@@ -313,7 +313,12 @@ bool CHL2UEngineGroup::PreInit()
     StartupInfo_t info;
     info.m_pInstance = NULL;
     info.m_pBaseDirectory = m_szBaseDir;
+#if defined( HL2U_GAME_EP1 ) || defined( HL2U_GAME_EP2 )
+    // "-game" is the bare mod name here (HL2U_ResolveGameLayout), not a path.
+    info.m_pInitialMod = m_szModDir;
+#else
     info.m_pInitialMod = CommandLine()->ParmValue( "-game", m_szModDir );
+#endif
     info.m_pInitialGame = CommandLine()->ParmValue( "-defaultgamedir", "hl2" );
     info.m_pParentAppSystemGroup = this;
     info.m_bTextMode = false;
