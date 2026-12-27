@@ -46,7 +46,7 @@ To run in Cemu, see the [release notes](RELEASE_NOTES.md#running-in-cemu).
 
 - The main menu, New Game and chapter select, level transitions, and
   autosave, quicksave and manual saves.
-- Wii U GamePad (with touch menus and a weapon panel), Pro Controller, Classic
+- Wii U GamePad (with touch menus, a weapon panel and gyro aim), Pro Controller, Classic
   Controller, and USB keyboard and mouse.
 - Controller and touch menus
   ([HL2-GamepadUI](engine_port/nilusr/game/gamepadui/) by Joshua Ashton and

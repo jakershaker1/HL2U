@@ -160,6 +160,38 @@
 		"labelText"	"3D skybox"
 		"textAlignment"	"west"
 	}
+	"GyroAimCheck"
+	{
+		"ControlName"	"CheckButton"
+		"fieldName"	"GyroAimCheck"
+		"xpos"	"262"
+		"ypos"	"120"
+		"wide"	"230"
+		"tall"	"24"
+		"autoResize"	"0"
+		"pinCorner"	"0"
+		"visible"	"1"
+		"enabled"	"1"
+		"tabPosition"	"10"
+		"labelText"	"GamePad gyro aim"
+		"textAlignment"	"west"
+	}
+	"GyroInvertCheck"
+	{
+		"ControlName"	"CheckButton"
+		"fieldName"	"GyroInvertCheck"
+		"xpos"	"262"
+		"ypos"	"154"
+		"wide"	"230"
+		"tall"	"24"
+		"autoResize"	"0"
+		"pinCorner"	"0"
+		"visible"	"1"
+		"enabled"	"1"
+		"tabPosition"	"11"
+		"labelText"	"Invert gyro up/down"
+		"textAlignment"	"west"
+	}
 	"GamePadPanelCheck"
 	{
 		"ControlName"	"CheckButton"

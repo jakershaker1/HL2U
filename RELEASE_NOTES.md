@@ -57,6 +57,7 @@ If `cemu/hl2u.rpx` is included in the release archive (built with Cemu JIT worka
 |---|---|
 | **Left Stick** | Move / Strafe (Navigate menus) |
 | **Right Stick** | Look / Aim |
+| **Turning the GamePad** | Gyro aim, on top of the right stick. Off by default: turn on **GamePad gyro aim** in **Options -> Gamepad** |
 | **ZR** | Primary Attack (`+attack`) |
 | **ZL** | Secondary Attack (`+attack2`) |
 | **A** | Jump (`+jump`) / Confirm in menus |
@@ -88,6 +89,7 @@ HL2U starts with menus made for a controller and the GamePad's screen, using the
 Open **Options -> Wii U** from the main or pause menu to configure console-specific features live:
 - **Debug overlay** (`Off` / `Compact` / `Full` FPS, CPU/GPU timing, and MEM2 stats)
 - **Flashlight beam**, **Dynamic shadows**, **Detail props (grass)**, **Particles**, **Bloom / post-process**, **Dynamic lights**, **Decals**, **3D skybox**
+- **GamePad gyro aim** and **Invert gyro up/down** in the classic menus' tab; the gamepad menus have them, with the gyro sensitivity, under **Options -> Gamepad**
 - **GamePad weapon panel** (toggle between the interactive weapon selector on the GamePad screen and TV mirroring)
 
 ---
