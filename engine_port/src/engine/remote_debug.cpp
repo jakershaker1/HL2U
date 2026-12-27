@@ -12,7 +12,8 @@
 //   and hl2u_watchdog_exit (leave to the Wii U menu after N s, default 30,
 //   0 never).
 // - Commands: hl2u_screenshot, hl2u_relaunch, and the kit's own tests
-//   hl2u_debug_hang / hl2u_debug_crash.
+//   hl2u_debug_hang / hl2u_debug_crash; hl2u_ents lists live entities for test
+//   scripts that play the game.
 //
 // No Valve file is touched for any of this: the kit pumps the queue from
 // HL2U_ProcessSystemMessages (platform_wiiu.cpp), which the engine already
@@ -23,6 +24,9 @@
 #include "tier1/convar.h"
 #include "tier1/strtools.h"
 #include "platform_wiiu.h"
+#include "eiface.h"
+#include "engine/ICollideable.h"
+#include "engine/ivmodelinfo.h"
 
 #include <coreinit/time.h>
 #include <stdlib.h>
@@ -118,6 +122,36 @@ CON_COMMAND( hl2u_relaunch, "hl2u_relaunch [sd path]: leave and start the bundle
     const char *pszPath = args.ArgC() > 1 ? args[1] : "wiiu/apps/hl2u.wuhb";
     if ( !HL2U_RelaunchHomebrew( pszPath ) )
         Msg( "HL2U: relaunch: not possible here (no Aroma RPX loader?)\n" );
+}
+
+// For scripts that play: where things are now. Networked entities only.
+CON_COMMAND_F( hl2u_ents, "hl2u_ents [substring]: server entities whose class or model name "
+               "contains it: index, class, model, origin, angles", FCVAR_CHEAT )
+{
+    IVEngineServer *pEngine = (IVEngineServer *)CreateInterface( INTERFACEVERSION_VENGINESERVER, NULL );
+    IVModelInfo *pModelInfo = (IVModelInfo *)CreateInterface( VMODELINFO_SERVER_INTERFACE_VERSION, NULL );
+    if ( !pEngine || !pModelInfo )
+        return;
+    const char *pszFind = args.ArgC() > 1 ? args[1] : "";
+    int nFound = 0;
+    for ( int i = 1; i < pEngine->GetEntityCount() + 64 && i < MAX_EDICTS; ++i )
+    {
+        edict_t *pEdict = pEngine->PEntityOfEntIndex( i );
+        ICollideable *pColl = pEdict && !pEdict->IsFree() ? pEdict->GetCollideable() : NULL;
+        if ( !pColl )
+            continue;
+        const model_t *pModel = pColl->GetCollisionModel();
+        const char *pszModel = pModel ? pModelInfo->GetModelName( pModel ) : "-";
+        const char *pszClass = pEdict->GetClassName();
+        if ( !V_stristr( pszClass, pszFind ) && !V_stristr( pszModel, pszFind ) )
+            continue;
+        const Vector &org = pColl->GetCollisionOrigin();
+        const QAngle &ang = pColl->GetCollisionAngles();
+        Msg( "HL2U: ent %d %s %s org %.1f %.1f %.1f ang %.1f %.1f %.1f\n", i, pszClass, pszModel,
+             org.x, org.y, org.z, ang.x, ang.y, ang.z );
+        ++nFound;
+    }
+    Msg( "HL2U: ents: %d\n", nFound );
 }
 
 // The kit's own tests. Not cheat-protected on purpose: they are how a
