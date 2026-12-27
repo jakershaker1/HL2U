@@ -9,7 +9,7 @@ written for this port. It is based on the
 **You need your own copy of Half-Life 2 on Steam.** The game's maps, models,
 textures and sounds are not included.
 
-Current version: **1.0**. What works, the controls and the known limitations are
+Current version: **1.1**. What works, the controls and the known limitations are
 in the [release notes](RELEASE_NOTES.md).
 
 ## Install
@@ -34,6 +34,11 @@ with at least 4 GB free.
 
 HL2U never changes the Steam files. Settings, saves and caches go in
 `sd:/wiiu/hl2u/user/`. If files are missing, the TV and GamePad show what to copy.
+
+The release also has a package that installs HL2U as its own title
+(`HL2U-<version>-wup.zip`). It needs signature patches, so most players should
+use the steps above; see the
+[release notes](RELEASE_NOTES.md#installing-as-a-wii-u-title-optional).
 
 To run in Cemu, see the [release notes](RELEASE_NOTES.md#running-in-cemu).
 

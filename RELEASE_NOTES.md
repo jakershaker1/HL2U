@@ -1,8 +1,10 @@
-# HL2U — Half-Life 2 for Wii U (v1.0 Release Notes)
+# HL2U — Half-Life 2 for Wii U (v1.1 Release Notes)
 
 HL2U brings **Half-Life 2** to the **Nintendo Wii U** (Aroma homebrew environment) running Valve's own Source engine code (server, client, studiorender, vphysics/IVP, VGUI2/GameUI, and audio) over a custom **GX2 graphics backend**, **Latte GPU shader suite**, and **AX audio driver**.
 
 > **Important:** The game's maps, models, textures and sounds are not included. You must supply your own legitimately owned PC Steam copy of Half-Life 2 switched to Steam's **`steam_legacy`** (pre-20th Anniversary) branch.
+
+**New in v1.1:** an optional package that installs HL2U to the console as its own title (`HL2U-v1.1-wup.zip`). The game itself is the same as v1.0, so if v1.0 works for you there is no need to update.
 
 ---
 
@@ -14,7 +16,7 @@ HL2U brings **Half-Life 2** to the **Nintendo Wii U** (Aroma homebrew environmen
 - Half-Life 2 on Steam, on a PC.
 
 **Steps**
-1. **Download** `HL2U-v1.0-wiiu.zip` from this release's *Assets*. (Not the "Source code" downloads: those don't contain the app.)
+1. **Download** `HL2U-v1.1-wiiu.zip` from this release's *Assets*. (Not the "Source code" downloads: those don't contain the app.)
 2. **Extract** it to the root of the SD card, merging with the `wiiu` folder that is already there. The app should end up at `sd:/wiiu/apps/hl2u.wuhb`.
 3. **Switch Half-Life 2 to the older version in Steam.** Right-click **Half-Life 2** -> **Properties** -> **Betas**, choose **`steam_legacy`**, and wait for the download to finish. The current default version is not supported.
 4. **Open the game's folder.** Right-click **Half-Life 2** -> **Manage** -> **Browse local files**.
@@ -29,6 +31,19 @@ HL2U brings **Half-Life 2** to the **Nintendo Wii U** (Aroma homebrew environmen
 If something is missing, HL2U shows what to copy on the TV and GamePad. You don't need to edit any game files: settings, saves and caches go in `sd:/wiiu/hl2u/user/`.
 
 **Updating:** replace `sd:/wiiu/apps/hl2u.wuhb` with the new version. Your saves and settings are kept.
+
+### Installing as a Wii U title (optional)
+Most players should use the steps above. `HL2U-v1.1-wup.zip` holds the same game as a title that installs to the console. It plays no differently, and it needs **signature patches**, because the package isn't signed by Nintendo.
+
+> **Signature patches turn off the console's signature check for every title while Aroma runs.** Only install packages you trust. If you remove the patches later, the installed HL2U stops starting; `hl2u.wuhb` doesn't need them.
+
+1. Put `01_sigpatches.rpx` from [SigpatchesModuleWiiU](https://github.com/marco-calautti/SigpatchesModuleWiiU/releases) in `sd:/wiiu/environments/aroma/modules/setup/`, then **restart the console**.
+2. Extract `HL2U-v1.1-wup.zip` to the root of the SD card.
+3. Put the `hl2` and `platform` folders in `sd:/wiiu/hl2u/`, as in steps 3 to 5 above. The game reads them from the SD card, so the card stays in the console.
+4. Open **WUP Installer GX2** and install **HL2U** to **NAND**.
+5. Start **Half-Life 2 (HL2U)** from the Wii U Menu. Aroma must be running each time.
+
+You don't need `hl2u.wuhb` as well; both use the same saves and settings. After installing you can delete `sd:/install/HL2U`.
 
 ### Running in Cemu
 If `cemu/hl2u.rpx` is included in the release archive (built with Cemu JIT workarounds enabled), place your `hl2/` and `platform/` folders under `%APPDATA%\Cemu\sdcard\wiiu\hl2u\` and load `cemu/hl2u.rpx` in Cemu 2.6+. *(Note: the hardware-optimized `hl2u.wuhb` omits Cemu PPC JIT workarounds and requires real hardware or `Cemu.exe --force-interpreter`.)*
