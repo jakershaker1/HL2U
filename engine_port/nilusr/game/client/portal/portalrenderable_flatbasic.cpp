@@ -641,6 +641,75 @@ void CPortalRenderable_FlatBasic::RenderPortalViewToTexture( CViewRender *pViewR
 	CopyToCurrentView( pViewRender, cameraView );
 }
 
+// HL2U: the GamePad's half for a portal that is not placed: the rim with nothing
+// in it. There is no entity to take the opening from, so the material is set to
+// fully open, no static (its proxies leave both alone without one), and the
+// quad is the one DrawSimplePortalMesh draws for a portal at the origin.
+void CPortalRenderable_FlatBasic::HL2U_RenderBlankGamePadPortal( CViewRender *pViewRender, const CViewSetup &cameraView, ITexture *pRenderTarget, bool bPortal2 )
+{
+	IMaterial *pMaterial = m_Materials.m_PortalStaticOverlay[bPortal2?1:0];
+	if( !pMaterial )
+		return;
+
+	Frustum frustumBackup;
+	memcpy( frustumBackup, pViewRender->GetFrustum(), sizeof( Frustum ) );
+
+	CViewSetup faceView = cameraView;
+	faceView.x = 0;
+	faceView.y = 0;
+	faceView.width = pRenderTarget->GetActualWidth();
+	faceView.height = pRenderTarget->GetActualHeight();
+	faceView.m_flAspectRatio = (float)faceView.width / (float)faceView.height;
+	faceView.origin.Init( PORTAL_HALF_HEIGHT, 0.0f, 0.0f );
+	faceView.angles.Init( 0.0f, 180.0f, 0.0f );
+	faceView.fov = RAD2DEG( 2.0f * atanf( faceView.m_flAspectRatio ) );
+	faceView.zNear = 1.0f;
+	faceView.m_bOrtho = false;
+	faceView.m_bViewToProjectionOverride = false;
+
+	bool bFound;
+	IMaterialVar *pVar = pMaterial->FindVar( "$PortalOpenAmount", &bFound, false );
+	if( bFound )
+		pVar->SetFloatValue( 1.0f );
+	pVar = pMaterial->FindVar( "$PortalStatic", &bFound, false );
+	if( bFound )
+		pVar->SetFloatValue( 0.0f );
+
+	CMatRenderContextPtr pRenderContext( materials );
+	render->Push3DView( faceView, 0, pRenderTarget, pViewRender->GetFrustum() );
+	pRenderContext->FogMode( MATERIAL_FOG_NONE );
+	pRenderContext->Bind( pMaterial );
+	pRenderContext->MatrixMode( MATERIAL_MODEL );
+	pRenderContext->PushMatrix();
+	pRenderContext->LoadIdentity();
+
+	const float vTangent[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
+	CMeshBuilder meshBuilder;
+	IMesh *pMesh = pRenderContext->GetDynamicMesh( false );
+	meshBuilder.Begin( pMesh, MATERIAL_TRIANGLE_STRIP, 2 );
+	for( int i = 0; i != 4; ++i )
+	{
+		const float u = ( i & 2 ) ? 1.0f : 0.0f;
+		const float v = ( i & 1 ) ? 0.0f : 1.0f;
+		meshBuilder.Position3f( 0.25f, ( u * 2.0f - 1.0f ) * PORTAL_HALF_WIDTH, ( 1.0f - v * 2.0f ) * PORTAL_HALF_HEIGHT );
+		meshBuilder.TexCoord2f( 0, u, v );
+		meshBuilder.TexCoord2f( 1, u, v );
+		meshBuilder.Normal3f( 1.0f, 0.0f, 0.0f );
+		meshBuilder.UserData( vTangent );
+		meshBuilder.AdvanceVertex();
+	}
+	meshBuilder.End();
+	pMesh->Draw();
+
+	pRenderContext->MatrixMode( MATERIAL_MODEL );
+	pRenderContext->PopMatrix();
+	pRenderContext->Flush( false );
+	render->PopView( pViewRender->GetFrustum() );
+
+	memcpy( pViewRender->GetFrustum(), frustumBackup, sizeof( Frustum ) );
+	render->OverrideViewFrustum( pViewRender->GetFrustum() );
+}
+
 // HL2U: one half of the GamePad's screen: this portal as it looks on a wall, the
 // oval with its burning rim, seen straight on. Through the oval is the scene as
 // a camera sitting in the portal sees it, looking straight out. It is drawn the

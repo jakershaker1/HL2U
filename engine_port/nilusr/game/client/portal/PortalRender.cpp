@@ -822,8 +822,8 @@ void CPortalRender::DrawPortalsToTextures( CViewRender *pViewRender, const CView
 // HL2U: the GamePad shows the blue portal's view on its left half and the
 // orange portal's on its right (engine_port/src/engine/drc_panel.cpp puts the
 // two targets on its screen). A view is a whole extra scene, so by default only
-// one of the two is redrawn each frame, in turn. A half whose portal is not
-// placed is that portal's colour, dimmed.
+// one of the two is redrawn each frame, in turn. A half whose portal is
+// not placed is the empty rim.
 static ConVar hl2u_drcportals_both( "hl2u_drcportals_both", "0", FCVAR_CLIENTDLL | FCVAR_ARCHIVE,
 	"GamePad: 1 = redraw both portal views every frame, 0 = one of the two each frame, in turn" );
 
@@ -872,20 +872,18 @@ void CPortalRender::HL2U_DrawGamePadViews( CViewRender *pViewRender, const CView
 			continue;
 
 		CMatRenderContextPtr pRenderContext( materials );
-		// Around the portal: near black. No portal: its colour, dimmed.
+		// Around the portal: near black.
 		pRenderContext->PushRenderTargetAndViewport( pTarget );
-		if( pShown[iSide] )
-			pRenderContext->ClearColor4ub( 10, 11, 13, 255 );
-		else if( iSide )
-			pRenderContext->ClearColor4ub( 26, 13, 0, 255 );
-		else
-			pRenderContext->ClearColor4ub( 0, 11, 26, 255 );
+		pRenderContext->ClearColor4ub( 10, 11, 13, 255 );
 		pRenderContext->ClearBuffers( true, true, true );
 		pRenderContext->PopRenderTargetAndViewport();
 		pRenderContext->ClearColor4ub( 0, 0, 0, 255 );
 
 		if( !pShown[iSide] )
+		{
+			CPortalRenderable_FlatBasic::HL2U_RenderBlankGamePadPortal( pViewRender, cameraView, pTarget, iSide == 1 );
 			continue;
+		}
 
 		if( !s_pNodes[iSide] )
 			s_pNodes[iSide] = AllocPortalViewIDNode( 0 );

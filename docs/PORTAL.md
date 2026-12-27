@@ -94,7 +94,7 @@ In game the GamePad's screen is split: the blue portal's view on the left, the
 orange portal's on the right. Each is drawn as the portal looks on a wall, the oval
 with its burning rim, and through it a camera sitting in the portal looks straight
 out. A portal with no partner shows its view too, not the static it has in the
-world. A half whose portal is not placed is that colour, dimmed. Menus and
+world. A half whose portal is not placed is the empty rim. Menus and
 loading still mirror the TV.
 
 - `CPortalRender::HL2U_DrawGamePadViews` (PortalRender.cpp) picks the portals (a
