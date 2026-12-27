@@ -37,7 +37,9 @@ cmake --build build_portal --target hl2u -j8
 The target is still called `hl2u`; its output is `portalu.elf` and
 `portalu.rpx` in `build_portal/engine_port/`. The release and packaging scripts
 (`tools/package_release.sh`, `tools/package_wup.py`, `tools/stage_hardware.sh`)
-only know Half-Life 2.
+only know Half-Life 2. GitHub Actions
+builds `portalu.wuhb` for hardware on every push (job `portal`, artifact
+`portalu-wiiu`). On the Wii U Menu the title is "portal:U".
 
 ## SD card
 

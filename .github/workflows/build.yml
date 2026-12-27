@@ -90,3 +90,43 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           body_path: RELEASE_NOTES.md
           files: dist/*.zip
+
+  # Portal from the same source (docs/PORTAL.md): portalu.wuhb, hardware build.
+  portal:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitppc:latest
+    env:
+      DEVKITPRO: /opt/devkitpro
+      DEVKITPPC: /opt/devkitpro/devkitPPC
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host build prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake git python3 ca-certificates
+
+      - name: Let git read the checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git rev-parse --short=8 HEAD
+
+      - name: Build host Latte shader assembler
+        run: sh tools/latte-assembler/build.sh
+
+      - name: Build Portal for the Wii U
+        run: |
+          export PATH="/opt/devkitpro/tools/bin:/opt/devkitpro/devkitPPC/bin:$PATH"
+          cmake -S . -B build_portal -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/WiiU.cmake" \
+                -DCMAKE_BUILD_TYPE=Release -DWIIU_BUILD=ON -DHL2U_HW_RELEASE=ON -DHL2U_GAME=portal
+          cmake --build build_portal -j "$(nproc)"
+          python3 tools/interface_audit.py build_portal/engine_port/portalu.elf
+
+      - name: Upload portalu.wuhb
+        uses: actions/upload-artifact@v4
+        with:
+          name: portalu-wiiu
+          path: build_portal/engine_port/portalu.wuhb
+          if-no-files-found: error
