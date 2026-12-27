@@ -118,7 +118,7 @@
        w: DOT4 R11.w, R5.w, C51.w
     16 x: ADD R12.x, C16.x, -R7.w
     17 x: MUL R12.x, R12.x, C16.y
-    18 x: MAX R12.x, R12.x, 0.0f
+    18 x: MAX R12.x, R12.x, C16.z
     19 z: MIN R4.z, R12.x, 1.0f
        w: MOV R4.w, 1.0f
 02 EXP_DONE: POS0, R7.xyzw

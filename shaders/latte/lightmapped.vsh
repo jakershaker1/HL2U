@@ -75,7 +75,7 @@
        w: DOT4 R5.w, R1.w, C7.w
     4  x: ADD R6.x, C16.x, -R5.w
     5  x: MUL R6.x, R6.x, C16.y
-    6  x: MAX R6.x, R6.x, 0.0f
+    6  x: MAX R6.x, R6.x, C16.z
     7  z: MIN R3.z, R6.x, 1.0f
 02 EXP_DONE: POS0, R5.xyzw
 03 EXP: PARAM0, R2.xyzw

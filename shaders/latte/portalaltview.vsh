@@ -39,7 +39,7 @@
        y: MOV R20.y, R2.y
     5  x: ADD R17.x, C16.x, -R10.w
     6  x: MUL R17.x, R17.x, C16.y
-    7  x: MAX R17.x, R17.x, 0.0f
+    7  x: MAX R17.x, R17.x, C16.z
     8  z: MIN R20.z, R17.x, 1.0f
        w: MOV R20.w, 1.0f
     9  x: DOT4 R11.x, R1.x, C58.x

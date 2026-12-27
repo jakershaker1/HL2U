@@ -1,0 +1,113 @@
+; lightmapped_si_hf.psh - GENERATED from lightmapped_si.psh by tools/gen_heightfog_programs.py; do not edit.
+;
+; lightmapped_si.psh - GENERATED from lightmapped.psh by tools/gen_selfillum_programs.py; do not edit.
+;
+; lightmapped.psh - base texture modulated by the lightmap.
+;
+; This is what makes a level look lit rather than fullbright: the material's
+; own texture times the light that was baked for that surface. The lightmap is
+; a page shared by many surfaces, so unit 1 is bound once per frame and the
+; per-surface rectangle is addressed entirely through the interpolated UV.
+;
+; Three interpolants, in the order SPI_PS_INPUT_CNTL lists them:
+;   semantic 0  base UV       -> R0
+;   semantic 1  lightmap UV   -> R1
+;   semantic 2  vertex colour -> R2
+;
+; The samples land in R3 and R4 rather than back into R0/R1. Reading a
+; coordinate register and writing the sample to it within one TEX clause is
+; legal, but keeping them apart costs nothing and means the coordinates are
+; still readable if this ever needs a second lookup.
+;
+; Two ALU groups rather than one: group 2 writes R3, group 3 reads it. Within a
+; group the four slots are independent, so a value produced in one slot is not
+; available to another until the next group.
+;
+; Alpha deliberately skips most of that. It carries the base texture's alpha
+; times the vertex alpha, and nothing else - the lightmap does not modulate it
+; and fog does not touch it. Both would be wrong: alpha is what the alpha test
+; compares and what a translucent surface blends by, so lighting a surface or
+; moving it into the distance must not change how opaque it is. That is why
+; groups 2, 4 and 5 write only xyz.
+
+; x2 on the lightmap term: Valve's LDR LightmappedGeneric reads the lightmap
+; through sRGB and multiplies by LIGHT_MAP_SCALE = GammaToLinearFullRange(2)
+; (shaderapidx8.cpp GetLightMapScaleFactor). With the page holding
+; 0.5 * L^(1/2.2) (LinearToLightmap, overbright 2), that is exactly
+; albedo_gamma * 2 * texel in this port's gamma-space pipeline. Without it the
+; whole world drew at half Valve's brightness (docs/WORLD.md 9.14.7).
+
+;   C0  fog colour (overwritten by the backend)
+;   C2  modulation colour ($color * $color2, $alpha * $alpha2)
+;
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 3
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[1].SEMANTIC = 1
+; $SPI_PS_INPUT_CNTL[1].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[2].SEMANTIC = 2
+; $SPI_PS_INPUT_CNTL[2].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "sBase"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+; $SAMPLER_VARS[1].name = "sLightmap"
+; $SAMPLER_VARS[1].type = "Sampler2D"
+; $SAMPLER_VARS[1].location = 1
+
+00 TEX:
+    0  SAMPLE R3.xyzw, R0.xy0x, t0, s0
+    1  SAMPLE R4.xyzw, R1.xy0x, t1, s1
+01 ALU:
+    2  x: ADD R8.x, C3.x, -R4.x
+       y: ADD R8.y, C3.y, -R4.y
+       z: ADD R8.z, C3.z, -R4.z
+    3  x: MULADD R4.x, R8.x, R3.w, R4.x
+       y: MULADD R4.y, R8.y, R3.w, R4.y
+       z: MULADD R4.z, R8.z, R3.w, R4.z
+    4  w: MOV R3.w, 1.0f
+    5  x: MUL R3.x, R3.x, R4.x
+       y: MUL R3.y, R3.y, R4.y
+       z: MUL R3.z, R3.z, R4.z
+    6  x: ADD R3.x, R3.x, R3.x
+       y: ADD R3.y, R3.y, R3.y
+       z: ADD R3.z, R3.z, R3.z
+    7  x: MUL R3.x, R3.x, R2.x
+       y: MUL R3.y, R3.y, R2.y
+       z: MUL R3.z, R3.z, R2.z
+       w: MUL R3.w, R3.w, R2.w
+    8  x: MUL R3.x, R3.x, C2.x
+       y: MUL R3.y, R3.y, C2.y
+       z: MUL R3.z, R3.z, C2.z
+       w: MUL R3.w, R3.w, C2.w
+    9  x: ADD R7.x, R1.z, C31.x
+    10 x: MAX R7.x, R7.x, (0x3C23D70A, 0.01f)
+    11 t: RECIP_IEEE R7.x, R7.x
+    12 x: MUL R7.x, R1.w, C31.y
+       w: MUL R7.w, R1.z, R7.x
+    13 w: MAX R7.w, R7.w, 0.0f
+    14 w: MIN R7.w, R7.w, 1.0f
+    15 w: MUL R7.w, R7.w, R7.x
+    16 w: MAX R7.w, R7.w, 0.0f
+    17 w: MIN R7.w, R7.w, 1.0f
+    18 x: MUL R3.x, R3.x, R3.x
+       y: MUL R3.y, R3.y, R3.y
+       z: MUL R3.z, R3.z, R3.z
+    19 x: MULADD R7.x, C0.x, C0.x, -R3.x
+       y: MULADD R7.y, C0.y, C0.y, -R3.y
+       z: MULADD R7.z, C0.z, C0.z, -R3.z
+    20 x: MULADD R3.x, R7.x, R7.w, R3.x
+       y: MULADD R3.y, R7.y, R7.w, R3.y
+       z: MULADD R3.z, R7.z, R7.w, R3.z
+    21 t: RECIPSQRT_CLAMPED R7.x, R3.x
+    22 x: MUL R3.x, R3.x, R7.x
+       t: RECIPSQRT_CLAMPED R7.y, R3.y
+    23 y: MUL R3.y, R3.y, R7.y
+       t: RECIPSQRT_CLAMPED R7.z, R3.z
+    24 z: MUL R3.z, R3.z, R7.z
+    25 x: ADD R7.x, R7.w, -R3.w
+    26 w: MULADD R3.w, R7.x, C0.w, R3.w
+02 EXP_DONE: PIX0, R3.xyzw
+END_OF_PROGRAM

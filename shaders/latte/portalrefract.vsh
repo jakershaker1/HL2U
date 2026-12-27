@@ -135,7 +135,7 @@
        w: MULADD R24.w, R17.y, C48.x, C48.w
     38 x: ADD R17.x, C16.x, -R10.w
     39 x: MUL R17.x, R17.x, C16.y
-    40 x: MAX R17.x, R17.x, 0.0f
+    40 x: MAX R17.x, R17.x, C16.z
     41 z: MIN R20.z, R17.x, 1.0f
        w: MOV R20.w, 1.0f
     42 x: ADD R21.x, R10.x, R10.w

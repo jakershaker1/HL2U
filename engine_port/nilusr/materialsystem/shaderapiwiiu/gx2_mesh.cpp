@@ -457,7 +457,11 @@ namespace gx2
                                (vertexFormat == 0 || TexCoordSize(i, vertexFormat) != 0);
             if (bTexCoordUsed[i])
             {
-                desc.m_pTexCoord[i] = (float*)(pBase + kTexCoordOffsets[i]);
+                // HL2U: a float4 slot 3 does not fit over NORMAL (gx2_mesh.h).
+                const int nOffset = (i == 3 && vertexFormat != 0 && TexCoordSize(3, vertexFormat) == 4)
+                                        ? (int)VTX_OFFSET_TEXCOORD3_FLOAT4
+                                        : kTexCoordOffsets[i];
+                desc.m_pTexCoord[i] = (float*)(pBase + nOffset);
             }
             else
             {

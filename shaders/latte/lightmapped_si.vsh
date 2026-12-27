@@ -85,7 +85,7 @@
        w: MOV R7.w, 1.0f
     7  x: ADD R6.x, C16.x, -R5.w
     8  x: MUL R6.x, R6.x, C16.y
-    9  x: MAX R6.x, R6.x, 0.0f
+    9  x: MAX R6.x, R6.x, C16.z
     10 z: MIN R3.z, R6.x, 1.0f
 02 EXP_DONE: POS0, R5.xyzw
 03 EXP: PARAM0, R7.xyzw

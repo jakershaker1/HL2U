@@ -842,6 +842,49 @@ namespace gx2
             },
         };
 
+        // HL2U: $splinetype's vertex: position ( t, v, side ), colour and four
+        // float4 control points. The fourth is slot 3 at float4 size, which
+        // the mesh puts at slot 4's bytes (gx2_mesh.h).
+        const ProgramAttrib_t kAttribsSplineCard[] =
+        {
+            {
+                "aPosition", 0, VTX_OFFSET_POSITION,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_1),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aColour", 0, VTX_OFFSET_COLOR,
+                GX2_ATTRIB_FORMAT_UNORM_8_8_8_8,
+                GX2_SEL_MASK(GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W, GX2_SQ_SEL_X),
+                GX2_ENDIAN_SWAP_NONE,
+            },
+            {
+                "aTC0", 0, VTX_OFFSET_TEXCOORD0,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC1", 0, VTX_OFFSET_TEXCOORD1,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC2", 0, VTX_OFFSET_TEXCOORD2,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+            {
+                "aTC3", 0, VTX_OFFSET_TEXCOORD3_FLOAT4,
+                GX2_ATTRIB_FORMAT_FLOAT_32_32_32_32,
+                GX2_SEL_MASK(GX2_SQ_SEL_X, GX2_SQ_SEL_Y, GX2_SQ_SEL_Z, GX2_SQ_SEL_W),
+                GX2_ENDIAN_SWAP_8_IN_32,
+            },
+        };
+
         // The dual-sequence card: slots 5, 6 and 7 instead of 4.
         const ProgramAttrib_t kAttribsSpriteCardDual[] =
         {
@@ -1236,8 +1279,17 @@ namespace gx2
               BUILTIN_SHADER_SS_DOWNSAMPLE_AVG, kAttribsPosUvCol, 3 },
             { "wiiu_ssfx_vs", 6, kAnyDynamicIndex,
               BUILTIN_SHADER_SS_BLUR, kAttribsPosUvCol, 3 },
-            { "wiiu_ssfx_vs", 7, kAnyDynamicIndex,
+            // HL2U: Engine_Post; dynamic index = colour-correction lookups.
+            { "wiiu_ssfx_vs", 7, 0,
               BUILTIN_SHADER_SS_ENGINE_POST, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 7, 1,
+              BUILTIN_SHADER_SS_ENGINE_POST_CC1, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 7, 2,
+              BUILTIN_SHADER_SS_ENGINE_POST_CC2, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 7, 3,
+              BUILTIN_SHADER_SS_ENGINE_POST_CC3, kAttribsPosUvCol, 3 },
+            { "wiiu_ssfx_vs", 7, 4,
+              BUILTIN_SHADER_SS_ENGINE_POST_CC4, kAttribsPosUvCol, 3 },
             { "wiiu_ssfx_vs", 8, kAnyDynamicIndex,
               BUILTIN_SHADER_SS_FLOATCOMBINE, kAttribsPosUvCol, 3 },
             { "wiiu_ssfx_vs", 9, kAnyDynamicIndex,
@@ -1305,6 +1357,9 @@ namespace gx2
               BUILTIN_SHADER_SC_DUALANIM, kAttribsSpriteCardDual, 9 },
             { "wiiu_spritecard_vs", 6, kAnyDynamicIndex,
               BUILTIN_SHADER_SC_DUALANIMSELF, kAttribsSpriteCardDual, 9 },
+            // HL2U: 7 = $splinetype (splinecard).
+            { "wiiu_spritecard_vs", 7, kAnyDynamicIndex,
+              BUILTIN_SHADER_SC_SPLINE, kAttribsSplineCard, 6 },
             // HL2U: ShatteredGlass (wiiu_shatteredglass_vs): static index =
             // CUBEMAP + 2 * VERTEXCOLOR.
             { "wiiu_shatteredglass_vs", 0, kAnyDynamicIndex,
@@ -1373,6 +1428,18 @@ namespace gx2
             { "wiiu_portalrefract_vs", 2, kAnyDynamicIndex, BUILTIN_SHADER_PORTALREFRACT_S2, kAttribsPosNrmUvColTan, 5 },
             { "wiiu_portal_vs", 0, kAnyDynamicIndex, BUILTIN_SHADER_PORTAL, kAttribsPosUvWhite, 3 },
             { "wiiu_portal_vs", 1, kAnyDynamicIndex, BUILTIN_SHADER_PORTAL_ALTVIEW, kAttribsPosUvWhite, 3 },
+
+            // HL2U: VolumeClouds; dynamic index = skinning combos 0..3.
+            { "wiiu_volumeclouds_vs", 0, 0, BUILTIN_SHADER_VOLUMECLOUDS, kAttribsPosNrmUvColTan, 5 },
+            { "wiiu_volumeclouds_vs", 0, 1, BUILTIN_SHADER_VOLUMECLOUDS_SKINNED, kAttribsPosNrmUvColBoneTan, 6 },
+            { "wiiu_volumeclouds_vs", 0, 2, BUILTIN_SHADER_VOLUMECLOUDS_WEIGHTED, kAttribsPosNrmUvColBoneWeightTan, 7 },
+            { "wiiu_volumeclouds_vs", 0, 3, BUILTIN_SHADER_VOLUMECLOUDS_WEIGHTED, kAttribsPosNrmUvColBoneWeightTan, 7 },
+
+            // HL2U: Aftershock; dynamic index = skinning combos 0..3.
+            { "wiiu_aftershock_vs", 0, 0, BUILTIN_SHADER_AFTERSHOCK, kAttribsPosNrmUvColTan, 5 },
+            { "wiiu_aftershock_vs", 0, 1, BUILTIN_SHADER_AFTERSHOCK_SKINNED, kAttribsPosNrmUvColBoneTan, 6 },
+            { "wiiu_aftershock_vs", 0, 2, BUILTIN_SHADER_AFTERSHOCK_WEIGHTED, kAttribsPosNrmUvColBoneWeightTan, 7 },
+            { "wiiu_aftershock_vs", 0, 3, BUILTIN_SHADER_AFTERSHOCK_WEIGHTED, kAttribsPosNrmUvColBoneWeightTan, 7 },
         };
 
         const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));
@@ -1445,6 +1512,16 @@ namespace gx2
     CGX2ProgramCache::~CGX2ProgramCache()
     {
         Shutdown();
+    }
+
+    bool CGX2ProgramCache::HasHeightFog(uint32_t nNameHash, int nStaticIndex, int nDynamicIndex)
+    {
+        if (Find(nNameHash, nStaticIndex, nDynamicIndex | DYNAMIC_HEIGHTFOG))
+        {
+            return true;    // resolved before, which only happens with a variant
+        }
+        const Registration_t* pReg = FindRegistration(nNameHash, nStaticIndex, nDynamicIndex);
+        return pReg && HeightFogVariant(pReg->m_Builtin) != BUILTIN_SHADER_COUNT;
     }
 
     void CGX2ProgramCache::Shutdown()
@@ -1545,7 +1622,7 @@ namespace gx2
         }
 
         const Registration_t* pReg = FindRegistration(nNameHash, nStaticIndex,
-                                                     nDynamicIndex);
+                                                     nDynamicIndex & ~DYNAMIC_HEIGHTFOG);
         if (!pReg)
         {
             NoteMiss(nNameHash, nStaticIndex);
@@ -1564,7 +1641,17 @@ namespace gx2
         entry.m_nNameHash = nNameHash;
         entry.m_nStaticIndex = nStaticIndex;
         entry.m_nDynamicIndex = nDynamicIndex;
-        entry.m_nBuiltin = (int32_t)pReg->m_Builtin;
+        // HL2U: a program with no height-fog variant answers with itself.
+        BuiltinShader_t builtin = pReg->m_Builtin;
+        if (nDynamicIndex & DYNAMIC_HEIGHTFOG)
+        {
+            const BuiltinShader_t variant = HeightFogVariant(builtin);
+            if (variant != BUILTIN_SHADER_COUNT)
+            {
+                builtin = variant;
+            }
+        }
+        entry.m_nBuiltin = (int32_t)builtin;
         entry.m_pAttribs = pReg->m_pAttribs;
         entry.m_nAttribs = pReg->m_nAttribs;
         entry.m_pProgram = NULL;
@@ -1586,7 +1673,7 @@ namespace gx2
         }
         else
         {
-            entry.m_bLoaded = LoadBuiltinProgram(entry.m_Program, pReg->m_Builtin,
+            entry.m_bLoaded = LoadBuiltinProgram(entry.m_Program, builtin,
                                                  pReg->m_pAttribs, pReg->m_nAttribs);
             entry.m_pProgram = &entry.m_Program;
         }

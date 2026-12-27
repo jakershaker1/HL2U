@@ -202,7 +202,7 @@
        w: MOV R33.w, 0.0f
        t: MOV R37.w, 1.0f
     38 y: MUL R39.y, R39.y, C16.y
-    39 y: MAX R39.y, R39.y, 0.0f
+    39 y: MAX R39.y, R39.y, C16.z
     40 y: MIN R39.y, R39.y, 1.0f
        z: MOV R39.z, 0.0f
        w: MOV R39.w, 0.0f

@@ -82,7 +82,7 @@ API earns its keep — see §4.
 | Shader constants, matrix stacks | `shaderapiwiiu.cpp` | Yes — 256 vec4 shadow files (VS and PS) with dirty ranges |
 | Lighting | `shaderapiwiiu.cpp` | Ambient cube, up to four directional lights, world-space model matrix |
 | Skinning | `shaderapiwiiu.cpp`, `vertexlit*.vsh` | Rigid one-bone and weighted three-bone, selected by the dynamic index |
-| Fog | `shaderapiwiiu.cpp` | Linear, incl. `LINEAR_BELOW_FOG_Z` treated as linear. `FogMaxDensity` recorded, not applied |
+| Fog | `shaderapiwiiu.cpp` | Linear, incl. `LINEAR_BELOW_FOG_Z` by the `*_hf` programs, `FogMaxDensity`, and each pass's `FogMode` / `$nofog` (§4.2) |
 | The port's own `IShader`s | `materialsystem/shaderwiiu/` | See §5.10 for the full inventory (the original list here was the M4-era subset) |
 | Shader coverage | — | **87.6%** of the game's 5,205 materials resolved to a real shader when `tools/vmt_shader_census.py` last ran for this table; the sprite, cable, particle, screen-space, eye and teeth shaders (§5.7-§5.9) have been added since and the figure was not re-measured. Every registered shader is listed in §5.10 |
 | Batch limits | `shaderapiwiiu.cpp` | 8192 vertices / 32768 indices, reported through `GetMaxVerticesToRender` / `GetMaxIndicesToRender` |
@@ -109,8 +109,8 @@ The count on its own is misleading. Of roughly 280 unimplemented methods:
 A few more are stubs *by design* rather than by omission.
 `VertexShaderVertexFormat` does nothing because this backend uses one fixed fat
 vertex layout, which is why a bone index reaches the GPU even though no format
-declares it. `CullMode` and `FogMode` are stubbed because culling arrives
-through the shadow state's `EnableCulling` and fog through `SceneFogMode` —
+declares it. `CullMode` and the dynamic `FogMode` are stubbed because culling
+arrives through the shadow state's `EnableCulling` and fog through `SceneFogMode` —
 both work.
 
 > **`VertexShaderVertexFormat` doing nothing has a cost worth knowing.** Because
@@ -294,6 +294,48 @@ says so, and not before.
 | `EnableSRGBRead(sampler)` | texture surface format — see §7.4 |
 | `FogMode` | **no fixed-function fog on Latte.** Shader-side, from `cFogParams` (c16). Source's dx9 shaders already do this |
 | `EnableLighting`, `EnableSpecular`, `OverbrightValue`, `CustomTextureStages`, `TexGen` | fixed-function leftovers from the dx6/dx8 era. Ignore — nothing at dx9 level calls them |
+
+---
+
+### 4.2 Fog: the scene's and the pass's (2026-12-26)
+
+The scene's fog (mode, colour, start, end, maximum density) is dynamic state.
+What a pass fogs towards is part of its snapshot: `IShaderShadow::FogMode`,
+`ShadowState_t::m_nFogMode`. `CommitFog` combines the two as
+`CShaderAPIDx8::ApplyFogMode` does: no fog for `SHADER_FOGMODE_DISABLED`, black
+for additive passes, 128 grey or white for the modulating ones, otherwise the
+scene's colour.
+
+- The backend's default is the scene's fog, not Valve's "disabled": most of the
+  port's shaders never name a mode. `$nofog` reaches those through
+  `CBaseShader::SetInitialShadowState`.
+- `c16` is `( end, 1/(end - start), 1 - maxdensity )`. Every fogging vertex
+  program clamps its factor to `[c16.z, 1]`.
+
+**The blend** (2026-12-27, `tools/latte_fog.py`) is Valve's `BlendPixelFog`:
+range fog squares its factor, height fog does not, and the colours mix in linear
+light (gamma 2.0 here). `CommitFog` puts 1 in pixel `C0.w` for range fog and 0
+for height fog. The generators call the helper; run as a script it converts a
+hand-written program that still ends in the plain lerp. The flashlight passes use
+the same factor with a black fog colour. Before this the factor was blended
+linearly in gamma, which made the middle distance too hazy in every game. The
+cost on the console's GPU has not been measured.
+
+Height fog (`MATERIAL_FOG_LINEAR_BELOW_FOG_Z`, set while the underwater world is
+drawn into the water's refraction target) has its own programs: the `*_hf`
+twins of the lightmapped, world-vertex-transition and vertex-lit families, made
+by `tools/gen_heightfog_programs.py` and picked by `RenderPass` in that fog mode
+only, so ordinary scenes pay nothing. They compute Valve's `CalcWaterFogAlpha`
+per pixel (pixel C31 = eye height above the water, 1 / fog range), blend to the
+fog colour in linear light and write the fog to the target's alpha in opaque
+passes; alpha writes are masked off for every other pass. Rerun the generator
+after changing a source program, and after `gen_selfillum_programs.py`.
+Programs without a twin (unlit, eyes, sprites, translucent and so on) keep
+distance fog there and write no depth.
+
+Until this, `FogMode` was a stub and every surface took the scene's fog. The sky
+faces are all `$nofog`; in Episode Two's `ep2_outland_10a` the 3D skybox's fog
+painted the whole sky one flat colour.
 
 ---
 
@@ -592,7 +634,7 @@ none). Same method: Valve's `stdshaders` original transcribed into
 | `Occlusion` (1) | `wiiu_occlusion.cpp` | the vertex-colour program | complete (every write off) |
 | non-HDR bloom: `Downsample_nohdr`, `BlurFilterX/Y`, `screenspace_general` (bloomadd) | `wiiu_screenspace.cpp` | `ssfx.vsh` + `ss_*.psh` | exact; this is what HL2 runs with HDR off |
 | `IntroScreenSpaceEffect` (1) | same | `ss_intro0..8.psh` | the G-Man opening; all nine modes, mode 5 with its HSV step |
-| `MotionBlur`, `Engine_Post` | same | `ss_motion1..3`, `ss_engine_post` | MotionBlur exact; Engine_Post is its bloom term (no 3D colour-correction lookups, no 360 software AA) |
+| `MotionBlur`, `Engine_Post` | same | `ss_motion1..3`, `ss_engine_post`, `ss_engine_post_cc1..4` | MotionBlur exact; Engine_Post does bloom and colour correction (§5.14), not the 360 software AA |
 | `Downsample`, `floattoscreen`, `floatcombine`, `screenspace_general` luminance_compare / constant_color | same | `ss_downsample_avg`, `ss_copy`, `ss_floatcombine`, `ss_lumcompare`, `ss_constant` | HDR-only paths (below): stand-ins so the materials resolve |
 
 **Which screen-space shaders a non-HDR HL2 runs.** `DoEnginePostProcessing`'s
@@ -770,14 +812,14 @@ early shaders).
 | `VertexLitGeneric`, `Eyeball`; aliases `VortWarp`, `ParticleLitGeneric` | `wiiu_vertexlit.cpp`, `wiiu_character.cpp` | `VertexLitGenericWiiU` (`Eyeball` is an alias; it is a dead shader in Valve) | simplified: ambient cube, four lights, `$envmap`, `$bumpmap` (Valve's bump path, 5.9), skinning; unshadowed flashlight pass (§5.11); no phong, rim, selfillum, detail, lightwarp; `$halflambert` open |
 | `Modulate`, `DecalModulate` | `wiiu_modulate.cpp` | `ModulateWiiU` | alias of one port shader |
 | `UnlitTwoTexture`, `MonitorScreen` (alias, 9289cbfd: the live `_rt_Camera` feed) | `wiiu_modulate.cpp` | `UnlitTwoTextureWiiU` | dual transformed UVs, modulation, fog (d06ad35c); translucency from the snapshot (324a64e, ENGINE_BRINGUP §9.25) |
-| `Sky` | `wiiu_modulate.cpp` | alias of `UnlitGeneric` | alias |
+| `Sky` | `wiiu_modulate.cpp` | `SkyWiiU` | Valve's `Sky_DX9`: `$basetexturetransform`, `$color`, no fog, no depth test; no sRGB, HDR or four-tap filter. Uses the `UnlitTwoTexture` programs with white as the second texture |
 | `Water`, `Water_DX9_HDR`, `Water_DX90` (and `_DX60`..`_DX81`, `Water_dudv`, `LightmappedReflective` as fallbacks) | `wiiu_water.cpp` | `Water_DX90` | ported: reflection/refraction and cheap paths (§5.12) |
 | `Refract` (and `_DX60`..`_DX81`) | `wiiu_refract.cpp` | `Refract_DX90` | simplified (e09d9836): screen-space refraction of `_rt_PowerOfTwoFB`; **open**: on hl2u_testmap's refract bay the warp effects come out almost fully transparent, in Cemu and on the console |
 | `Eyes`, `Eyes_dx9`, `Eyes_DX8`, `Teeth` | `wiiu_eyes.cpp` | `Eyes_dx9`, `Teeth_DX9` (`Eyes_DX8` alias of `Eyes_dx9`) | ported, with listed omissions (§5.9) |
 | `EyeRefract` | `wiiu_eyerefract.cpp` | `EyeRefract` (Eyes vertex programs + `eyerefract.psh`) | simplified: iris colour and noise, pupil dilation, ambient-occlusion tint; no ray cast, parallax, cornea normal, reflection or specular (§5.9) |
 | `EyeGlint` | `wiiu_eyeglint.cpp` | `EyeGlint_dx9` | ported (§5.7) |
 | `Sprite` | `wiiu_sprite.cpp` | `Sprite_DX9` | ported, all render modes (§5.8) |
-| `Spritecard` | `wiiu_spritecard.cpp` | `Spritecard` | ported for the seven pixel variants HL2 uses; `$splinetype`, `$depthblend` not ported (§5.8) |
+| `Spritecard` | `wiiu_spritecard.cpp` | `Spritecard` | ported for the seven pixel variants HL2 uses and `$splinetype`; `$depthblend` not ported (§5.8) |
 | `Cable` | `wiiu_cable.cpp` | `Cable_DX9` | ported (§5.8) |
 | `WindowImposter` | `wiiu_windowimposter.cpp` | `WindowImposter_DX90` | ported (§5.8) |
 | `ParticleSphere` | `wiiu_particlesphere.cpp` | `ParticleSphere_DX9` | ported (§5.8) |
@@ -789,7 +831,7 @@ early shaders).
 | `Downsample_nohdr`, `BlurFilterX`, `BlurFilterY`, `screenspace_general` (bloomadd) | `wiiu_screenspace.cpp` | same names (`screenspace_general_dx9`) | ported, exact for the non-HDR bloom chain (§5.8) |
 | `IntroScreenSpaceEffect` | `wiiu_screenspace.cpp` | same | ported, all nine modes (§5.8; mode 5's HSV step in 9ce4fbb) |
 | `MotionBlur` | `wiiu_screenspace.cpp` | `MotionBlur_dx9` | ported (§5.8) |
-| `Engine_Post` | `wiiu_screenspace.cpp` | `Engine_Post_dx9` | simplified: bloom term only (§5.8) |
+| `Engine_Post` | `wiiu_screenspace.cpp` | `Engine_Post_dx9` | bloom and colour correction (§5.14); no 360 software AA |
 | `Downsample`, `floattoscreen`, `floatcombine`, `screenspace_general` luminance_compare / constant_color | `wiiu_screenspace.cpp` | same names | stand-in: HDR-only paths the port never selects (§5.8) |
 | *(none; used by code)* `VertexColorWiiU`, `World3DWiiU` | `wiiu_vertexcolor.cpp`, `wiiu_world3d.cpp` | same | bring-up shaders (M2 test quad; first 3D shader) |
 
@@ -872,6 +914,16 @@ transcribed, both branches:
   $reflecttint, fresnel )`, fogged like any other surface. Checked against
   PC on `d1_canals_01` with `"$forcecheap" "1"`.
 
+Underwater, the surface seen from below is blended to `$fogcolor` by distance.
+Until 2026-12-27 the generator overwrote that factor before using it. Seen from
+above, it blends by the water depth in the refraction target's alpha, as
+Valve's does; the depth also scales the ripples and fades the reflection out at
+the shoreline. The height-fog programs write it (§4.2). Compared with PC on
+`d2_coast_01`, `d1_canals_06`, `ep2_outland_08` and `ep2_outland_06a`
+(2026-12-27, Cemu only; the GPU cost on hardware is not measured). The bright
+specks off a far shore are Valve's too; they stand out more on the coast maps
+because the reflection there is off.
+
 Differences from Valve: the eye vector is normalised with ALU (no
 normalisation cubemap), `$fogcolor` is in pixel C4 because the backend owns C0
 (scene fog colour), `ENV_MAP_SCALE` is 1, HDRTYPE 0 only. (The header comment
@@ -880,6 +932,55 @@ of `wiiu_water.cpp` still describes the cheap-only stage.)
 Cost: two extra world passes into the 1024x512 targets while expensive water
 is in view. The d2_coast_* maps skip the reflection view by default
 (`hl2u_coast_noreflect`, §14).
+
+
+### 5.13 Episode Two: VolumeClouds, Aftershock and the rope particles (2026-12-26)
+
+| Shader | Source | Programs | State |
+|---|---|---|---|
+| `VolumeClouds` (the storm over the Citadel, 9 maps) | `wiiu_volumeclouds.cpp` | `volumeclouds*.vsh/psh`, `tools/gen_volumeclouds_programs.py` | Valve's ten parallax layers; the linear-light sum is done in gamma 2.0; no fog |
+| `Aftershock` (`models/props_combine/sphere`: the Citadel blast and the base's destruction) | `wiiu_aftershock.cpp` | `aftershock*.vsh/psh`, `tools/gen_aftershock_programs.py` | matches PC side by side; linear light as gamma 2.0; no fog, as in Valve's |
+| `SpriteCard` with `$splinetype` (`particle/bendibeam_cheap`: the vortigaunts' beams) | `wiiu_spritecard.cpp`, static index 7 | `splinecard.vsh`, `tools/gen_splinecard_program.py`, with `spritecard_plain.psh` | exact |
+
+The spline vertex has four float4 texcoords. Slot 3 is 8 bytes laid over
+`NORMAL` in the shared vertex, so a format that declares it as a float4 gets
+slot 4's bytes instead (`gx2_mesh.h`).
+
+`$selfillum` with `$selfillumtint` works in `LightmappedGeneric` and
+`VertexLitGeneric` (`tools/gen_selfillum_programs.py`, from the Portal branch's
+3ec0b81d). Rerun that generator after changing a source program, fog included.
+
+Not ported: `Cloud`, and in
+`VertexLitGeneric` the emissive scroll blend and the
+flesh interior pass - materials using those log `proxy ... unable to
+initialize`.
+
+**Mist** (`func_smokevolume`): `particle/particle_smokegrenade.vmt` sets
+`"srgb?$alpha" ".27"`, which the port skipped because it does not blend in linear
+light, leaving the mist nearly opaque. `cmaterial.cpp` now takes `srgb?$alpha`
+and uses its square root. It takes `srgb?$fogcolor` (the coast, wasteland and
+murky canal water) as it is; the other `srgb?` variables are still skipped.
+
+### 5.14 Colour correction (2026-12-27)
+
+Nearly every Episode Two map has `color_correction` entities, each naming a
+32x32x32 lookup (`scripts/colorcorrection/*.raw`). The engine and client code is
+Valve's; the backend supplies:
+
+- **Storage.** A volume texture is stored as a 2D strip, slice under slice
+  (32 x 1024): `CreateTexture` multiplies the height by the depth.
+  `MaxTextureDepth` is 32; at 0, `CTexture` shrank a lookup to one texel.
+- **The pass.** `ss_engine_post_cc1..4.psh` (`tools/gen_enginepost_programs.py`),
+  picked by dynamic index = number of active lookups. One volume fetch is two
+  bilinear fetches blended by the blue fraction, the same arithmetic as a
+  trilinear fetch.
+- **The setting.** `mat_colorcorrection` is off in code and turned on by
+  `dxsupport.cfg` for dx level 90 on a PC. `GetRecommendedConfigurationInfo`
+  supplies it here. A `videoconfig_wiiu.cfg` saved by an older build keeps 0.
+
+Checked in Cemu by applying the `.raw` tables to the uncorrected frame: the
+median difference is about 0.4 of 255 with one to four lookups active in equal
+shares. The cost on the console has not been measured.
 
 ---
 
@@ -1064,6 +1165,13 @@ level goes into a linear staging surface and is tiled into place with
 which selects a *tiled* layout: texels get reordered into GPU-friendly blocks,
 so an untiled copy into one scrambles the image — quietly, since the texture
 still samples, it just looks like noise.
+
+The staging surfaces live in a 6 MB block of their own (`StagingAlloc`), not on
+the heap. With heap staging, one mip level of a texture sometimes held another
+texture's picture after several map changes in Cemu (2026-12-26: wood or rock on
+the road of `ep2_outland_10a`, different from run to run). The likely cause is
+Cemu's texture cache, which still tracks a freed texture at an address the heap
+hands out again; not seen or looked for on hardware.
 
 Tiling the uncompressed textures the same way would buy sampling throughput.
 Lightmap pages should stay linear even then: they take partial sub-rect

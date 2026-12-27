@@ -127,7 +127,7 @@
        w: DOT4 R10.w, R1.w, C7.w
     27 x: ADD R17.x, C16.x, -R10.w
     28 x: MUL R17.x, R17.x, C16.y
-    29 x: MAX R17.x, R17.x, 0.0f
+    29 x: MAX R17.x, R17.x, C16.z
     30 z: MIN R3.z, R17.x, 1.0f
     31 x: ADD R14.x, C2.x, -R11.x
        y: ADD R14.y, C2.y, -R11.y

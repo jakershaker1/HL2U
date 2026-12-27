@@ -1186,6 +1186,15 @@ bool CMaterial::ShouldSkipVar( KeyValues *pVar, bool *pWasConditional )
 		else if ( ! stricmp( pCond, "srgb" ) )
 		{
 			bShouldSkip = ( !HardwareConfig()->UsesSRGBCorrectBlending() );
+			// HL2U: take the PC's "srgb?$alpha" all the same. It is what makes
+			// the smoke volumes' mist (particle/particle_smokegrenade, .27)
+			// as thin as it is on a PC. ParseMaterialVars converts the value.
+			// Likewise the coast water's "srgb?$fogcolor": the water shader blends
+			// it in linear light, as the PC's does, so the value fits as it is.
+			if ( !V_stricmp( pQuestion + 1, "$alpha" ) || !V_stricmp( pQuestion + 1, "$fogcolor" ) )
+			{
+				bShouldSkip = false;
+			}
 		}
 		else if ( ! stricmp( pCond, "ldr" ) )
 		{
@@ -1309,6 +1318,14 @@ int CMaterial::ParseMaterialVars( IShader* pShader, KeyValues& keyValues,
 			pNewVar = CreateMaterialVarFromKeyValue( this, pVar );
 			if (!pNewVar) 
 				goto nextVar;
+
+			// HL2U: see ShouldSkipVar. The value is for blending in linear
+			// light; its square root covers about as much in the gamma blend
+			// used here.
+			if ( !V_stricmp( pVar->GetName(), "srgb?$alpha" ) )
+			{
+				pNewVar->SetFloatValue( FastSqrt( MAX( pNewVar->GetFloatValue(), 0.0f ) ) );
+			}
 
 			if (varIdx < 0)
 			{

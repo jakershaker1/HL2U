@@ -416,7 +416,7 @@
        w: MOV R10.w, R4.w
     153 x: ADD R11.x, C16.x, -R5.w
     154 x: MUL R11.x, R11.x, C16.y
-    155 x: MAX R11.x, R11.x, 0.0f
+    155 x: MAX R11.x, R11.x, C16.z
     156 z: MIN R3.z, R11.x, 1.0f
 11 EXP_DONE: POS0, R5.xyzw
 12 EXP: PARAM0, R3.xyzw

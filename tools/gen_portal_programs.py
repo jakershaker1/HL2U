@@ -21,6 +21,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import latte_fog  # noqa: E402
 from gen_refract_programs import Prog, dot4, vec_op, flit, clamp_uv_xy  # noqa: E402
 
 DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'shaders', 'latte')
@@ -61,7 +62,7 @@ def fog(clip, dst, tmp):
     return [
         ['x: ADD %s.x, C16.x, -%s.w' % (tmp, clip)],
         ['x: MUL %s.x, %s.x, C16.y' % (tmp, tmp)],
-        ['x: MAX %s.x, %s.x, 0.0f' % (tmp, tmp)],
+        ['x: MAX %s.x, %s.x, C16.z' % (tmp, tmp)],
         ['z: MIN %s.z, %s.x, 1.0f' % (dst, tmp), 'w: MOV %s.w, 1.0f' % dst],
     ]
 
@@ -300,8 +301,8 @@ def portalrefract_s2():
     p.tex(['SAMPLE R16.xyzw, R13.xy0x, t1, s1'])
     p.alu([
         vec_op('MUL', 'R16', 'R16', ('C1', 'z')),
-        vec_op('ADD', 'R17', 'R16', '-C0'),
-        vec_op('MULADD', 'R14', 'R17', ('R0', 'z'), 'C0'),
+        *latte_fog.blend('R16', 'R17', 'R0.z'),
+        ['x: MOV R14.x, R16.x', 'y: MOV R14.y, R16.y', 'z: MOV R14.z, R16.z'],
     ])
     return p.text(ps_prologue('portalrefract_s2', 5, ['sNoise', 'sColour']),
                   ['EXP_DONE: PIX0, R14.xyzw'])
@@ -354,8 +355,8 @@ def portal_psh():
     p.alu([
         vec_op('MUL', 'R3', 'R3', ('C1', 'y')),
         vec_op('MULADD', 'R3', 'R5', ('C1', 'x'), 'R3'),
-        vec_op('ADD', 'R6', 'R3', '-C0'),
-        vec_op('MULADD', 'R3', 'R6', ('R0', 'z'), 'C0') + ['w: MOV R3.w, R4.w'],
+        *latte_fog.blend('R3', 'R6', 'R0.z'),
+        ['w: MOV R3.w, R4.w'],
     ])
     return p.text(ps_prologue('portal', 2, ['sPortal', 'sAlphaMask', 'sStatic']),
                   ['EXP_DONE: PIX0, R3.xyzw'])

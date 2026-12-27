@@ -257,14 +257,26 @@
     102 z: MUL R14.z, R14.z, (0x3EE8BA2F, 0.45454545454545453f)
     103 t: EXP_IEEE R7.z, R14.z
 12 ALU:
-    104 x: ADD R20.x, R7.x, -C0.x
-       y: ADD R20.y, R7.y, -C0.y
-       z: ADD R20.z, R7.z, -C0.z
-    105 x: MULADD R7.x, R20.x, R0.z, C0.x
-       y: MULADD R7.y, R20.y, R0.z, C0.y
-       z: MULADD R7.z, R20.z, R0.z, C0.z
-    106 w: MUL R7.w, R7.w, C11.w
-    107 w: MUL R7.w, R7.w, C3.x
-    108 w: ADD R7.w, R7.w, C3.y
+    104 x: MULADD R20.x, -C0.w, R0.z, 1.0f
+       w: ADD R20.w, 1.0f, -R0.z
+    105 x: MUL R7.x, R7.x, R7.x
+       y: MUL R7.y, R7.y, R7.y
+       z: MUL R7.z, R7.z, R7.z
+       w: MUL R20.w, R20.w, R20.x
+    106 x: MULADD R20.x, C0.x, C0.x, -R7.x
+       y: MULADD R20.y, C0.y, C0.y, -R7.y
+       z: MULADD R20.z, C0.z, C0.z, -R7.z
+    107 x: MULADD R7.x, R20.x, R20.w, R7.x
+       y: MULADD R7.y, R20.y, R20.w, R7.y
+       z: MULADD R7.z, R20.z, R20.w, R7.z
+    108 t: RECIPSQRT_CLAMPED R20.x, R7.x
+    109 x: MUL R7.x, R7.x, R20.x
+       t: RECIPSQRT_CLAMPED R20.y, R7.y
+    110 y: MUL R7.y, R7.y, R20.y
+       t: RECIPSQRT_CLAMPED R20.z, R7.z
+    111 z: MUL R7.z, R7.z, R20.z
+    112 w: MUL R7.w, R7.w, C11.w
+    113 w: MUL R7.w, R7.w, C3.x
+    114 w: ADD R7.w, R7.w, C3.y
 13 EXP_DONE: PIX0, R7.xyzw
 END_OF_PROGRAM

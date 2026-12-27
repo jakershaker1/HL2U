@@ -512,7 +512,7 @@
 
     172 x: ADD R21.x, C16.x, -R14.w
     173 x: MUL R21.x, R21.x, C16.y
-    174 x: MAX R21.x, R21.x, 0.0f
+    174 x: MAX R21.x, R21.x, C16.z
     175 z: MIN R3.z, R21.x, 1.0f
 13 EXP_DONE: POS0, R14.xyzw
 14 EXP: PARAM0, R3.xyzw

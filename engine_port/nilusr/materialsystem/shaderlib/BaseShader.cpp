@@ -195,6 +195,15 @@ void CBaseShader::SetInitialShadowState( )
 		s_pShaderShadow->EnableCulling( false );
 	}
 
+#if defined( __WIIU__ )
+	// HL2U: the GX2 backend's default is the scene's fog, for the port's
+	// shaders that never name a mode; $nofog has to hold for those too.
+	if (flags & MATERIAL_VAR_NOFOG)
+	{
+		s_pShaderShadow->FogMode( SHADER_FOGMODE_DISABLED );
+	}
+#endif
+
 	if (flags & MATERIAL_VAR_ZNEARER)
 	{
 		s_pShaderShadow->DepthFunc( SHADER_DEPTHFUNC_NEARER );

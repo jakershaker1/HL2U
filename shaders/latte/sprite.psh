@@ -43,11 +43,23 @@
        y: MUL R2.y, R2.y, C1.y
        z: MUL R2.z, R2.z, C1.z
        w: MUL R2.w, R2.w, C1.w
-    3  x: ADD R3.x, R2.x, -C0.x
-       y: ADD R3.y, R2.y, -C0.y
-       z: ADD R3.z, R2.z, -C0.z
-    4  x: MULADD R2.x, R3.x, R0.z, C0.x
-       y: MULADD R2.y, R3.y, R0.z, C0.y
-       z: MULADD R2.z, R3.z, R0.z, C0.z
+    3  x: MULADD R3.x, -C0.w, R0.z, 1.0f
+       w: ADD R3.w, 1.0f, -R0.z
+    4  x: MUL R2.x, R2.x, R2.x
+       y: MUL R2.y, R2.y, R2.y
+       z: MUL R2.z, R2.z, R2.z
+       w: MUL R3.w, R3.w, R3.x
+    5  x: MULADD R3.x, C0.x, C0.x, -R2.x
+       y: MULADD R3.y, C0.y, C0.y, -R2.y
+       z: MULADD R3.z, C0.z, C0.z, -R2.z
+    6  x: MULADD R2.x, R3.x, R3.w, R2.x
+       y: MULADD R2.y, R3.y, R3.w, R2.y
+       z: MULADD R2.z, R3.z, R3.w, R2.z
+    7  t: RECIPSQRT_CLAMPED R3.x, R2.x
+    8  x: MUL R2.x, R2.x, R3.x
+       t: RECIPSQRT_CLAMPED R3.y, R2.y
+    9  y: MUL R2.y, R2.y, R3.y
+       t: RECIPSQRT_CLAMPED R3.z, R2.z
+    10 z: MUL R2.z, R2.z, R3.z
 02 EXP_DONE: PIX0, R2.xyzw
 END_OF_PROGRAM

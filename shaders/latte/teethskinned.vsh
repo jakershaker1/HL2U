@@ -387,7 +387,7 @@
        w: MOV R13.w, R4.w
     148 x: ADD R15.x, C16.x, -R8.w
     149 x: MUL R15.x, R15.x, C16.y
-    150 x: MAX R15.x, R15.x, 0.0f
+    150 x: MAX R15.x, R15.x, C16.z
     151 z: MIN R3.z, R15.x, 1.0f
 10 EXP_DONE: POS0, R8.xyzw
 11 EXP: PARAM0, R3.xyzw

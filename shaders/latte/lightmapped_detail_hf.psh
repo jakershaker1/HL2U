@@ -1,0 +1,125 @@
+; lightmapped_detail_hf.psh - GENERATED from lightmapped_detail.psh by tools/gen_heightfog_programs.py; do not edit.
+;
+; lightmapped_detail.psh - LightmappedGeneric with a detail texture.
+;
+; A detail texture is a small, high-frequency pattern tiled many times over a
+; surface to give it grain the base texture is too low-resolution to carry. It
+; is the most common option on world materials by a wide margin: a census of
+; the game's own content puts $detail on 47.9% of its 2,007 LightmappedGeneric
+; materials, ahead of $envmap at 25.2% and $bumpmap at 21.3%.
+;
+; Blend mode 0, TCOMBINE_RGB_EQUALS_BASE_x_DETAILx2, is the default and the one
+; Valve's own comment calls "original mode":
+;
+;   base.rgb *= lerp( 1, 2 * detail.rgb, blendFactor )
+;
+; Rearranged, that is base * (detail * 2f + (1 - f)), which is one MULADD and
+; one MUL once the CPU folds the constants - so C1.z carries 2 * blendFactor
+; and C1.w carries 1 - blendFactor rather than the blend factor itself. The
+; shader does no arithmetic that the material system could have done once at
+; bind time.
+;
+; The detail coordinate is the base coordinate scaled, and the scale lives in
+; C1.xy. Doing that here rather than passing a fourth interpolator keeps the
+; vertex shader and the vertex format identical to the undetailed case, which
+; is what lets both share one vertex program - the two combos differ only in
+; their pixel half.
+;
+; Interpolators, matching lightmapped.psh:
+;   R0.xy  base texture coordinate
+;   R1.xy  lightmap coordinate, R1.z fog factor
+;   R2     vertex colour
+;
+; Constants:
+;   C0     fog colour
+;   C1     (detailScaleX, detailScaleY, 2 * blendFactor, 1 - blendFactor)
+;   C2     modulation colour ($color, $alpha)
+;
+; The ALU clause comes first because the detail coordinate has to exist before
+; the fetch that uses it. Instruction numbering is shared across clause kinds -
+; the TEX clause here continues from where the ALU clause left off.
+
+; x2 on the lightmap term: Valve's LDR LightmappedGeneric reads the lightmap
+; through sRGB and multiplies by LIGHT_MAP_SCALE = GammaToLinearFullRange(2)
+; (shaderapidx8.cpp GetLightMapScaleFactor). With the page holding
+; 0.5 * L^(1/2.2) (LinearToLightmap, overbright 2), that is exactly
+; albedo_gamma * 2 * texel in this port's gamma-space pipeline. Without it the
+; whole world drew at half Valve's brightness (docs/WORLD.md 9.14.7).
+
+; $MODE = "UniformRegister"
+
+; $NUM_SPI_PS_INPUT_CNTL = 3
+; $SPI_PS_INPUT_CNTL[0].SEMANTIC = 0
+; $SPI_PS_INPUT_CNTL[0].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[1].SEMANTIC = 1
+; $SPI_PS_INPUT_CNTL[1].DEFAULT_VAL = 1
+; $SPI_PS_INPUT_CNTL[2].SEMANTIC = 2
+; $SPI_PS_INPUT_CNTL[2].DEFAULT_VAL = 1
+
+; $SAMPLER_VARS[0].name = "sBase"
+; $SAMPLER_VARS[0].type = "Sampler2D"
+; $SAMPLER_VARS[0].location = 0
+; $SAMPLER_VARS[1].name = "sLightmap"
+; $SAMPLER_VARS[1].type = "Sampler2D"
+; $SAMPLER_VARS[1].location = 1
+; $SAMPLER_VARS[2].name = "sDetail"
+; $SAMPLER_VARS[2].type = "Sampler2D"
+; $SAMPLER_VARS[2].location = 2
+
+00 ALU:
+    0  x: MUL R5.x, R0.x, C1.x
+       y: MUL R5.y, R0.y, C1.y
+01 TEX:
+    1  SAMPLE R3.xyzw, R0.xy0x, t0, s0
+    2  SAMPLE R4.xyzw, R1.xy0x, t1, s1
+    3  SAMPLE R6.xyzw, R5.xy0x, t2, s2
+02 ALU:
+    4  x: MULADD R6.x, R6.x, C1.z, C1.w
+       y: MULADD R6.y, R6.y, C1.z, C1.w
+       z: MULADD R6.z, R6.z, C1.z, C1.w
+    5  x: MUL R3.x, R3.x, R6.x
+       y: MUL R3.y, R3.y, R6.y
+       z: MUL R3.z, R3.z, R6.z
+    6  x: MUL R3.x, R3.x, R4.x
+       y: MUL R3.y, R3.y, R4.y
+       z: MUL R3.z, R3.z, R4.z
+    7  x: ADD R3.x, R3.x, R3.x
+       y: ADD R3.y, R3.y, R3.y
+       z: ADD R3.z, R3.z, R3.z
+    8  x: MUL R3.x, R3.x, R2.x
+       y: MUL R3.y, R3.y, R2.y
+       z: MUL R3.z, R3.z, R2.z
+       w: MUL R3.w, R3.w, R2.w
+    9  x: MUL R3.x, R3.x, C2.x
+       y: MUL R3.y, R3.y, C2.y
+       z: MUL R3.z, R3.z, C2.z
+       w: MUL R3.w, R3.w, C2.w
+    10 x: ADD R7.x, R1.z, C31.x
+    11 x: MAX R7.x, R7.x, (0x3C23D70A, 0.01f)
+    12 t: RECIP_IEEE R7.x, R7.x
+    13 x: MUL R7.x, R1.w, C31.y
+       w: MUL R7.w, R1.z, R7.x
+    14 w: MAX R7.w, R7.w, 0.0f
+    15 w: MIN R7.w, R7.w, 1.0f
+    16 w: MUL R7.w, R7.w, R7.x
+    17 w: MAX R7.w, R7.w, 0.0f
+    18 w: MIN R7.w, R7.w, 1.0f
+    19 x: MUL R3.x, R3.x, R3.x
+       y: MUL R3.y, R3.y, R3.y
+       z: MUL R3.z, R3.z, R3.z
+    20 x: MULADD R7.x, C0.x, C0.x, -R3.x
+       y: MULADD R7.y, C0.y, C0.y, -R3.y
+       z: MULADD R7.z, C0.z, C0.z, -R3.z
+    21 x: MULADD R3.x, R7.x, R7.w, R3.x
+       y: MULADD R3.y, R7.y, R7.w, R3.y
+       z: MULADD R3.z, R7.z, R7.w, R3.z
+    22 t: RECIPSQRT_CLAMPED R7.x, R3.x
+    23 x: MUL R3.x, R3.x, R7.x
+       t: RECIPSQRT_CLAMPED R7.y, R3.y
+    24 y: MUL R3.y, R3.y, R7.y
+       t: RECIPSQRT_CLAMPED R7.z, R3.z
+    25 z: MUL R3.z, R3.z, R7.z
+    26 x: ADD R7.x, R7.w, -R3.w
+    27 w: MULADD R3.w, R7.x, C0.w, R3.w
+03 EXP_DONE: PIX0, R3.xyzw
+END_OF_PROGRAM

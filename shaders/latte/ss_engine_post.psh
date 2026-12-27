@@ -7,9 +7,8 @@
 ;   result  = fb.rgb + BloomFactor * tex2D( BaseTexture, uv ).rgb, alpha 1
 ;
 ; Software AA (AA_ENABLE) is a 360 path: the client turns it on only for
-; IsX360(). Colour correction (COL_CORRECT_NUM_LOOKUPS) samples 3D lookup
-; volumes, which this backend has no 3D textures for, and the client enables it
-; only on maps with colour_correction entities; it is not done. HL2's non-HDR
+; IsX360(). With colour-correction lookups the pass uses
+; ss_engine_post_cc1..4 instead (tools/gen_enginepost_programs.py). HL2's non-HDR
 ; bloom is drawn by dev/bloomadd (ss_bloomadd) when neither is on, which is the
 ; common case.
 ;   C3 uvTransform (xy offset, wz scale)   C6.x BloomFactor

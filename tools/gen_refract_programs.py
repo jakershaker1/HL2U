@@ -40,6 +40,9 @@ import os
 import struct
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import latte_fog  # noqa: E402
+
 DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'shaders', 'latte')
 
 
@@ -219,7 +222,7 @@ def vertex_program(kind):
         dot4('R13.y', 'R3', 'C49', slot='y'),
         ['x: ADD R17.x, C16.x, -R10.w'],
         ['x: MUL R17.x, R17.x, C16.y'],
-        ['x: MAX R17.x, R17.x, 0.0f'],
+        ['x: MAX R17.x, R17.x, C16.z'],
         ['z: MIN R13.z, R17.x, 1.0f', 'w: MOV R13.w, 1.0f'],
         # vRefractXYW -> R14 (PARAM2): ((x+w)*0.5, (-y+w)*0.5, w, 1)
         ['x: ADD R14.x, R10.x, R10.w',
@@ -448,11 +451,8 @@ def pixel_program(blur, envmap):
             vec_op('ADD', 'R7', 'R7', 'R18'),
         ]
 
-    # Scene fog: lerp(C0, R7, R0.z)
-    alu3 += [
-        vec_op('ADD', 'R17', 'R7', '-C0'),
-        vec_op('MULADD', 'R7', 'R17', ('R0', 'z'), 'C0'),
-    ]
+    # Scene fog toward C0
+    alu3 += latte_fog.blend('R7', 'R17', 'R0.z')
     p.alu(alu3, header='ALU:')
 
     name = 'refract_b%d_e%d' % (blur, envmap)
