@@ -78,6 +78,7 @@
 #include "appframework/IAppSystem.h"
 #include "interface.h"
 #include "tier0/dbg.h"
+#include "tier0/icommandline.h"
 #include "tier1/strtools.h"
 
 #include "icvar.h"
@@ -94,6 +95,7 @@
 #include "filesystem_init.h"
 #include <whb/sdcard.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -406,6 +408,146 @@ namespace
     }
 }
 
+#if defined( HL2U_GAME_EP1 ) || defined( HL2U_GAME_EP2 )
+//-----------------------------------------------------------------------------
+// Episode One / Episode Two (CMake's HL2U_GAME).
+//
+// Steam keeps every Half-Life 2 game in one folder - hl2/, episodic/, ep2/,
+// platform/ - and an episode mounts its own directory over the earlier games'
+// (its gameinfo.txt). The card holds the same folders, untouched, beside each
+// other; hl2/ may also be the older flat layout, where its files are directly
+// in wiiu/hl2u.
+//
+// Everything the port writes goes to user/<mod>, so the games' saves and
+// configurations stay apart. Its last component has to be Valve's name for
+// the mod: COM_GetModDirectory() picks chapter titles by it.
+//-----------------------------------------------------------------------------
+namespace
+{
+#if defined( HL2U_GAME_EP2 )
+    const char kEpisodeMod[]    = "ep2";
+    const char kEpisodeTitle2[] = "== episode two ==";
+    const int  kEpisodeAppId    = 420;
+#else
+    const char kEpisodeMod[]    = "episodic";
+    const char kEpisodeTitle2[] = "== episode one ==";
+    const int  kEpisodeAppId    = 380;
+#endif
+
+    class CGameInfoText
+    {
+    public:
+        CGameInfoText() : m_nLen( 0 ) { m_szText[0] = '\0'; }
+
+        void Add( const char *pszFormat, ... )
+        {
+            va_list args;
+            va_start( args, pszFormat );
+            const int n = V_vsnprintf( m_szText + m_nLen, (int)sizeof( m_szText ) - m_nLen,
+                                       pszFormat, args );
+            va_end( args );
+            if ( n > 0 )
+                m_nLen = MIN( m_nLen + n, (int)sizeof( m_szText ) - 1 );
+        }
+
+        // A VPK, if the card has it: which packs exist depends on the Steam
+        // release (ep2_sound_vo_english is inside ep2_pak in some).
+        void AddVpk( const char *pszPathIds, const char *pszRoot, const char *pszRel,
+                     const char *pszDir, const char *pszVpk )
+        {
+            char szFile[640];
+            V_snprintf( szFile, sizeof( szFile ), "%s/%s%s_dir.vpk", pszRoot, pszDir, pszVpk );
+            if ( FileExists( szFile ) )
+                Add( "\t\t\t%s\t\"|gameinfo_path|%s/%s%s.vpk\"\n", pszPathIds, pszRel, pszDir, pszVpk );
+        }
+
+        const char *Get() const { return m_szText; }
+
+    private:
+        char m_szText[4096];
+        int  m_nLen;
+    };
+}
+
+static void ResolveEpisodeLayout( const char *pszBase, char *pszMod, size_t nModSize )
+{
+    // Steam's folder contents in wiiu/hl2u, or the "Half-Life 2" folder itself.
+    char szTest[640], szRoot[560];
+    const char *pszRel = "../..";
+    V_strncpy( szRoot, pszBase, sizeof( szRoot ) );
+    V_snprintf( szTest, sizeof( szTest ), "%s/Half-Life 2/%s", pszBase, kEpisodeMod );
+    if ( FileExists( szTest ) )
+    {
+        V_snprintf( szRoot, sizeof( szRoot ), "%s/Half-Life 2", pszBase );
+        pszRel = "../../Half-Life 2";
+    }
+
+    // hl2/ as a folder, or flat.
+    V_snprintf( szTest, sizeof( szTest ), "%s/hl2/hl2_misc_dir.vpk", szRoot );
+    const char *pszHl2 = FileExists( szTest ) ? "hl2/" : "";
+
+    // platform/ beside hl2/, or inside it.
+    V_snprintf( szTest, sizeof( szTest ), "%s/platform", szRoot );
+    const char *pszPlatform = FileExists( szTest ) ? "platform/" : "hl2/platform/";
+
+    char szDir[640];
+    V_snprintf( szDir, sizeof( szDir ), "%s/user", pszBase );
+    EnsureDir( szDir );
+    V_snprintf( pszMod, nModSize, "%s/user/%s", pszBase, kEpisodeMod );
+    EnsureDir( pszMod );
+    static const char *const kSubDirs[] = { "cfg", "save", "sound" };
+    for ( int i = 0; i < ARRAYSIZE( kSubDirs ); ++i )
+    {
+        V_snprintf( szDir, sizeof( szDir ), "%s/%s", pszMod, kSubDirs[i] );
+        EnsureDir( szDir );
+    }
+
+    // The order is that of Steam's ep2/gameinfo.txt: every VPK, newest game
+    // first, then the loose directories, newest game first.
+    CGameInfoText text;
+    text.Add( "// HL2U-AUTO-GAMEINFO\n"
+              "\"GameInfo\"\n{\n"
+              "\tgame\t\t\"HALF-LIFE 2\"\n"
+              "\ttitle\t\t\"HALF-LIFE'\"\n"
+              "\ttitle2\t\t\"%s\"\n"
+              "\ttype\t\tsingleplayer_only\n"
+              "\tsupportsvr\t1\n\n"
+              "\tFileSystem\n\t{\n"
+              "\t\tSteamAppId\t\t%d\n"
+              "\t\tSearchPaths\n\t\t{\n"
+              "\t\t\tgame+mod+mod_write+default_write_path\t|gameinfo_path|.\n"
+              "\t\t\tgame_write\t|gameinfo_path|.\n",
+              kEpisodeTitle2, kEpisodeAppId );
+#if defined( HL2U_GAME_EP2 )
+    text.AddVpk( "game+mod", szRoot, pszRel, "ep2/", "ep2_sound_vo_english" );
+    text.AddVpk( "game+mod", szRoot, pszRel, "ep2/", "ep2_pak" );
+    const char *pszEp1Ids = "game";
+#else
+    const char *pszEp1Ids = "game+mod";
+#endif
+    text.AddVpk( pszEp1Ids, szRoot, pszRel, "episodic/", "ep1_sound_vo_english" );
+    text.AddVpk( pszEp1Ids, szRoot, pszRel, "episodic/", "ep1_pak" );
+    text.AddVpk( "game", szRoot, pszRel, pszHl2, "hl2_sound_vo_english" );
+    text.AddVpk( "game", szRoot, pszRel, pszHl2, "hl2_pak" );
+    text.AddVpk( "game", szRoot, pszRel, pszHl2, "hl2_textures" );
+    text.AddVpk( "game", szRoot, pszRel, pszHl2, "hl2_sound_misc" );
+    text.AddVpk( "game", szRoot, pszRel, pszHl2, "hl2_misc" );
+    text.Add( "\t\t\tgame+mod\t\"|gameinfo_path|%s/%s\"\n", pszRel, kEpisodeMod );
+#if defined( HL2U_GAME_EP2 )
+    text.Add( "\t\t\tgame\t\"|gameinfo_path|%s/episodic\"\n", pszRel );
+#endif
+    text.Add( "\t\t\tgame\t\"|gameinfo_path|%s/%s\"\n", pszRel, pszHl2 );
+    text.AddVpk( "game", szRoot, pszRel, pszPlatform, "platform_misc" );
+    text.Add( "\t\t\tgame\t\"|gameinfo_path|%s/%s\"\n"
+              "\t\t}\n\t}\n}\n", pszRel, pszPlatform );
+
+    char szGameInfoPath[640];
+    V_snprintf( szGameInfoPath, sizeof( szGameInfoPath ), "%s/gameinfo.txt", pszMod );
+    WriteTaggedFileIfNeeded( szGameInfoPath, "// HL2U-AUTO-GAMEINFO", text.Get(), false );
+    ProvisionPortResources( pszMod );
+}
+#endif // HL2U_GAME_EP1 || HL2U_GAME_EP2
+
 bool HL2U_ResolveGameLayout( char *pszBaseDir, size_t nBaseSize,
                              char *pszModDir, size_t nModSize,
                              bool *pbSteamLayout )
@@ -418,6 +560,22 @@ bool HL2U_ResolveGameLayout( char *pszBaseDir, size_t nBaseSize,
     V_snprintf( szBase, sizeof( szBase ), "%s/wiiu/hl2u", pszMount );
     EnsureDir( szBase );
 
+#if defined( HL2U_GAME_EP1 ) || defined( HL2U_GAME_EP2 )
+    // What Steam's shortcut passes, and in the same bare form: the menus, the
+    // AI node graph check and the achievements compare it with "ep2".
+    if ( !CommandLine()->FindParm( "-game" ) )
+        CommandLine()->AppendParm( "-game", kEpisodeMod );
+
+    char szEpisodeMod[560];
+    ResolveEpisodeLayout( szBase, szEpisodeMod, sizeof( szEpisodeMod ) );
+    if ( pszBaseDir && nBaseSize > 0 )
+        V_strncpy( pszBaseDir, szBase, nBaseSize );
+    if ( pszModDir && nModSize > 0 )
+        V_strncpy( pszModDir, szEpisodeMod, nModSize );
+    if ( pbSteamLayout )
+        *pbSteamLayout = true;
+    return true;
+#else
     // Support both:
     //   1) sd:/wiiu/hl2u/hl2 + sd:/wiiu/hl2u/platform (contents of Steam's "Half-Life 2" folder)
     //   2) sd:/wiiu/hl2u/Half-Life 2/hl2 + .../platform (the "Half-Life 2" folder itself copied in)
@@ -546,6 +704,7 @@ bool HL2U_ResolveGameLayout( char *pszBaseDir, size_t nBaseSize,
     if ( pbSteamLayout )
         *pbSteamLayout = bSteamLayout;
     return true;
+#endif // HL2U_GAME_EP1 || HL2U_GAME_EP2
 }
 
 //-----------------------------------------------------------------------------

@@ -2008,6 +2008,46 @@ static int HL2UMainBody(int argc, char** argv) {
                 return 1;
             }
 
+#if defined( HL2U_GAME_EP1 ) || defined( HL2U_GAME_EP2 )
+            // The episode's own two halves: its loose maps and its VPK. The
+            // check above passes on Half-Life 2's files alone.
+#if defined( HL2U_GAME_EP2 )
+            const char* pszEpName = "Episode Two";
+            const char* pszEpDir = "ep2";
+            const bool bHasEpMaps = pFileSystem->FileExists("maps/ep2_outland_01.bsp", "GAME");
+            const bool bHasEpPak  = pFileSystem->FileExists("models/hunter.mdl", "GAME");
+            const bool bHasEp1Pak = pFileSystem->FileExists("models/ep1_combine_wall.mdl", "GAME");
+#else
+            const char* pszEpName = "Episode One";
+            const char* pszEpDir = "episodic";
+            const bool bHasEpMaps = pFileSystem->FileExists("maps/ep1_citadel_00.bsp", "GAME");
+            const bool bHasEpPak  = pFileSystem->FileExists("models/ep1_combine_wall.mdl", "GAME");
+            const bool bHasEp1Pak = bHasEpPak;
+#endif
+            if (!bHasEpMaps || !bHasEpPak || !bHasEp1Pak) {
+                char szMissing[768];
+                V_snprintf(szMissing, sizeof(szMissing),
+                    "Some Half-Life 2: %s files are not on the SD card.\n\n"
+                    "%s maps\tsd:/wiiu/hl2u/%s/maps\t%s\n"
+                    "%s models\tsd:/wiiu/hl2u/%s/*.vpk\t%s\n"
+                    "Episode One models\tsd:/wiiu/hl2u/episodic/*.vpk\t%s\n\n"
+                    "Copy the hl2, episodic, ep2 and platform folders from Steam's\n"
+                    "Half-Life 2 folder. Episode Two needs all four.",
+                    pszEpName,
+                    pszEpName, pszEpDir, bHasEpMaps ? "Found" : "Missing",
+                    pszEpName, pszEpDir, bHasEpPak ? "Found" : "Missing",
+                    bHasEp1Pak ? "Found" : "Missing");
+                Warning("HL2U: %s\n", szMissing);
+                HL2U_WriteFatalCrash("MissingAssets", szMissing);
+                gx2::DebugShowErrorScreen("FILES MISSING", szMissing);
+                if (g_bBaseAppSystemsStarted) {
+                    HL2U_BaseAppSystemGroup()->Shutdown();
+                }
+                wiiu::shutdown();
+                return 1;
+            }
+#endif
+
             Msg("HL2U: engine: hl2u_map.txt = '%s'\n", bHasMapFile ? pszFile : "<absent>");
 
             char szMap[64] = { 0 };

@@ -55,6 +55,21 @@ PROJECTS = {
 }
 
 
+def _episodic(base, vpc):
+    """The Episodic flavour of a project: Valve's *_episodic.vpc and its
+    HL2_EPISODIC define on top of the HL2 one. Episode One and Episode Two are
+    the same two DLLs on PC (episodic/bin serves both)."""
+    project = PROJECTS[base]
+    return {
+        "files": [project["files"][0], vpc],
+        "defines": project["defines"] + ["HL2_EPISODIC"],
+    }
+
+
+PROJECTS["game/server:episodic"] = _episodic("game/server", "server_episodic.vpc")
+PROJECTS["game/client:episodic"] = _episodic("game/client", "client_episodic.vpc")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--nilusr", required=True)
@@ -73,7 +88,7 @@ def main():
 
     project = PROJECTS[args.project]
     nilusr = os.path.abspath(args.nilusr)
-    project_dir = os.path.join(nilusr, args.project)
+    project_dir = os.path.join(nilusr, args.project.split(":")[0])
     parser_dir = os.path.join(nilusr, "scripts", "waifulib")
     sys.path.insert(0, parser_dir)
 

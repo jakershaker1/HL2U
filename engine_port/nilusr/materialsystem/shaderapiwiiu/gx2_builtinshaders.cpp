@@ -128,6 +128,18 @@
 #include "shaders/water_r1_m1_t1_a1_gsh.h"
 #include "shaders/shatteredglass_gsh.h"
 #include "shaders/shatteredglass_envmap_gsh.h"
+#include "shaders/core_gsh.h"
+#include "shaders/coreskinned_gsh.h"
+#include "shaders/coreweighted_gsh.h"
+#include "shaders/vortwarp_gsh.h"
+#include "shaders/vortwarpskinned_gsh.h"
+#include "shaders/vortwarpweighted_gsh.h"
+#include "shaders/eyeswarp_gsh.h"
+#include "shaders/eyeswarpskinned_gsh.h"
+#include "shaders/eyeswarpweighted_gsh.h"
+#include "shaders/teethwarp_gsh.h"
+#include "shaders/teethwarpskinned_gsh.h"
+#include "shaders/teethwarpweighted_gsh.h"
 #include "shaders/refract_b0_e0_gsh.h"
 #include "shaders/refract_b0_e0_skinned_gsh.h"
 #include "shaders/refract_b0_e0_weighted_gsh.h"
@@ -287,6 +299,18 @@ namespace gx2
             { "water_r1_m1_t1_a1", g_Water_R1_M1_T1_A1Shader, g_Water_R1_M1_T1_A1ShaderSize },
             { "shatteredglass", g_ShatteredGlassShader, g_ShatteredGlassShaderSize },
             { "shatteredglass_envmap", g_ShatteredGlassEnvMapShader, g_ShatteredGlassEnvMapShaderSize },
+            { "core", g_CoreShader, g_CoreShaderSize },
+            { "coreskinned", g_CoreSkinnedShader, g_CoreSkinnedShaderSize },
+            { "coreweighted", g_CoreWeightedShader, g_CoreWeightedShaderSize },
+            { "vortwarp", g_VortWarpShader, g_VortWarpShaderSize },
+            { "vortwarpskinned", g_VortWarpSkinnedShader, g_VortWarpSkinnedShaderSize },
+            { "vortwarpweighted", g_VortWarpWeightedShader, g_VortWarpWeightedShaderSize },
+            { "eyeswarp", g_EyesWarpShader, g_EyesWarpShaderSize },
+            { "eyeswarpskinned", g_EyesWarpSkinnedShader, g_EyesWarpSkinnedShaderSize },
+            { "eyeswarpweighted", g_EyesWarpWeightedShader, g_EyesWarpWeightedShaderSize },
+            { "teethwarp", g_TeethWarpShader, g_TeethWarpShaderSize },
+            { "teethwarpskinned", g_TeethWarpSkinnedShader, g_TeethWarpSkinnedShaderSize },
+            { "teethwarpweighted", g_TeethWarpWeightedShader, g_TeethWarpWeightedShaderSize },
             { "refract_b0_e0", g_RefractB0E0Shader, g_RefractB0E0ShaderSize },
             { "refract_b0_e0_skinned", g_RefractB0E0SkinnedShader, g_RefractB0E0SkinnedShaderSize },
             { "refract_b0_e0_weighted", g_RefractB0E0WeightedShader, g_RefractB0E0WeightedShaderSize },
