@@ -217,6 +217,29 @@ Things the console does that Cemu does not show:
   button-prompt port, hardware release build, `snd_mix_async 0`): 20 minutes on
   d2_coast_08 then 20 on d3_c17_01, 1600 turns, no hang (59.9 and 58.4 fps
   average).
+- **The core-1 freeze is still there with `snd_mix_async 0`** (Portal,
+  testchmb_a_01, build d00d18ef, 2026-12-27). A scripted soak (portals opening
+  on the map's own timer, a `setpos`/`setang` every 3 s from 135 s) froze three
+  runs out of three:
+
+  | Run | SD log | GamePad portal views | Froze |
+  |-----|--------|----------------------|-------|
+  | 1 | on | on from 75 s | 339 s, dump |
+  | 2 | off | on from 75 s | about 97 s, dump |
+  | 3 | off | off | about 6 s, no dump |
+
+  Both dumps have the signature above (every core-1 thread's wake count
+  frozen, GPU idle, interrupts-off depth 0), the main thread once in the SD
+  log's `fflush` and once while rendering. Run 3 sent nothing; ping answered,
+  FTP did not. So the mixer thread is not the only trigger, and neither the SD
+  log nor the GamePad views are needed. Cause still open.
+- **Espresso erratum: `stwcx.` needs a `dcbst` right before it.** coreinit's
+  `OS*Atomic` functions do that; GCC's `__sync_*`/`__atomic_*` builtins do not,
+  and the image at d00d18ef had 52 bare ones (`HL2U_Crumb` and the USB input
+  poll run every frame). `engine_port/platform/wiiu/espresso_stwcx.s` makes the
+  assembler add it to everything we compile, and `tools/check_stwcx.py <elf>`
+  checks the linked image. Not shown to be the cause of the core-1 freeze: the
+  first freezes are older than `HL2U_Crumb`.
 - **SD load times and the VPK read cache.** With 32 lines of 128 KB and no
   per-line MD5 (`vpklib/packedstore.h`) instead of 4 x 1 MB, against the
   2026-12-14 build, two runs each (the second level change of that build only

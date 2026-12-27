@@ -55,6 +55,16 @@ if(WIIU_BUILD AND HL2U_CEMU_WORKAROUNDS)
     add_compile_options(-fno-gcse -fno-cse-follow-jumps)
 endif()
 
+# HL2U: Espresso erratum: a stwcx. needs a dcbst of the same address right
+# before it, and GCC's atomic builtins do not emit one (52 sites in the image
+# at d00d18ef, HL2U_Crumb and the USB input poll among them, both run every
+# frame). The assembler reads this macro file ahead of every compiled file and
+# adds it. For real hardware; harmless in Cemu. tools/check_stwcx.py checks
+# the linked image. docs/HARDWARE_TEST.md section 8.
+if(WIIU_BUILD)
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-Wa,${CMAKE_CURRENT_SOURCE_DIR}/engine_port/platform/wiiu/espresso_stwcx.s>")
+endif()
+
 # HL2U: keep GCC from planting PowerPC trap instructions.
 #
 # Cemu 2.6 hangs on any `tw`/`twi` instruction, conditional or not (see
