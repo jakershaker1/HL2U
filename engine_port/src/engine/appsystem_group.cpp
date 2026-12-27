@@ -374,6 +374,96 @@ namespace
     }
 }
 
+#if defined( HL2U_GAME_PORTAL )
+//-----------------------------------------------------------------------------
+// Portal: the contents of Steam's "Portal" folder (portal/, hl2/, platform/),
+// unmodified, in sd:/wiiu/portalu/ or in sd:/wiiu/portalu/Portal/.
+//
+// Everything written goes to sd:/wiiu/portalu/user/portal. The last component
+// has to be "portal": COM_GetModDirectory() is the mod directory's base name,
+// and the engine, gameui and the shader system compare it with "portal".
+//
+// The search paths are those of Steam's portal/gameinfo.txt, in its order,
+// with the port's two differences (docs/ENGINE_BRINGUP.md section 9.12): the
+// writable directory comes first, and platform/ is mounted as GAME, last.
+//-----------------------------------------------------------------------------
+static bool ResolvePortalLayout( const char *pszBase, char *pszBaseDir, size_t nBaseSize,
+                                 char *pszModDir, size_t nModSize, bool *pbSteamLayout )
+{
+    char szProbe[640];
+    V_snprintf( szProbe, sizeof( szProbe ), "%s/portal/portal_pak_dir.vpk", pszBase );
+    const bool bDirect = FileExists( szProbe );
+    V_snprintf( szProbe, sizeof( szProbe ), "%s/Portal/portal/portal_pak_dir.vpk", pszBase );
+    const bool bNested = !bDirect && FileExists( szProbe );
+    const char *pszRoot = bNested ? "../../Portal" : "../..";
+
+    char szMod[560], szSub[640];
+    V_snprintf( szSub, sizeof( szSub ), "%s/user", pszBase );
+    EnsureDir( szSub );
+    V_snprintf( szMod, sizeof( szMod ), "%s/user/portal", pszBase );
+    EnsureDir( szMod );
+    static const char *const kSubDirs[] = { "cfg", "save", "sound" };
+    for ( int i = 0; i < (int)ARRAYSIZE( kSubDirs ); ++i )
+    {
+        V_snprintf( szSub, sizeof( szSub ), "%s/%s", szMod, kSubDirs[i] );
+        EnsureDir( szSub );
+    }
+
+    static const struct { const char *pszID; const char *pszPath; } kPaths[] =
+    {
+        { "game+mod", "portal/portal_sound_vo_english.vpk" },
+        { "game+mod", "portal/portal_pak.vpk" },
+        { "game",     "hl2/hl2_textures.vpk" },
+        { "game",     "hl2/hl2_sound_vo_english.vpk" },
+        { "game",     "hl2/hl2_sound_misc.vpk" },
+        { "game",     "hl2/hl2_misc.vpk" },
+        { "game+mod", "portal" },
+        { "game",     "hl2" },
+        { "game",     "platform/platform_misc.vpk" },
+        { "game",     "platform" },
+    };
+
+    char szGameInfo[2048];
+    V_strncpy( szGameInfo,
+        "// HL2U-AUTO-GAMEINFO\n"
+        "\"GameInfo\"\n"
+        "{\n"
+        "\tgame\t\t\"Portal\"\n"
+        "\ttitle\t\t\"Portal\"\n"
+        "\ttype\t\tsingleplayer_only\n"
+        "\tnodifficulty\t1\n"
+        "\thasportals\t1\n"
+        "\tFileSystem\n"
+        "\t{\n"
+        "\t\tSteamAppId\t\t400\n"
+        "\t\tSearchPaths\n"
+        "\t\t{\n"
+        "\t\t\tgame+mod+mod_write+default_write_path\t|gameinfo_path|.\n"
+        "\t\t\tgame_write\t|gameinfo_path|.\n",
+        sizeof( szGameInfo ) );
+    for ( int i = 0; i < (int)ARRAYSIZE( kPaths ); ++i )
+    {
+        char szLine[160];
+        V_snprintf( szLine, sizeof( szLine ), "\t\t\t%s\t\"|gameinfo_path|%s/%s\"\n",
+                    kPaths[i].pszID, pszRoot, kPaths[i].pszPath );
+        V_strncat( szGameInfo, szLine, sizeof( szGameInfo ) );
+    }
+    V_strncat( szGameInfo, "\t\t}\n\t}\n}\n", sizeof( szGameInfo ) );
+
+    V_snprintf( szSub, sizeof( szSub ), "%s/gameinfo.txt", szMod );
+    WriteTaggedFileIfNeeded( szSub, "// HL2U-AUTO-GAMEINFO", szGameInfo, false );
+    ProvisionPortResources( szMod );
+
+    if ( pszBaseDir && nBaseSize > 0 )
+        V_strncpy( pszBaseDir, pszBase, nBaseSize );
+    if ( pszModDir && nModSize > 0 )
+        V_strncpy( pszModDir, szMod, nModSize );
+    if ( pbSteamLayout )
+        *pbSteamLayout = true;
+    return true;
+}
+#endif // HL2U_GAME_PORTAL
+
 bool HL2U_ResolveGameLayout( char *pszBaseDir, size_t nBaseSize,
                              char *pszModDir, size_t nModSize,
                              bool *pbSteamLayout )
@@ -383,8 +473,12 @@ bool HL2U_ResolveGameLayout( char *pszBaseDir, size_t nBaseSize,
         return false;
 
     char szBase[512];
-    V_snprintf( szBase, sizeof( szBase ), "%s/wiiu/hl2u", pszMount );
+    V_snprintf( szBase, sizeof( szBase ), "%s/" HL2U_SD_DIR, pszMount );
     EnsureDir( szBase );
+
+#if defined( HL2U_GAME_PORTAL )
+    return ResolvePortalLayout( szBase, pszBaseDir, nBaseSize, pszModDir, nModSize, pbSteamLayout );
+#endif
 
     // Support both:
     //   1) sd:/wiiu/hl2u/hl2 + sd:/wiiu/hl2u/platform (contents of Steam's "Half-Life 2" folder)

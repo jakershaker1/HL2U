@@ -196,7 +196,7 @@ void TakeOne(const char* pszName, const char* pszWhich, const GX2ColorBuffer* pB
     bool bSaved = false;
     if (nFlags & wiiu::kScreenshotSave) {
         char szDir[256], szPath[320];
-        snprintf(szDir, sizeof(szDir), "%s/wiiu/hl2u/screenshots", WHBGetSdCardMountPath());
+        snprintf(szDir, sizeof(szDir), "%s/" HL2U_SD_DIR "/screenshots", WHBGetSdCardMountPath());
         mkdir(szDir, 0777);
         snprintf(szPath, sizeof(szPath), "%s/%s", szDir, szFile);
         if (FILE* fp = fopen(szPath, "wb")) {
@@ -217,7 +217,7 @@ void TakeOne(const char* pszName, const char* pszWhich, const GX2ColorBuffer* pB
     const int w = pBuffer->surface.width, h = pBuffer->surface.height;
     HL2U_LogPrintf("HL2U: screenshot: %s %dx%d, %u bytes: capture %u ms%s%s\n", szFile, w, h,
                    (unsigned)nTga, (unsigned)OSTicksToMilliseconds(t1 - t0),
-                   bSaved ? ", saved to wiiu/hl2u/screenshots/" : "",
+                   bSaved ? ", saved to " HL2U_SD_DIR "/screenshots/" : "",
                    (nFlags & wiiu::kScreenshotStream)
                        ? (bSent ? ", streaming to the remote console" : ", no remote client to stream to")
                        : "");

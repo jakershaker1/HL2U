@@ -849,7 +849,7 @@ bool HL2U_LoadPadScript( const char *pszName )
 {
     char szPath[256];
     const char *pszMount = WHBGetSdCardMountPath();
-    snprintf( szPath, sizeof( szPath ), "%s/wiiu/hl2u/%s",
+    snprintf( szPath, sizeof( szPath ), "%s/" HL2U_SD_DIR "/%s",
               pszMount ? pszMount : "/vol/external01", pszName );
 
     FILE *fp = fopen( szPath, "r" );
@@ -1064,7 +1064,7 @@ bool HL2U_LoadCmdScript( const char *pszName )
 {
     char szPath[256];
     const char *pszMount = WHBGetSdCardMountPath();
-    snprintf( szPath, sizeof( szPath ), "%s/wiiu/hl2u/%s",
+    snprintf( szPath, sizeof( szPath ), "%s/" HL2U_SD_DIR "/%s",
               pszMount ? pszMount : "/vol/external01", pszName );
 
     FILE *fp = fopen( szPath, "r" );

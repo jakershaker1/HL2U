@@ -229,7 +229,7 @@ void OpenSdLog() {
             }
             return false;
         };
-        snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/hl2u_map.txt", pszMount);
+        snprintf(szPath, sizeof(szPath), "%s/" HL2U_SD_DIR "/hl2u_map.txt", pszMount);
         char szMap[512] = { 0 };
         if (FILE* fp = fopen(szPath, "r")) {
             szMap[fread(szMap, 1, sizeof(szMap) - 1, fp)] = '\0';
@@ -245,8 +245,8 @@ void OpenSdLog() {
         }
 #endif
     }
-    snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/hl2u_log.txt", pszMount);
-    snprintf(szPrev, sizeof(szPrev), "%s/wiiu/hl2u/hl2u_log_prev.txt", pszMount);
+    snprintf(szPath, sizeof(szPath), "%s/" HL2U_SD_DIR "/hl2u_log.txt", pszMount);
+    snprintf(szPrev, sizeof(szPrev), "%s/" HL2U_SD_DIR "/hl2u_log_prev.txt", pszMount);
     remove(szPrev);
     rename(szPath, szPrev);
     FILE* pFile = fopen(szPath, "w");

@@ -948,7 +948,7 @@ IFileSystem* BringUpFileSystem() {
     const char* pszProbe = "hl2u_fs_probe.txt";
     FileHandle_t hWrite = pFS->Open(pszProbe, "wb", "GAME");
     if (hWrite == FILESYSTEM_INVALID_HANDLE) {
-        Warning("HL2U: filesystem write open FAILED (is %s/wiiu/hl2u present?)\n",
+        Warning("HL2U: filesystem write open FAILED (is %s/" HL2U_SD_DIR " present?)\n",
                 pszMount);
         return pFS;
     }
@@ -1940,9 +1940,14 @@ static int HL2UMainBody(int argc, char** argv) {
         const char* pszErr =
             "The SD card could not be read.\n\n"
             "Insert a FAT32 SD card that is not write-protected, with these\n"
+#if defined(HL2U_GAME_PORTAL)
+            "folders from the PC version of Portal on it:\n\n"
+            "portal\tsd:/" HL2U_SD_DIR "/portal\n"
+#else
             "folders from the PC version of Half-Life 2 (steam_legacy) on it:\n\n"
-            "hl2\tsd:/wiiu/hl2u/hl2\n"
-            "platform\tsd:/wiiu/hl2u/platform";
+#endif
+            "hl2\tsd:/" HL2U_SD_DIR "/hl2\n"
+            "platform\tsd:/" HL2U_SD_DIR "/platform";
         HL2U_WriteFatalCrash("MissingSD", pszErr);
         gx2::DebugShowErrorScreen("SD CARD ERROR", pszErr);
         if (g_bBaseAppSystemsStarted) {
@@ -1957,7 +1962,7 @@ static int HL2UMainBody(int argc, char** argv) {
         bool bHasMapFile = false;
         if (const char* pszMount = WHBGetSdCardMountPath()) {
             char szMapPath[256];
-            snprintf(szMapPath, sizeof(szMapPath), "%s/wiiu/hl2u/hl2u_map.txt", pszMount);
+            snprintf(szMapPath, sizeof(szMapPath), "%s/" HL2U_SD_DIR "/hl2u_map.txt", pszMount);
             if (FILE* fp = fopen(szMapPath, "rb")) {
                 const size_t nRead = fread(szMapFileBuf, 1, sizeof(szMapFileBuf) - 1, fp);
                 szMapFileBuf[nRead] = '\0';
@@ -1983,21 +1988,42 @@ static int HL2UMainBody(int argc, char** argv) {
             // tree are actually mounted before handing off to Host_Init (which
             // otherwise exits to the Wii U Menu via Sys_Error with no message
             // on the TV or GamePad).
+#if defined(HL2U_GAME_PORTAL)
+            // Only hl2_misc_dir.vpk has this one: Portal has its own surfaceproperties_manifest.txt.
+            const bool bHasHl2Misc = pFileSystem->FileExists("particles/train_steam.pcf", "GAME");
+#else
             const bool bHasHl2Misc = pFileSystem->FileExists("scripts/surfaceproperties_manifest.txt", "GAME");
+#endif
+#if defined(HL2U_GAME_PORTAL)
+            const bool bHasHl2Pak  = pFileSystem->FileExists("scripts/weapon_portalgun.txt", "GAME");
+#else
             const bool bHasHl2Pak  = pFileSystem->FileExists("scenes/scenes.image", "GAME");
+#endif
             const bool bHasPlat    = pFileSystem->FileExists("resource/SourceSchemeBase.res", "GAME");
             if (!bHasHl2Misc || !bHasHl2Pak || !bHasPlat) {
                 char szMissing[768];
+#if defined(HL2U_GAME_PORTAL)
+                V_snprintf(szMissing, sizeof(szMissing),
+                    "Some Portal files are not on the SD card.\n\n"
+                    "Portal files\tsd:/" HL2U_SD_DIR "/portal/portal_pak_*.vpk\t%s\n"
+                    "Half-Life 2 base files\tsd:/" HL2U_SD_DIR "/hl2/hl2_misc_*.vpk\t%s\n"
+                    "Platform files\tsd:/" HL2U_SD_DIR "/platform\t%s\n\n"
+                    "Copy the whole portal, hl2 and platform folders from Portal on your PC.",
+                    bHasHl2Pak  ? "Found" : "Missing",
+                    bHasHl2Misc ? "Found" : "Missing",
+                    bHasPlat    ? "Found" : "Missing");
+#else
                 V_snprintf(szMissing, sizeof(szMissing),
                     "Some Half-Life 2 files are not on the SD card.\n\n"
-                    "Half-Life 2 base files\tsd:/wiiu/hl2u/hl2/hl2_misc_*.vpk\t%s\n"
-                    "Half-Life 2 scenes\tsd:/wiiu/hl2u/hl2/hl2_pak_*.vpk\t%s\n"
-                    "Platform files\tsd:/wiiu/hl2u/platform\t%s\n\n"
+                    "Half-Life 2 base files\tsd:/" HL2U_SD_DIR "/hl2/hl2_misc_*.vpk\t%s\n"
+                    "Half-Life 2 scenes\tsd:/" HL2U_SD_DIR "/hl2/hl2_pak_*.vpk\t%s\n"
+                    "Platform files\tsd:/" HL2U_SD_DIR "/platform\t%s\n\n"
                     "Copy the whole hl2 and platform folders from Half-Life 2 on your PC.\n"
                     "In Steam, choose the steam_legacy beta first.",
                     bHasHl2Misc ? "Found" : "Missing",
                     bHasHl2Pak  ? "Found" : "Missing",
                     bHasPlat    ? "Found" : "Missing");
+#endif
                 Warning("HL2U: %s\n", szMissing);
                 HL2U_WriteFatalCrash("MissingAssets", szMissing);
                 gx2::DebugShowErrorScreen("FILES MISSING", szMissing);
@@ -3158,7 +3184,7 @@ bool MapFileHasWord(const char* pszText, const char* pszWord) {
 // created before anything engine-side runs, so before the filesystem.
 bool WantCore2Main() {
     char szPath[256];
-    snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/hl2u_map.txt", WHBGetSdCardMountPath());
+    snprintf(szPath, sizeof(szPath), "%s/" HL2U_SD_DIR "/hl2u_map.txt", WHBGetSdCardMountPath());
     FILE* fp = fopen(szPath, "r");
     if (!fp) {
         return false;

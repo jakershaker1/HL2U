@@ -944,6 +944,11 @@ namespace gx2
               kAttribsPosUv2Col, 4 },
             { "wiiu_lightmapped_vs", 1, kAnyDynamicIndex,
               BUILTIN_SHADER_LIGHTMAPPED_DETAIL, kAttribsPosUv2Col, 4 },
+            // HL2U: static + 2 is $selfillum.
+            { "wiiu_lightmapped_vs", 2, kAnyDynamicIndex, BUILTIN_SHADER_LIGHTMAPPED_SI,
+              kAttribsPosUv2Col, 4 },
+            { "wiiu_lightmapped_vs", 3, kAnyDynamicIndex, BUILTIN_SHADER_LIGHTMAPPED_DETAIL_SI,
+              kAttribsPosUv2Col, 4 },
             { "wiiu_worldvertextransition_vs", kAnyStaticIndex, kAnyDynamicIndex,
               BUILTIN_SHADER_WORLDVERTEXTRANSITION, kAttribsPosUv2Col, 4 },
             // Two combos of one shader, selected per draw. Dynamic index 1
@@ -973,6 +978,40 @@ namespace gx2
             { "wiiu_vertexlit_vs", 3, 2, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_WEIGHTED,
               kAttribsPosNrmUvColBoneWeightTan, 7 },
             { "wiiu_vertexlit_vs", 3, 3, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeightTan, 7 },
+            // HL2U: static + 8 is $selfillum on 0 .. 3 (as without it, a skinned
+            // unbumped model draws no envmap).
+            { "wiiu_vertexlit_vs", 8, 0, BUILTIN_SHADER_VERTEXLIT_SI,
+              kAttribsPosNrmUvCol, 4 },
+            { "wiiu_vertexlit_vs", 8, 1, BUILTIN_SHADER_VERTEXLIT_SI_SKINNED,
+              kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_vertexlit_vs", 8, 2, BUILTIN_SHADER_VERTEXLIT_SI_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_vertexlit_vs", 8, 3, BUILTIN_SHADER_VERTEXLIT_SI_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_vertexlit_vs", 9, 0, BUILTIN_SHADER_VERTEXLIT_ENVMAP_SI,
+              kAttribsPosNrmUvCol, 4 },
+            { "wiiu_vertexlit_vs", 9, 1, BUILTIN_SHADER_VERTEXLIT_SI_SKINNED,
+              kAttribsPosNrmUvColBone, 5 },
+            { "wiiu_vertexlit_vs", 9, 2, BUILTIN_SHADER_VERTEXLIT_SI_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_vertexlit_vs", 9, 3, BUILTIN_SHADER_VERTEXLIT_SI_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeight, 6 },
+            { "wiiu_vertexlit_vs", 10, 0, BUILTIN_SHADER_VERTEXLIT_BUMP_SI,
+              kAttribsPosNrmUvColTan, 5 },
+            { "wiiu_vertexlit_vs", 10, 1, BUILTIN_SHADER_VERTEXLIT_BUMP_SI_SKINNED,
+              kAttribsPosNrmUvColBoneTan, 6 },
+            { "wiiu_vertexlit_vs", 10, 2, BUILTIN_SHADER_VERTEXLIT_BUMP_SI_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeightTan, 7 },
+            { "wiiu_vertexlit_vs", 10, 3, BUILTIN_SHADER_VERTEXLIT_BUMP_SI_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeightTan, 7 },
+            { "wiiu_vertexlit_vs", 11, 0, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_SI,
+              kAttribsPosNrmUvColTan, 5 },
+            { "wiiu_vertexlit_vs", 11, 1, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_SI_SKINNED,
+              kAttribsPosNrmUvColBoneTan, 6 },
+            { "wiiu_vertexlit_vs", 11, 2, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_SI_WEIGHTED,
+              kAttribsPosNrmUvColBoneWeightTan, 7 },
+            { "wiiu_vertexlit_vs", 11, 3, BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_SI_WEIGHTED,
               kAttribsPosNrmUvColBoneWeightTan, 7 },
             // HL2U: static 4 is the flashlight pass (Valve's FLASHLIGHT combo),
             // in each skinning combo.
@@ -1304,6 +1343,14 @@ namespace gx2
             { "wiiu_refract_vs", 7, 1, BUILTIN_SHADER_REFRACT_B1_E1_SKINNED, kAttribsPosNrmUvColBone, 5 },
             { "wiiu_refract_vs", 7, 2, BUILTIN_SHADER_REFRACT_B1_E1_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
             { "wiiu_refract_vs", 7, 3, BUILTIN_SHADER_REFRACT_B1_E1_WEIGHTED, kAttribsPosNrmUvColBoneWeight, 6 },
+
+            // HL2U: PortalRefract; static index = $stage. Portal; static index 1
+            // = $usealternateviewmatrix.
+            { "wiiu_portalrefract_vs", 0, kAnyDynamicIndex, BUILTIN_SHADER_PORTALREFRACT_S0, kAttribsPosNrmUvColTan, 5 },
+            { "wiiu_portalrefract_vs", 1, kAnyDynamicIndex, BUILTIN_SHADER_PORTALREFRACT_S1, kAttribsPosNrmUvColTan, 5 },
+            { "wiiu_portalrefract_vs", 2, kAnyDynamicIndex, BUILTIN_SHADER_PORTALREFRACT_S2, kAttribsPosNrmUvColTan, 5 },
+            { "wiiu_portal_vs", 0, kAnyDynamicIndex, BUILTIN_SHADER_PORTAL, kAttribsPosUvWhite, 3 },
+            { "wiiu_portal_vs", 1, kAnyDynamicIndex, BUILTIN_SHADER_PORTAL_ALTVIEW, kAttribsPosUvWhite, 3 },
         };
 
         const int kRegistryCount = (int)(sizeof(kRegistry) / sizeof(kRegistry[0]));

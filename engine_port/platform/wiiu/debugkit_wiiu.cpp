@@ -178,8 +178,8 @@ void CrashBufFlushToSd(const char* pszBaseName) {
         pszBaseName = "hl2u_crash";
     }
     char szPath[256], szPrev[256];
-    snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/%s.txt", pszMount, pszBaseName);
-    snprintf(szPrev, sizeof(szPrev), "%s/wiiu/hl2u/%s_prev.txt", pszMount, pszBaseName);
+    snprintf(szPath, sizeof(szPath), "%s/" HL2U_SD_DIR "/%s.txt", pszMount, pszBaseName);
+    snprintf(szPrev, sizeof(szPrev), "%s/" HL2U_SD_DIR "/%s_prev.txt", pszMount, pszBaseName);
     remove(szPrev);
     rename(szPath, szPrev);
     const int fd = open(szPath, O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -415,7 +415,8 @@ bool PathAllowed(const char* pszPath, bool bLaunch) {
         pszPath[0] == '/') {
         return false;
     }
-    if (strncmp(pszPath, "wiiu/hl2u/", 10) == 0 && pszPath[10]) {
+    if (strncmp(pszPath, HL2U_SD_DIR "/", sizeof(HL2U_SD_DIR "/") - 1) == 0 &&
+        pszPath[sizeof(HL2U_SD_DIR "/") - 1]) {
         if (!bLaunch) {
             return true;
         }
@@ -486,7 +487,7 @@ void HandleMeta(Client_t& c, char* pszLine) {
         }
         if (!pszEnd || pszEnd == pszArgs || !PathAllowed(pszPath, false) ||
             nBytes > 256u * 1024u * 1024u) {
-            HL2U_LogPrintf("HL2U: rcon: put refused: '%s' (path must be under wiiu/hl2u/)\n", pszArgs);
+            HL2U_LogPrintf("HL2U: rcon: put refused: '%s' (path must be under " HL2U_SD_DIR "/)\n", pszArgs);
             // The bytes still arrive; swallow them into nothing.
             c.m_pPut = NULL;
             c.m_nPutLeft = pszEnd && pszEnd != pszArgs ? (uint32_t)nBytes : 0;
@@ -507,7 +508,7 @@ void HandleMeta(Client_t& c, char* pszLine) {
         }
     } else if (strcmp(pszCmd, "launch") == 0) {
         if (!PathAllowed(pszArgs, true)) {
-            HL2U_LogPrintf("HL2U: rcon: launch refused: '%s' (wiiu/hl2u/*.wuhb|*.rpx or "
+            HL2U_LogPrintf("HL2U: rcon: launch refused: '%s' (" HL2U_SD_DIR "/*.wuhb|*.rpx or "
                            "wiiu/apps/hl2u.wuhb)\n", pszArgs);
             return;
         }
@@ -1757,7 +1758,7 @@ void debugKitInit() {
     char szMap[512] = { 0 };
     {
         char szPath[256];
-        snprintf(szPath, sizeof(szPath), "%s/wiiu/hl2u/hl2u_map.txt", WHBGetSdCardMountPath());
+        snprintf(szPath, sizeof(szPath), "%s/" HL2U_SD_DIR "/hl2u_map.txt", WHBGetSdCardMountPath());
         if (FILE* fp = fopen(szPath, "r")) {
             const size_t n = fread(szMap, 1, sizeof(szMap) - 1, fp);
             szMap[n] = '\0';

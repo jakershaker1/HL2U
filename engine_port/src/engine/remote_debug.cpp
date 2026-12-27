@@ -82,7 +82,7 @@ namespace
 }
 
 CON_COMMAND( hl2u_screenshot, "hl2u_screenshot [name] [tv|drc|both] [nosave] [nostream]: copy "
-             "the TV and/or GamePad picture after this frame to sd:/wiiu/hl2u/screenshots/"
+             "the TV and/or GamePad picture after this frame to sd:/" HL2U_SD_DIR "/screenshots/"
              "<name>_tv.tga / _drc.tga and to the remote-console clients" )
 {
     const char *pszName = NULL;

@@ -107,6 +107,7 @@ push to `main`, and publishes a release for a `v*` tag.
 | Doc | What |
 |---|---|
 | [BUILD.md](docs/BUILD.md) | Toolchain, configure options, compiler flags and why, shaders |
+| [PORTAL.md](docs/PORTAL.md) | The Portal build option: state, SD card layout, what it needed |
 | [PORTING_NOTES.md](docs/PORTING_NOTES.md) | How the port fits together, endianness and toolchain traps, SD card layouts, the vendored engine |
 | [TESTING.md](docs/TESTING.md) | Cemu, the developer `hl2u_map.txt` file, test scripts, crash triage |
 | [HARDWARE_TEST.md](docs/HARDWARE_TEST.md) | Console testing, the remote debug kit, performance work |

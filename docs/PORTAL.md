@@ -1,0 +1,87 @@
+# Portal
+
+Portal (2007) on the same engine and port layer as Half-Life 2. It is a build
+option, not a second copy of the engine: `HL2U_GAME=portal` picks the client and
+server modules, the SD card folder and the title metadata, and everything else
+is shared source. The default, `HL2U_GAME=hl2`, is the Half-Life 2 build.
+
+## State, 2026-12-26
+
+Run under Cemu 2.6 only. **Not yet run on a Wii U.**
+
+| | |
+|---|---|
+| Main menu (GamepadUI, Portal's logo and background map) | draws |
+| All 26 maps | load and reach their first frames, no crash |
+| Portals: views, recursion, coloured rims, static in an unpaired portal | draw |
+| Walking through a portal | works (testchmb_a_00) |
+| Portal gun, both colours | works (testchmb_a_08) |
+| Save and load with portals open | works (testchmb_a_08) |
+| Speed | 60 fps in most spots; 41 to 53 with portals in view, CPU-bound |
+
+Not checked: playing a chamber through with a controller, objects and energy
+pellets through portals, turrets, the GLaDOS fight, credits, sound by ear, a
+side-by-side with the PC game, and anything on hardware. Cemu's speed says
+little about the console's; each visible portal draws the scene again.
+
+## Build
+
+As docs/BUILD.md, with one more option and a build directory of its own:
+
+```bash
+cmake -S . -B build_portal -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/WiiU.cmake \
+      -DWIIU_BUILD=ON -DHL2U_GAME=portal
+cmake --build build_portal --target hl2u -j8
+```
+
+The target is still called `hl2u`; its output is `portalu.elf` and
+`portalu.rpx` in `build_portal/engine_port/`. The release and packaging scripts
+(`tools/package_release.sh`, `tools/package_wup.py`, `tools/stage_hardware.sh`)
+only know Half-Life 2.
+
+## SD card
+
+Copy `portal`, `hl2` and `platform` from Steam's Portal folder, unmodified:
+
+```
+sd:/wiiu/portalu/portal
+sd:/wiiu/portalu/hl2          Portal's own hl2 folder, not Half-Life 2's
+sd:/wiiu/portalu/platform
+```
+
+or the whole folder as `sd:/wiiu/portalu/Portal/`. The game writes only to
+`sd:/wiiu/portalu/user/portal` (saves, config, generated gameinfo.txt), so it
+shares nothing with a Half-Life 2 install in `sd:/wiiu/hl2u`. The last folder has
+to be called `portal`: the engine compares the mod directory's name with it.
+
+`sd:/wiiu/portalu/hl2u_map.txt` works as in docs/TESTING.md
+(`testchmb_a_00 engine`).
+
+## What Portal needed
+
+**Game modules.** `tools/vpc_sources.py --game portal` reads
+`client_portal.vpc` and `server_portal.vpc`. Valve's sources compiled unchanged.
+
+**Portal surfaces.** `wiiu_portalrefract.cpp`, `wiiu_portal.cpp` and
+`wiiu_setz.cpp` in `materialsystem/shaderwiiu`, programs from
+`tools/gen_portal_programs.py`. Portals are drawn in Valve's default stencil
+mode: `PortalRefract` stage 1 cuts the hole into the stencil buffer, the view is
+drawn inside it with a clip plane at the exit portal, and stage 2 draws the rim.
+`Portal` is used for the depth doubler, past `r_portal_stencil_depth`. Texture
+mode (`r_portal_use_stencils 0`) has not been tried.
+
+**`$selfillum`.** 130 Portal world and model materials mark glowing areas in the
+base texture's alpha: indicator lights, buttons, monitors, chamber signs. The
+port ignored it. `tools/gen_selfillum_programs.py` derives the variants from the
+existing programs. Half-Life 2 materials that ask for it now glow too.
+
+**Scrolling goo.** `nature/hazard_liquid` scrolls `$basetexturetransform`. World
+materials honour that matrix only together with `$selfillum`.
+
+## Known gaps
+
+- Model materials: `$phong` (80 materials), `$lightwarptexture` (41).
+- World materials: `$ssbump` (42) and `$bumpmap`; they are lit by the plain
+  lightmap.
+- `decals/decalporthole001b` uses `DecalBaseTimesLightmapAlphaBlendSelfIllum`,
+  which the port does not have.

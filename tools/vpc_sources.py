@@ -26,6 +26,38 @@ PROJECTS = {
             "VERSION_SAFE_STEAM_API_INTERFACES",
         ],
     },
+    # HL2U: HL2U_GAME=portal. As the hl2 pair, with server_portal.vpc /
+    # client_portal.vpc's own $PreprocessorDefinitions.
+    "game/server:portal": {
+        "files": ["server_base.vpc", "server_portal.vpc"],
+        "defines": [
+            "GAME_DLL",
+            "PORTAL",
+            "HL2_DLL",
+            "HL2_EPISODIC",
+            "SWDS",
+            "USES_SAVERESTORE",
+            "DISABLE_STEAM",
+            "NO_STEAM",
+            "VERSION_SAFE_STEAM_API_INTERFACES",
+        ],
+    },
+    "game/client:portal": {
+        "files": ["client_base.vpc", "client_portal.vpc"],
+        "defines": [
+            "POSIX",  # see game/client below
+            "CLIENT_DLL",
+            "PORTAL",
+            "HL2_CLIENT_DLL",
+            "HL2_EPISODIC",
+            "VECTOR",
+            "NO_STRING_T",
+            "PROTECTED_THINGS_ENABLE",
+            "DISABLE_STEAM",
+            "NO_STEAM",
+            "VERSION_SAFE_STEAM_API_INTERFACES",
+        ],
+    },
     "game/client": {
         "files": ["client_base.vpc", "client_hl2.vpc"],
         "defines": [
@@ -59,19 +91,22 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--nilusr", required=True)
     parser.add_argument("--project", required=True)
+    parser.add_argument("--game", default="hl2", choices=["hl2", "portal"])
     parser.add_argument("--output-variable", required=True)
     # Paths (relative to the project dir, forward slashes) to drop from the
     # emitted list. The caller supplies a reason in its own comment.
     parser.add_argument("--exclude", action="append", default=[])
     args = parser.parse_args()
 
-    if args.project not in PROJECTS:
+    key = args.project if args.game == "hl2" else "{}:{}".format(
+        args.project, args.game)
+    if key not in PROJECTS:
         sys.stderr.write(
             "unknown project {!r}; known: {}\n".format(
                 args.project, ", ".join(sorted(PROJECTS))))
         return 2
 
-    project = PROJECTS[args.project]
+    project = PROJECTS[key]
     nilusr = os.path.abspath(args.nilusr)
     project_dir = os.path.join(nilusr, args.project)
     parser_dir = os.path.join(nilusr, "scripts", "waifulib")

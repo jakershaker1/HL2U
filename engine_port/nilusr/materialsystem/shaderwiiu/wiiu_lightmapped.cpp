@@ -44,6 +44,13 @@ BEGIN_SHADER( LightmappedGenericWiiU,
                       "How many times the detail texture tiles per base tile" )
         SHADER_PARAM( DETAILBLENDFACTOR, SHADER_PARAM_TYPE_FLOAT, "1",
                       "How far the detail texture is mixed in, 0 to 1" )
+        // HL2U: as Valve's LightmappedGeneric. $bumptransform is not used (no
+        // bump path here), but proxies look it up and fail without it.
+        SHADER_PARAM( SELFILLUMTINT, SHADER_PARAM_TYPE_COLOR, "[1 1 1]",
+                      "Self-illumination tint" )
+        SHADER_PARAM( BUMPTRANSFORM, SHADER_PARAM_TYPE_MATRIX,
+                      "center .5 .5 scale 1 1 rotate 0 translate 0 0",
+                      "$bumpmap texcoord transform" )
     END_SHADER_PARAMS
 
     SHADER_INIT_PARAMS()
@@ -55,6 +62,16 @@ BEGIN_SHADER( LightmappedGenericWiiU,
         // initialised with. Not the BUMPED flag - this shader samples the
         // plain lightmap, so the engine must build plain pages.
         SET_FLAGS2( MATERIAL_VAR2_LIGHTING_LIGHTMAP );
+
+        // HL2U: InitParamsLightmappedGeneric_DX9.
+        if ( !params[SELFILLUMTINT]->IsDefined() )
+        {
+            params[SELFILLUMTINT]->SetVecValue( 1.0f, 1.0f, 1.0f );
+        }
+        if ( !params[BASETEXTURE]->IsDefined() )
+        {
+            CLEAR_FLAGS( MATERIAL_VAR_SELFILLUM );
+        }
     }
 
     SHADER_INIT
@@ -62,6 +79,12 @@ BEGIN_SHADER( LightmappedGenericWiiU,
         if ( params[BASETEXTURE]->IsDefined() )
         {
             LoadTexture( BASETEXTURE );
+
+            // HL2U: InitLightmappedGeneric_DX9: the mask is the base alpha.
+            if ( !params[BASETEXTURE]->GetTextureValue()->IsTranslucent() )
+            {
+                CLEAR_FLAGS( MATERIAL_VAR_SELFILLUM );
+            }
         }
 
         if ( params[DETAIL]->IsDefined() )
@@ -158,8 +181,10 @@ BEGIN_SHADER( LightmappedGenericWiiU,
             pShaderShadow->VertexShaderVertexFormat(
                 VERTEX_POSITION | VERTEX_COLOR, 2, pTexCoordDims, 0 );
 
-            pShaderShadow->SetVertexShader( "wiiu_lightmapped_vs", bDetail ? 1 : 0 );
-            pShaderShadow->SetPixelShader( "wiiu_lightmapped_ps", bDetail ? 1 : 0 );
+            // HL2U: + 2 is $selfillum.
+            const int nStaticIndex = ( bDetail ? 1 : 0 ) + ( IS_FLAG_SET( MATERIAL_VAR_SELFILLUM ) ? 2 : 0 );
+            pShaderShadow->SetVertexShader( "wiiu_lightmapped_vs", nStaticIndex );
+            pShaderShadow->SetPixelShader( "wiiu_lightmapped_ps", nStaticIndex );
         }
 
         DYNAMIC_STATE
@@ -211,6 +236,23 @@ BEGIN_SHADER( LightmappedGenericWiiU,
             float modulation[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
             ComputeModulationColor( modulation );
             pShaderAPI->SetPixelShaderConstant( 2, modulation, 1 );
+
+            // HL2U: $selfillum (tools/gen_selfillum_programs.py): the tint in
+            // this pipeline's gamma space, halved because the program doubles
+            // the lightmap it is blended with. Only these programs apply
+            // $basetexturetransform.
+            if ( IS_FLAG_SET( MATERIAL_VAR_SELFILLUM ) )
+            {
+                float tint[4] = { 1.0f, 1.0f, 1.0f, 0.0f };
+                params[SELFILLUMTINT]->GetVecValue( tint, 3 );
+                for ( int i = 0; i < 3; ++i )
+                {
+                    tint[i] = 0.5f * powf( MAX( tint[i], 0.0f ), 1.0f / 2.2f );
+                }
+                pShaderAPI->SetPixelShaderConstant( 3, tint, 1 );
+                wiiu_shader::SetVertexShaderTextureTransform( pShaderAPI, params,
+                    VERTEX_SHADER_SHADER_SPECIFIC_CONST_0, BASETEXTURETRANSFORM );
+            }
         }
 
         Draw();

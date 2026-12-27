@@ -21,6 +21,44 @@ option(HL2U_FULL_ENGINE
 
 set(HL2U_VENDORED_NILUSR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/nilusr")
 
+# Which game's client and server modules go into the image. The engine and the
+# port layer are the same source for every game; what changes is the .vpc pair,
+# the game modules' defines, the SD card folder and the title metadata.
+# One game per build directory. docs/PORTAL.md.
+set(HL2U_GAME "hl2" CACHE STRING "Game to build: hl2 or portal")
+set_property(CACHE HL2U_GAME PROPERTY STRINGS hl2 portal)
+if(HL2U_GAME STREQUAL "portal")
+    set(HL2U_SD_DIR "wiiu/portalu")
+    set(HL2U_OUTPUT_NAME "portalu")
+    set(HL2U_GAME_DEFINES PORTAL=1 HL2_EPISODIC=1)
+    set(HL2U_GAME_SERVER_INCLUDES
+        "${HL2U_VENDORED_NILUSR_DIR}/game/shared/portal"
+        "${HL2U_VENDORED_NILUSR_DIR}/game/server/hl2"
+        "${HL2U_VENDORED_NILUSR_DIR}/game/server/episodic"
+        "${HL2U_VENDORED_NILUSR_DIR}/game/shared/Multiplayer"
+        "${HL2U_VENDORED_NILUSR_DIR}/game/shared/hl2"
+        "${HL2U_VENDORED_NILUSR_DIR}/game/server/portal")
+    set(HL2U_GAME_CLIENT_INCLUDES
+        "${HL2U_VENDORED_NILUSR_DIR}/game/client/hl2"
+        "${HL2U_VENDORED_NILUSR_DIR}/game/client/hl2/elements"
+        "${HL2U_VENDORED_NILUSR_DIR}/game/client/portal"
+        "${HL2U_VENDORED_NILUSR_DIR}/game/client/portal/vgui"
+        "${HL2U_VENDORED_NILUSR_DIR}/game/shared/hl2"
+        "${HL2U_VENDORED_NILUSR_DIR}/game/shared/Multiplayer"
+        "${HL2U_VENDORED_NILUSR_DIR}/game/shared/portal")
+    add_definitions(-DHL2U_GAME_PORTAL=1)
+elseif(HL2U_GAME STREQUAL "hl2")
+    set(HL2U_SD_DIR "wiiu/hl2u")
+    set(HL2U_OUTPUT_NAME "hl2u")
+    set(HL2U_GAME_DEFINES "")
+    set(HL2U_GAME_SERVER_INCLUDES "")
+    set(HL2U_GAME_CLIENT_INCLUDES "")
+else()
+    message(FATAL_ERROR "HL2U_GAME must be hl2 or portal, not '${HL2U_GAME}'")
+endif()
+add_definitions("-DHL2U_SD_DIR=\"${HL2U_SD_DIR}\"")
+message(STATUS "HL2U: game ${HL2U_GAME}, SD card folder ${HL2U_SD_DIR}")
+
 # platform/wiiu/*.cpp used to be listed here, compiled directly into hl2u.
 # They are now the hl2u_platform static library, defined below next to the
 # vendored targets, because hl2u is no longer the only target that needs them:
@@ -870,7 +908,10 @@ if(HL2U_USE_VENDORED_NILUSR)
             nilusr/materialsystem/shaderwiiu/wiiu_eyeglint.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_eyes.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_eyerefract.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_portal.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_portalrefract.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_refract.cpp
+            nilusr/materialsystem/shaderwiiu/wiiu_setz.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_bufferclear.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_debugshaders.cpp
             nilusr/materialsystem/shaderwiiu/wiiu_sprite.cpp
@@ -1078,6 +1119,26 @@ if(HL2U_USE_VENDORED_NILUSR)
                               refract_b1_e1 refractskinned)
         hl2u_add_latte_shader(refract_b1_e1_weighted g_RefractB1E1WeightedShader
                               refract_b1_e1 refractweighted)
+        # Portal's portal surfaces (tools/gen_portal_programs.py).
+        hl2u_add_latte_shader(portalrefract_s0 g_PortalRefractS0Shader portalrefract_s0 portalrefract)
+        hl2u_add_latte_shader(portalrefract_s1 g_PortalRefractS1Shader portalrefract_s1 portalrefract)
+        hl2u_add_latte_shader(portalrefract_s2 g_PortalRefractS2Shader portalrefract_s2 portalrefract)
+        hl2u_add_latte_shader(portal g_PortalShader)
+        hl2u_add_latte_shader(portalaltview g_PortalAltViewShader portal portalaltview)
+        # $selfillum (tools/gen_selfillum_programs.py): the pixel half differs, and
+        # the world's vertex half applies $basetexturetransform.
+        hl2u_add_latte_shader(lightmapped_si g_LightmappedSiShader lightmapped_si lightmapped_si)
+        hl2u_add_latte_shader(lightmapped_detail_si g_LightmappedDetailSiShader lightmapped_detail_si lightmapped_si)
+        hl2u_add_latte_shader(vertexlit_si g_VertexLitSiShader vertexlit_si vertexlit)
+        hl2u_add_latte_shader(vertexlit_si_skinned g_VertexLitSiSkinnedShader vertexlit_si vertexlitskinned)
+        hl2u_add_latte_shader(vertexlit_si_weighted g_VertexLitSiWeightedShader vertexlit_si vertexlitweighted)
+        hl2u_add_latte_shader(vertexlitenvmap_si g_VertexLitEnvMapSiShader vertexlitenvmap_si vertexlitenvmap)
+        hl2u_add_latte_shader(vertexlitbump_si g_VertexLitBumpSiShader vertexlitbump_si vertexlitbump)
+        hl2u_add_latte_shader(vertexlitbump_si_skinned g_VertexLitBumpSiSkinnedShader vertexlitbump_si vertexlitbumpskinned)
+        hl2u_add_latte_shader(vertexlitbump_si_weighted g_VertexLitBumpSiWeightedShader vertexlitbump_si vertexlitbumpweighted)
+        hl2u_add_latte_shader(vertexlitbumpenvmap_si g_VertexLitBumpEnvMapSiShader vertexlitbumpenvmap_si vertexlitbump)
+        hl2u_add_latte_shader(vertexlitbumpenvmap_si_skinned g_VertexLitBumpEnvMapSiSkinnedShader vertexlitbumpenvmap_si vertexlitbumpskinned)
+        hl2u_add_latte_shader(vertexlitbumpenvmap_si_weighted g_VertexLitBumpEnvMapSiWeightedShader vertexlitbumpenvmap_si vertexlitbumpweighted)
         # The mat_* diagnostic overlays. DebugLuxels reuses the textured pixel
         # half; Fillrate the transform vertex half.
         hl2u_add_latte_shader(debugluxel g_DebugLuxelShader
@@ -1298,13 +1359,13 @@ if(HL2U_USE_VENDORED_NILUSR)
         # Nilusr revision.
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
         set(HL2U_GAME_SERVER_MANIFEST
-            "${CMAKE_CURRENT_BINARY_DIR}/generated/hl2_server_sources.cmake")
+            "${CMAKE_CURRENT_BINARY_DIR}/generated/${HL2U_GAME}_server_sources.cmake")
         file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
         execute_process(
             COMMAND "${Python3_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/../tools/vpc_sources.py"
                     --nilusr "${HL2U_VENDORED_NILUSR_DIR}"
-                    --project game/server
+                    --project game/server --game ${HL2U_GAME}
                     --output-variable HL2U_NILUSR_GAME_SERVER_SOURCES
                     # Compiled once into nilusr_public_shared instead - see
                     # that target. These are public/ sources that several
@@ -1331,6 +1392,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         add_library(nilusr_game_server STATIC
             ${HL2U_NILUSR_GAME_SERVER_SOURCES})
         target_include_directories(nilusr_game_server PUBLIC
+            ${HL2U_GAME_SERVER_INCLUDES}
             "${HL2U_VENDORED_NILUSR_DIR}/game/server"
             "${HL2U_VENDORED_NILUSR_DIR}/game/server/hl2"
             "${HL2U_VENDORED_NILUSR_DIR}/game/shared"
@@ -1344,6 +1406,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_compile_definitions(nilusr_game_server PRIVATE
             GAME_DLL=1
             HL2_DLL=1
+            ${HL2U_GAME_DEFINES}
             SWDS=1
             USES_SAVERESTORE=1
             DISABLE_STEAM=1
@@ -1585,7 +1648,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             "${HL2U_VENDORED_NILUSR_DIR}/game/shared"
             "${HL2U_VENDORED_NILUSR_DIR}/common")
         target_compile_definitions(nilusr_gamepadui PRIVATE
-            GAMEPADUI_GAME_HL2=1
+            $<IF:$<STREQUAL:${HL2U_GAME},portal>,GAMEPADUI_GAME_PORTAL=1,GAMEPADUI_GAME_HL2=1>
             VERSION_SAFE_STEAM_API_INTERFACES=1)
         target_link_libraries(nilusr_gamepadui PUBLIC nilusr_gameui)
 
@@ -2526,12 +2589,12 @@ if(HL2U_USE_VENDORED_NILUSR)
         # Source is built, and the two sets of symbols are genuinely different
         # classes (C_BaseEntity vs CBaseEntity), not a duplicate.
         set(HL2U_GAME_CLIENT_MANIFEST
-            "${CMAKE_CURRENT_BINARY_DIR}/generated/hl2_client_sources.cmake")
+            "${CMAKE_CURRENT_BINARY_DIR}/generated/${HL2U_GAME}_client_sources.cmake")
         execute_process(
             COMMAND "${Python3_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/../tools/vpc_sources.py"
                     --nilusr "${HL2U_VENDORED_NILUSR_DIR}"
-                    --project game/client
+                    --project game/client --game ${HL2U_GAME}
                     --output-variable HL2U_NILUSR_GAME_CLIENT_SOURCES
                     # Compiled once into nilusr_public_shared instead - see
                     # that target. These are public/ sources that several
@@ -2629,6 +2692,7 @@ if(HL2U_USE_VENDORED_NILUSR)
             # which is the probe's one undefined CInput::TouchMove(CUserCmd*).
             nilusr/game/client/in_touch.cpp)
         target_include_directories(nilusr_game_client PUBLIC
+            ${HL2U_GAME_CLIENT_INCLUDES}
             "${HL2U_VENDORED_NILUSR_DIR}/game/client"
             "${HL2U_VENDORED_NILUSR_DIR}/game/client/hl2"
             "${HL2U_VENDORED_NILUSR_DIR}/game/client/hl2/elements"
@@ -2650,6 +2714,7 @@ if(HL2U_USE_VENDORED_NILUSR)
         target_compile_definitions(nilusr_game_client PRIVATE
             CLIENT_DLL=1
             HL2_CLIENT_DLL=1
+            ${HL2U_GAME_DEFINES}
             GAMEPADUI=1
             VECTOR=1
             NO_STRING_T=1
@@ -3259,10 +3324,19 @@ if(HL2U_USE_VENDORED_NILUSR)
 endif()
 
 if(WIIU_BUILD OR CAFEOS)
+    if(HL2U_GAME STREQUAL "portal")
+        set(HL2U_TITLE_NAME "Portal (HL2U)")
+        set(HL2U_TITLE_SHORTNAME "Portal")
+    else()
+        set(HL2U_TITLE_NAME "Half-Life 2 (HL2U)")
+        set(HL2U_TITLE_SHORTNAME "HL2U")
+    endif()
+    # A second game must not overwrite hl2u.wuhb in sd:/wiiu/apps.
+    set_target_properties(hl2u PROPERTIES OUTPUT_NAME "${HL2U_OUTPUT_NAME}")
     wut_create_rpx(hl2u)
     wut_create_wuhb(hl2u
-        NAME "Half-Life 2 (HL2U)"
-        SHORTNAME "HL2U"
+        NAME "${HL2U_TITLE_NAME}"
+        SHORTNAME "${HL2U_TITLE_SHORTNAME}"
         AUTHOR "HL2U Contributors"
         ICON "${CMAKE_SOURCE_DIR}/assets/meta/icon.png"
         TVSPLASH "${CMAKE_SOURCE_DIR}/assets/meta/tv_splash.png"

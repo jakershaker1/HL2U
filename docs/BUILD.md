@@ -78,6 +78,9 @@ into `C:\devkitPro\msys2` for you):
 ./tools/build_wiiu.sh --both --package # Both builds + release zip
 ```
 
+`-DHL2U_GAME=portal` builds Portal instead of Half-Life 2, from the same source;
+give it a build directory of its own. See [PORTAL.md](PORTAL.md).
+
 From Windows PowerShell:
 
 ```powershell

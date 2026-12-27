@@ -140,6 +140,23 @@
 #include "shaders/refract_b1_e1_gsh.h"
 #include "shaders/refract_b1_e1_skinned_gsh.h"
 #include "shaders/refract_b1_e1_weighted_gsh.h"
+#include "shaders/portalrefract_s0_gsh.h"
+#include "shaders/portalrefract_s1_gsh.h"
+#include "shaders/portalrefract_s2_gsh.h"
+#include "shaders/portal_gsh.h"
+#include "shaders/portalaltview_gsh.h"
+#include "shaders/lightmapped_si_gsh.h"
+#include "shaders/lightmapped_detail_si_gsh.h"
+#include "shaders/vertexlit_si_gsh.h"
+#include "shaders/vertexlit_si_skinned_gsh.h"
+#include "shaders/vertexlit_si_weighted_gsh.h"
+#include "shaders/vertexlitenvmap_si_gsh.h"
+#include "shaders/vertexlitbump_si_gsh.h"
+#include "shaders/vertexlitbump_si_skinned_gsh.h"
+#include "shaders/vertexlitbump_si_weighted_gsh.h"
+#include "shaders/vertexlitbumpenvmap_si_gsh.h"
+#include "shaders/vertexlitbumpenvmap_si_skinned_gsh.h"
+#include "shaders/vertexlitbumpenvmap_si_weighted_gsh.h"
 
 #include <whb/log.h>
 
@@ -299,6 +316,23 @@ namespace gx2
             { "refract_b1_e1", g_RefractB1E1Shader, g_RefractB1E1ShaderSize },
             { "refract_b1_e1_skinned", g_RefractB1E1SkinnedShader, g_RefractB1E1SkinnedShaderSize },
             { "refract_b1_e1_weighted", g_RefractB1E1WeightedShader, g_RefractB1E1WeightedShaderSize },
+            { "portalrefract_s0", g_PortalRefractS0Shader, g_PortalRefractS0ShaderSize },
+            { "portalrefract_s1", g_PortalRefractS1Shader, g_PortalRefractS1ShaderSize },
+            { "portalrefract_s2", g_PortalRefractS2Shader, g_PortalRefractS2ShaderSize },
+            { "portal", g_PortalShader, g_PortalShaderSize },
+            { "portalaltview", g_PortalAltViewShader, g_PortalAltViewShaderSize },
+            { "lightmapped_si", g_LightmappedSiShader, g_LightmappedSiShaderSize },
+            { "lightmapped_detail_si", g_LightmappedDetailSiShader, g_LightmappedDetailSiShaderSize },
+            { "vertexlit_si", g_VertexLitSiShader, g_VertexLitSiShaderSize },
+            { "vertexlit_si_skinned", g_VertexLitSiSkinnedShader, g_VertexLitSiSkinnedShaderSize },
+            { "vertexlit_si_weighted", g_VertexLitSiWeightedShader, g_VertexLitSiWeightedShaderSize },
+            { "vertexlitenvmap_si", g_VertexLitEnvMapSiShader, g_VertexLitEnvMapSiShaderSize },
+            { "vertexlitbump_si", g_VertexLitBumpSiShader, g_VertexLitBumpSiShaderSize },
+            { "vertexlitbump_si_skinned", g_VertexLitBumpSiSkinnedShader, g_VertexLitBumpSiSkinnedShaderSize },
+            { "vertexlitbump_si_weighted", g_VertexLitBumpSiWeightedShader, g_VertexLitBumpSiWeightedShaderSize },
+            { "vertexlitbumpenvmap_si", g_VertexLitBumpEnvMapSiShader, g_VertexLitBumpEnvMapSiShaderSize },
+            { "vertexlitbumpenvmap_si_skinned", g_VertexLitBumpEnvMapSiSkinnedShader, g_VertexLitBumpEnvMapSiSkinnedShaderSize },
+            { "vertexlitbumpenvmap_si_weighted", g_VertexLitBumpEnvMapSiWeightedShader, g_VertexLitBumpEnvMapSiWeightedShaderSize },
         };
     }
 

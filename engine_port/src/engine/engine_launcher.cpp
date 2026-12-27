@@ -305,7 +305,7 @@ bool CHL2UEngineGroup::PreInit()
                                   m_szModDir, sizeof( m_szModDir ) ) )
     {
         const char *pszMount = WHBGetSdCardMountPath();
-        V_snprintf( m_szBaseDir, sizeof( m_szBaseDir ), "%s/wiiu/hl2u",
+        V_snprintf( m_szBaseDir, sizeof( m_szBaseDir ), "%s/" HL2U_SD_DIR,
                     pszMount ? pszMount : "/vol/external01" );
         V_strncpy( m_szModDir, m_szBaseDir, sizeof( m_szModDir ) );
     }
@@ -314,6 +314,12 @@ bool CHL2UEngineGroup::PreInit()
     info.m_pInstance = NULL;
     info.m_pBaseDirectory = m_szBaseDir;
     info.m_pInitialMod = CommandLine()->ParmValue( "-game", m_szModDir );
+#if defined( HL2U_GAME_PORTAL )
+    // On the command line as well: GamepadUI reads "-defaultgamedir" from it
+    // to decide whether the game has commentary and bonus maps.
+    if ( !CommandLine()->FindParm( "-defaultgamedir" ) )
+        CommandLine()->AppendParm( "-defaultgamedir", "portal" );
+#endif
     info.m_pInitialGame = CommandLine()->ParmValue( "-defaultgamedir", "hl2" );
     info.m_pParentAppSystemGroup = this;
     info.m_bTextMode = false;
