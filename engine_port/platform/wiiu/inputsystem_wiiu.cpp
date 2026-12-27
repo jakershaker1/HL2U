@@ -516,6 +516,12 @@ namespace
         return (float)OSTicksToMicroseconds( nNow - nThen ) * 1.0e-6f;
     }
 
+    // Newer wut spells the field "accelerometer", older "accelorometer".
+    template< class T >
+    auto GetAcc( const T *p, int ) -> decltype( &p->accelerometer.acc ) { return &p->accelerometer.acc; }
+    template< class T >
+    auto GetAcc( const T *p, long ) -> decltype( &p->accelorometer.acc ) { return &p->accelorometer.acc; }
+
     void ReadGyro( const VPADStatus *pSamples, int nSamples )
     {
         GyroState_t &g = s_Gyro;
@@ -532,12 +538,13 @@ namespace
         float rate[3] = {}, acc[3] = {};
         for ( int i = 0; i < nSamples; ++i )
         {
+            const VPADVec3D *pAcc = GetAcc( &pSamples[i], 0 );
             rate[0] += pSamples[i].gyro.x;
             rate[1] += pSamples[i].gyro.y;
             rate[2] += pSamples[i].gyro.z;
-            acc[0]  += pSamples[i].accelorometer.acc.x;
-            acc[1]  += pSamples[i].accelorometer.acc.y;
-            acc[2]  += pSamples[i].accelorometer.acc.z;
+            acc[0]  += pAcc->x;
+            acc[1]  += pAcc->y;
+            acc[2]  += pAcc->z;
         }
 
         // A pad lying still reads a small constant: that is the drift.
