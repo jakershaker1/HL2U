@@ -3327,9 +3327,11 @@ if(WIIU_BUILD OR CAFEOS)
     if(HL2U_GAME STREQUAL "portal")
         set(HL2U_TITLE_NAME "portal:U")
         set(HL2U_TITLE_SHORTNAME "portal:U")
+        set(HL2U_META_DIR "${CMAKE_SOURCE_DIR}/assets/meta/portal")
     else()
         set(HL2U_TITLE_NAME "Half-Life 2 (HL2U)")
         set(HL2U_TITLE_SHORTNAME "HL2U")
+        set(HL2U_META_DIR "${CMAKE_SOURCE_DIR}/assets/meta")
     endif()
     # A second game must not overwrite hl2u.wuhb in sd:/wiiu/apps.
     set_target_properties(hl2u PROPERTIES OUTPUT_NAME "${HL2U_OUTPUT_NAME}")
@@ -3338,8 +3340,8 @@ if(WIIU_BUILD OR CAFEOS)
         NAME "${HL2U_TITLE_NAME}"
         SHORTNAME "${HL2U_TITLE_SHORTNAME}"
         AUTHOR "HL2U Contributors"
-        ICON "${CMAKE_SOURCE_DIR}/assets/meta/icon.png"
-        TVSPLASH "${CMAKE_SOURCE_DIR}/assets/meta/tv_splash.png"
-        DRCSPLASH "${CMAKE_SOURCE_DIR}/assets/meta/drc_splash.png"
+        ICON "${HL2U_META_DIR}/icon.png"
+        TVSPLASH "${HL2U_META_DIR}/tv_splash.png"
+        DRCSPLASH "${HL2U_META_DIR}/drc_splash.png"
     )
 endif()
