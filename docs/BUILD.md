@@ -215,7 +215,10 @@ keep it, or an update installs as a second title. (NUSPacker writes a wrong
 group ID, digits 3 to 6 of the second half, if it is over `7FFF`; the script
 checks this.) `cos.xml` gives the title the
 memory limits Aroma gives a `.wuhb` (64 MB of code, 1 GB in all), so both forms
-run alike. The images are made from the ones below.
+run alike. The images are made from the ones below. `meta/bootMovie.h264` is the
+clip the Wii U Menu plays at launch, and is required: without it the title
+installs but will not start (error 157-1101). It is the icon as 60 frames of
+256x128 H.264 Baseline, and must stay under 80,696 bytes.
 
 ## App icon and splash screens
 

@@ -165,6 +165,10 @@ def check_ids():
 def stage_title(title, rpx):
     shutil.copytree(REPO / "assets" / "wup", title)
     shutil.copyfile(rpx, title / "code" / "hl2u.rpx")
+    # Without this clip the title installs but fails to start (157-1101).
+    movie = title / "meta" / "bootMovie.h264"
+    if not movie.is_file() or not 0 < movie.stat().st_size <= 80696:
+        die("assets/wup/meta/bootMovie.h264 is missing or over 80,696 bytes")
     # NUSPacker refuses an empty content folder; the game reads its data from SD.
     (title / "content").mkdir()
     (title / "content" / "readme.txt").write_text(
