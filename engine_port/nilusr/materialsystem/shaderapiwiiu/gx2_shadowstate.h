@@ -105,6 +105,10 @@ namespace gx2
         uint32_t m_bBlend;
         uint32_t m_bAlphaTest;
 
+        // HL2U: ShaderFogMode_t, what this pass fogs towards (or that it does
+        // not fog). The scene's fog is dynamic state; CommitFog combines them.
+        uint32_t m_nFogMode;
+
         // Applies every register in this snapshot to the current context.
         void Apply() const;
     };
@@ -157,6 +161,7 @@ namespace gx2
         // leaves the size to the backend.
         void EnablePolyOffset(PolygonOffsetMode_t mode) { m_PolyOffsetMode = mode; }
         void PolyMode(ShaderPolyMode_t mode) { m_PolyMode = mode; }
+        void FogMode(ShaderFogMode_t mode) { m_FogMode = mode; }
 
         void SetVertexShader(const char* pszName, int nStaticIndex);
         void SetPixelShader(const char* pszName, int nStaticIndex);
@@ -195,6 +200,7 @@ namespace gx2
         bool m_bCull;
         PolygonOffsetMode_t m_PolyOffsetMode;
         ShaderPolyMode_t m_PolyMode;
+        ShaderFogMode_t m_FogMode;
 
         ShaderKey_t m_VertexShader;
         ShaderKey_t m_PixelShader;

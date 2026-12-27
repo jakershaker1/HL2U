@@ -316,6 +316,13 @@ namespace gx2
         bool m_bBatchUpload = false;
         GX2Texture* m_pBatchTexture = NULL;
         void* m_BatchStaging[MAX_BATCH_STAGING] = {};
+        // One block the levels being tiled are staged in, kept for the life
+        // of the manager (StagingAlloc).
+        static const uint32_t STAGING_ARENA_BYTES = 6u * 1024u * 1024u;
+        uint8_t* m_pStagingArena = NULL;
+        uint32_t m_nStagingUsed = 0;
+        void* StagingAlloc(uint32_t nBytes, uint32_t nAlign);
+        void StagingFree(void* p);
         int m_nBatchStagingCount = 0;
     };
 

@@ -83,6 +83,7 @@ namespace wiiu { void onFrameComplete(); }              // HL2U: debug kit (plat
 #include <whb/log.h>
 #include <stdlib.h>
 #include <string.h>
+#include "tier1/KeyValues.h"
 
 namespace
 {
@@ -1201,6 +1202,38 @@ public:
             }
         }
 
+        // HL2U: height fog, which the engine sets while it draws what is under
+        // the water into the refraction target. Its programs are variants of
+        // the ordinary ones, and an opaque pass writes the fog to the target's
+        // alpha, which the water shader reads as the water depth
+        // (WRITEWATERFOGTODESTALPHA). Every other pass leaves alpha alone there,
+        // as Valve's shaders do.
+        int nDynamicIndex = m_nVertexShaderIndex;
+        m_bHeightFogProgram = false;
+        m_bHeightFogToAlpha = false;
+        if (m_FogMode == MATERIAL_FOG_LINEAR_BELOW_FOG_Z && pState)
+        {
+            m_bHeightFogProgram =
+                pState->m_nFogMode != (uint32_t)SHADER_FOGMODE_DISABLED &&
+                m_flFogEnd > m_flFogStart &&
+                m_ProgramCache.HasHeightFog(pState->m_VertexShader.m_nNameHash,
+                                            pState->m_VertexShader.m_nStaticIndex,
+                                            m_nVertexShaderIndex);
+            m_bHeightFogToAlpha = m_bHeightFogProgram && !pState->m_bBlend &&
+                                  !pState->m_bAlphaTest;
+            if (m_bHeightFogProgram)
+            {
+                nDynamicIndex |= gx2::CGX2ProgramCache::DYNAMIC_HEIGHTFOG;
+            }
+            if (!m_bHeightFogToAlpha)
+            {
+                GX2TargetChannelMaskReg mask = pState->m_ChannelMask;
+                mask.cb_target_mask &= ~(uint32_t)GX2_CHANNEL_MASK_A;
+                gx2::SetTargetChannelMasksRegFiltered(&mask);
+                m_nLastAppliedSnapshot = -1;    // the next pass sets its own
+            }
+        }
+
         // The program comes from the name and static index the pass declared,
         // not from guessing at its shape. Selecting on "did it enable a
         // sampler" was workable for three shaders and is a hard ceiling at
@@ -1213,7 +1246,7 @@ public:
         const gx2::CGX2Program* pProgram =
             pState ? m_ProgramCache.Resolve(pState->m_VertexShader.m_nNameHash,
                                             pState->m_VertexShader.m_nStaticIndex,
-                                            m_nVertexShaderIndex)
+                                            nDynamicIndex)
                    : NULL;
         if (!pProgram)
         {
@@ -1232,7 +1265,7 @@ public:
         CommitViewProjection();
         CommitModelMatrix();
         CommitCameraPosition();
-        CommitFog();
+        CommitFog(pState ? (ShaderFogMode_t)pState->m_nFogMode : SHADER_FOGMODE_FOGCOLOR);
         CommitLights();
         m_bMatrixDirty[MATERIAL_MODEL] = false;
         m_bMatrixDirty[MATERIAL_VIEW] = false;
@@ -1690,7 +1723,13 @@ public:
                                                    const char* pTextureGroupName) override
     {
         GX2_CHECK_OWNER("CreateTexture");
-        (void)depth;
+        // HL2U: a volume texture (the 32x32x32 colour-correction lookups) is
+        // stored as a 2D strip, slice under slice, which is the order its bytes
+        // arrive in; ss_engine_post_cc*.psh reads it that way.
+        if (depth > 1)
+        {
+            height *= depth;
+        }
         (void)numCopies;
         (void)pTextureGroupName;
 
@@ -2289,10 +2328,9 @@ public:
     // microcode. docs/RENDERER.md section 4.1 flagged this as the one entry in
     // the state table with no GX2 register behind it.
     //
-    // Only MATERIAL_FOG_LINEAR is honoured. HL2 uses linear fog for the world;
-    // MATERIAL_FOG_LINEAR_BELOW_FOG_Z is for water volumes, which need render
-    // targets this port does not have yet, and treating it as ordinary fog
-    // would fog the whole scene rather than the part under the surface.
+    // HL2 uses MATERIAL_FOG_LINEAR for the world and
+    // MATERIAL_FOG_LINEAR_BELOW_FOG_Z for what is under the water, seen from
+    // above (RenderPass picks the height-fog programs for it).
     //--------------------------------------------------------------------------
     virtual void SceneFogMode(MaterialFogMode_t fogMode) override
     {
@@ -2305,22 +2343,12 @@ public:
 
     virtual void FogMaxDensity(float flMaxDensity) override
     {
-        m_flFogMaxDensity = flMaxDensity;
-
-        // The engine sets 1.0, which is no clamp at all and costs nothing to
-        // honour. Anything less would need the floor to reach the shader, and
-        // silently ignoring it would show up as fog that is too thick in the
-        // distance - so say so once rather than never.
-        if (flMaxDensity < 1.0f)
+        // HL2U: reaches the vertex programs as the fog factor's floor
+        // (CommitFog).
+        if (m_flFogMaxDensity != flMaxDensity)
         {
-            static bool s_bWarned = false;
-            if (!s_bWarned)
-            {
-                s_bWarned = true;
-                WHBLogPrintf("HL2U: FogMaxDensity(%.3f) requested but not "
-                             "applied - fog saturates fully in this backend.",
-                             flMaxDensity);
-            }
+            m_flFogMaxDensity = flMaxDensity;
+            m_bFogDirty = true;
         }
     }
 
@@ -2406,26 +2434,63 @@ private:
     // make the factor come out 1, beats two programs differing by three
     // instructions.
     //--------------------------------------------------------------------------
-    void CommitFog()
+    //
+    // HL2U: passFogMode is the pass's own mode (IShaderShadow::FogMode), as in
+    // CShaderAPIDx8::ApplyFogMode: $nofog materials - every sky face - take no
+    // fog, additive ones fade to black, the modulating ones to grey or white.
+    //
+    // The height-fog programs' own constant, pixel C31.
+    void CommitHeightFogParams()
     {
-        if (!m_bFogDirty && !m_bForceConstantUpload)
+        float eye[4];
+        GetWorldSpaceCameraPosition(eye);
+        const float params[4] =
         {
+            eye[2] - m_flFogZ, 1.0f / (m_flFogEnd - m_flFogStart), 0.0f, 0.0f
+        };
+        SetPixelShaderConstant(31, params, 1, m_bForceConstantUpload);
+    }
+
+    void CommitFog(ShaderFogMode_t passFogMode)
+    {
+        // HL2U: 1 squares the factor in the pixel programs, as Valve's
+        // BlendPixelFog does for range fog; height fog stays linear
+        // (tools/latte_fog.py). In the height-fog programs 1 means "write the
+        // fog to alpha" instead (tools/gen_heightfog_programs.py).
+        const float flFogColorW = m_FogMode == MATERIAL_FOG_LINEAR_BELOW_FOG_Z
+                                      ? (m_bHeightFogToAlpha ? 1.0f : 0.0f) : 1.0f;
+        if (!m_bFogDirty && !m_bForceConstantUpload && passFogMode == m_CommittedPassFogMode &&
+            flFogColorW == m_flCommittedFogColorW)
+        {
+            // The eye is in it, so it changes with the view, not the fog.
+            if (m_bHeightFogProgram)
+            {
+                CommitHeightFogParams();
+            }
             return;
+        }
+        m_CommittedPassFogMode = passFogMode;
+        m_flCommittedFogColorW = flFogColorW;
+        if (m_bHeightFogProgram)
+        {
+            CommitHeightFogParams();
         }
         float fogParams[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 
         // The world renderer sets LINEAR_BELOW_FOG_Z as well as LINEAR
-        // (gl_rsurf.cpp), and matching only LINEAR left those batches entirely
-        // unfogged rather than approximately fogged. Height fog proper - clear
-        // above a world Z, fogged below - needs the plane in the vertex shader;
-        // this is the linear part of it, which is right below the plane and
-        // wrong above it.
-        if ((m_FogMode == MATERIAL_FOG_LINEAR ||
+        // (gl_rsurf.cpp). The programs with a height-fog variant do that
+        // properly (tools/gen_heightfog_programs.py); for the others this is
+        // the linear part of it, right below the plane and wrong above it.
+        if (passFogMode != SHADER_FOGMODE_DISABLED &&
+            (m_FogMode == MATERIAL_FOG_LINEAR ||
              m_FogMode == MATERIAL_FOG_LINEAR_BELOW_FOG_Z) &&
             m_flFogEnd > m_flFogStart)
         {
             fogParams[0] = m_flFogEnd;
             fogParams[1] = 1.0f / (m_flFogEnd - m_flFogStart);
+            // HL2U: the least the factor may be. Valve's
+            // min( maxdensity, fog ) on the other side of the 1 - x.
+            fogParams[2] = 1.0f - m_flFogMaxDensity;
         }
         else
         {
@@ -2440,10 +2505,26 @@ private:
 
         SetVertexShaderConstant(VERTEX_SHADER_FOG_PARAMS, fogParams, 1,
                                 m_bForceConstantUpload);
-        const float fogColor[4] =
+        float fogColor[4] =
         {
-            m_flFogColor[0], m_flFogColor[1], m_flFogColor[2], 1.0f
+            m_flFogColor[0], m_flFogColor[1], m_flFogColor[2],
+            flFogColorW
         };
+        switch (passFogMode)
+        {
+        case SHADER_FOGMODE_BLACK:
+            fogColor[0] = fogColor[1] = fogColor[2] = 0.0f;
+            break;
+        case SHADER_FOGMODE_OO_OVERBRIGHT:
+        case SHADER_FOGMODE_GREY:
+            fogColor[0] = fogColor[1] = fogColor[2] = 128.0f / 255.0f;
+            break;
+        case SHADER_FOGMODE_WHITE:
+            fogColor[0] = fogColor[1] = fogColor[2] = 1.0f;
+            break;
+        default:
+            break;
+        }
         SetPixelShaderConstant(0, fogColor, 1, m_bForceConstantUpload);
     }
 
@@ -2990,6 +3071,12 @@ public:
         ShaderUtil()->BindStandardTexture(sampler, id);
     }
 
+    // HL2U: as CShaderAPIBase.
+    virtual void GetCurrentColorCorrection(ShaderColorCorrectionInfo_t* pInfo) override
+    {
+        ShaderUtil()->GetCurrentColorCorrection(pInfo);
+    }
+
 private:
     //--------------------------------------------------------------------------
     // Binds the textures and samplers a pass asked for.
@@ -3528,6 +3615,9 @@ public:
     virtual bool SupportsSpheremapping() const override { return false; }
     virtual int MaxTextureWidth() const override { return 8192; }
     virtual int MaxTextureHeight() const override { return 8192; }
+    // HL2U: volumes are stored as strips (CreateTexture); the colour-correction
+    // lookups are 32 deep. 0 made CTexture shrink them to one texel.
+    virtual int MaxTextureDepth() const override { return 32; }
     virtual int MaxTextureAspectRatio() const override { return 8192; }
     virtual int TextureMemorySize() const override { return 512 * 1024 * 1024; }
     virtual int MaxViewports() const override { return 1; }
@@ -5181,6 +5271,10 @@ private:
     LightDesc_t m_Lights[MAX_DYNAMIC_LIGHTS];
     // Fog, as the render context last set it.
     MaterialFogMode_t m_FogMode = MATERIAL_FOG_NONE;
+    ShaderFogMode_t m_CommittedPassFogMode = SHADER_FOGMODE_NUMFOGMODES;
+    float m_flCommittedFogColorW = -1.0f;
+    bool m_bHeightFogProgram = false;   // HL2U: this pass draws with a height-fog variant
+    bool m_bHeightFogToAlpha = false;   // and writes the fog to alpha
     float m_flAmbientCubeLuminance = 0.0f;   // HL2U
     bool m_bAmbientLuminanceDirty = true;    // HL2U (perf): recompute on demand
     Vector4D m_AmbientLightCube[6];          // HL2U: for the pixel-shader copy
@@ -5365,6 +5459,8 @@ public:
     // there is no dxsupport.cfg: refuse a dx level above the adapter's
     // maximum, otherwise succeed and add nothing. There is no card table to
     // match a console against, so this backend never reads the file.
+    // Colour correction is the one setting taken from it: its dx level 90
+    // entries all turn it on, and the convar's own default is off.
     //
     // It used to return false. CMaterialSystem::GenerateConfigFromConfigKeyValues
     // (run by ModInit) treats false as "no config for this card" and returns
@@ -5376,7 +5472,10 @@ public:
     virtual bool GetRecommendedConfigurationInfo(int nAdapter, int nDXLevel,
                                                  KeyValues* pConfiguration) override
     {
-        (void)pConfiguration;
+        if (pConfiguration)
+        {
+            pConfiguration->SetInt("ConVar.mat_colorcorrection", 1);
+        }
         MaterialAdapterInfo_t info;
         GetAdapterInfo(nAdapter, info);
         if (nDXLevel == 0)
@@ -5515,6 +5614,10 @@ public:
     virtual void EnableCulling(bool bEnable) override
     {
         g_ShadowBuilder.EnableCulling(bEnable);
+    }
+    virtual void FogMode(ShaderFogMode_t fogMode) override
+    {
+        g_ShadowBuilder.FogMode(fogMode);
     }
     virtual void PolyMode(ShaderPolyModeFace_t face, ShaderPolyMode_t polyMode) override
     {

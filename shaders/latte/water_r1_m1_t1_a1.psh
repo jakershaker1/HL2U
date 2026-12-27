@@ -87,7 +87,7 @@
     25 x: MUL R14.x, R17.w, R17.w
     26 x: MUL R14.x, R14.x, R14.x
     27 x: MUL R14.x, R14.x, R17.w
-    28 x: ADD R17.x, R4.x, -(0x3D4CCCCD, 0.05f)
+    28 x: ADD R17.x, R10.w, -(0x3D4CCCCD, 0.05f)
     29 x: MUL R17.x, R17.x, (0x41A00000, 20.0f)
     30 x: MAX R17.x, R17.x, 0.0f
     31 x: MIN R17.x, R17.x, 1.0f
@@ -95,30 +95,45 @@
     33 x: MUL R10.x, R10.x, C1.x
        y: MUL R10.y, R10.y, C1.y
        z: MUL R10.z, R10.z, C1.z
-    34 y: ADD R17.y, R4.x, -(0x3D4CCCCD, 0.05f)
-    35 y: MAX R17.y, R17.y, 0.0f
-    36 y: MIN R17.y, R17.y, 1.0f
-    37 x: ADD R17.x, C4.x, -R10.x
-       y: ADD R17.y, C4.y, -R10.y
-       z: ADD R17.z, C4.z, -R10.z
-    38 x: MULADD R10.x, R17.x, R17.y, R10.x
-       y: MULADD R10.y, R17.y, R17.y, R10.y
-       z: MULADD R10.z, R17.z, R17.y, R10.z
-    39 x: MUL R11.x, R11.x, C2.x
+    34 x: MUL R10.x, R10.x, R10.x
+       y: MUL R10.y, R10.y, R10.y
+       z: MUL R10.z, R10.z, R10.z
+    35 w: ADD R17.w, R10.w, -(0x3D4CCCCD, 0.05f)
+    36 w: MAX R17.w, R17.w, 0.0f
+    37 w: MIN R17.w, R17.w, 1.0f
+    38 x: MULADD R17.x, C4.x, C4.x, -R10.x
+       y: MULADD R17.y, C4.y, C4.y, -R10.y
+       z: MULADD R17.z, C4.z, C4.z, -R10.z
+    39 x: MULADD R10.x, R17.x, R17.w, R10.x
+       y: MULADD R10.y, R17.y, R17.w, R10.y
+       z: MULADD R10.z, R17.z, R17.w, R10.z
+    40 x: MUL R11.x, R11.x, C2.x
        y: MUL R11.y, R11.y, C2.y
        z: MUL R11.z, R11.z, C2.z
-    40 x: ADD R17.x, R11.x, -R10.x
+    41 x: MUL R11.x, R11.x, R11.x
+       y: MUL R11.y, R11.y, R11.y
+       z: MUL R11.z, R11.z, R11.z
+    42 x: ADD R17.x, R11.x, -R10.x
        y: ADD R17.y, R11.y, -R10.y
        z: ADD R17.z, R11.z, -R10.z
-    41 x: MULADD R16.x, R17.x, R14.x, R10.x
+    43 x: MULADD R16.x, R17.x, R14.x, R10.x
        y: MULADD R16.y, R17.y, R14.x, R10.y
        z: MULADD R16.z, R17.z, R14.x, R10.z
-    42 x: ADD R17.x, R16.x, -C0.x
-       y: ADD R17.y, R16.y, -C0.y
-       z: ADD R17.z, R16.z, -C0.z
-    43 x: MULADD R16.x, R17.x, R0.z, C0.x
-       y: MULADD R16.y, R17.y, R0.z, C0.y
-       z: MULADD R16.z, R17.z, R0.z, C0.z
-       w: MOV R16.w, 1.0f
+    44 x: MULADD R17.x, -C0.w, R0.z, 1.0f
+       w: ADD R17.w, 1.0f, -R0.z
+    45 w: MUL R17.w, R17.w, R17.x
+    46 x: MULADD R17.x, C0.x, C0.x, -R16.x
+       y: MULADD R17.y, C0.y, C0.y, -R16.y
+       z: MULADD R17.z, C0.z, C0.z, -R16.z
+    47 x: MULADD R16.x, R17.x, R17.w, R16.x
+       y: MULADD R16.y, R17.y, R17.w, R16.y
+       z: MULADD R16.z, R17.z, R17.w, R16.z
+    48 t: RECIPSQRT_CLAMPED R17.x, R16.x
+    49 x: MUL R16.x, R16.x, R17.x
+       t: RECIPSQRT_CLAMPED R17.y, R16.y
+    50 y: MUL R16.y, R16.y, R17.y
+       t: RECIPSQRT_CLAMPED R17.z, R16.z
+    51 z: MUL R16.z, R16.z, R17.z
+    52 w: MOV R16.w, 1.0f
 05 EXP_DONE: PIX0, R16.xyzw
 END_OF_PROGRAM

@@ -102,7 +102,7 @@
        w: DOT4 R10.w, R1.w, C7.w
     21 x: ADD R17.x, C16.x, -R10.w
     22 x: MUL R17.x, R17.x, C16.y
-    23 x: MAX R17.x, R17.x, 0.0f
+    23 x: MAX R17.x, R17.x, C16.z
     24 z: MIN R15.z, R17.x, 1.0f
 04 EXP_DONE: POS0, R10.xyzw
 05 EXP: PARAM0, R15.xyzw

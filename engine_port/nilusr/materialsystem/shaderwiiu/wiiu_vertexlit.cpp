@@ -26,7 +26,7 @@
 //   programs from tools/gen_vertexlitbump_programs.py. And the flashlight:
 //   Valve's FLASHLIGHT combo, unshadowed, as static index 4 (SHADER_DRAW;
 //   docs/RENDERER.md 5.11). Still ignored: $phong,
-//   $selfillum, $detail, $lightwarptexture, $rimlight,
+//   $detail, $lightwarptexture, $rimlight, $selfillummask, $selfillumfresnel,
 //   $color / $color2 / alpha modulation, $basetexturetransform (base pass),
 //   $nocull, $additive (docs/RENDERER.md 5.9).
 //=============================================================================
@@ -62,6 +62,8 @@ BEGIN_SHADER( VertexLitGenericWiiU,
         // HL2U: as Valve's VertexLitGeneric; read by the flashlight pass.
         SHADER_PARAM( FLASHLIGHTNOLAMBERT, SHADER_PARAM_TYPE_INTEGER, "0",
                       "Flashlight pass sets N.L=1.0" )
+        SHADER_PARAM( SELFILLUMTINT, SHADER_PARAM_TYPE_COLOR, "[1 1 1]",
+                      "Self-illumination tint" )
     END_SHADER_PARAMS
 
     SHADER_INIT_PARAMS()
@@ -73,6 +75,16 @@ BEGIN_SHADER( VertexLitGenericWiiU,
         // shader does skin in the vertex program.
         SET_FLAGS2( MATERIAL_VAR2_SUPPORTS_HW_SKINNING );
         SET_FLAGS2( MATERIAL_VAR2_LIGHTING_VERTEX_LIT );
+
+        // HL2U: $selfillum, as InitParamsVertexLitGeneric_DX9.
+        if ( !params[SELFILLUMTINT]->IsDefined() )
+        {
+            params[SELFILLUMTINT]->SetVecValue( 1.0f, 1.0f, 1.0f );
+        }
+        if ( !params[BASETEXTURE]->IsDefined() )
+        {
+            CLEAR_FLAGS( MATERIAL_VAR_SELFILLUM );
+        }
 
         // HL2U: InitParamsVertexLitGeneric_DX9's InitFloatParam defaults.
         if ( !params[ENVMAPCONTRAST]->IsDefined() )
@@ -128,6 +140,13 @@ BEGIN_SHADER( VertexLitGenericWiiU,
         if ( params[BASETEXTURE]->IsDefined() )
         {
             LoadTexture( BASETEXTURE );
+
+            // HL2U: InitVertexLitGeneric_DX9: the mask is the base alpha
+            // ($selfillummask and $selfillumfresnel are not ported).
+            if ( !params[BASETEXTURE]->GetTextureValue()->IsTranslucent() )
+            {
+                CLEAR_FLAGS( MATERIAL_VAR_SELFILLUM );
+            }
         }
 
         if ( params[ENVMAPMASK]->IsDefined() )
@@ -252,7 +271,9 @@ BEGIN_SHADER( VertexLitGenericWiiU,
 
             // HL2U: static 2 / 3 are the bump path without / with CUBEMAP
             // (vertexlit_and_unlit_generic_bump_vs20 / _ps2x).
-            const int nStaticIndex = ( bHasBump ? 2 : 0 ) + ( bEnvMap ? 1 : 0 );
+            // + 8 is $selfillum (tools/gen_selfillum_programs.py).
+            const int nStaticIndex = ( bHasBump ? 2 : 0 ) + ( bEnvMap ? 1 : 0 ) +
+                                     ( IS_FLAG_SET( MATERIAL_VAR_SELFILLUM ) ? 8 : 0 );
             pShaderShadow->SetVertexShader( "wiiu_vertexlit_vs", nStaticIndex );
             pShaderShadow->SetPixelShader( "wiiu_vertexlit_ps", nStaticIndex );
         }
@@ -275,6 +296,20 @@ BEGIN_SHADER( VertexLitGenericWiiU,
             // normal map on sampler 3, the ambient cube and the lights as
             // pixel-shader constants, since the lighting is per pixel.
             const bool bHasBump = params[BUMPMAP]->IsTexture();
+
+            // HL2U: $selfillumtint in pixel C4.yzw: linear for the bump
+            // programs, whose light is linear, and gamma for the others.
+            const bool bSelfIllum = IS_FLAG_SET( MATERIAL_VAR_SELFILLUM );
+            float selfIllumTint[4] = { flHalfLambert, 0.0f, 0.0f, 0.0f };
+            if ( bSelfIllum )
+            {
+                params[SELFILLUMTINT]->GetVecValue( &selfIllumTint[1], 3 );
+                for ( int i = 1; !bHasBump && i < 4; ++i )
+                {
+                    selfIllumTint[i] = powf( MAX( selfIllumTint[i], 0.0f ), 1.0f / 2.2f );
+                }
+                pShaderAPI->SetPixelShaderConstant( 4, selfIllumTint, 1 );
+            }
             if ( bHasBump )
             {
                 if ( !g_pConfig->m_bFastNoBump )
@@ -287,7 +322,10 @@ BEGIN_SHADER( VertexLitGenericWiiU,
                 }
                 pShaderAPI->SetPixelShaderStateAmbientLightCube( 5 );
                 pShaderAPI->CommitPixelShaderLighting( 13 );
-                pShaderAPI->SetPixelShaderConstant( 4, halfLambert, 1 );
+                if ( !bSelfIllum )
+                {
+                    pShaderAPI->SetPixelShaderConstant( 4, halfLambert, 1 );
+                }
             }
             else
             {

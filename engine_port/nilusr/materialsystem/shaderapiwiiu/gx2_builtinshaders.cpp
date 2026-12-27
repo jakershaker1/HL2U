@@ -49,6 +49,10 @@
 #include "shaders/ss_downsample_avg_gsh.h"
 #include "shaders/ss_blur_gsh.h"
 #include "shaders/ss_engine_post_gsh.h"
+#include "shaders/ss_engine_post_cc1_gsh.h"
+#include "shaders/ss_engine_post_cc2_gsh.h"
+#include "shaders/ss_engine_post_cc3_gsh.h"
+#include "shaders/ss_engine_post_cc4_gsh.h"
 #include "shaders/ss_floatcombine_gsh.h"
 #include "shaders/ss_motion1_gsh.h"
 #include "shaders/ss_motion2_gsh.h"
@@ -79,6 +83,7 @@
 #include "shaders/sc_animadd2_2_gsh.h"
 #include "shaders/sc_dualanim_gsh.h"
 #include "shaders/sc_dualanimself_gsh.h"
+#include "shaders/sc_spline_gsh.h"
 #include "shaders/eyes_gsh.h"
 #include "shaders/eyesskinned_gsh.h"
 #include "shaders/eyesweighted_gsh.h"
@@ -152,6 +157,49 @@
 #include "shaders/refract_b1_e1_gsh.h"
 #include "shaders/refract_b1_e1_skinned_gsh.h"
 #include "shaders/refract_b1_e1_weighted_gsh.h"
+#include "shaders/volumeclouds_gsh.h"
+#include "shaders/volumecloudsskinned_gsh.h"
+#include "shaders/volumecloudsweighted_gsh.h"
+#include "shaders/aftershock_gsh.h"
+#include "shaders/aftershockskinned_gsh.h"
+#include "shaders/aftershockweighted_gsh.h"
+#include "shaders/lightmapped_si_gsh.h"
+#include "shaders/lightmapped_detail_si_gsh.h"
+#include "shaders/vertexlit_si_gsh.h"
+#include "shaders/vertexlit_si_skinned_gsh.h"
+#include "shaders/vertexlit_si_weighted_gsh.h"
+#include "shaders/vertexlitenvmap_si_gsh.h"
+#include "shaders/vertexlitbump_si_gsh.h"
+#include "shaders/vertexlitbump_si_skinned_gsh.h"
+#include "shaders/vertexlitbump_si_weighted_gsh.h"
+#include "shaders/vertexlitbumpenvmap_si_gsh.h"
+#include "shaders/vertexlitbumpenvmap_si_skinned_gsh.h"
+#include "shaders/vertexlitbumpenvmap_si_weighted_gsh.h"
+#include "shaders/lightmapped_hf_gsh.h"
+#include "shaders/worldvertextransition_hf_gsh.h"
+#include "shaders/lightmapped_detail_hf_gsh.h"
+#include "shaders/lightmapped_si_hf_gsh.h"
+#include "shaders/lightmapped_detail_si_hf_gsh.h"
+#include "shaders/vertexlitenvmap_hf_gsh.h"
+#include "shaders/vertexlit_hf_gsh.h"
+#include "shaders/vertexlitskinned_hf_gsh.h"
+#include "shaders/vertexlitweighted_hf_gsh.h"
+#include "shaders/vertexlitbump_hf_gsh.h"
+#include "shaders/vertexlitbumpskinned_hf_gsh.h"
+#include "shaders/vertexlitbumpweighted_hf_gsh.h"
+#include "shaders/vertexlitbumpenvmap_hf_gsh.h"
+#include "shaders/vertexlitbumpenvmapskinned_hf_gsh.h"
+#include "shaders/vertexlitbumpenvmapweighted_hf_gsh.h"
+#include "shaders/vertexlitenvmap_si_hf_gsh.h"
+#include "shaders/vertexlit_si_hf_gsh.h"
+#include "shaders/vertexlit_si_skinned_hf_gsh.h"
+#include "shaders/vertexlit_si_weighted_hf_gsh.h"
+#include "shaders/vertexlitbump_si_hf_gsh.h"
+#include "shaders/vertexlitbump_si_skinned_hf_gsh.h"
+#include "shaders/vertexlitbump_si_weighted_hf_gsh.h"
+#include "shaders/vertexlitbumpenvmap_si_hf_gsh.h"
+#include "shaders/vertexlitbumpenvmap_si_skinned_hf_gsh.h"
+#include "shaders/vertexlitbumpenvmap_si_weighted_hf_gsh.h"
 
 #include <whb/log.h>
 
@@ -222,6 +270,10 @@ namespace gx2
             { "ss_downsample_avg", g_SsDownsampleAvgShader, g_SsDownsampleAvgShaderSize },
             { "ss_blur", g_SsBlurShader, g_SsBlurShaderSize },
             { "ss_engine_post", g_SsEnginePostShader, g_SsEnginePostShaderSize },
+            { "ss_engine_post_cc1", g_SsEnginePostCc1Shader, g_SsEnginePostCc1ShaderSize },
+            { "ss_engine_post_cc2", g_SsEnginePostCc2Shader, g_SsEnginePostCc2ShaderSize },
+            { "ss_engine_post_cc3", g_SsEnginePostCc3Shader, g_SsEnginePostCc3ShaderSize },
+            { "ss_engine_post_cc4", g_SsEnginePostCc4Shader, g_SsEnginePostCc4ShaderSize },
             { "ss_floatcombine", g_SsFloatcombineShader, g_SsFloatcombineShaderSize },
             { "ss_motion1", g_SsMotion1Shader, g_SsMotion1ShaderSize },
             { "ss_motion2", g_SsMotion2Shader, g_SsMotion2ShaderSize },
@@ -252,6 +304,7 @@ namespace gx2
             { "sc_animadd2_2", g_SC_animadd2_2, g_SC_animadd2_2Size },
             { "sc_dualanim", g_SC_dualanim, g_SC_dualanimSize },
             { "sc_dualanimself", g_SC_dualanimself, g_SC_dualanimselfSize },
+            { "sc_spline", g_SC_spline, g_SC_splineSize },
             { "eyes",            g_EyesShader,           g_EyesShaderSize           },
             { "eyesskinned",     g_EyesSkinnedShader,    g_EyesSkinnedShaderSize    },
             { "eyesweighted",    g_EyesWeightedShader,   g_EyesWeightedShaderSize   },
@@ -323,6 +376,27 @@ namespace gx2
             { "refract_b1_e1", g_RefractB1E1Shader, g_RefractB1E1ShaderSize },
             { "refract_b1_e1_skinned", g_RefractB1E1SkinnedShader, g_RefractB1E1SkinnedShaderSize },
             { "refract_b1_e1_weighted", g_RefractB1E1WeightedShader, g_RefractB1E1WeightedShaderSize },
+            { "volumeclouds", g_VolumeCloudsShader, g_VolumeCloudsShaderSize },
+            { "volumecloudsskinned", g_VolumeCloudsSkinnedShader, g_VolumeCloudsSkinnedShaderSize },
+            { "volumecloudsweighted", g_VolumeCloudsWeightedShader, g_VolumeCloudsWeightedShaderSize },
+            { "aftershock", g_AftershockShader, g_AftershockShaderSize },
+            { "aftershockskinned", g_AftershockSkinnedShader, g_AftershockSkinnedShaderSize },
+            { "aftershockweighted", g_AftershockWeightedShader, g_AftershockWeightedShaderSize },
+            { "lightmapped_si", g_LightmappedSiShader, g_LightmappedSiShaderSize },
+            { "lightmapped_detail_si", g_LightmappedDetailSiShader, g_LightmappedDetailSiShaderSize },
+            { "vertexlit_si", g_VertexLitSiShader, g_VertexLitSiShaderSize },
+            { "vertexlit_si_skinned", g_VertexLitSiSkinnedShader, g_VertexLitSiSkinnedShaderSize },
+            { "vertexlit_si_weighted", g_VertexLitSiWeightedShader, g_VertexLitSiWeightedShaderSize },
+            { "vertexlitenvmap_si", g_VertexLitEnvMapSiShader, g_VertexLitEnvMapSiShaderSize },
+            { "vertexlitbump_si", g_VertexLitBumpSiShader, g_VertexLitBumpSiShaderSize },
+            { "vertexlitbump_si_skinned", g_VertexLitBumpSiSkinnedShader, g_VertexLitBumpSiSkinnedShaderSize },
+            { "vertexlitbump_si_weighted", g_VertexLitBumpSiWeightedShader, g_VertexLitBumpSiWeightedShaderSize },
+            { "vertexlitbumpenvmap_si", g_VertexLitBumpEnvMapSiShader, g_VertexLitBumpEnvMapSiShaderSize },
+            { "vertexlitbumpenvmap_si_skinned", g_VertexLitBumpEnvMapSiSkinnedShader, g_VertexLitBumpEnvMapSiSkinnedShaderSize },
+            { "vertexlitbumpenvmap_si_weighted", g_VertexLitBumpEnvMapSiWeightedShader, g_VertexLitBumpEnvMapSiWeightedShaderSize },
+#define HL2U_HEIGHTFOG_BLOB(base, file, symbol) { file, symbol, symbol##Size },
+            HL2U_HEIGHTFOG_PROGRAMS(HL2U_HEIGHTFOG_BLOB)
+#undef HL2U_HEIGHTFOG_BLOB
         };
     }
 
@@ -333,6 +407,19 @@ namespace gx2
             return false;
         }
         return s_Blobs[which].m_nSize != 0;
+    }
+
+    BuiltinShader_t HeightFogVariant(BuiltinShader_t which)
+    {
+        switch (which)
+        {
+#define HL2U_HEIGHTFOG_CASE(base, file, symbol) \
+        case BUILTIN_SHADER_##base: return BUILTIN_SHADER_##base##_HF;
+        HL2U_HEIGHTFOG_PROGRAMS(HL2U_HEIGHTFOG_CASE)
+#undef HL2U_HEIGHTFOG_CASE
+        default:
+            return BUILTIN_SHADER_COUNT;
+        }
     }
 
     bool LoadBuiltinProgram(CGX2Program& program, BuiltinShader_t which,

@@ -64,7 +64,7 @@
        w: DOT4 ____, R2.w, C51.w
     8  x: ADD R8.x, C16.x, -R5.w
     9  x: MUL R8.x, R8.x, C16.y
-    10 x: MAX R8.x, R8.x, 0.0f
+    10 x: MAX R8.x, R8.x, C16.z
     11 z: MIN R6.z, R8.x, 1.0f
        w: MOV R6.w, 1.0f
     12 z: MOV R7.z, 0.0f

@@ -23,6 +23,35 @@
 
 namespace gx2
 {
+    // HL2U: the height-fog variant of each world and model program
+    // (tools/gen_heightfog_programs.py), as X( base enumerator, file, symbol ).
+#define HL2U_HEIGHTFOG_PROGRAMS(X) \
+    X(LIGHTMAPPED, "lightmapped_hf", g_LightmappedHfShader) \
+    X(WORLDVERTEXTRANSITION, "worldvertextransition_hf", g_WorldVertexTransitionHfShader) \
+    X(LIGHTMAPPED_DETAIL, "lightmapped_detail_hf", g_LightmappedDetailHfShader) \
+    X(LIGHTMAPPED_SI, "lightmapped_si_hf", g_LightmappedSiHfShader) \
+    X(LIGHTMAPPED_DETAIL_SI, "lightmapped_detail_si_hf", g_LightmappedDetailSiHfShader) \
+    X(VERTEXLIT_ENVMAP, "vertexlitenvmap_hf", g_VertexLitEnvMapHfShader) \
+    X(VERTEXLIT, "vertexlit_hf", g_VertexLitHfShader) \
+    X(VERTEXLIT_SKINNED, "vertexlitskinned_hf", g_VertexLitSkinnedHfShader) \
+    X(VERTEXLIT_WEIGHTED, "vertexlitweighted_hf", g_VertexLitWeightedHfShader) \
+    X(VERTEXLIT_BUMP, "vertexlitbump_hf", g_VertexLitBumpHfShader) \
+    X(VERTEXLIT_BUMP_SKINNED, "vertexlitbumpskinned_hf", g_VertexLitBumpSkinnedHfShader) \
+    X(VERTEXLIT_BUMP_WEIGHTED, "vertexlitbumpweighted_hf", g_VertexLitBumpWeightedHfShader) \
+    X(VERTEXLIT_BUMP_ENVMAP, "vertexlitbumpenvmap_hf", g_VertexLitBumpEnvMapHfShader) \
+    X(VERTEXLIT_BUMP_ENVMAP_SKINNED, "vertexlitbumpenvmapskinned_hf", g_VertexLitBumpEnvMapSkinnedHfShader) \
+    X(VERTEXLIT_BUMP_ENVMAP_WEIGHTED, "vertexlitbumpenvmapweighted_hf", g_VertexLitBumpEnvMapWeightedHfShader) \
+    X(VERTEXLIT_ENVMAP_SI, "vertexlitenvmap_si_hf", g_VertexLitEnvMapSiHfShader) \
+    X(VERTEXLIT_SI, "vertexlit_si_hf", g_VertexLitSiHfShader) \
+    X(VERTEXLIT_SI_SKINNED, "vertexlit_si_skinned_hf", g_VertexLitSiSkinnedHfShader) \
+    X(VERTEXLIT_SI_WEIGHTED, "vertexlit_si_weighted_hf", g_VertexLitSiWeightedHfShader) \
+    X(VERTEXLIT_BUMP_SI, "vertexlitbump_si_hf", g_VertexLitBumpSiHfShader) \
+    X(VERTEXLIT_BUMP_SI_SKINNED, "vertexlitbump_si_skinned_hf", g_VertexLitBumpSiSkinnedHfShader) \
+    X(VERTEXLIT_BUMP_SI_WEIGHTED, "vertexlitbump_si_weighted_hf", g_VertexLitBumpSiWeightedHfShader) \
+    X(VERTEXLIT_BUMP_ENVMAP_SI, "vertexlitbumpenvmap_si_hf", g_VertexLitBumpEnvMapSiHfShader) \
+    X(VERTEXLIT_BUMP_ENVMAP_SI_SKINNED, "vertexlitbumpenvmap_si_skinned_hf", g_VertexLitBumpEnvMapSiSkinnedHfShader) \
+    X(VERTEXLIT_BUMP_ENVMAP_SI_WEIGHTED, "vertexlitbumpenvmap_si_weighted_hf", g_VertexLitBumpEnvMapSiWeightedHfShader)
+
     enum BuiltinShader_t
     {
         // Position + colour, no transform: positions are already in clip
@@ -139,6 +168,10 @@ namespace gx2
         BUILTIN_SHADER_SS_DOWNSAMPLE_AVG,
         BUILTIN_SHADER_SS_BLUR,
         BUILTIN_SHADER_SS_ENGINE_POST,
+        BUILTIN_SHADER_SS_ENGINE_POST_CC1,
+        BUILTIN_SHADER_SS_ENGINE_POST_CC2,
+        BUILTIN_SHADER_SS_ENGINE_POST_CC3,
+        BUILTIN_SHADER_SS_ENGINE_POST_CC4,
         BUILTIN_SHADER_SS_FLOATCOMBINE,
         BUILTIN_SHADER_SS_MOTION1,
         BUILTIN_SHADER_SS_MOTION2,
@@ -172,6 +205,7 @@ namespace gx2
         BUILTIN_SHADER_SC_ANIMADD2_2,
         BUILTIN_SHADER_SC_DUALANIM,
         BUILTIN_SHADER_SC_DUALANIMSELF,
+        BUILTIN_SHADER_SC_SPLINE,
 
         // HL2U: Eyes and Teeth, by skinning combo.
         BUILTIN_SHADER_EYES,
@@ -263,6 +297,30 @@ namespace gx2
         BUILTIN_SHADER_REFRACT_B1_E1,
         BUILTIN_SHADER_REFRACT_B1_E1_SKINNED,
         BUILTIN_SHADER_REFRACT_B1_E1_WEIGHTED,
+        // HL2U: VolumeClouds (tools/gen_volumeclouds_programs.py).
+        BUILTIN_SHADER_VOLUMECLOUDS,
+        BUILTIN_SHADER_VOLUMECLOUDS_SKINNED,
+        BUILTIN_SHADER_VOLUMECLOUDS_WEIGHTED,
+        // HL2U: Aftershock (tools/gen_aftershock_programs.py).
+        BUILTIN_SHADER_AFTERSHOCK,
+        BUILTIN_SHADER_AFTERSHOCK_SKINNED,
+        BUILTIN_SHADER_AFTERSHOCK_WEIGHTED,
+        BUILTIN_SHADER_LIGHTMAPPED_SI,
+        BUILTIN_SHADER_LIGHTMAPPED_DETAIL_SI,
+        BUILTIN_SHADER_VERTEXLIT_SI,
+        BUILTIN_SHADER_VERTEXLIT_SI_SKINNED,
+        BUILTIN_SHADER_VERTEXLIT_SI_WEIGHTED,
+        BUILTIN_SHADER_VERTEXLIT_ENVMAP_SI,
+        BUILTIN_SHADER_VERTEXLIT_BUMP_SI,
+        BUILTIN_SHADER_VERTEXLIT_BUMP_SI_SKINNED,
+        BUILTIN_SHADER_VERTEXLIT_BUMP_SI_WEIGHTED,
+        BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_SI,
+        BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_SI_SKINNED,
+        BUILTIN_SHADER_VERTEXLIT_BUMP_ENVMAP_SI_WEIGHTED,
+
+#define HL2U_HEIGHTFOG_ENUM(base, file, symbol) BUILTIN_SHADER_##base##_HF,
+        HL2U_HEIGHTFOG_PROGRAMS(HL2U_HEIGHTFOG_ENUM)
+#undef HL2U_HEIGHTFOG_ENUM
 
         BUILTIN_SHADER_COUNT
     };
@@ -270,6 +328,9 @@ namespace gx2
     // False when the port was built without the Latte assembler, in which case
     // the blob is empty.
     bool IsBuiltinShaderAvailable(BuiltinShader_t which);
+
+    // HL2U: the height-fog variant of a program, or BUILTIN_SHADER_COUNT.
+    BuiltinShader_t HeightFogVariant(BuiltinShader_t which);
 
     // Loads one of the built-in blobs into program with the given attribute
     // table. Logs and returns false on failure.

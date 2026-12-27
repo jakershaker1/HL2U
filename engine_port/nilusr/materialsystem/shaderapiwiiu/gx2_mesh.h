@@ -56,6 +56,10 @@ namespace gx2
         //   slot 6   96  16         overlays BONE_WEIGHT, BONE_INDEX
         //   slot 7  112  16         overlays WRINKLE, USER_DATA
         //
+        // HL2U: a format that sizes slot 3 as a float4 (only SpriteCard's
+        // $splinetype) gets it at slot 4's bytes instead: at NORMAL its last
+        // float would land on COLOR. That format has no slot 4 or 5.
+        //
         // The rule that makes it safe: no vertex format in the game has a
         // texcoord above slot 1 AND the field it overlays. Models carry
         // normal, bone data and one texcoord; the world carries two texcoords
@@ -68,6 +72,7 @@ namespace gx2
         VTX_OFFSET_TEXCOORD2        = VTX_OFFSET_TEXCOORD + 32,
         VTX_OFFSET_TEXCOORD3        = VTX_OFFSET_NORMAL,
         VTX_OFFSET_TEXCOORD4        = VTX_OFFSET_TEXCOORD + 48,
+        VTX_OFFSET_TEXCOORD3_FLOAT4 = VTX_OFFSET_TEXCOORD4,
         VTX_OFFSET_TEXCOORD5        = VTX_OFFSET_TEXCOORD + 48,
         VTX_OFFSET_TEXCOORD6        = VTX_OFFSET_TEXCOORD + 64,
         VTX_OFFSET_TEXCOORD7        = VTX_OFFSET_TEXCOORD + 80,

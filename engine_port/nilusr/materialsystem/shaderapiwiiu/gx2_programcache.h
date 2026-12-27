@@ -46,6 +46,11 @@ namespace gx2
         const CGX2Program* Resolve(uint32_t nNameHash, int nStaticIndex,
                                    int nDynamicIndex);
 
+        // HL2U: or'd into the dynamic index: the program's height-fog variant
+        // (tools/gen_heightfog_programs.py). Only for one that has it.
+        static const int DYNAMIC_HEIGHTFOG = 0x100;
+        bool HasHeightFog(uint32_t nNameHash, int nStaticIndex, int nDynamicIndex);
+
         void Shutdown();
 
         // Programs currently resident, for diagnostics.
@@ -59,7 +64,7 @@ namespace gx2
         // draw resolves is its own entry even when two keys share a blob, and
         // the model-side depth/shadow shaders add three skinning combos times
         // three pixel variants on top of VertexLitGeneric's eight.
-        static const int MAX_PROGRAMS = 192;  // HL2U: bumped for full Water and UnlitTwoTexture combos
+        static const int MAX_PROGRAMS = 256;  // HL2U: bumped for full Water and UnlitTwoTexture combos
 
         // Distinct missing keys worth naming. Past this the log would be
         // reporting a systemic failure one line at a time.

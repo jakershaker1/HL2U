@@ -1,6 +1,6 @@
 build/
 build_hw/
-# build_wiiu.sh --game ep1 / ep2
+# Episode One / Two build directories (HL2U_GAME)
 build_ep*/
 build_hw_ep*/
 # tools/colorbars_wiiu (capture-card test pattern app) builds here.

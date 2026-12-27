@@ -249,6 +249,15 @@ namespace gx2
         g_Stats.m_nStateRegs += nIssued;
     }
 
+    void SetTargetChannelMasksRegFiltered(const GX2TargetChannelMaskReg* pReg)
+    {
+        StateShadow_t& sh = g_StateShadow;
+        uint32_t nIssued = 0;
+        HL2U_FILTERED_SET(StateShadow_t::REG_CHANNEL_MASK, m_ChannelMask,
+                          GX2SetTargetChannelMasksReg, *pReg)
+        g_Stats.m_nStateRegs += nIssued;
+    }
+
     void ShadowState_t::Apply() const
     {
         StateShadow_t& sh = g_StateShadow;
@@ -297,6 +306,10 @@ namespace gx2
         m_bCull     = true;
         m_PolyOffsetMode = SHADER_POLYOFFSET_DISABLE;
         m_PolyMode  = SHADER_POLYMODE_FILL;
+        // HL2U: not Valve's default (disabled): most of this port's shaders
+        // never state a fog mode and mean the scene's fog. $nofog reaches them
+        // through CBaseShader::SetInitialShadowState.
+        m_FogMode   = SHADER_FOGMODE_FOGCOLOR;
 
         m_VertexShader.m_nNameHash = 0;
         m_VertexShader.m_nStaticIndex = 0;
@@ -523,6 +536,7 @@ namespace gx2
         out.m_bDepthTest = m_bDepthTest ? 1u : 0u;
         out.m_bBlend = m_bBlend ? 1u : 0u;
         out.m_bAlphaTest = m_bAlphaTest ? 1u : 0u;
+        out.m_nFogMode = (uint32_t)m_FogMode;
         out.m_nDepthFunc = (uint32_t)ToGX2DepthFunc(m_DepthFunc);
     }
 

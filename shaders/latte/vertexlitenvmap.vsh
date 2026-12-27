@@ -433,7 +433,7 @@
        w: MOV R10.w, R4.w
     160 x: ADD R11.x, C16.x, -R5.w
     161 x: MUL R11.x, R11.x, C16.y
-    162 x: MAX R11.x, R11.x, 0.0f
+    162 x: MAX R11.x, R11.x, C16.z
     163 z: MIN R3.z, R11.x, 1.0f
     164 x: DOT4 R14.x, R1.x, C58.x
        y: DOT4 ____, R1.y, C58.y

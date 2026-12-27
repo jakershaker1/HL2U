@@ -84,7 +84,7 @@
        w: DOT4 ____, R3.w, C49.w
     15 x: ADD R17.x, C16.x, -R10.w
     16 x: MUL R17.x, R17.x, C16.y
-    17 x: MAX R17.x, R17.x, 0.0f
+    17 x: MAX R17.x, R17.x, C16.z
     18 z: MIN R14.z, R17.x, 1.0f
        w: MOV R14.w, R10.w
     19 x: ADD R17.x, R10.x, R10.w

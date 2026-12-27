@@ -103,8 +103,14 @@
     44 x: MUL R6.x, R6.x, R11.x
        y: MUL R6.y, R6.y, R11.y
        z: MUL R6.z, R6.z, R11.z
-    45 x: MUL R6.x, R6.x, R0.z
-       y: MUL R6.y, R6.y, R0.z
-       z: MUL R6.z, R6.z, R0.z
+    45 x: MULADD R12.x, -C0.w, R0.z, 1.0f
+       w: ADD R12.w, 1.0f, -R0.z
+    46 w: MUL R12.w, R12.w, R12.x
+    47 x: ADD R12.x, 1.0f, -R12.w
+    48 t: RECIPSQRT_CLAMPED R12.y, R12.x
+    49 x: MUL R12.x, R12.x, R12.y
+    50 x: MUL R6.x, R6.x, R12.x
+       y: MUL R6.y, R6.y, R12.x
+       z: MUL R6.z, R6.z, R12.x
 03 EXP_DONE: PIX0, R6.xyzw
 END_OF_PROGRAM
