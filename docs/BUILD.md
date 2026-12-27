@@ -120,6 +120,12 @@ the AI node graph check compare that name.
 
 `--package` and the WUP title cover the `hl2` image only.
 
+On GitHub, every push builds each game the source supports for the Wii U. The
+episodes are the artifacts `HL2U-episodic-wiiu` and `HL2U-ep2-wiiu`
+(`hl2u-episodic.wuhb`, `hl2u-ep2.wuhb`), and Portal is `HL2U-portal-wiiu`
+(`portalu.wuhb`) once `HL2U_GAME` has `portal`; until then the run shows a
+warning in its place. A version tag still releases `hl2` only.
+
 ### Configure options
 
 | Option | Default | Meaning |

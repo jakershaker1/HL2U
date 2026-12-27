@@ -90,3 +90,86 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           body_path: RELEASE_NOTES.md
           files: dist/*.zip
+
+  # The other games, each an image of its own (docs/BUILD.md). Which of them
+  # can be built is read from HL2U_GAME's list in engine_port/CMakeLists.txt,
+  # so a branch without one of them skips it with a warning.
+  games:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: List the games this source can build
+        id: list
+        run: |
+          known=" $(sed -n 's/^set_property(CACHE HL2U_GAME PROPERTY STRINGS \(.*\)).*/\1/p' engine_port/CMakeLists.txt) "
+          list=""
+          for pair in ep1:episodic ep2:ep2 portal:portal; do
+            game="${pair%%:*}"
+            case "$known" in
+              *" $game "*) list="$list${list:+,}{\"game\":\"$game\",\"name\":\"${pair#*:}\"}" ;;
+              *) echo "::warning::HL2U_GAME has no '$game' in this source, so ${pair#*:} was not built" ;;
+            esac
+          done
+          echo "list=[$list]" | tee -a "$GITHUB_OUTPUT"
+
+  game:
+    name: build ${{ matrix.name }}
+    needs: games
+    if: needs.games.outputs.list != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.games.outputs.list) }}
+    container:
+      image: devkitpro/devkitppc:latest
+    env:
+      DEVKITPRO: /opt/devkitpro
+      DEVKITPPC: /opt/devkitpro/devkitPPC
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host build prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake git python3 ca-certificates
+
+      - name: Let git read the checkout
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git rev-parse --short=8 HEAD
+
+      - name: Build host Latte shader assembler
+        run: sh tools/latte-assembler/build.sh
+
+      - name: Build ${{ matrix.name }} for the Wii U
+        run: |
+          export PATH="/opt/devkitpro/tools/bin:/opt/devkitpro/devkitPPC/bin:$PATH"
+          cmake -S . -B build_game -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/WiiU.cmake" \
+                -DCMAKE_BUILD_TYPE=Release -DWIIU_BUILD=ON -DHL2U_HW_RELEASE=ON \
+                -DHL2U_GAME=${{ matrix.game }}
+          cmake --build build_game -j "$(nproc)"
+
+      # The episodes' image is hl2u.wuhb like Half-Life 2's, and Portal's is
+      # portalu.wuhb. The episodes are renamed, so they can share a card.
+      - name: Check and collect the image
+        run: |
+          export PATH="/opt/devkitpro/tools/bin:/opt/devkitpro/devkitPPC/bin:$PATH"
+          image=hl2u
+          out=hl2u-${{ matrix.name }}
+          if [ "${{ matrix.game }}" = portal ]; then image=portalu; out=portalu; fi
+          python3 tools/interface_audit.py "build_game/engine_port/$image.elf"
+          mkdir -p dist
+          cp "build_game/engine_port/$image.wuhb" "dist/$out.wuhb"
+
+      - name: Upload the image
+        uses: actions/upload-artifact@v4
+        with:
+          name: HL2U-${{ matrix.name }}-wiiu
+          path: dist/*.wuhb
+          if-no-files-found: error
