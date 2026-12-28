@@ -299,6 +299,12 @@ Things the console does that Cemu does not show:
   `LgC0`/`LgC1` (OSReport) and `LgU0`/`LgU1` (UDP `sendto`) in the hang dump tell
   which sink a line was in. `hl2u_logstress N` writes N lines per frame in a map.
   Test: `hl2u_logstress 10` for five minutes with and without `cafelog`.
+  **Result: `OSReport` cleared** (build 941ce0b7, `nosdlog cafelog`, watchdog and
+  crash handler on, 2026-12-28): 62,250 stress lines in 280 s through `OSReport`
+  and UDP, no freeze. The stress lines are shorter than a perf line.
+- **Next: the perf log itself.** `hl2u_perflog_ms 0` makes the whole
+  `HL2U_PerfLog` run every frame instead of every 2 s, and the crumbs
+  `PLg0`..`PLg3` show how far it got.
 - **Espresso erratum: `stwcx.` needs a `dcbst` right before it.** coreinit's
   `OS*Atomic` functions do that; GCC's `__sync_*`/`__atomic_*` builtins do not,
   and the image at d00d18ef had 52 bare ones (`HL2U_Crumb` and the USB input

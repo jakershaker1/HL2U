@@ -63,6 +63,8 @@ extern IPhysicsCollision *physcollision;    // engine/cmodel_private.h
 static ConVar hl2u_perflog( "hl2u_perflog", "1", 0,
     "Frame timing log: 1 = an 'HL2U: perf:' line every 2 s in a map and an "
     "'HL2U: perf spike' line for frames over 50 ms (also GPU timestamps); 0 = off" );
+static ConVar hl2u_perflog_ms( "hl2u_perflog_ms", "2000", 0,
+    "Diagnostic: time between 'HL2U: perf:' lines (0 = every frame)", true, 0, true, 60000 );
 static ConVar hl2u_logstress( "hl2u_logstress", "0", 0,
     "Diagnostic: write this many log lines every frame in a map (0 = off)", true, 0, true, 50 );
 static ConVar hl2u_gpu_pipeline( "hl2u_gpu_pipeline", "1", 0,
@@ -643,12 +645,16 @@ static void HL2U_PerfLog()
         g_nHL2UHtmFrames = g_nHL2UHtmInline = 0;
         return;
     }
-    if ( OSTicksToMilliseconds( tNow - s_tLast ) < 2000 )
+    if ( (int)OSTicksToMilliseconds( tNow - s_tLast ) < hl2u_perflog_ms.GetInt() )
         return;
     s_tLast = tNow;
 
+    // Crumbs PLg0..PLg3: two console freezes were in this function
+    // (docs/HARDWARE_TEST.md 8). The dump shows how far it got.
+    HL2U_Crumb( HL2U_CRUMB_ID( 'P', 'L', 'g', '0' ), 0 );
     wiiu::PerfWindow_t w;
     const bool bHave = wiiu::getPerfWindow( w );
+    HL2U_Crumb( HL2U_CRUMB_ID( 'P', 'L', 'g', '1' ), w.m_nFrames );
     float flHost[7];
     const unsigned int nHostFrames = g_nHL2UHostSegFrames;
     for ( int i = 0; i < 7; ++i )
@@ -741,6 +747,7 @@ static void HL2U_PerfLog()
         s_FwdPrev = f;
     }
 
+    HL2U_Crumb( HL2U_CRUMB_ID( 'P', 'L', 'g', '2' ), 0 );
     Msg( "HL2U: perf: %s pos %d %d %d | fps %.1f | frame avg %.1f p95 %.1f max %.1f | "
          "cpu avg %.1f max %.1f | wait avg %.1f | %s | draws %u prims %uk | "
          "host in/sv/cl/rend/snd/cldll/exec %.1f/%.1f/%.1f/%.1f/%.1f/%.1f/%.1f | "
@@ -753,6 +760,7 @@ static void HL2U_PerfLog()
          w.m_nPipe, w.m_nGuardWaits, w.m_nDeferredFrees, w.m_nFrames,
          w.m_nShaderSets, w.m_nSnapApplies, w.m_nStateRegs, w.m_nUniformUploads, w.m_nTexBinds,
          w.m_nAttribSets, szClock, szQueue, szFwd, szHtm );
+    HL2U_Crumb( HL2U_CRUMB_ID( 'P', 'L', 'g', '3' ), 0 );
     HL2U_VProfReport( szMap[0] ? szMap : "(none)" );
 }
 
