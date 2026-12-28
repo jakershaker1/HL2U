@@ -233,13 +233,31 @@ Things the console does that Cemu does not show:
   log's `fflush` and once while rendering. Run 3 sent nothing; ping answered,
   FTP did not. So the mixer thread is not the only trigger, and neither the SD
   log nor the GamePad views are needed. Cause still open.
+- **It is not only core 1: a fourth run killed core 2** (build c133a451, with
+  the `stwcx.` fix below, SD log off, GamePad views still off, 2026-12-27). It
+  froze about 120 frames into the map, before the soak's first move. In the
+  dump all 16 core-2 threads have frozen wake counts, core 1's keep
+  counting (AX IST, alarms, heartbeat), the GPU is idle and the
+  interrupts-off depth is 0. The main thread is only a victim: it waits in
+  `CAsyncWavDataCache::GetDataPointer` -> `AsyncRelease` for a job's mutex
+  held by an engine thread on core 2, whose file read had just been handed to
+  Aroma's `ContentRedirection IO Thread 2` (state running, also on core 2). So
+  look for something that can stop any core, not for a core-1 interrupt
+  source. One dump: the file read may be a coincidence.
+  **Next A/B, not run yet:** the word `fscore0` in `hl2u_map.txt` runs every
+  file call on one core-0 thread (`platform/wiiu/fs_core_wiiu.cpp`), so that
+  neither the plugin nor the file system IPC works for the game on cores 1 and
+  2. The perf line then ends in `fs0 <calls> off <n> max <ms>` (`off` must be 0)
+  and the hang dump has a `fscore0:` line. In Cemu, load, level change, save,
+  load and quit work with it; start to in game took 23.5 s against 15.0 s
+  without (one run each, the `fscore0` run first). Off by default.
 - **Espresso erratum: `stwcx.` needs a `dcbst` right before it.** coreinit's
   `OS*Atomic` functions do that; GCC's `__sync_*`/`__atomic_*` builtins do not,
   and the image at d00d18ef had 52 bare ones (`HL2U_Crumb` and the USB input
   poll run every frame). `engine_port/platform/wiiu/espresso_stwcx.s` makes the
   assembler add it to everything we compile, and `tools/check_stwcx.py <elf>`
-  checks the linked image. Not shown to be the cause of the core-1 freeze: the
-  first freezes are older than `HL2U_Crumb`.
+  checks the linked image. It does not cure the freeze: the first run with it
+  (the fourth run above) froze too.
 - **SD load times and the VPK read cache.** With 32 lines of 128 KB and no
   per-line MD5 (`vpklib/packedstore.h`) instead of 4 x 1 MB, against the
   2026-12-14 build, two runs each (the second level change of that build only

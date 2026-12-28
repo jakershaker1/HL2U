@@ -689,10 +689,19 @@ static void HL2U_PerfLog()
         V_snprintf( szGpu, sizeof( szGpu ), "gpu avg %.1f max %.1f", w.m_flGpuAvg, w.m_flGpuMax );
     else
         V_strncpy( szGpu, "gpu n/a", sizeof( szGpu ) );
-    char szClock[48] = "";
+    char szClock[128] = "";
     if ( w.m_nGpuClockMeasHz )
         V_snprintf( szClock, sizeof( szClock ), " | gclk %.2f/%.2f MHz", w.m_nGpuClockHz / 1e6f,
                     w.m_nGpuClockMeasHz / 1e6f );
+    // "fscore0" runs only: file calls made on core 0 so far.
+    uint32_t nFsCalls, nFsOffCore, nFsMaxUs;
+    bool bFsBusy;
+    if ( wiiu::fsCore0Stats( &nFsCalls, &nFsOffCore, &nFsMaxUs, &bFsBusy ) )
+    {
+        const int nLen = V_strlen( szClock );
+        V_snprintf( szClock + nLen, sizeof( szClock ) - nLen, " | fs0 %u off %u max %.1f ms",
+                    (unsigned)nFsCalls, (unsigned)nFsOffCore, nFsMaxUs / 1000.0f );
+    }
     // mat_queue_mode 2: frame/cpu/wait above are the MatQueue thread's (it
     // runs Present); this is the main thread's frame and its wait for the
     // previous queue, and the MatQueue thread's busy time per queued frame.

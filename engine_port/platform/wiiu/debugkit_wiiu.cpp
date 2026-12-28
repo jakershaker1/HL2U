@@ -1145,6 +1145,15 @@ void HangDump(uint32_t nAgeMs, int nRound) {
              (unsigned long long)GX2GetLastSubmittedTimeStamp(),
              (unsigned long long)GX2GetRetiredTimeStamp(), (unsigned)OSGetCoreId());
     {
+        uint32_t nCalls, nOffCore, nMaxUs;
+        bool bBusy;
+        if (wiiu::fsCore0Stats(&nCalls, &nOffCore, &nMaxUs, &bBusy)) {
+            DumpLine("HL2U: hd: fscore0: %u calls, %u off core 0, longest %u us, %s",
+                     (unsigned)nCalls, (unsigned)nOffCore, (unsigned)nMaxUs,
+                     bBusy ? "in a call" : "idle");
+        }
+    }
+    {
         char szGx2[40], szThr[32];
         SafeStr(g_pszHL2ULastGX2, szGx2, sizeof(szGx2));
         OSThread* pGt = g_pHL2ULastGX2Thread;

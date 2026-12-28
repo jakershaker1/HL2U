@@ -235,6 +235,10 @@ void OpenSdLog() {
             szMap[fread(szMap, 1, sizeof(szMap) - 1, fp)] = '\0';
             fclose(fp);
         }
+        // Diagnostic: every file call on core 0 (fs_core_wiiu.cpp).
+        if (hasWord(szMap, "fscore0")) {
+            wiiu::startFsCore0();
+        }
         if (hasWord(szMap, "nosdlog") || strstr(szMap, "nosdlog")) {
             WHBLogPrintf("HL2U: log: nosdlog - no SD log this run");
             return;

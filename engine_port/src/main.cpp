@@ -2090,7 +2090,8 @@ static int HL2UMainBody(int argc, char** argv) {
                 "engine", "enginepark", "debug", "qms", "htm",
                 "core2main", "coremove", "nodim", "gputest", "nogputest",
                 "padscript", "cmdscript", "rcon", "norcon",
-                "sdlog", "nosdlog", "nowatchdog", "nocrashhandler"
+                "sdlog", "nosdlog", "nowatchdog", "nocrashhandler",
+                "fscore0"
             };
             bool bFirstIsOption = (szMap[0] == 0);
             for (size_t i = 0; !bFirstIsOption && i < sizeof(kOptionKeywords) / sizeof(kOptionKeywords[0]); ++i) {

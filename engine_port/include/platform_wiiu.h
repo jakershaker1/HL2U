@@ -160,6 +160,13 @@ void setGX2CoreHooks(void (*pfnEnter)(), void (*pfnLeave)());
 // dimming and auto power-off settings stay in charge.
 void holdPowerForTestRun(const char* pszWhy);
 
+// HL2U: "fscore0" in hl2u_map.txt (a diagnostic for the whole-console freeze):
+// from here on every file call runs on one core-0 thread (fs_core_wiiu.cpp).
+void startFsCore0();
+// Calls run so far, how many ran off core 0 (must be 0), the longest one, and
+// whether one is running now. False when the switch is off.
+bool fsCore0Stats(uint32_t* pCalls, uint32_t* pOffCore, uint32_t* pMaxUs, bool* pBusy);
+
 // Move the calling thread to nCore (0-2): set its affinity to that core
 // alone, then yield (and if needed sleep) until the scheduler has moved it.
 // False if it is not there after about 10 ms.

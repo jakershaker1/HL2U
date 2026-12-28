@@ -512,6 +512,8 @@ if(HL2U_USE_VENDORED_NILUSR)
             # that check every command-writing GX2 call runs on GX2's core.
             platform/wiiu/gx2_coreguard_wiiu.cpp
             platform/wiiu/gx2_servant_wiiu.cpp
+            # "fscore0": every file call on core 0 (HL2U_FS_CORE_WRAPS below).
+            platform/wiiu/fs_core_wiiu.cpp
             # Valve's button/axis name tables, for the four name functions of
             # IInputSystem. The rest of nilusr/inputsystem is the SDL/Win32
             # input system this library replaces.
@@ -2092,6 +2094,18 @@ if(HL2U_USE_VENDORED_NILUSR)
         # on their core at creation - the console does not move a running
         # thread (docs/RENDERER.md 16).
         target_link_options(hl2u PRIVATE -Wl,--wrap=OSCreateThread)
+
+        # The FSA functions wut's devoptab uses, for the "fscore0" switch
+        # (platform/wiiu/fs_core_wiiu.cpp; docs/HARDWARE_TEST.md section 8).
+        set(HL2U_FS_CORE_WRAPS
+            FSAAddClient FSADelClient FSAGetDeviceInfo FSAMount FSAUnmount
+            FSAChangeDir FSAChangeMode FSACloseFile FSACloseDir FSAReadDir
+            FSAOpenDir FSARewindDir FSAGetStatFile FSAFlushFile FSAMakeDir
+            FSAGetStat FSAOpenFileEx FSAReadFile FSARename FSARemove
+            FSASetPosFile FSAGetFreeSpaceSize FSATruncateFile FSAWriteFile)
+        foreach(_fn IN LISTS HL2U_FS_CORE_WRAPS)
+            target_link_options(hl2u PRIVATE "-Wl,--wrap=${_fn}")
+        endforeach()
 
         # ==================================================================
         # The engine systems hl2u links in every configuration: datacache,
