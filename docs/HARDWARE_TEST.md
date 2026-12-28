@@ -277,6 +277,28 @@ Things the console does that Cemu does not show:
   off, 4 runs of 600 s were clean and one of those sessions froze after 2 hours.
   The handler seems to make the freeze much more frequent, without the watchdog;
   why, and the underlying cause, are not known.
+- **Everything on, clean** (build 36300969, `nosdlog`, watchdog and crash handler
+  on, 2026-12-28): 600 s, 29.3 fps, and the exception callback was not entered
+  once. So a run with the handler on can be clean too (now 6 freezes in 7), and
+  the build differs from the ones that froze. What the callback did in a run that
+  froze is still unknown: 36300969 is the first build that records it
+  (`hd: exc` lines).
+- **Same build and setup, froze after 849 s** (2026-12-28). Core 1, GPU idle,
+  interrupts-off depth 0, and `exc: handler entered 0 times`: our exception
+  callback is not what stops the core.
+- **The core-1 freezes land on a log line.** With the dump addresses matched
+  against the exact CI images: the late freeze was inside `HL2U_PerfLog`
+  (`V_snprintf`), the 849 s one in the text formatter with the 2 s perf line due,
+  the second soak in the VGUI paint right before it with the perf line due, and
+  the first soak a few ms after an SD log write. The perf line due never
+  reached the PC. WHBLog's first sink was `OSReport`, which goes into the system
+  kernel, before the UDP one. That makes `OSReport` the suspect, **not proven**.
+  The core-2 freeze and the runs without a dump are not explained by this yet.
+- **`OSReport` is off in hardware release builds** since then (nothing shows it on
+  a retail console); the word `cafelog` in `hl2u_map.txt` turns it back on. Crumbs
+  `LgC0`/`LgC1` (OSReport) and `LgU0`/`LgU1` (UDP `sendto`) in the hang dump tell
+  which sink a line was in. `hl2u_logstress N` writes N lines per frame in a map.
+  Test: `hl2u_logstress 10` for five minutes with and without `cafelog`.
 - **Espresso erratum: `stwcx.` needs a `dcbst` right before it.** coreinit's
   `OS*Atomic` functions do that; GCC's `__sync_*`/`__atomic_*` builtins do not,
   and the image at d00d18ef had 52 bare ones (`HL2U_Crumb` and the USB input

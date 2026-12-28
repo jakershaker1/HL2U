@@ -63,6 +63,8 @@ extern IPhysicsCollision *physcollision;    // engine/cmodel_private.h
 static ConVar hl2u_perflog( "hl2u_perflog", "1", 0,
     "Frame timing log: 1 = an 'HL2U: perf:' line every 2 s in a map and an "
     "'HL2U: perf spike' line for frames over 50 ms (also GPU timestamps); 0 = off" );
+static ConVar hl2u_logstress( "hl2u_logstress", "0", 0,
+    "Diagnostic: write this many log lines every frame in a map (0 = off)", true, 0, true, 50 );
 static ConVar hl2u_gpu_pipeline( "hl2u_gpu_pipeline", "1", 0,
     "1 (default) = the CPU may build the next frame while the GPU draws this one; "
     "0 = the CPU waits for the GPU at every Present (WHBGfxFinishRender), the old path", true, 0, true, 1 );
@@ -754,8 +756,27 @@ static void HL2U_PerfLog()
     HL2U_VProfReport( szMap[0] ? szMap : "(none)" );
 }
 
+// Freeze hunt (docs/HARDWARE_TEST.md 8): the freezes landed on a log line, and
+// a normal run writes one or two a second. This writes many, about as long as
+// a perf line, from the same place.
+static void HL2U_LogStress()
+{
+    const int nLines = hl2u_logstress.GetInt();
+    if ( nLines <= 0 || !engineClient || !engineClient->IsInGame() )
+        return;
+    static unsigned int s_nLine = 0;
+    for ( int i = 0; i < nLines; ++i )
+    {
+        ++s_nLine;
+        Msg( "HL2U: logstress %u: frame avg %.1f p95 %.1f max %.1f | the quick brown fox jumps over "
+             "the lazy dog, again and again, to make this line about as long as a perf line is | %u %s\n",
+             s_nLine, s_nLine * 0.1f, s_nLine * 0.2f, s_nLine * 0.3f, s_nLine, "end" );
+    }
+}
+
 void HL2U_DebugOverlay()
 {
+    HL2U_LogStress();
     HL2U_MemLog();
     HL2U_PerfLog();
 

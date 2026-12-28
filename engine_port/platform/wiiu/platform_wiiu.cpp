@@ -2,7 +2,7 @@
 
 #include <whb/gfx.h>
 #include <whb/log.h>
-#include <whb/log_cafe.h>
+#include <coreinit/debug.h>
 #include <whb/proc.h>
 
 #include <gx2/display.h>
@@ -203,6 +203,8 @@ void SdLogHandler(const char* pszMsg) {
     HL2U_Crumb(HL2U_CRUMB_ID('S', 'D', 'L', 'x'), 0);
 }
 
+void CafeLogHandler(const char* pszMsg);
+
 void OpenSdLog() {
     OSFastMutex_Init(&g_LogFileMutex, "hl2u_log");
     // Idempotent (wut keeps the mount); main.cpp's BringUpFileSystem mounts
@@ -239,6 +241,13 @@ void OpenSdLog() {
         if (hasWord(szMap, "fscore0")) {
             wiiu::startFsCore0();
         }
+#if defined(HL2U_HW_RELEASE)
+        // Diagnostic: OSReport as a log sink (CafeLogHandler below).
+        if (hasWord(szMap, "cafelog")) {
+            WHBAddLogHandler(CafeLogHandler);
+            WHBLogPrintf("HL2U: log: cafelog - OSReport is a log sink this run");
+        }
+#endif
         if (hasWord(szMap, "nosdlog") || strstr(szMap, "nosdlog")) {
             WHBLogPrintf("HL2U: log: nosdlog - no SD log this run");
             return;
@@ -263,6 +272,31 @@ void OpenSdLog() {
     g_pLogFile = pFile;
     WHBAddLogHandler(SdLogHandler);
     WHBLogPrintf("HL2U: log: writing %s", szPath);
+}
+
+//------------------------------------------------------------------------------
+// The Cafe sink: OSReport, WHBLogCafe's handler with a crumb on each side.
+//
+// Every whole-console freeze that left a dump of core 1 (docs/HARDWARE_TEST.md
+// 8) stopped while a log line was being written, and the line did not reach
+// the UDP sink that ran after this one. OSReport ends in the system kernel,
+// and nothing shows its output on a retail console, so hardware release builds
+// leave it out; "cafelog" in hl2u_map.txt puts it back for a test.
+//------------------------------------------------------------------------------
+void CafeLogHandler(const char* pszMsg) {
+    if (!pszMsg || !pszMsg[0]) {
+        return;
+    }
+    const size_t n = strlen(pszMsg);
+    HL2U_Crumb(HL2U_CRUMB_ID('L', 'g', 'C', '0'), (unsigned)n);
+    // As WHBLogCafe: a message that ends its line is a format string whose '%'
+    // HL2U_LogWrite has doubled; any other is passed as text.
+    if (pszMsg[n - 1] == '\n') {
+        OSReport(pszMsg);
+    } else {
+        OSReport("%s\n", pszMsg);
+    }
+    HL2U_Crumb(HL2U_CRUMB_ID('L', 'g', 'C', '1'), 0);
 }
 
 void CloseSdLog() {
@@ -340,8 +374,10 @@ void UdpLogHandler(const char* pszMsg) {
             SdLogHandler(szNote);
         }
     }
+    HL2U_Crumb(HL2U_CRUMB_ID('L', 'g', 'U', '0'), (unsigned)strlen(pszMsg));
     const int r = sendto(g_nUdpSocket, pszMsg, strlen(pszMsg), 0, (sockaddr*)&g_UdpAddr,
                          sizeof(g_UdpAddr));
+    HL2U_Crumb(HL2U_CRUMB_ID('L', 'g', 'U', '1'), (unsigned)r);
     if (r < 0) {
         const int nErr = errno;
         ++g_nUdpFailures;
@@ -850,7 +886,7 @@ void RunExitTail(const char* pszWhy, bool bGpuHung, LaunchFn pfnLaunch) {
     HL2U_LogPrintf("HL2U: procui: quit (%s): ending the process\n", pszWhy);
     CloseSdLog();
     UdpLogDeinit();
-    WHBLogCafeDeinit();
+    WHBRemoveLogHandler(CafeLogHandler);
 
     // _exit skips the C++ global destructors (Valve's statics, never shut
     // down) and goes on to wut's own fini - sockets, devoptab, newlib - and
@@ -1031,7 +1067,8 @@ bool init() {
     // Two log sinks, because they cover different test environments and
     // WHBLog fans out to every registered one:
     //   Cafe  - OSReport; visible in Cemu's log window, invisible on hardware
-    //           without a debugger.
+    //           without a debugger. Not in hardware release builds
+    //           (CafeLogHandler above).
     //   UDP   - broadcasts on port 4405; on real hardware this is the only way
     //           to see any of this output live. Watch it with devkitPro's
     //           udplogserver (see docs/TESTING.md). The port's own sink
@@ -1040,7 +1077,9 @@ bool init() {
     // listener and survives a hang. Port text that used to call OSReport
     // directly goes through HL2U_LogWrite now, so all three see everything.
     g_pDefaultThread = OSGetCurrentThread();
-    WHBLogCafeInit();
+#if !defined(HL2U_HW_RELEASE)
+    WHBAddLogHandler(CafeLogHandler);
+#endif
     UdpLogInit();
     WHBProcInit();
     OpenSdLog();
@@ -1091,7 +1130,7 @@ void shutdown() {
     WHBProcShutdown();
     CloseSdLog();
     UdpLogDeinit();
-    WHBLogCafeDeinit();
+    WHBRemoveLogHandler(CafeLogHandler);
 }
 
 static bool g_bExitRequested = false;
