@@ -751,6 +751,26 @@ void AcceptClients() {
     }
 }
 
+// HL2U: what the exception callback saw (2026-12-28). The Portal soaks froze in 6 of
+// 6 runs with the crash handler on and it never logged a line, so each entry
+// is noted here first: plain stores, no log, no lock. Another core prints it
+// (PrintExceptions), so a core that dies inside the handler still shows how
+// far it came.
+struct ExcNote_t {
+    volatile uint32_t m_nStage;     // see ExcStageName
+    uint32_t m_nType, m_nCore, m_nTime;
+    uint32_t m_nSrr0, m_nSrr1, m_nDar, m_nDsisr, m_nLr, m_nSp;
+    OSThread* m_pThread;
+};
+const uint32_t     kExcNotes = 8;
+ExcNote_t          g_ExcNotes[kExcNotes];   // the first ones; later ones only count
+volatile uint32_t  g_nExcCount = 0;
+ExcNote_t* volatile g_pExcTaken = NULL;     // the one CrashEntry reports
+volatile uint32_t  g_nWatchTicks = 0;       // WatchdogThread's loop count
+volatile bool      g_bWatchdogUp = false;
+void PrintExceptions(const char* pszFrom, bool bAlways);
+void WatchTheWatchdog();
+
 int RconThread(int, const char**) {
     uint32_t nLastListenTry = 0;
     for (;;) {
@@ -758,6 +778,8 @@ int RconThread(int, const char**) {
             if (g_nListenFd >= 0) {
                 CloseAll("hl2u_rcon 0");
             }
+            PrintExceptions("rcon thread", false);
+            WatchTheWatchdog();
             OSSleepTicks(OSMillisecondsToTicks(200));
             continue;
         }
@@ -1133,6 +1155,45 @@ extern OSThread* volatile g_pHL2ULastGX2Thread;
 extern volatile uint32_t g_nHL2ULastGX2Time;
 }
 
+const char* ExcStageName(uint32_t n) {
+    static const char* const s_Names[] = {
+        "none", "entered the callback", "context saved", "leaving the callback for CrashEntry",
+        "refused (a second one), leaving to the OS", "CrashEntry running", "first log line out",
+        "report done", "written to the card",
+    };
+    return n < sizeof(s_Names) / sizeof(s_Names[0]) ? s_Names[n] : "?";
+}
+
+// Prints when the count or a stage changed since the caller's core last
+// printed, or always. Run by threads on cores 0 and 2.
+void PrintExceptions(const char* pszFrom, bool bAlways) {
+    static uint32_t s_nSeen[3];
+    const uint32_t nCount = g_nExcCount;
+    const uint32_t nNotes = nCount < kExcNotes ? nCount : kExcNotes;
+    uint32_t nKey = nCount;
+    for (uint32_t i = 0; i < nNotes; ++i) {
+        nKey = nKey * 31u + g_ExcNotes[i].m_nStage;
+    }
+    uint32_t& nSeen = s_nSeen[OSGetCoreId() % 3];
+    if (!bAlways && nKey == nSeen) {
+        return;
+    }
+    nSeen = nKey;
+    DumpOpen();
+    DumpLine("HL2U: hd: exc: handler entered %u times (seen by %s, core %u)", (unsigned)nCount,
+             pszFrom, (unsigned)OSGetCoreId());
+    for (uint32_t i = 0; i < nNotes; ++i) {
+        const ExcNote_t& e = g_ExcNotes[i];
+        DumpLine("HL2U: hd: exc %u: type %u core %u thread %p, %u us ago | srr0 %08x srr1 %08x "
+                 "dar %08x dsisr %08x lr %08x sp %08x | stage %u: %s", (unsigned)i,
+                 (unsigned)e.m_nType, (unsigned)e.m_nCore, (void*)e.m_pThread,
+                 (unsigned)OSTicksToMicroseconds((uint32_t)OSGetTime() - e.m_nTime),
+                 (unsigned)e.m_nSrr0, (unsigned)e.m_nSrr1, (unsigned)e.m_nDar,
+                 (unsigned)e.m_nDsisr, (unsigned)e.m_nLr, (unsigned)e.m_nSp,
+                 (unsigned)e.m_nStage, ExcStageName(e.m_nStage));
+    }
+}
+
 void HangDump(uint32_t nAgeMs, int nRound) {
     DumpOpen();
     if (nRound == 0) {
@@ -1188,6 +1249,7 @@ void HangDump(uint32_t nAgeMs, int nRound) {
         }
         DumpLine("HL2U: hd:   ctr %08x cr %08x", (unsigned)c.ctr, (unsigned)c.cr);
     }
+    PrintExceptions("hang dump", true);
     DumpCrumbs(nRound == 0 ? 96 : 24);
     // Every thread: back to the head of the active list, then forward.
     OSThread* t = m ? m : OSGetCurrentThread();
@@ -1486,6 +1548,33 @@ bool MainProgressed(Progress_t& last) {
     return bMoved;
 }
 
+// HL2U: runs 3 and 5 froze with no dump at all, as they would if core 0 died with the
+// watchdog on it. The rcon thread (core 2) dumps when the watchdog's own loop
+// has stood still for 15 s (its loop is 250 ms; one round of its dump is far
+// under that).
+void WatchTheWatchdog() {
+    static uint32_t s_nTicks = 0, s_nSinceMs = 0;
+    static int s_nRounds = 0;
+    if (!g_bWatchdogUp || g_bPaused || g_bEmergencyExitStarted || g_nBeatMs == 0) {
+        s_nSinceMs = 0;
+        return;
+    }
+    const uint32_t nNow = NowMs();
+    if (s_nSinceMs == 0 || g_nWatchTicks != s_nTicks) {
+        s_nTicks = g_nWatchTicks;
+        s_nSinceMs = nNow;
+        s_nRounds = 0;
+        return;
+    }
+    if (s_nRounds < 3 && nNow - s_nSinceMs >= 15000u + 3000u * (uint32_t)s_nRounds) {
+        DumpOpen();
+        DumpLine("HL2U: hd: the watchdog on core 0 has not run for %u ms; dump from core %u",
+                 (unsigned)(nNow - s_nSinceMs), (unsigned)OSGetCoreId());
+        HangDump(nNow - g_nBeatMs, s_nRounds);
+        ++s_nRounds;
+    }
+}
+
 int WatchdogThread(int, const char**) {
     Progress_t progress;
     memset(&progress, 0, sizeof(progress));
@@ -1499,6 +1588,8 @@ int WatchdogThread(int, const char**) {
     DumpOpen();
     for (;;) {
         OSSleepTicks(OSMillisecondsToTicks(250));
+        ++g_nWatchTicks;
+        PrintExceptions("watchdog", false);
         const uint32_t nBeatMs = g_nBeatMs;
 #if defined(__powerpc__) || defined(__PPC__)
         __asm__ volatile("lwsync" ::: "memory");
@@ -1591,7 +1682,15 @@ const char* ExceptionName(int n) {
            n == OS_EXCEPTION_TYPE_PROGRAM ? "PROGRAM (trap / illegal instruction)" : "?";
 }
 
+void ExcStage(uint32_t n) {
+    ExcNote_t* p = g_pExcTaken;
+    if (p) {
+        p->m_nStage = n;
+    }
+}
+
 void CrashEntry() {
+    ExcStage(5);
     HL2U_LogSetEmergency();
     g_bTapEmergency = true;
     SnapRecent();
@@ -1599,6 +1698,7 @@ void CrashEntry() {
     OSThread* t = g_pCrashThread;
     HL2U_LogPrintf("HL2U: crash: %s exception on core %u\n", ExceptionName(g_nCrashType),
                    (unsigned)OSGetCoreId());
+    ExcStage(6);
     Snapshot_t& s = g_CrashSnap;
     memset(&s, 0, sizeof(s));
     memcpy(&s.m_Context, &g_CrashContext, sizeof(OSContext));
@@ -1609,7 +1709,9 @@ void CrashEntry() {
     const bool bGpuHung = LogGpuStatus("crash");
     HL2U_LogPrintf("HL2U: crash: end of report\n");
     HL2U_LogFlush();
+    ExcStage(7);
     CrashBufFlushToSd("hl2u_crash");
+    ExcStage(8);
     char szWhy[64];
     snprintf(szWhy, sizeof(szWhy), "crash: %s", ExceptionName(g_nCrashType));
     StartEmergencyExit(szWhy, bGpuHung);
@@ -1688,10 +1790,30 @@ extern "C" void HL2U_DebugHeartbeat(void) {
 }
 
 BOOL CrashCommon(OSContext* pContext, int nType) {
+    const uint32_t nNote = __sync_fetch_and_add(&g_nExcCount, 1);
+    ExcNote_t* pNote = nNote < kExcNotes ? &g_ExcNotes[nNote] : NULL;
+    if (pNote) {
+        pNote->m_nType = (uint32_t)nType;
+        pNote->m_nCore = OSGetCoreId();
+        pNote->m_nTime = (uint32_t)OSGetTime();
+        pNote->m_nSrr0 = pContext->srr0;
+        pNote->m_nSrr1 = pContext->srr1;
+        pNote->m_nDar = pContext->dar;
+        pNote->m_nDsisr = pContext->dsisr;
+        pNote->m_nLr = pContext->lr;
+        pNote->m_nSp = pContext->gpr[1];
+        pNote->m_pThread = OSGetCurrentThread();
+        pNote->m_nStage = 1;
+    }
     if (__sync_lock_test_and_set(&g_bCrashing, 1)) {
+        if (pNote) {
+            pNote->m_nStage = 4;
+        }
         return FALSE;   // a second one: the OS's own handling
     }
+    g_pExcTaken = pNote;
     memcpy(&g_CrashContext, pContext, sizeof(OSContext));
+    ExcStage(2);
     g_pCrashThread = OSGetCurrentThread();
     // HL2U: core2main - the GX2 servant itself crashed: nothing can be
     // forwarded to it any more.
@@ -1706,6 +1828,7 @@ BOOL CrashCommon(OSContext* pContext, int nType) {
     pContext->gpr[1] = sp;
     pContext->srr0 = (uint32_t)(uintptr_t)&CrashEntry;
     pContext->lr = 0;
+    ExcStage(3);
     return TRUE;
 }
 
@@ -1796,6 +1919,7 @@ void debugKitInit() {
                        OS_THREAD_ATTRIB_AFFINITY_CPU0)) {
         OSSetThreadName(&g_WatchdogThread, "hl2u_watchdog");
         OSResumeThread(&g_WatchdogThread);
+        g_bWatchdogUp = true;
     } else {
         bWatchdog = false;
     }

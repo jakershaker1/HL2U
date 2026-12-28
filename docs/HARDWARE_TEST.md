@@ -244,13 +244,39 @@ Things the console does that Cemu does not show:
   Aroma's `ContentRedirection IO Thread 2` (state running, also on core 2). So
   look for something that can stop any core, not for a core-1 interrupt
   source. One dump: the file read may be a coincidence.
-  **Next A/B, not run yet:** the word `fscore0` in `hl2u_map.txt` runs every
+  **A/B with file calls on core 0:** the word `fscore0` in `hl2u_map.txt` runs every
   file call on one core-0 thread (`platform/wiiu/fs_core_wiiu.cpp`), so that
   neither the plugin nor the file system IPC works for the game on cores 1 and
   2. The perf line then ends in `fs0 <calls> off <n> max <ms>` (`off` must be 0)
   and the hang dump has a `fscore0:` line. In Cemu, load, level change, save,
   load and quit work with it; start to in game took 23.5 s against 15.0 s
   without (one run each, the `fscore0` run first). Off by default.
+  Result (build b35b2a94, SD log off, views on from 75 s, 2026-12-27): froze
+  after about 91 s in the map, 46,270 file calls, none off core 0. No dump, as
+  in run 3; ping answered. So game file calls on cores 1 and 2 are not needed
+  for the freeze. Which core died is unknown: the watchdog runs on core 0, so
+  no dump could mean core 0, and file calls on core 0 are not cleared.
+- **Portal soaks without a freeze: diagnostics off** (same build and
+  soak, `nosdlog nowatchdog nocrashhandler`, `hl2u_perflog 0`, 2026-12-27): the
+  full 600 s, after five freezes out of five within 339 s. So the watchdog
+  thread, the crash handler's exception callbacks, or the perf log with its
+  GPU timestamps (all on by default, release builds too) is the likely trigger.
+  A repeat was clean for 600 s too. With only the perf log (and its GPU
+  timestamps) back on: clean for 600 s, 29.2 fps average, and the
+  same session then stood still without a freeze (about 50 min in all). With the
+  watchdog back on as well (`nosdlog nocrashhandler`): clean for 600 s, 29.5 fps
+  average. Each of these two is one run.
+- **Late freeze with the crash handler off:** that watchdog session was left
+  standing still and froze about 2 hours after it started (frame 222,506, core 1,
+  GPU idle, interrupts-off depth 0). So the crash handler is not needed for the
+  freeze, and a clean 600 s only shows that it became rarer. Either diagnostic may
+  still make it more frequent: the five freezes with both on came within 339 s.
+- **Crash handler on, watchdog off** (`nosdlog nowatchdog`, 2026-12-28): log
+  silent after 228 s in the map, ping answers, FTP dead. No dump (no watchdog).
+  So with the crash handler on it froze in 6 runs of 6, all within 339 s; with it
+  off, 4 runs of 600 s were clean and one of those sessions froze after 2 hours.
+  The handler seems to make the freeze much more frequent, without the watchdog;
+  why, and the underlying cause, are not known.
 - **Espresso erratum: `stwcx.` needs a `dcbst` right before it.** coreinit's
   `OS*Atomic` functions do that; GCC's `__sync_*`/`__atomic_*` builtins do not,
   and the image at d00d18ef had 52 bare ones (`HL2U_Crumb` and the USB input
