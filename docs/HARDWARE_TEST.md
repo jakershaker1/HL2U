@@ -328,6 +328,16 @@ Things the console does that Cemu does not show:
   about 2 h). Every earlier A/B here mixed the two, the crash-handler one
   included. **From now on, compare first starts only.** Next: b35b2a94 with
   everything on, straight after a power-off.
+  **Result: clean** (600 s, 29.4 fps), so a first start is not a dependable
+  trigger either (6 in 10).
+- **Where this stands (2026-12-28, end of day): cause unknown, not reproducible on
+  demand.** All six quick freezes were on 2026-12-27; since then one in about
+  2.5 hours of soaks (849 s), and b35b2a94, which froze twice then, was clean
+  three times. PC traffic to the console and the start-up logs do not differ
+  between frozen and clean runs. Cleared: `OSReport`, log volume, the perf text.
+  Not cleared: the GPU timestamps, the crash handler (its A/B was confounded).
+  Keep the watchdog on: the next freeze's dump now has crumbs for the log sinks
+  and the perf log, and the exception-callback record.
 - **Espresso erratum: `stwcx.` needs a `dcbst` right before it.** coreinit's
   `OS*Atomic` functions do that; GCC's `__sync_*`/`__atomic_*` builtins do not,
   and the image at d00d18ef had 52 bare ones (`HL2U_Crumb` and the USB input
