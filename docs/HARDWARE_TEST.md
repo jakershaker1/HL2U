@@ -305,6 +305,29 @@ Things the console does that Cemu does not show:
 - **Next: the perf log itself.** `hl2u_perflog_ms 0` makes the whole
   `HL2U_PerfLog` run every frame instead of every 2 s, and the crumbs
   `PLg0`..`PLg3` show how far it got.
+  **Result: clean** (build e844a54e, watchdog, crash handler and `cafelog` on,
+  2026-12-28): 7,873 perf lines in 280 s, no freeze; the 941ce0b7 session before
+  it also ran 42 minutes more without one. So neither log volume nor the perf
+  code run often is enough. The builds from 36300969 on froze once in about
+  80 minutes with the crash handler on; the earlier ones 6 times in 6, within
+  339 s.
+- **Old build, only the perf log off: clean** (b35b2a94, `nosdlog`, watchdog and
+  crash handler on, `hl2u_perflog 0`, 2026-12-28): 600 s. One run. The ConVar
+  also gates two GPU timestamps per frame (`GX2SampleTopGPUCycle` /
+  `GX2SampleBottomGPUCycle`, `gx2_frame.cpp` `IssueSample`), which neither
+  stress test sped up. Next: the same build with the perf log on as a control,
+  then a copy with one instruction patched so that only the timestamps are off
+  (their buffer's `memalign` fails and `FrameBegin` skips them).
+  **The control was clean too** (perf log on, 600 s, 29.2 fps), so that A/B says
+  nothing about the perf log or the timestamps.
+- **Confounder: first start after power-on.** Rebuilt from the test order: all six
+  freezes within 339 s were the first start of the game after the console was
+  switched on. First starts: 6 quick freezes in 9 (clean: one with the
+  diagnostics off, and builds 36300969 and 941ce0b7). Later starts in the same
+  power-on: 7 runs, none froze within 600 s (two froze later, after 849 s and
+  about 2 h). Every earlier A/B here mixed the two, the crash-handler one
+  included. **From now on, compare first starts only.** Next: b35b2a94 with
+  everything on, straight after a power-off.
 - **Espresso erratum: `stwcx.` needs a `dcbst` right before it.** coreinit's
   `OS*Atomic` functions do that; GCC's `__sync_*`/`__atomic_*` builtins do not,
   and the image at d00d18ef had 52 bare ones (`HL2U_Crumb` and the USB input
