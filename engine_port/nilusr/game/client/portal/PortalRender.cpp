@@ -827,6 +827,9 @@ void CPortalRender::DrawPortalsToTextures( CViewRender *pViewRender, const CView
 static ConVar hl2u_drcportals_both( "hl2u_drcportals_both", "0", FCVAR_CLIENTDLL | FCVAR_ARCHIVE,
 	"GamePad: 1 = redraw both portal views every frame, 0 = one of the two each frame, in turn" );
 
+// drc_panel.cpp: how much of each target its view fills.
+extern int g_HL2U_GamePadViewSize[2][2];
+
 void CPortalRender::HL2U_DrawGamePadViews( CViewRender *pViewRender, const CViewSetup &cameraView )
 {
 	static ConVarRef s_hl2u_drcportals( "hl2u_drcportals" );
@@ -855,6 +858,9 @@ void CPortalRender::HL2U_DrawGamePadViews( CViewRender *pViewRender, const CView
 		}
 	}
 
+	static ConVarRef s_hl2u_drcportals_scale( "hl2u_drcportals_scale" );
+	const int nPercent = clamp( s_hl2u_drcportals_scale.GetInt(), 25, 100 );
+
 	// View ids of their own, so glow visibility is not mixed up with the
 	// views the player sees.
 	static PortalViewIDNode_t *s_pNodes[2] = { NULL, NULL };
@@ -871,6 +877,11 @@ void CPortalRender::HL2U_DrawGamePadViews( CViewRender *pViewRender, const CView
 		if( !pTarget )
 			continue;
 
+		const int nWide = pTarget->GetActualWidth() * nPercent / 100;
+		const int nTall = pTarget->GetActualHeight() * nPercent / 100;
+		g_HL2U_GamePadViewSize[iSide][0] = nWide;
+		g_HL2U_GamePadViewSize[iSide][1] = nTall;
+
 		CMatRenderContextPtr pRenderContext( materials );
 		// Around the portal: near black.
 		pRenderContext->PushRenderTargetAndViewport( pTarget );
@@ -881,7 +892,7 @@ void CPortalRender::HL2U_DrawGamePadViews( CViewRender *pViewRender, const CView
 
 		if( !pShown[iSide] )
 		{
-			CPortalRenderable_FlatBasic::HL2U_RenderBlankGamePadPortal( pViewRender, cameraView, pTarget, iSide == 1 );
+			CPortalRenderable_FlatBasic::HL2U_RenderBlankGamePadPortal( pViewRender, cameraView, pTarget, nWide, nTall, iSide == 1 );
 			continue;
 		}
 
@@ -890,7 +901,7 @@ void CPortalRender::HL2U_DrawGamePadViews( CViewRender *pViewRender, const CView
 
 		m_PortalViewIDNodeChain[1] = s_pNodes[iSide];
 		m_bHL2UGamePadView = true;
-		pShown[iSide]->HL2U_RenderGamePadView( pViewRender, cameraView, pTarget );
+		pShown[iSide]->HL2U_RenderGamePadView( pViewRender, cameraView, pTarget, nWide, nTall );
 		m_bHL2UGamePadView = false;
 		m_PortalViewIDNodeChain[1] = NULL;
 	}

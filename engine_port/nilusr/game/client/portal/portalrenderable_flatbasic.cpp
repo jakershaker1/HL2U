@@ -645,7 +645,7 @@ void CPortalRenderable_FlatBasic::RenderPortalViewToTexture( CViewRender *pViewR
 // way the game draws a portal with no partner. There is no entity to take the
 // opening from, so the material is set to fully open, all static (its proxies leave both alone without one), and the
 // quad is the one DrawSimplePortalMesh draws for a portal at the origin.
-void CPortalRenderable_FlatBasic::HL2U_RenderBlankGamePadPortal( CViewRender *pViewRender, const CViewSetup &cameraView, ITexture *pRenderTarget, bool bPortal2 )
+void CPortalRenderable_FlatBasic::HL2U_RenderBlankGamePadPortal( CViewRender *pViewRender, const CViewSetup &cameraView, ITexture *pRenderTarget, int nWide, int nTall, bool bPortal2 )
 {
 	IMaterial *pMaterial = m_Materials.m_PortalStaticOverlay[bPortal2?1:0];
 	if( !pMaterial )
@@ -657,9 +657,9 @@ void CPortalRenderable_FlatBasic::HL2U_RenderBlankGamePadPortal( CViewRender *pV
 	CViewSetup faceView = cameraView;
 	faceView.x = 0;
 	faceView.y = 0;
-	faceView.width = pRenderTarget->GetActualWidth();
-	faceView.height = pRenderTarget->GetActualHeight();
-	faceView.m_flAspectRatio = (float)faceView.width / (float)faceView.height;
+	faceView.width = nWide;
+	faceView.height = nTall;
+	faceView.m_flAspectRatio = (float)pRenderTarget->GetActualWidth() / (float)pRenderTarget->GetActualHeight();
 	faceView.origin.Init( PORTAL_HALF_HEIGHT, 0.0f, 0.0f );
 	faceView.angles.Init( 0.0f, 180.0f, 0.0f );
 	faceView.fov = RAD2DEG( 2.0f * atanf( faceView.m_flAspectRatio ) );
@@ -717,8 +717,9 @@ void CPortalRenderable_FlatBasic::HL2U_RenderBlankGamePadPortal( CViewRender *pV
 // the stencil buffer, the scene where the hole is, then the rim. The view is
 // RenderPortalViewToTexture's, fixed to the portal instead of following the
 // player's eye, so "this" is the exit portal and a portal with no partner works
-// too. The caller has cleared the target.
-void CPortalRenderable_FlatBasic::HL2U_RenderGamePadView( CViewRender *pViewRender, const CViewSetup &cameraView, ITexture *pRenderTarget )
+// too. The caller has cleared the target. The view fills nWide x nTall of it, from
+// the top left; its shape stays the whole target's.
+void CPortalRenderable_FlatBasic::HL2U_RenderGamePadView( CViewRender *pViewRender, const CViewSetup &cameraView, ITexture *pRenderTarget, int nWide, int nTall )
 {
 	Frustum frustumBackup;
 	memcpy( frustumBackup, pViewRender->GetFrustum(), sizeof( Frustum ) );
@@ -726,15 +727,15 @@ void CPortalRenderable_FlatBasic::HL2U_RenderGamePadView( CViewRender *pViewRend
 	CViewSetup portalView = cameraView;
 	portalView.x = 0;
 	portalView.y = 0;
-	portalView.width = pRenderTarget->GetActualWidth();
-	portalView.height = pRenderTarget->GetActualHeight();
+	portalView.width = nWide;
+	portalView.height = nTall;
 	portalView.origin = m_InternallyMaintainedData.m_ptForwardOrigin;
 	VectorAngles( m_vForward, m_vUp, portalView.angles );
 	portalView.fov = 90.0f;
 	portalView.zNear = 1.0f;
 	portalView.m_bOrtho = false;
 	portalView.m_bViewToProjectionOverride = false;
-	portalView.m_flAspectRatio = (float)portalView.width / (float)portalView.height;
+	portalView.m_flAspectRatio = (float)pRenderTarget->GetActualWidth() / (float)pRenderTarget->GetActualHeight();
 
 	// Looking at the portal from in front, from as far away as makes it exactly
 	// as tall as the target.

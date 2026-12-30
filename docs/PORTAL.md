@@ -104,6 +104,9 @@ loading still mirror the TV.
 - Portals inside these views show their closed surface, and water is the cheap kind.
 - The server sends what is around every open portal (`HL2U_GamePadShowsPortals`,
   portal_player.cpp), so a view stays right when the player is far away.
+- Options > Wii U > "GamePad portal resolution (%)" (`hl2u_drcportals_scale`, 25 to
+  100, default 100) draws each view into that part of its target and stretches it
+  to the half screen. The gamepad menus have it; the classic menus do not.
 - `hl2u_drcportals 0` turns it off (the GamePad mirrors the TV). By default one of
   the two views is redrawn each frame, in turn; `hl2u_drcportals_both 1` redraws
   both. In Cemu on testchmb_a_02 the CPU frame time was 8.3 ms off, about 11 ms

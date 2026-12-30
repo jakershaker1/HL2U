@@ -86,9 +86,19 @@ static vgui::VPANEL FindByName( vgui::VPANEL parent, const char *pszName, int nD
 // orange on the right, in place of the weapon panel (Portal has one weapon).
 // The client draws the two views (game/client/portal/PortalRender.cpp,
 // HL2U_DrawGamePadViews) into the targets named here; this copies them side by
-// side into the DRC's target, one pixel to one.
+// side into the DRC's target, one pixel to one at full resolution, stretched when
+// hl2u_drcportals_scale makes the views smaller.
 static ConVar hl2u_drcportals( "hl2u_drcportals", "1", FCVAR_ARCHIVE,
     "GamePad: show what the blue portal (left) and the orange portal (right) see; 0 = mirror the TV" );
+
+static ConVar hl2u_drcportals_scale( "hl2u_drcportals_scale", "100", FCVAR_ARCHIVE,
+    "GamePad: resolution of the two portal views, percent of the screen's own (100 = 427x480 each)",
+    true, 25, true, 100 );
+
+// The width and height each view was last drawn at, from the top left of its
+// target. Written by the client; the two are drawn on different frames, so for
+// a frame after a change they differ.
+int g_HL2U_GamePadViewSize[2][2] = { { 427, 480 }, { 427, 480 } };
 
 static const int kDRCWide = 854;
 static const int kDRCTall = 480;
@@ -133,7 +143,8 @@ static void PaintDRCPortals()
     {
         const int w = s_pView[i]->GetActualWidth(), h = s_pView[i]->GetActualHeight();
         pRenderContext->DrawScreenSpaceRectangle( s_pMaterial[i], i * kDRCWide / 2, 0,
-            kDRCWide / 2, kDRCTall, 0, 0, w - 1, h - 1, w, h );
+            kDRCWide / 2, kDRCTall, 0, 0,
+            g_HL2U_GamePadViewSize[i][0] - 1, g_HL2U_GamePadViewSize[i][1] - 1, w, h );
     }
     pRenderContext->PopRenderTargetAndViewport();
 

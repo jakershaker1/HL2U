@@ -60,8 +60,8 @@ public:
 	virtual void	RenderPortalViewToBackBuffer( CViewRender *pViewRender, const CViewSetup &cameraView );
 	virtual void	RenderPortalViewToTexture( CViewRender *pViewRender, const CViewSetup &cameraView );
 
-	void			HL2U_RenderGamePadView( CViewRender *pViewRender, const CViewSetup &cameraView, ITexture *pRenderTarget );	// HL2U
-	static void		HL2U_RenderBlankGamePadPortal( CViewRender *pViewRender, const CViewSetup &cameraView, ITexture *pRenderTarget, bool bPortal2 );	// HL2U
+	void			HL2U_RenderGamePadView( CViewRender *pViewRender, const CViewSetup &cameraView, ITexture *pRenderTarget, int nWide, int nTall );	// HL2U
+	static void		HL2U_RenderBlankGamePadPortal( CViewRender *pViewRender, const CViewSetup &cameraView, ITexture *pRenderTarget, int nWide, int nTall, bool bPortal2 );	// HL2U
 
 	void			AddToVisAsExitPortal( ViewCustomVisibility_t *pCustomVisibility );
 
