@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Pack HL2U as an installable Wii U title (a "WUP" package).
+"""Pack HL2U, or portal:U, as an installable Wii U title (a "WUP" package).
 
-    python3 tools/package_wup.py [--version v1.1] [--rpx FILE] [--if-key]
+    python3 tools/package_wup.py [--game portal] [--version v1.1] [--rpx FILE] [--if-key]
 
 Output:
     dist/HL2U-<version>-wup/install/HL2U/   title.tmd, title.tik, *.app, *.h3
     dist/HL2U-<version>-wup.zip             the same, to extract to the SD root
+    (portalU-<version>-wup and install/portalU with --game portal)
 
 A package is not one file: WUP Installer GX2 installs the folder.
 
@@ -40,6 +41,23 @@ JAR = REPO / "build_tools" / "nuspacker" / "NUSPacker.jar"
 JAR_URL = ("https://raw.githubusercontent.com/Maschell/nuspacker/"
            "91ae790dfcc5636fad2b0e1a2330c4f16cbd3228/NUSPacker.jar")
 JAR_SHA256 = "58f9fb745d5ff5df96d79a665393fe4c35fedfddc4bc82828c857059aa052553"
+
+
+# assets/wup holds Half-Life 2's title; the other game's differs in these. A
+# title ID of its own keeps one from replacing the other on the console.
+GAMES = {
+    "hl2": dict(name="HL2U", rpx="hl2u.rpx", build="build_hw", art="assets/meta",
+                title_id="0005000010484C00", product="WUP-N-HL2U",
+                longname="Half-Life 2 (HL2U)", shortname="HL2U",
+                game="Half-Life 2", port="HL2U", sd="wiiu/hl2u",
+                folders='"hl2" and "platform"', steam="Half-Life 2"),
+    "portal": dict(name="portalU", rpx="portalu.rpx", build="build_portal",
+                   art="assets/meta/portal",
+                   title_id="0005000010505400", product="WUP-N-PRTU",
+                   longname="portal:U", shortname="portal:U",
+                   game="Portal", port="portal:U", sd="wiiu/portalu",
+                   folders='"portal", "hl2" and "platform"', steam="Portal"),
+}
 
 
 def die(msg):
@@ -147,12 +165,37 @@ def make_image(png, tga, w, h, bits):
     write_tga(tga, w, h, rows, bits)
 
 
-def check_ids():
-    app = (REPO / "assets/wup/code/app.xml").read_text(encoding="utf-8")
-    meta = (REPO / "assets/wup/meta/meta.xml").read_text(encoding="utf-8")
+def set_tags(xml, values):
+    """Replace the text of XML elements; a key ending in _ matches every language."""
+    for tag, value in values.items():
+        name = tag + r"\w+" if tag.endswith("_") else tag
+        xml, n = re.subn(rf"(<{name} [^>]*>)[^<]*(<)",
+                         lambda m: m[1] + value + m[2], xml)
+        if not n:
+            die(f"no <{tag}> in the title's settings")
+    return xml
+
+
+def set_game(title, g):
+    ids = {"title_id": g["title_id"], "group_id": "0000" + g["title_id"][10:14]}
+    for name, values in (
+            ("code/app.xml", ids),
+            ("code/cos.xml", {"argstr": g["rpx"]}),
+            ("meta/meta.xml", {**ids, "product_code": g["product"],
+                               "longname_": g["longname"], "shortname_": g["shortname"]})):
+        f = title / name
+        f.write_text(set_tags(f.read_text(encoding="utf-8"), values),
+                     encoding="utf-8", newline="\n")
+
+
+def check_ids(title_dir, g):
+    app = (title_dir / "code/app.xml").read_text(encoding="utf-8")
+    meta = (title_dir / "meta/meta.xml").read_text(encoding="utf-8")
     ids = [[int(re.search(rf"<{tag}[^>]*>([0-9A-Fa-f]+)<", xml)[1], 16)
             for tag in ("title_id", "group_id")] for xml in (app, meta)]
     title, group = ids[0]
+    if title != int(g["title_id"], 16):
+        die("the title ID is not this game's")
     if ids[0] != ids[1] or group != (title >> 8) & 0xFFFF:
         die("the title and group IDs in assets/wup do not agree")
     # NUSPacker sign-extends the group ID: 84C3 becomes FFFF84C3 in the FST,
@@ -162,18 +205,23 @@ def check_ids():
             "choose another title ID")
 
 
-def stage_title(title, rpx):
+def stage_title(title, rpx, g):
     shutil.copytree(REPO / "assets" / "wup", title)
-    shutil.copyfile(rpx, title / "code" / "hl2u.rpx")
+    if g is not GAMES["hl2"]:
+        set_game(title, g)
+    check_ids(title, g)
+    shutil.copyfile(rpx, title / "code" / g["rpx"])
+    if (REPO / g["art"] / "bootMovie.h264").is_file():
+        shutil.copyfile(REPO / g["art"] / "bootMovie.h264", title / "meta" / "bootMovie.h264")
     # Without this clip the title installs but fails to start (157-1101).
     movie = title / "meta" / "bootMovie.h264"
     if not movie.is_file() or not 0 < movie.stat().st_size <= 80696:
-        die("assets/wup/meta/bootMovie.h264 is missing or over 80,696 bytes")
+        die("meta/bootMovie.h264 is missing or over 80,696 bytes")
     # NUSPacker refuses an empty content folder; the game reads its data from SD.
     (title / "content").mkdir()
     (title / "content" / "readme.txt").write_text(
-        "HL2U reads Half-Life 2 from sd:/wiiu/hl2u/.\n", newline="\n")
-    art, meta = REPO / "assets" / "meta", title / "meta"
+        f"{g['port']} reads {g['game']} from sd:/{g['sd']}/.\n", newline="\n")
+    art, meta = REPO / g["art"], title / "meta"
     make_image(art / "icon.png", meta / "iconTex.tga", 128, 128, 32)
     make_image(art / "tv_splash.png", meta / "bootTvTex.tga", 1280, 720, 24)
     make_image(art / "drc_splash.png", meta / "bootDrcTex.tga", 854, 480, 24)
@@ -216,22 +264,22 @@ def pack(title, out, key, java, work):
         die(f"NUSPacker failed: {problem}")
 
 
-NOTE = """HL2U - Half-Life 2 for Wii U, installable package ({version})
+NOTE = """{port} - {game} for Wii U, installable package ({version})
 
-Most players should use hl2u.wuhb from the -wiiu.zip instead: it is the same
+Most players should use {bundle} from the -wiiu.zip instead: it is the same
 game and needs no signature patches. This package is unsigned, so the console
 only accepts it with signature patches (01_sigpatches.rpx) in
 sd:/wiiu/environments/aroma/modules/setup/. Those turn off the console's
 signature check for every title while Aroma runs: install only what you trust.
 
 1. Extract this zip to the root of the SD card.
-2. Put Half-Life 2's "hl2" and "platform" folders in sd:/wiiu/hl2u/
-   (see README.md). They are not included.
-3. Start Aroma, open WUP Installer GX2 and install "HL2U".
-4. Start Half-Life 2 from the Wii U Menu. Aroma must be running each time,
+2. Put the {folders} folders of Steam's {steam}
+   in sd:/{sd}/ (see RELEASE_NOTES.md). They are not included.
+3. Start Aroma, open WUP Installer GX2 and install "{name}".
+4. Start {longname} from the Wii U Menu. Aroma must be running each time,
    and the SD card must stay in the console.
 
-You can delete sd:/install/HL2U after installing. You do not need hl2u.wuhb
+You can delete sd:/install/{name} after installing. You do not need {bundle}
 as well; both use the same saves and settings.
 """
 
@@ -239,9 +287,12 @@ as well; both use the same saves and settings.
 def main():
     ap = argparse.ArgumentParser(description="Pack HL2U as an installable Wii U title.")
     ap.add_argument("--version", default=os.environ.get("HL2U_VERSION") or "dev")
-    ap.add_argument("--rpx", type=Path, default=REPO / "build_hw/engine_port/hl2u.rpx")
+    ap.add_argument("--game", choices=GAMES, default="hl2")
+    ap.add_argument("--rpx", type=Path, help="default: the game's hardware build")
     ap.add_argument("--if-key", action="store_true", help="skip if there is no common key")
     args = ap.parse_args()
+    g = GAMES[args.game]
+    rpx = args.rpx or REPO / g["build"] / "engine_port" / g["rpx"]
     if not re.fullmatch(r"[A-Za-z0-9._-]+", args.version):
         die("--version may only contain letters, digits, '.', '_' and '-'")
 
@@ -253,24 +304,23 @@ def main():
             die(msg)
         print(f"package_wup: skipped the installable package: {msg}")
         return
-    if not args.rpx.is_file():
-        die(f"{args.rpx} not found; build with tools/build_wiiu.sh --hw first")
-    check_ids()
+    if not rpx.is_file():
+        die(f"{rpx} not found; build it first (docs/BUILD.md)")
     java = find_java()
     get_jar()
 
-    stage = REPO / "dist" / f"HL2U-{args.version}-wup"
+    stage = REPO / "dist" / f"{g['name']}-{args.version}-wup"
     zip_path = stage.with_name(stage.name + ".zip")
     if stage.exists():
         shutil.rmtree(stage)
     zip_path.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="hl2u_wup_") as tmp:
         work = Path(tmp)
-        stage_title(work / "title", args.rpx)
-        pack(work / "title", stage / "install" / "HL2U", key, java, work)
-    for doc in ("README.md", "LICENSE", "thirdpartylegalnotices.txt"):
+        stage_title(work / "title", rpx, g)
+        pack(work / "title", stage / "install" / g["name"], key, java, work)
+    for doc in ("README.md", "RELEASE_NOTES.md", "LICENSE", "thirdpartylegalnotices.txt"):
         shutil.copyfile(REPO / doc, stage / doc)
-    (stage / "INSTALL.txt").write_text(NOTE.format(version=args.version), newline="\n")
+    (stage / "INSTALL.txt").write_text(NOTE.format(version=args.version, bundle=g["rpx"].replace(".rpx", ".wuhb"), **g), newline="\n")
 
     # Encrypted data does not compress, so only store it.
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:

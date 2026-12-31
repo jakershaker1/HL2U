@@ -10,8 +10,6 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write   # to publish the release for a version tag
     container:
       image: devkitpro/devkitppc:latest
     env:
@@ -81,17 +79,7 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
-      - name: Publish GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          name: HL2U ${{ github.ref_name }}
-          # v1.0 is a full release; v1.1-rc1 and the like are pre-releases
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          body_path: RELEASE_NOTES.md
-          files: dist/*.zip
-
-  # Portal from the same source (docs/PORTAL.md): portalu.wuhb, hardware build.
+  # Portal from the same source (docs/PORTAL.md): hardware build, both packages.
   portal:
     runs-on: ubuntu-latest
     container:
@@ -106,7 +94,7 @@ jobs:
       - name: Install host build prerequisites
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential cmake git python3 ca-certificates
+          apt-get install -y --no-install-recommends build-essential cmake git python3 ca-certificates default-jre-headless
 
       - name: Let git read the checkout
         run: |
@@ -124,9 +112,76 @@ jobs:
           cmake --build build_portal -j "$(nproc)"
           python3 tools/interface_audit.py build_portal/engine_port/portalu.elf
 
+      - name: Package Portal release archive
+        id: package
+        run: |
+          VERSION="$(printf '%s' "${GITHUB_REF_NAME:-dev}" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-')"
+          printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+          sh tools/package_release.sh --game portal --version "$VERSION"
+
+      - name: Package Portal installable title (WUP)
+        env:
+          WIIU_COMMON_KEY: ${{ secrets.WIIU_COMMON_KEY }}
+          HL2U_VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          if [ -z "$WIIU_COMMON_KEY" ]; then
+            echo "::warning::No WIIU_COMMON_KEY secret, so no installable WUP package was made (docs/BUILD.md)"
+          fi
+          python3 tools/package_wup.py --game portal --if-key
+
+      - name: Upload Portal release zips
+        uses: actions/upload-artifact@v4
+        with:
+          name: portalU-${{ steps.package.outputs.version }}-wiiu
+          path: dist/*.zip
+          if-no-files-found: error
+
       - name: Upload portalu.wuhb
         uses: actions/upload-artifact@v4
         with:
           name: portalu-wiiu
           path: build_portal/engine_port/portalu.wuhb
           if-no-files-found: error
+
+  # One release for a version tag, with both games' zips, once both have built.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build, portal ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download the release zips
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "*-${{ github.ref_name }}-wiiu"
+          path: dist
+          merge-multiple: true
+
+      # The release is named by the first line of RELEASE_NOTES.md, which has to
+      # be about this version.
+      - name: Check the files and read the title
+        id: title
+        run: |
+          for zip in HL2U portalU; do
+            for kind in wiiu wup; do test -f "dist/$zip-$GITHUB_REF_NAME-$kind.zip"; done
+          done
+          TITLE="$(head -n 1 RELEASE_NOTES.md | tr -d '\r' | sed 's/^# *//')"
+          case "$TITLE" in
+            *"$GITHUB_REF_NAME"*) ;;
+            *) echo "::error::RELEASE_NOTES.md is not for $GITHUB_REF_NAME: $TITLE"; exit 1 ;;
+          esac
+          printf 'title=%s\n' "$TITLE" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ steps.title.outputs.title }}
+          # v1.0 is a full release; v1.1-rc1 and the like are pre-releases
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: RELEASE_NOTES.md
+          files: dist/*.zip
+          fail_on_unmatched_files: true

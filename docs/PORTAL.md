@@ -5,9 +5,11 @@ option, not a second copy of the engine: `HL2U_GAME=portal` picks the client and
 server modules, the SD card folder and the title metadata, and everything else
 is shared source. The default, `HL2U_GAME=hl2`, is the Half-Life 2 build.
 
-## State, 2026-12-26
+## State, 2026-12-31
 
-Run under Cemu 2.6 only. **Not yet run on a Wii U.**
+Played on a Wii U and tested under Cemu 2.6. On the console it runs at about 20 to
+35 fps, and it sometimes freezes the whole console; the cause is not known
+([HARDWARE_TEST.md](HARDWARE_TEST.md), section 8). The table is from Cemu.
 
 | | |
 |---|---|
@@ -21,7 +23,7 @@ Run under Cemu 2.6 only. **Not yet run on a Wii U.**
 
 Not checked: playing a chamber through with a controller, objects and energy
 pellets through portals, turrets, the GLaDOS fight, credits, sound by ear, a
-side-by-side with the PC game, and anything on hardware. Cemu's speed says
+side-by-side with the PC game, and the installable (WUP) package on a console. Cemu's speed says
 little about the console's; each visible portal draws the scene again.
 
 ## Build
@@ -35,11 +37,11 @@ cmake --build build_portal --target hl2u -j8
 ```
 
 The target is still called `hl2u`; its output is `portalu.elf` and
-`portalu.rpx` in `build_portal/engine_port/`. The release and packaging scripts
-(`tools/package_release.sh`, `tools/package_wup.py`, `tools/stage_hardware.sh`)
-only know Half-Life 2. GitHub Actions
-builds `portalu.wuhb` for hardware on every push (job `portal`, artifact
-`portalu-wiiu`). On the Wii U Menu the title is "portal:U".
+`portalu.rpx` in `build_portal/engine_port/`. `tools/package_release.sh` and
+`tools/package_wup.py` pack a hardware build from there with `--game portal`;
+`tools/stage_hardware.sh` only knows Half-Life 2. GitHub Actions builds and packs
+Portal for hardware on every push (job `portal`), and a `v*` tag releases it with
+Half-Life 2. On the Wii U Menu the title is "portal:U".
 
 ## SD card
 

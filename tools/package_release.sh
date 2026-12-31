@@ -2,18 +2,24 @@
 # Package a ready-to-release HL2U archive under dist/.
 #
 # Usage:
-#   sh tools/package_release.sh [--version <tag>]
+#   sh tools/package_release.sh [--game portal] [--version <tag>]
 #
 # Output:
 #   dist/HL2U-<version>/            (SD-card-root folder structure + documentation/licenses)
 #   dist/HL2U-<version>-wiiu.zip    (ready for GitHub Releases)
+#   (portalU-<version> with --game portal, from build_portal/)
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 VERSION=${HL2U_VERSION:-dev}
+GAME=hl2
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --game)
+            GAME="$2"
+            shift 2
+            ;;
         --version)
             VERSION="$2"
             shift 2
@@ -25,9 +31,20 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-HW_WUHB="$REPO/build_hw/engine_port/hl2u.wuhb"
-CEMU_WUHB="$REPO/build/engine_port/hl2u.wuhb"
-CEMU_RPX="$REPO/build/engine_port/hl2u.rpx"
+case "$GAME" in
+    hl2)
+        NAME=HL2U; APP=hl2u; HW_DIR=build_hw; CEMU_DIR=build ;;
+    portal)
+        # CEMU_DIR: only packed if it has been built.
+        NAME=portalU; APP=portalu; HW_DIR=build_portal; CEMU_DIR=build_portal_cemu ;;
+    *)
+        echo "Unknown game: $GAME (hl2 or portal)" >&2
+        exit 1 ;;
+esac
+
+HW_WUHB="$REPO/$HW_DIR/engine_port/$APP.wuhb"
+CEMU_WUHB="$REPO/$CEMU_DIR/engine_port/$APP.wuhb"
+CEMU_RPX="$REPO/$CEMU_DIR/engine_port/$APP.rpx"
 
 if [ -f "$HW_WUHB" ]; then
     PRIMARY_WUHB="$HW_WUHB"
@@ -41,18 +58,18 @@ else
 fi
 
 GIT_SHA=$(git -C "$REPO" rev-parse --short=8 HEAD 2>/dev/null || echo "unknown")
-OUT_NAME="HL2U-${VERSION}"
+OUT_NAME="$NAME-${VERSION}"
 STAGE_DIR="$REPO/dist/$OUT_NAME"
 ZIP_PATH="$REPO/dist/${OUT_NAME}-wiiu.zip"
 
 rm -rf "$STAGE_DIR" "$ZIP_PATH"
-mkdir -p "$STAGE_DIR/wiiu/apps" "$STAGE_DIR/wiiu/hl2u"
+mkdir -p "$STAGE_DIR/wiiu/apps" "$STAGE_DIR/wiiu/$APP"
 
-cp "$PRIMARY_WUHB" "$STAGE_DIR/wiiu/apps/hl2u.wuhb"
+cp "$PRIMARY_WUHB" "$STAGE_DIR/wiiu/apps/$APP.wuhb"
 
 if [ -f "$CEMU_RPX" ]; then
     mkdir -p "$STAGE_DIR/cemu"
-    cp "$CEMU_RPX" "$STAGE_DIR/cemu/hl2u.rpx"
+    cp "$CEMU_RPX" "$STAGE_DIR/cemu/$APP.rpx"
 fi
 
 for doc in README.md RELEASE_NOTES.md LICENSE thirdpartylegalnotices.txt; do
@@ -61,6 +78,30 @@ for doc in README.md RELEASE_NOTES.md LICENSE thirdpartylegalnotices.txt; do
     fi
 done
 
+if [ "$GAME" = portal ]; then
+cat > "$STAGE_DIR/wiiu/portalu/PUT_PORTAL_HL2_AND_PLATFORM_FOLDERS_HERE.txt" <<EOF
+portal:U — Portal for Wii U (${VERSION}, build ${GIT_SHA}) — EXPERIMENTAL
+============================================================
+
+No Portal game assets are included in this release.
+
+1. In Steam on your PC, right-click Portal -> Manage -> Browse local files.
+2. Copy its "portal", "hl2" and "platform" folders, unmodified, into this
+   directory so your SD card looks like:
+
+     sd:/wiiu/apps/portalu.wuhb
+     sd:/wiiu/portalu/portal/
+     sd:/wiiu/portalu/hl2/          (Portal's own hl2 folder, not Half-Life 2's)
+     sd:/wiiu/portalu/platform/
+
+   (Saves, settings and caches go in sd:/wiiu/portalu/user/.)
+
+3. Insert the SD card into a Wii U running Aroma and launch "portal:U" from the
+   Wii U Menu.
+
+It can freeze the whole console: see "Known Limitations" in RELEASE_NOTES.md.
+EOF
+else
 cat > "$STAGE_DIR/wiiu/hl2u/PUT_HL2_AND_PLATFORM_FOLDERS_HERE.txt" <<EOF
 HL2U — Half-Life 2 for Wii U (${VERSION}, build ${GIT_SHA})
 ============================================================
@@ -84,6 +125,7 @@ No Half-Life 2 game assets are included in this release.
 3. Insert the SD card into a Wii U running Aroma and launch "Half-Life 2 (HL2U)"
    from the Wii U Menu.
 EOF
+fi
 
 # Build the .zip using Python's standard library (portable across MSYS2/Windows/Linux).
 PY_BIN=""

@@ -1,10 +1,44 @@
-# HL2U — Half-Life 2 for Wii U (v1.2 Release Notes)
+# HL2U v1.3: Experimental Portal Support
 
 HL2U brings **Half-Life 2** to the **Nintendo Wii U** (Aroma homebrew environment) running Valve's own Source engine code (server, client, studiorender, vphysics/IVP, VGUI2/GameUI, and audio) over a custom **GX2 graphics backend**, **Latte GPU shader suite**, and **AX audio driver**.
 
 > **Important:** The game's maps, models, textures and sounds are not included. You must supply your own legitimately owned PC Steam copy of Half-Life 2 switched to Steam's **`steam_legacy`** (pre-20th Anniversary) branch.
 
-**New in v1.2:** gyro aim. Turn the Wii U GamePad to aim, on top of the right stick. It is off by default: turn on **GamePad gyro aim** in **Options -> Gamepad**, where you can also set its sensitivity and invert up/down. In the classic menus it is in the **Wii U** tab.
+**New in v1.3**
+- **portal:U, an experimental port of Portal.** It is a separate app with its own download, icon and saves. It is slower than Half-Life 2 and can freeze the console: read [portal:U](#portalu-experimental) before you install it.
+- Glowing parts of materials (`$selfillum`), such as lights and screens, now glow in Half-Life 2 too.
+- A workaround for a known Wii U processor fault in code that several threads share, and more detail in the report HL2U writes when the console freezes.
+- The source code can also build Half-Life 2: Episode One and Episode Two. They are still in development, so this release has no download for them.
+
+---
+
+## portal:U (experimental)
+
+| Download | What it is |
+|---|---|
+| `portalU-v1.3-wiiu.zip` | portal:U for Aroma. **Use this one** |
+| `portalU-v1.3-wup.zip` | The same game as an installable title. It needs signature patches, and nobody has tried installing it on a console yet |
+| `HL2U-v1.3-wiiu.zip`, `HL2U-v1.3-wup.zip` | Half-Life 2, as before |
+
+**Before you start**
+- **It can freeze the whole console**, sometimes within a few minutes of starting. The picture stops and no button works. Hold the power button to switch the Wii U off. The cause is not known yet, so save often.
+- **It is slow:** about 20 to 35 fps on a real Wii U, lowest with portals in view.
+- The whole game has not been played through on a console. Every map loads and runs in the Cemu emulator.
+- Some surfaces look flatter than on PC, because their shaders are not ported.
+
+**Installing**
+1. Extract `portalU-v1.3-wiiu.zip` to the root of the SD card. The app should end up at `sd:/wiiu/apps/portalu.wuhb`.
+2. In Steam, right-click **Portal** -> **Manage** -> **Browse local files**.
+3. Copy the `portal`, `hl2` and `platform` folders, unmodified, into `sd:/wiiu/portalu/`. Use the `hl2` folder from Portal, not the one from Half-Life 2.
+4. Open **portal:U** from the Wii U Menu.
+
+portal:U and HL2U don't share any files, so you can have both. For the installable title, follow [the steps for HL2U](#installing-as-a-wii-u-title-optional) with `portalU-v1.3-wup.zip`, the folders above and **portalU** in the installer.
+
+**Controls** are HL2U's: **ZR** fires the blue portal and **ZL** the orange one, **A** jumps, **X** picks things up and presses buttons.
+
+**On the GamePad** you see through both portals: blue on the left, orange on the right. **Options -> Wii U -> GamePad portal resolution (%)** makes those views less sharp, which can save some graphics time.
+
+The rest of these notes is about Half-Life 2.
 
 ---
 
@@ -16,7 +50,7 @@ HL2U brings **Half-Life 2** to the **Nintendo Wii U** (Aroma homebrew environmen
 - Half-Life 2 on Steam, on a PC.
 
 **Steps**
-1. **Download** `HL2U-v1.2-wiiu.zip` from this release's *Assets*. (Not the "Source code" downloads: those don't contain the app.)
+1. **Download** `HL2U-v1.3-wiiu.zip` from this release's *Assets*. (Not the "Source code" downloads: those don't contain the app.)
 2. **Extract** it to the root of the SD card, merging with the `wiiu` folder that is already there. The app should end up at `sd:/wiiu/apps/hl2u.wuhb`.
 3. **Switch Half-Life 2 to the older version in Steam.** Right-click **Half-Life 2** -> **Properties** -> **Betas**, choose **`steam_legacy`**, and wait for the download to finish. The current default version is not supported.
 4. **Open the game's folder.** Right-click **Half-Life 2** -> **Manage** -> **Browse local files**.
@@ -33,12 +67,12 @@ If something is missing, HL2U shows what to copy on the TV and GamePad. You don'
 **Updating:** replace `sd:/wiiu/apps/hl2u.wuhb` with the new version. Your saves and settings are kept.
 
 ### Installing as a Wii U title (optional)
-Most players should use the steps above. `HL2U-v1.2-wup.zip` holds the same game as a title that installs to the console. It plays no differently, and it needs **signature patches**, because the package isn't signed by Nintendo.
+Most players should use the steps above. `HL2U-v1.3-wup.zip` holds the same game as a title that installs to the console. It plays no differently, and it needs **signature patches**, because the package isn't signed by Nintendo.
 
 > **Signature patches turn off the console's signature check for every title while Aroma runs.** Only install packages you trust. If you remove the patches later, the installed HL2U stops starting; `hl2u.wuhb` doesn't need them.
 
 1. Put `01_sigpatches.rpx` from [SigpatchesModuleWiiU](https://github.com/marco-calautti/SigpatchesModuleWiiU/releases) in `sd:/wiiu/environments/aroma/modules/setup/`, then **restart the console**.
-2. Extract `HL2U-v1.2-wup.zip` to the root of the SD card.
+2. Extract `HL2U-v1.3-wup.zip` to the root of the SD card.
 3. Put the `hl2` and `platform` folders in `sd:/wiiu/hl2u/`, as in steps 3 to 5 above. The game reads them from the SD card, so the card stays in the console.
 4. Open **WUP Installer GX2** and install **HL2U** to **NAND**.
 5. Start **Half-Life 2 (HL2U)** from the Wii U Menu. Aroma must be running each time.

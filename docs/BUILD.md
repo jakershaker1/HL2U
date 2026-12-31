@@ -107,7 +107,7 @@ On PC an episode is its own `client.dll`/`server.dll` plus a `gameinfo.txt`.
 Here the two game modules are linked into the image, so each game is its own
 image: configure with `-DHL2U_GAME=ep2` and a build directory of its own. The
 episodes are still in development, so `tools/build_wiiu.sh`, the GitHub builds
-and the releases do not make them.
+and the releases do not make them. GitHub does build and release Portal.
 
 | `HL2U_GAME` | Game modules | Mounts, newest first |
 |---|---|---|
@@ -233,7 +233,9 @@ It needs two things the rest of the build does not:
 Without the key the package is skipped and the rest of the build is unchanged.
 On GitHub Actions the key is the repository secret `WIIU_COMMON_KEY`.
 
-To pack an existing build: `python3 tools/package_wup.py --version v1.1`.
+To pack an existing build: `python3 tools/package_wup.py --version v1.1`. With
+`--game portal` it packs `build_portal` as `portalU-<version>-wup.zip`, using the
+same settings with Portal's own title ID, `00050000-10505400`, names and images.
 
 The title's settings are in `assets/wup/`. The title ID is `00050000-10484C00`;
 keep it, or an update installs as a second title. (NUSPacker writes a wrong
@@ -243,7 +245,8 @@ memory limits Aroma gives a `.wuhb` (64 MB of code, 1 GB in all), so both forms
 run alike. The images are made from the ones below. `meta/bootMovie.h264` is the
 clip the Wii U Menu plays at launch, and is required: without it the title
 installs but will not start (error 157-1101). It is the icon as 60 frames of
-256x128 H.264 Baseline, and must stay under 80,696 bytes.
+256x128 H.264 Baseline, and must stay under 80,696 bytes. Portal's is
+`assets/meta/portal/bootMovie.h264`.
 
 ## App icon and splash screens
 

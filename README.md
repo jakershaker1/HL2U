@@ -42,6 +42,12 @@ use the steps above; see the
 
 To run in Cemu, see the [release notes](RELEASE_NOTES.md#running-in-cemu).
 
+## Portal (experimental)
+
+The release also has **portal:U**, Portal on the same engine, as an app of its own
+(`portalU-<version>-wiiu.zip`). It is slower than Half-Life 2 and can freeze the
+console. See the [release notes](RELEASE_NOTES.md#portalu-experimental).
+
 ## Features
 
 - The main menu, New Game and chapter select, level transitions, and
@@ -88,7 +94,8 @@ installs to the Wii U Menu (`HL2U-<version>-wup.zip`):
 
 The Wii U and Cemu images are different builds; [BUILD.md](docs/BUILD.md)
 explains why, with every configure option. GitHub Actions builds both on every
-push to `main`, and publishes a release for a `v*` tag.
+push to `main`, with Portal, and publishes all of them as a release for a `v*` tag.
+The release is named by the first line of `RELEASE_NOTES.md`.
 
 ## Repository layout
 
